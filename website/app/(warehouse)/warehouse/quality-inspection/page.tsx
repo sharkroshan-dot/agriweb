@@ -380,7 +380,6 @@ export default function WarehouseQualityInspectionPage() {
           </CardContent>
         </Card>
       </div>
-      </div>}
 
       {activeSection === "history" && (
         <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
