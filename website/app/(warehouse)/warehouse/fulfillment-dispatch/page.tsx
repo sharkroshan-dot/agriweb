@@ -316,11 +316,15 @@ export default function FulfillmentDispatchPage() {
   const transferPreparationGroups=useMemo(()=>{
     const grouped=new Map<string,{name:string;items:any[]}>();
     selectedInterDistrictFarmerOrders.forEach((o:any)=>{
+      // Customer delivery district is the grouping key. A stale destination
+      // warehouse ID must never merge orders for different districts.
       const district=destinationDistrictName(o);
-      const warehouseId=String(o.destinationWarehouseId||o.destinationWarehouse?._id||o.destinationWarehouse?.id||"");
-      const key=warehouseId?"warehouse:"+warehouseId:district!=="District not identified"?"district:"+normDistrict(district):"name:"+norm(o.destinationWarehouseName||o.destinationGroup||"destination not assigned");
-      const warehouse=firstText(o.destinationWarehouseName,o.destinationWarehouse?.name,o.assignedDestinationWarehouseName,o.eventDestinationWarehouseName);
-      const name=warehouse?warehouse+" · "+district:district;
+      const normalizedDistrict=normDistrict(district);
+      const key=normalizedDistrict&&district!=="District not identified"?"district:"+normalizedDistrict:"order:"+String(o.id);
+      const assignedWarehouseDistrict=normDistrict(o.destinationWarehouseDistrict||o.destinationWarehouse?.district||"");
+      const assignedWarehouse=firstText(o.destinationWarehouseName,o.destinationWarehouse?.name,o.assignedDestinationWarehouseName,o.eventDestinationWarehouseName);
+      const assignmentMatches=Boolean(assignedWarehouseDistrict&&normalizedDistrict&&assignedWarehouseDistrict===normalizedDistrict);
+      const name=assignedWarehouse&&assignmentMatches?assignedWarehouse+" · "+district:district+" destination"+(assignedWarehouse?" · warehouse assignment needs verification":"");
       const existing=grouped.get(key);
       if(existing) existing.items.push(o); else grouped.set(key,{name,items:[o]});
     });
@@ -342,9 +346,9 @@ export default function FulfillmentDispatchPage() {
         try{
           // Create the destination-transfer manifest first; the assignment endpoint
           // requires an existing manifest in "awaiting_team_assignment" status.
-          if(!order.destinationWarehouseId){
-            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
-          }
+          // Re-resolve every selected order against its own customer delivery
+          // district, even when an older destination warehouse ID is present.
+          await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
           await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
           await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           assigned++;
@@ -385,8 +389,9 @@ export default function FulfillmentDispatchPage() {
             if(o.currentWarehouseRole==="destination") await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/handoff-local-hub");
             else await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");
           }else if(o.route==="inter_district"){
-            let assignment:any;
-            if(!o.destinationWarehouseId)assignment=await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");
+            // Always validate/refresh the destination against the customer's
+            // delivery district; never trust a potentially stale saved warehouse ID.
+            const assignment:any=await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");
             if(assignment?.data?.destinationWarehouseCapacityOverrideRequired||o.destinationWarehouseCapacityOverrideRequired)throw new Error(assignment?.message||"Destination warehouse capacity requires manual review");
             await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-destination");
           }else if(o.route==="multi_warehouse"&&o.canDispatchToConsolidation){
