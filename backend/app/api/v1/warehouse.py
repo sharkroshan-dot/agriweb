@@ -7319,7 +7319,9 @@ async def handoff_farmer_fulfillment_to_local_hub(
     """Move the completed consolidated order to its one local hub and open one delivery job."""
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can hand off farmer fulfillment")
-    _enforce_warehouse_operating_window("downstream_transfer")
+    # Creating the local-hub transfer and assigning a pickup team are planning
+    # operations and may be completed at any time. The delivery partner explicitly
+    # starts the physical journey later; do not mark the shipment in transit here.
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
@@ -7395,10 +7397,12 @@ async def handoff_farmer_fulfillment_to_local_hub(
         }, skip=0, limit=1000)
         if not incoming_rows or any(str(row.get("status") or "") not in ("received", "stored") for row in incoming_rows):
             raise HTTPException(status_code=400, detail="Receive the packed order at the warehouse before transferring it to the local hub")
-    if str(order.get("transferStatus") or "") in ("hub_handoff_pending", "local_hub_ready"):
-        existing_hub_transfer = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({"orderId": ObjectId(order_id), "deletedAt": None})
-        if existing_hub_transfer and str(existing_hub_transfer.get("status") or "") in ("in_transit", "received"):
-            raise HTTPException(status_code=409, detail="A local-hub transfer already exists for this order")
+    transfer_collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+    existing_transfer = await transfer_collection.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
+    if existing_transfer:
+        existing_status = str(existing_transfer.get("status") or "")
+        if existing_status in ("awaiting_team_assignment", "assigned", "started", "in_transit", "arrived_at_hub", "received"):
+            raise HTTPException(status_code=409, detail=f"A local-hub transfer already exists for this order (status: {existing_status})")
 
     hub = order.get("nearbyFulfillmentLocation") or {}
     hub_id = order.get("nearbyFulfillmentLocationId") or order.get("localHubId")
@@ -7437,8 +7441,6 @@ async def handoff_farmer_fulfillment_to_local_hub(
     else:
         hub_id = hub_doc["_id"]
 
-    transfer_collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
-    existing_transfer = await transfer_collection.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
     if not existing_transfer:
         existing_transfer = {
             "orderId": ObjectId(order_id),
@@ -7459,7 +7461,7 @@ async def handoff_farmer_fulfillment_to_local_hub(
             "localHubId": ObjectId(str(hub_id)),
             "localHubName": hub_doc.get("name") or hub_doc.get("hubName") or "Local Fulfillment Hub",
             "quantity": sum(float(item.get("quantity") or 0) for item in (order.get("items") or [])),
-            "status": "in_transit",
+            "status": "awaiting_team_assignment",
             "createdAt": datetime.utcnow(),
             "updatedAt": datetime.utcnow(),
             "deletedAt": None,
