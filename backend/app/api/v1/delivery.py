@@ -5030,11 +5030,33 @@ async def get_my_farmer_fulfillment_hub_transfers(current_user: dict = Depends(g
     rows = await transfers_collection.find({
         "assignedPartnerUserId": ObjectId(str(current_user["_id"])),
         "deletedAt": None,
-        "status": {"$in": ["assigned", "in_transit", "arrived_at_hub"]},
+        "status": {"$in": ["assigned", "accepted", "pickup_started", "picked_up", "in_transit", "arrived_at_hub"]},
     }).sort("assignedAt", -1).to_list(length=200)
     output = []
+    hubs_collection = MongoDB.get_collection("fulfillment_hubs")
+    warehouses_collection = MongoDB.get_collection("warehouses")
     for row in rows:
-        for key in ("_id", "orderId", "localHubId", "sourceWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId"):
+        order_id = str(row.get("orderId") or "")
+        order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
+        hub_id = str(row.get("localHubId") or "")
+        hub = await hubs_collection.find_one({"_id": ObjectId(hub_id), "deletedAt": None}) if ObjectId.is_valid(hub_id) else None
+        warehouse_id = str(row.get("sourceWarehouseId") or "")
+        source_warehouse = await warehouses_collection.find_one({"_id": ObjectId(warehouse_id), "deletedAt": None}) if ObjectId.is_valid(warehouse_id) else None
+        row["orderNumber"] = (order or {}).get("orderNumber") or row.get("orderNumber") or order_id
+        row["items"] = [
+            {
+                "productName": item.get("productName") or item.get("name") or item.get("title") or (item.get("product") or {}).get("name") or "Product",
+                "quantity": item.get("quantity") or 0,
+                "unit": item.get("unit") or item.get("unitName") or "kg",
+            }
+            for item in ((order or {}).get("items") or [])
+        ]
+        row["customerName"] = (order or {}).get("customerName") or (order or {}).get("buyerName") or ""
+        row["sourceWarehouseName"] = row.get("sourceWarehouseName") or (source_warehouse or {}).get("name") or (source_warehouse or {}).get("warehouseName") or "Destination warehouse"
+        row["sourceWarehouseAddress"] = (source_warehouse or {}).get("address") or (source_warehouse or {}).get("fullAddress") or ""
+        row["localHubName"] = row.get("localHubName") or (hub or {}).get("name") or (hub or {}).get("hubName") or "Local Hub"
+        row["localHubAddress"] = (hub or {}).get("address") or (hub or {}).get("fullAddress") or ""
+        for key in ("_id", "orderId", "localHubId", "sourceWarehouseId", "destinationWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId"):
             if row.get(key) is not None:
                 row[key] = str(row[key])
                 if key == "_id":
@@ -5046,7 +5068,7 @@ async def get_my_farmer_fulfillment_hub_transfers(current_user: dict = Depends(g
 @router.put("/me/farmer-fulfillment-hub-transfers/{transfer_id}/status")
 async def update_my_farmer_fulfillment_hub_transfer_status(
     transfer_id: str,
-    transfer_status: str = Query(..., alias="status", pattern="^(started|arrived_at_hub)$"),
+    transfer_status: str = Query(..., alias="status", pattern="^(accepted|pickup_started|picked_up|started|in_transit|arrived_at_hub)$"),
     current_user: dict = Depends(get_current_user),
 ):
     """Pickup partner starts the warehouse-to-hub journey and confirms physical hub arrival."""
@@ -5063,18 +5085,29 @@ async def update_my_farmer_fulfillment_hub_transfer_status(
     if not transfer:
         raise HTTPException(status_code=404, detail="Assigned local-hub transfer not found")
     current = str(transfer.get("status") or "")
-    transitions = {"assigned": "started", "started": "in_transit", "in_transit": "arrived_at_hub"}
+    transitions = {
+        "assigned": ("accepted", "acceptedAt"),
+        "accepted": ("pickup_started", "pickupStartedAt"),
+        "pickup_started": ("picked_up", "pickedUpAt"),
+        "picked_up": ("in_transit", "startedAt"),
+        # Backward compatibility for assignments created before the detailed
+        # pickup lifecycle was introduced.
+        "started": ("in_transit", "startedAt"),
+        "in_transit": ("arrived_at_hub", "arrivedAtHubAt"),
+    }
     now = datetime.utcnow()
-    if transfer_status == "started":
-        if current != "assigned":
-            raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
+    if current not in transitions:
+        raise HTTPException(status_code=409, detail=f"Transfer cannot advance from status {current}")
+    expected_status, time_field = transitions[current]
+    if transfer_status not in (expected_status, "started" if current == "assigned" else expected_status):
+        raise HTTPException(status_code=409, detail=f"Invalid transfer transition: {current} cannot become {transfer_status}")
+    next_status = expected_status
+    if transfer_status == "arrived_at_hub" and current != "in_transit":
+        raise HTTPException(status_code=409, detail="The transfer must be in transit before hub arrival can be confirmed")
+    if transfer_status == "started" and current == "assigned":
+        # Preserve compatibility with older clients using the original start action.
         next_status = "in_transit"
         time_field = "startedAt"
-    else:
-        if current not in ("in_transit", "started"):
-            raise HTTPException(status_code=409, detail=f"Cannot confirm hub arrival from status {current}")
-        next_status = "arrived_at_hub"
-        time_field = "arrivedAtHubAt"
     result = await collection.update_one(
         {"_id": transfer["_id"], "status": current, "assignedPartnerUserId": ObjectId(str(current_user["_id"]))},
         {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
@@ -5100,5 +5133,12 @@ async def update_my_farmer_fulfillment_hub_transfer_status(
                     )
                 except Exception:
                     logger.exception("Unable to notify warehouse about local-hub arrival")
-    return {"success": True, "data": {"id": transfer_id, "status": next_status}, "message": "Transfer started" if transfer_status == "started" else "Arrival at local hub recorded. The hub must confirm receipt."}
+    return {"success": True, "data": {"id": transfer_id, "status": next_status}, "message": {
+        "accepted": "Transfer assignment accepted",
+        "pickup_started": "Pickup started at the destination warehouse",
+        "picked_up": "Order collection confirmed",
+        "started": "Transfer started",
+        "in_transit": "Transfer is in transit to the local hub",
+        "arrived_at_hub": "Arrival at local hub recorded. The hub must confirm receipt.",
+    }.get(transfer_status, "Transfer status updated")}
 
