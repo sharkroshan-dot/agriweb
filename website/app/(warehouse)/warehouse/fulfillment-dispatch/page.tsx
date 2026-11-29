@@ -152,7 +152,8 @@ const getQuantitySummary=(x:any)=>{
   const fallback=firstText(x.totalQuantity,x.quantity,x.orderedQuantity);
   return fallback!==undefined?String(fallback)+(unit?" "+unit:""):"Quantity not provided";
 };
-const destinationName=(x:any)=>x.destinationWarehouseName||x.destinationWarehouse?.name||x.assignedDestinationWarehouseName||x.consolidationWarehouseName||x.destinationDistrict||x.deliveryDistrict||x.customerDistrict||"Destination not assigned";
+const destinationDistrictName=(x:any)=>firstText(x.destinationWarehouseDistrict,x.destinationDistrict,x.deliveryDistrict,x.customerDistrict,x.deliveryAddress?.district,x.shippingAddress?.district,x.destinationWarehouse?.district,x.district)||"District not identified";
+const destinationName=(x:any)=>{const warehouse=firstText(x.destinationWarehouseName,x.destinationWarehouse?.name,x.assignedDestinationWarehouseName,x.consolidationWarehouseName);const district=destinationDistrictName(x);return warehouse?warehouse+" · "+district:district;};
 function farmerStage(x:any) {
   const s=norm(x.stage||x.warehouseFulfillmentStage||x.transferStatus||x.status||x.fulfillmentStatus||x.currentStage);
   if(["delivered","completed"].includes(norm(x.orderStatus))||["delivered","completed"].includes(s))return "Delivered";
@@ -313,12 +314,17 @@ export default function FulfillmentDispatchPage() {
   const visibleEligibleDispatchOrders=filtered.filter(isBulkEligible);
   const selectedInterDistrictFarmerOrders=selectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district");
   const transferPreparationGroups=useMemo(()=>{
-    const grouped=new Map<string,any[]>();
+    const grouped=new Map<string,{name:string;items:any[]}>();
     selectedInterDistrictFarmerOrders.forEach((o:any)=>{
-      const destination=String(o.destinationWarehouseName||o.eventDestinationWarehouseName||o.destinationGroup||o.destinationDistrict||o.deliveryDistrict||o.district||"Destination warehouse to be resolved");
-      grouped.set(destination,[...(grouped.get(destination)||[]),o]);
+      const district=destinationDistrictName(o);
+      const warehouseId=String(o.destinationWarehouseId||o.destinationWarehouse?._id||o.destinationWarehouse?.id||"");
+      const key=district!=="District not identified"?"district:"+normDistrict(district):warehouseId?"warehouse:"+warehouseId:"name:"+norm(o.destinationWarehouseName||o.destinationGroup||"destination not assigned");
+      const warehouse=firstText(o.destinationWarehouseName,o.destinationWarehouse?.name,o.assignedDestinationWarehouseName,o.eventDestinationWarehouseName);
+      const name=warehouse?warehouse+" · "+district:district;
+      const existing=grouped.get(key);
+      if(existing) existing.items.push(o); else grouped.set(key,{name,items:[o]});
     });
-    return [...grouped.entries()].map(([name,items])=>({key:name,name,items,quantity:items.reduce((sum:number,o:any)=>sum+orderQuantity(o),0)}));
+    return [...grouped.entries()].map(([key,group])=>({key,name:group.name,items:group.items,quantity:group.items.reduce((sum:number,o:any)=>sum+orderQuantity(o),0)}));
   },[selectedDispatchOrders]);
   const assignSelectedTransferTeams=async()=>{
     if(!selectedInterDistrictFarmerOrders.length){toast.error("Select inter-district farmer orders first");return;}
