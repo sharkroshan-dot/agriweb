@@ -5441,10 +5441,10 @@ async def assign_farmer_fulfillment_destination_warehouse(
         destination = await warehouse_for_district(
             destination_district.casefold(), required_capacity=0.0,
             exclude_warehouse_id=source_id, allow_capacity_override=False,
-            allow_regional_fallback=False,
+            allow_regional_fallback=False, physical_district_only=True,
         )
         if not destination:
-            raise HTTPException(status_code=409, detail="No active destination warehouse serves the Bulk/Event customer's district. Activate or configure a destination warehouse first.")
+            raise HTTPException(status_code=409, detail=f"No unique active warehouse is physically registered in {destination_district.title()}. Configure exactly one active warehouse with that physical district; service-area coverage or a regional warehouse is not a substitute.")
         destination_id = str(destination["_id"])
         destination_name = destination.get("name") or destination.get("warehouseName") or "Destination Warehouse"
         now = datetime.utcnow()
