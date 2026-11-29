@@ -21,7 +21,7 @@ const ROUTES: {key:RouteKey;label:string;description:string}[] = [
 ];
 const norm=(v:any)=>String(v??"").trim().toLowerCase().replace(/[\s-]+/g,"_");
 const destinationLegStatus=(order:any)=>{
-  const raw=norm(order?.destinationTransferStatus||order?.destination_transfer_status||order?.destinationTransfer?.status||order?.destinationTransferLeg?.status||"");
+  const raw=norm(order?.destinationTransferStatus||order?.destination_transfer_status||order?.destinationTransfer?.status||order?.destinationTransferLeg?.status||order?.transferStatus||order?.transfer_status||order?.currentTransferStatus||"");
   if(["started","start","inprogress","in_progress","dispatched","in_transit","transfer_started"].includes(raw))return "in_transit";
   if(["arrived","arrived_at_destination","destination_arrived","awaiting_destination_receipt"].includes(raw))return "arrived_at_destination";
   if(["received","received_at_destination","destination_warehouse_received","completed"].includes(raw))return "received_at_destination";
@@ -333,7 +333,7 @@ export default function FulfillmentDispatchPage() {
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isBulkEligible);
   const blockedSelectedDispatchOrders=selectedDispatchOrders.filter((o:any)=>!isBulkEligible(o));
   const visibleEligibleDispatchOrders=filtered.filter(isBulkEligible);
-  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&((o.currentWarehouseRole==="source"&&![ "assigned","in_transit","arrived_at_destination","received_at_destination","received_at_destination_pending_confirmation"].includes(destinationLegStatus(o)))||(o.currentWarehouseRole==="destination"&&destinationLegStatus(o)==="received_at_destination")));
+  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&!["assigned","in_transit","arrived_at_destination","received_at_destination_pending_confirmation"].includes(destinationLegStatus(o)));
   const transferPreparationGroups=useMemo(()=>{
     const grouped=new Map<string,{name:string;items:any[]}>();
     selectedInterDistrictFarmerOrders.forEach((o:any)=>{
@@ -386,7 +386,7 @@ export default function FulfillmentDispatchPage() {
             continue;
           }
           const legStatus=destinationLegStatus(latest);
-          if(legStatus==="received_at_destination"&&order.currentWarehouseRole==="destination"){
+          if(legStatus==="received_at_destination"){
             // Destination warehouse has already received the shipment. Prepare
             // the onward local-hub transfer and assign the pickup partner now.
             let hubStatus=norm(latest.localHubTransferStatus||latest.hubTransferStatus);
@@ -460,7 +460,7 @@ export default function FulfillmentDispatchPage() {
             if(o.currentWarehouseRole==="destination") await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/handoff-local-hub");
             else await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");
           }else if(o.route==="inter_district"){
-            if(destinationLegStatus(o)==="received_at_destination"&&o.currentWarehouseRole==="destination"){
+            if(destinationLegStatus(o)==="received_at_destination"){
               // Destination receipt is complete. Create the local-hub transfer
               // once, then assign the selected approved pickup team on a later
               // processing pass when the transfer is awaiting assignment.
