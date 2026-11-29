@@ -3394,9 +3394,32 @@ async def get_farmer_fulfillment_transfers(
             "deletedAt": None,
         })
 
+        # Resolve the actual customer profile for the dispatch table. Older order
+        # snapshots often contain only customerId and no denormalized customerName.
+        customer_profile = None
+        customer_ref = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if customer_ref:
+            try:
+                customer_profile = await UserService.get_user_by_id(str(customer_ref))
+            except Exception:
+                customer_profile = None
+        customer_name = (
+            order.get("customerName") or order.get("buyerName")
+            or (customer_profile or {}).get("fullName")
+            or (customer_profile or {}).get("name")
+            or (customer_profile or {}).get("displayName")
+            or (customer_profile or {}).get("businessName")
+            or (order.get("customer") or {}).get("fullName")
+            or (order.get("customer") or {}).get("name")
+            or (order.get("deliveryAddress") or {}).get("contactName")
+            or (order.get("deliveryAddress") or {}).get("name")
+        )
         result.append({
             "id": str(order["_id"]),
             "orderNumber": order.get("orderNumber"),
+            "customerName": customer_name,
+            "buyerName": customer_name,
+            "customerId": str(customer_ref) if customer_ref else None,
             "orderStatus": order.get("orderStatus"),
             "stage": order_stage,
             "logisticsMode": logistics_mode,
@@ -10266,6 +10289,26 @@ async def get_my_outgoing_stock(
         if not ObjectId.is_valid(order_id):
             continue
         order = await order_repository.get_by_id(order_id)
+        if order:
+            customer_ref = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+            customer_profile = None
+            if customer_ref:
+                try:
+                    customer_profile = await UserService.get_user_by_id(str(customer_ref))
+                except Exception:
+                    customer_profile = None
+            item["customerName"] = (
+                order.get("customerName") or order.get("buyerName")
+                or (customer_profile or {}).get("fullName")
+                or (customer_profile or {}).get("name")
+                or (customer_profile or {}).get("displayName")
+                or (customer_profile or {}).get("businessName")
+                or (order.get("customer") or {}).get("fullName")
+                or (order.get("customer") or {}).get("name")
+                or (order.get("deliveryAddress") or {}).get("contactName")
+                or (order.get("deliveryAddress") or {}).get("name")
+            )
+            item["buyerName"] = item["customerName"]
         fulfillment_method = str((order or {}).get("fulfillmentMethod") or (order or {}).get("fulfillment_method") or "").strip().lower()
         if not order or fulfillment_method not in {"warehouse", "warehouse_fulfillment", "warehouse-fulfillment"}:
             continue
