@@ -7353,8 +7353,22 @@ async def handoff_farmer_fulfillment_to_local_hub(
             "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
             "status": "received_at_destination", "deletedAt": None,
         })
-        if not destination_leg:
-            raise HTTPException(status_code=403, detail="Only the warehouse that confirmed destination receipt can hand this order to the local hub")
+        # The destination-receipt endpoint also writes a durable receipt
+        # snapshot onto the order. Some legacy transfer-leg rows have missing,
+        # string-typed, or stale warehouse references; accept that snapshot only
+        # when it explicitly identifies this manager's warehouse as the current
+        # custodian and records a confirmed destination receipt.
+        receipt_snapshot_matches = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "") == "destination"
+            and str(order.get("transferStatus") or "") == "destination_warehouse_received"
+            and bool(order.get("destinationWarehouseReceivedAt"))
+        )
+        if not destination_leg and not receipt_snapshot_matches:
+            raise HTTPException(
+                status_code=403,
+                detail="This warehouse has no confirmed destination receipt for this order. Verify the destination receipt and warehouse assignment before local-hub handoff.",
+            )
         # Normalize the order snapshot from the verified receipt before creating
         # the local-hub manifest.
         if str(order.get("destinationWarehouseId") or "") != warehouse_id:
@@ -11294,8 +11308,18 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
             "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
             "status": "received_at_destination", "deletedAt": None,
         })
-        authorized = bool(received_destination_leg)
-        ready = str(order.get("transferStatus") or "") == "hub_handoff_pending" or bool(received_destination_leg)
+        receipt_snapshot_matches = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "") == "destination"
+            and str(order.get("transferStatus") or "") == "destination_warehouse_received"
+            and bool(order.get("destinationWarehouseReceivedAt"))
+        )
+        authorized = bool(received_destination_leg) or receipt_snapshot_matches
+        ready = (
+            str(order.get("transferStatus") or "") == "hub_handoff_pending"
+            or bool(received_destination_leg)
+            or receipt_snapshot_matches
+        )
     else:
         authorized = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "") == warehouse_id
         ready = str(order.get("transferStatus") or "") == "hub_handoff_pending"
