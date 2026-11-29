@@ -281,7 +281,7 @@ export default function WarehouseQualityInspectionPage() {
   };
 
   return (
-    <div className="warehouse-quality-page space-y-6 pb-8">
+    <div className="warehouse-quality-page space-y-5 bg-slate-50/60 pb-8">
       <WarehousePageHeader
         eyebrow="Warehouse operations"
         title="Quality Inspection"
@@ -294,23 +294,25 @@ export default function WarehouseQualityInspectionPage() {
       />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="rounded-2xl border-slate-200 shadow-sm"><CardContent className="flex items-center justify-between p-4"><div><p className="text-sm font-medium text-slate-500">Farmer inspections</p><p className="mt-1 text-3xl font-bold tabular-nums text-slate-950">{queue.length}</p><p className="mt-1 text-xs text-slate-500">Evidence submitted for review</p></div><div className="rounded-xl bg-sky-50 p-3 text-sky-700"><Camera className="h-5 w-5"/></div></CardContent></Card>
-        <Card className="rounded-2xl border-slate-200 shadow-sm"><CardContent className="flex items-center justify-between p-4"><div><p className="text-sm font-medium text-slate-500">Urgent inspections</p><p className="mt-1 text-3xl font-bold tabular-nums text-amber-600">{queue.filter(x => x.priority === "critical" || x.priority === "urgent").length}</p><p className="mt-1 text-xs text-slate-500">Critical or urgent priority</p></div><div className="rounded-xl bg-amber-50 p-3 text-amber-700"><AlertTriangle className="h-5 w-5"/></div></CardContent></Card>
-        <Card className="rounded-2xl border-slate-200 shadow-sm"><CardContent className="flex items-center justify-between p-4"><div><p className="text-sm font-medium text-slate-500">Incoming quality checks</p><p className="mt-1 text-3xl font-bold tabular-nums text-slate-950">{incomingQualityQueue.length}</p><p className="mt-1 text-xs text-slate-500">Warehouse fulfillment only</p></div><div className="rounded-xl bg-violet-50 p-3 text-violet-700"><PackageCheck className="h-5 w-5"/></div></CardContent></Card>
-        <Card className="rounded-2xl border-emerald-200 bg-emerald-50/60 shadow-sm"><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-white p-3 text-emerald-700"><ShieldCheck className="h-5 w-5"/></div><div><p className="text-sm font-semibold text-emerald-900">Inspection standard</p><p className="mt-1 text-xs leading-5 text-emerald-800">Only an authorized warehouse inspector can approve or reject produce.</p></div></CardContent></Card>
+        <Card className="rounded-2xl border-slate-200 bg-white shadow-sm transition-shadow hover:shadow-md"><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Pending inspection</p><p className="mt-1 text-3xl font-bold tabular-nums text-slate-950">{queue.length}</p><p className="mt-1 text-xs text-emerald-700">Batches awaiting review</p></div><div className="rounded-2xl bg-emerald-50 p-3 text-emerald-700"><ClipboardCheck className="h-5 w-5"/></div></CardContent></Card>
+        <Card className="rounded-2xl border-amber-200 bg-amber-50/40 shadow-sm transition-shadow hover:shadow-md"><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Urgent</p><p className="mt-1 text-3xl font-bold tabular-nums text-amber-700">{queue.filter(x => x.priority === "critical" || x.priority === "urgent").length}</p><p className="mt-1 text-xs text-slate-600">Needs priority attention</p></div><div className="rounded-2xl bg-amber-100 p-3 text-amber-700"><AlertTriangle className="h-5 w-5"/></div></CardContent></Card>
+        <Card className="rounded-2xl border-slate-200 bg-white shadow-sm transition-shadow hover:shadow-md"><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Incoming stock</p><p className="mt-1 text-3xl font-bold tabular-nums text-slate-950">{incomingQualityQueue.length}</p><p className="mt-1 text-xs text-slate-500">Awaiting quality recheck</p></div><div className="rounded-2xl bg-violet-50 p-3 text-violet-700"><PackageCheck className="h-5 w-5"/></div></CardContent></Card>
+        <Card className="rounded-2xl border-slate-200 bg-white shadow-sm transition-shadow hover:shadow-md"><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Inspection history</p><p className="mt-1 text-3xl font-bold tabular-nums text-slate-950">{inspectionHistory.length}</p><p className="mt-1 text-xs text-slate-500">Recorded decisions</p></div><div className="rounded-2xl bg-sky-50 p-3 text-sky-700"><Clock3 className="h-5 w-5"/></div></CardContent></Card>
       </div>
 
       {error && <Card className="rounded-xl border-red-200 bg-red-50"><CardContent className="flex flex-col gap-3 p-4 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-semibold">Unable to load inspection queue</p><p className="mt-1">{(error as Error).message || "The quality inspection API returned an error."}</p></div><Button type="button" size="sm" variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ["warehouseQualityQueue"] })}>Retry queue</Button></CardContent></Card>}
 
-      <div className="grid gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:grid-cols-3" role="tablist" aria-label="Quality inspection sections">
-        {[
-          { id: "queue" as const, label: "Inspection Queue", count: queue.length, icon: <ClipboardCheck className="h-4 w-4" /> },
-          { id: "incoming" as const, label: "Incoming Stock", count: incomingQualityQueue.length, icon: <PackageCheck className="h-4 w-4" /> },
-          { id: "history" as const, label: "Inspection History", count: inspectionHistory.length, icon: <Clock3 className="h-4 w-4" /> },
-        ].map(tab => <button key={tab.id} type="button" role="tab" aria-selected={activeSection === tab.id} onClick={() => setActiveSection(tab.id)}
-          className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${activeSection === tab.id ? "border-emerald-700 bg-emerald-700 text-white shadow-sm" : "border-transparent bg-slate-50 text-slate-600 hover:border-slate-200 hover:bg-slate-100"}`}>
-          {tab.icon}<span>{tab.label}</span><span className={`rounded-full px-2 py-0.5 text-xs ${activeSection === tab.id ? "bg-white/20 text-white" : "bg-white text-slate-600"}`}>{tab.count}</span>
-        </button>)}
+      <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm" role="tablist" aria-label="Quality inspection sections">
+        <div className="grid gap-2 sm:grid-cols-3">
+          {[
+            { id: "queue" as const, label: "1. Inspection Queue", count: queue.length, icon: <ClipboardCheck className="h-4 w-4" /> },
+            { id: "incoming" as const, label: "2. Incoming Stock", count: incomingQualityQueue.length, icon: <PackageCheck className="h-4 w-4" /> },
+            { id: "history" as const, label: "3. Inspection History", count: inspectionHistory.length, icon: <Clock3 className="h-4 w-4" /> },
+          ].map(tab => <button key={tab.id} type="button" role="tab" aria-selected={activeSection === tab.id} onClick={() => setActiveSection(tab.id)}
+            className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${activeSection === tab.id ? "border-emerald-700 bg-emerald-700 text-white shadow-sm" : "border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50"}`}>
+            {tab.icon}<span>{tab.label}</span><span className={`rounded-full px-2 py-0.5 text-xs ${activeSection === tab.id ? "bg-white/20 text-white" : "bg-white text-slate-600"}`}>{tab.count}</span>
+          </button>)}
+        </div>
       </div>
 
       {activeSection === "incoming" && <>
@@ -339,9 +341,9 @@ export default function WarehouseQualityInspectionPage() {
 
       </>}
 
-      {activeSection === "queue" &&       <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.4fr)]">
-        <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-          <CardHeader className="space-y-3 border-b border-slate-100 bg-white pb-4">
+      {activeSection === "queue" &&       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(320px,0.82fr)_minmax(0,1.5fr)]">
+        <Card className="overflow-hidden rounded-2xl border-slate-200 bg-white shadow-sm">
+          <CardHeader className="space-y-3 border-b border-slate-100 bg-slate-50/70 pb-4">
             <div className="flex items-center justify-between gap-2"><div><CardTitle className="text-lg text-slate-900">Inspection queue</CardTitle><p className="mt-1 text-sm text-slate-500">Farmer-submitted harvest evidence</p></div><Badge variant="outline">{visibleQueue.length} shown</Badge></div>
             <input value={queueSearch} onChange={e => setQueueSearch(e.target.value)} placeholder="Search crop, lot or inspection ID…" className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm placeholder:text-slate-400"/>
             <div className="flex flex-wrap gap-2">{["all","critical","urgent","normal"].map(value=><button type="button" key={value} onClick={()=>setPriorityFilter(value)} className={`rounded-full border px-3 py-1.5 text-xs font-medium capitalize transition ${priorityFilter===value?"border-emerald-700 bg-emerald-700 text-white":"border-slate-200 bg-white text-slate-600 hover:border-emerald-300"}`}>{value==="all"?"All priorities":value}</button>)}</div>
@@ -354,7 +356,7 @@ export default function WarehouseQualityInspectionPage() {
           </CardContent>
         </Card>
 
-        <Card className="min-w-0 overflow-hidden rounded-2xl border-slate-200 shadow-sm">
+        <Card className="min-w-0 overflow-hidden rounded-2xl border-slate-200 bg-white shadow-sm">
           <CardHeader className="border-b border-slate-100 bg-white pb-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle className="text-lg text-slate-900">{selected?"Inspection workspace":"Inspection details"}</CardTitle><p className="mt-1 text-sm text-slate-500">{selected?"Review evidence and record the physical inspection result.":"Select an inspection from the queue to begin."}</p></div>{selected && <Badge variant={selected.inspectionStatus==="in_progress"?"success":"warning"}>{selected.inspectionStatus==="in_progress"?"Claimed by inspector":"Awaiting claim"}</Badge>}</div></CardHeader>
           <CardContent className="p-4 sm:p-5">
             {!selected ? <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center"><div className="rounded-2xl bg-white p-4 text-emerald-700 shadow-sm"><ClipboardCheck className="h-8 w-8"/></div><p className="mt-4 font-semibold text-slate-900">Choose a batch to inspect</p><p className="mt-1 max-w-sm text-sm leading-6 text-slate-500">Review farmer-submitted photos and videos, claim the inspection, then record your measured quality findings.</p></div> : <div className="space-y-5">
@@ -365,7 +367,7 @@ export default function WarehouseQualityInspectionPage() {
                 {(selected as any).evidenceNotes && <p className="mt-3 rounded-lg bg-blue-50 p-3 text-sm text-blue-900">{(selected as any).evidenceNotes}</p>}<p className="mt-3 text-xs text-slate-500">Evidence submitted: {(selected as any).evidenceSubmittedAt?new Date((selected as any).evidenceSubmittedAt).toLocaleString():"—"}</p>
               </section>
               {selected.inspectionStatus!=="in_progress" && <Button type="button" className="w-full" onClick={()=>claimMutation.mutate(selected.id)} disabled={claimMutation.isPending}>{claimMutation.isPending?"Claiming inspection…":"Claim inspection"}</Button>}
-              <section className="rounded-xl border border-slate-200 p-4"><div className="mb-4"><h3 className="font-semibold text-slate-900">Physical quality assessment</h3><p className="mt-1 text-xs text-slate-500">Enter measurements from the actual warehouse inspection.</p></div><div className="grid gap-3 sm:grid-cols-2">
+              <section className="rounded-xl border border-emerald-100 bg-white p-4 shadow-sm"><div className="mb-4 rounded-lg bg-emerald-50/80 p-3"><h3 className="font-semibold text-slate-900">Physical quality assessment</h3><p className="mt-1 text-xs text-slate-500">Enter measurements from the actual warehouse inspection.</p></div><div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-sm font-medium text-slate-700">Quality grade<select value={grade} onChange={e=>setGrade(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option>A</option><option>B</option><option>C</option></select></label>
                 <label className="text-sm font-medium text-slate-700">Freshness (%)<input value={freshness} onChange={e=>setFreshness(e.target.value)} type="number" min="0" max="100" className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"/></label>
                 <label className="text-sm font-medium text-slate-700">Damaged produce (%)<input value={damagedPct} onChange={e=>setDamagedPct(e.target.value)} type="number" min="0" max="100" className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"/></label>
