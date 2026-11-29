@@ -203,7 +203,7 @@ export default function FulfillmentDispatchPage() {
   const [sourceFilter,setSourceFilter]=useState<"all"|"farmer"|"warehouse">("all");
   const [sortOrder,setSortOrder]=useState<"newest"|"oldest">("newest");
   const [activeRoute,setActiveRoute]=useState<RouteKey|"all">("all");
-  const [activeStage,setActiveStage]=useState<DispatchStatus|"All">("Ready for Dispatch");
+  const [activeStage,setActiveStage]=useState<DispatchStatus|"All">("All");
   const [selectedKey,setSelectedKey]=useState("");
   const [expanded,setExpanded]=useState<string[]>([]);
   const [selectedOrders,setSelectedOrders]=useState<Record<string,boolean>>({});
