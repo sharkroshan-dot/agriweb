@@ -3098,15 +3098,19 @@ async def get_farmer_fulfillment_transfers(
         source_warehouse_address_value = source_warehouse_doc.get("address")
         source_warehouse_address = source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else {}
         source_location = (
-            order.get("sourceWarehouseLocation")
-            or source_warehouse_doc.get("location")
-            or source_warehouse_doc.get("coordinates")
-            or source_warehouse_address.get("location")
-            or source_warehouse_address.get("coordinates")
-            or (source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else None)
-            or (warehouse.get("location") if (is_source_warehouse or (is_destination_warehouse and destination_receipt_complete)) else None)
-            or (warehouse.get("coordinates") if (is_source_warehouse or (is_destination_warehouse and destination_receipt_complete)) else None)
-            or order.get("warehouseLocation")
+            (warehouse.get("location") or warehouse.get("coordinates") or warehouse_address.get("location") or warehouse_address.get("coordinates"))
+            if is_destination_warehouse and destination_receipt_complete else
+            (
+                order.get("sourceWarehouseLocation")
+                or source_warehouse_doc.get("location")
+                or source_warehouse_doc.get("coordinates")
+                or source_warehouse_address.get("location")
+                or source_warehouse_address.get("coordinates")
+                or (source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else None)
+                or (warehouse.get("location") if is_source_warehouse else None)
+                or (warehouse.get("coordinates") if is_source_warehouse else None)
+                or order.get("warehouseLocation")
+            )
         )
         source_point = _coords(source_location)
         delivery_address = order.get("deliveryAddress") or {}
