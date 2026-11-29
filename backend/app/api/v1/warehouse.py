@@ -14,6 +14,7 @@ from app.repositories.delivery_repository import delivery_repository
 from app.repositories.order_repository import order_repository
 from app.repositories.address_repository import address_repository
 from app.repositories.product_repository import product_repository
+from app.repositories.customer_repository import customer_repository
 from app.repositories.outgoing_stock_repository import outgoing_stock_repository
 from app.repositories.incoming_stock_repository import incoming_stock_repository
 from app.schemas.warehouse import (
