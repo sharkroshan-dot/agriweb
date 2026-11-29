@@ -45,6 +45,8 @@ export default function PickupTeamApplicationPage() {
   const offersQ = useQuery({ queryKey: ["myPickupOffers"], queryFn: () => api.get("/delivery/me/pickup-offers"), refetchInterval: 15000 });
   const routesQ = useQuery({ queryKey: ["myPickupRoutes"], queryFn: () => api.get("/delivery/me/pickup-routes"), refetchInterval: 15000 });
   const jobsQ = useQuery({ queryKey: ["warehousePickupJobs"], queryFn: () => api.get("/delivery/me/pickup-jobs"), refetchInterval: 15000 });
+  const hubTransfersQ = useQuery({ queryKey: ["myFarmerFulfillmentHubTransfers"], queryFn: () => api.get("/delivery/me/farmer-fulfillment-hub-transfers"), refetchInterval: 10000 });
+  const [hubTransferBusy, setHubTransferBusy] = useState<string>("");
 
   const [form, setForm] = useState<any>({ warehouseId: "", vehicleType: "van", vehicleNumber: "", vehicleModel: "", capacity: "", fuelType: "diesel", notes: "" });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -61,6 +63,39 @@ export default function PickupTeamApplicationPage() {
   const applications = q.data?.applications || q.data?.data?.applications || [];
   const openJobs = jobsQ.data?.data?.openJobs || [];
   const acceptedJobs = jobsQ.data?.data?.acceptedJobs || [];
+  const hubTransfers = hubTransfersQ.data?.data?.transfers || hubTransfersQ.data?.transfers || [];
+  const advanceHubTransfer = async (transfer: any) => {
+    const current = String(transfer.status || "assigned");
+    const nextByStatus: Record<string, { status: string; label: string }> = {
+      assigned: { status: "accepted", label: "Accept assignment" },
+      accepted: { status: "pickup_started", label: "Start pickup" },
+      pickup_started: { status: "picked_up", label: "Confirm collected" },
+      picked_up: { status: "in_transit", label: "Start hub journey" },
+      in_transit: { status: "arrived_at_hub", label: "Confirm arrival at hub" },
+    };
+    const next = nextByStatus[current];
+    if (!next) return;
+    const id = String(transfer.id || transfer._id || "");
+    if (!id) { toast.error("Transfer reference is missing"); return; }
+    setHubTransferBusy(id);
+    try {
+      await api.put("/delivery/me/farmer-fulfillment-hub-transfers/" + id + "/status", undefined, { params: { status: next.status } });
+      toast.success(next.status === "arrived_at_hub" ? "Hub arrival recorded. Ask hub staff to confirm receipt." : next.status === "in_transit" ? "Order collection confirmed. Transfer is now in transit." : "Transfer updated: " + next.status.replace(/_/g, " "));
+      await hubTransfersQ.refetch();
+    } catch (error: any) {
+      toast.error(error?.response?.data?.detail || error?.message || "Could not update this transfer");
+      await hubTransfersQ.refetch();
+    } finally {
+      setHubTransferBusy("");
+    }
+  };
+  const hubTransferAction = (status: string) => ({
+    assigned: "Accept assignment",
+    accepted: "Start pickup",
+    pickup_started: "Confirm collected",
+    picked_up: "Start hub journey",
+    in_transit: "Confirm arrival at hub",
+  } as Record<string, string>)[status] || "";
   const offers = offersQ.data?.data?.routes || [];
   const routes = routesQ.data?.data?.routes || [];
 
@@ -146,6 +181,39 @@ export default function PickupTeamApplicationPage() {
           </Button>
         </div>
       </header>
+
+      <Card className="overflow-hidden rounded-2xl border-emerald-200 shadow-sm">
+        <CardHeader className="border-b border-emerald-100 bg-emerald-50/70">
+          <CardTitle className="flex items-center gap-2 text-lg text-slate-950"><Truck className="h-5 w-5 text-emerald-700" /> Local Hub Transfer Assignments</CardTitle>
+          <CardDescription>Collect sealed orders from the destination warehouse and transport them to the assigned local hub.</CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {hubTransfersQ.isLoading ? <div className="space-y-3 p-5"><div className="h-24 animate-pulse rounded-xl bg-muted" /><div className="h-24 animate-pulse rounded-xl bg-muted" /></div>
+            : hubTransfersQ.isError ? <div className="p-6 text-center"><p className="font-medium text-slate-800">Local-hub transfers could not be loaded.</p><Button variant="outline" size="sm" className="mt-3" onClick={() => hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4" /> Try again</Button></div>
+            : hubTransfers.length === 0 ? <div className="p-7 text-center"><Package className="mx-auto h-8 w-8 text-slate-400" /><p className="mt-2 font-semibold text-slate-800">No local-hub transfers assigned</p><p className="mt-1 text-sm text-slate-600">New assignments from your approved warehouses will appear here.</p></div>
+            : <div className="divide-y divide-slate-100">{hubTransfers.map((transfer: any) => {
+              const status = String(transfer.status || "assigned");
+              const action = hubTransferAction(status);
+              const busy = hubTransferBusy === String(transfer.id || transfer._id || "");
+              const items = Array.isArray(transfer.items) ? transfer.items : [];
+              return <div key={String(transfer.id || transfer._id)} className="space-y-3 p-4 sm:p-5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div><p className="font-bold text-slate-950">{transfer.orderNumber || "Order reference unavailable"}</p><p className="mt-1 text-xs text-slate-600">Local-hub transfer · {transfer.customerName || "Customer details unavailable"}</p></div>
+                  <Badge variant={statusTone(status) as any}>{statusLabel(status)}</Badge>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="flex items-center gap-2 text-xs font-semibold text-slate-700"><Warehouse className="h-4 w-4 text-emerald-700" /> Pickup warehouse</p><p className="mt-1 text-sm font-semibold text-slate-900">{transfer.sourceWarehouseName || "Destination warehouse"}</p><p className="mt-1 text-xs leading-5 text-slate-600">{typeof transfer.sourceWarehouseAddress === "string" ? transfer.sourceWarehouseAddress : transfer.sourceWarehouseAddress?.address || transfer.sourceWarehouseAddress?.fullAddress || "Address unavailable"}</p></div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3"><p className="flex items-center gap-2 text-xs font-semibold text-slate-700"><MapPin className="h-4 w-4 text-emerald-700" /> Delivery to local hub</p><p className="mt-1 text-sm font-semibold text-slate-900">{transfer.localHubName || "Local Hub"}</p><p className="mt-1 text-xs leading-5 text-slate-600">{typeof transfer.localHubAddress === "string" ? transfer.localHubAddress : transfer.localHubAddress?.address || transfer.localHubAddress?.fullAddress || "Address unavailable"}</p></div>
+                </div>
+                {items.length > 0 && <div className="rounded-xl border border-slate-200 p-3"><p className="mb-2 text-xs font-semibold text-slate-700">Order products</p><div className="space-y-1.5">{items.map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 text-sm"><span className="text-slate-700">{item.productName || "Product"}</span><span className="shrink-0 font-medium text-slate-900">{item.quantity} {item.unit || "kg"}</span></div>)}</div></div>}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                  <p className="text-xs text-slate-600">{status === "arrived_at_hub" ? "Waiting for local hub staff to verify and confirm receipt." : "Complete each step after the physical action is performed."}</p>
+                  {action && <Button size="sm" disabled={!!hubTransferBusy} onClick={() => advanceHubTransfer(transfer)} className="bg-emerald-700 text-white hover:bg-emerald-800">{busy ? "Updating…" : action}<ArrowRight className="ml-2 h-4 w-4" /></Button>}
+                </div>
+              </div>;
+            })}</div>}
+        </CardContent>
+      </Card>
 
       <section aria-label="Pickup assignment summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"><CardContent className="flex items-center justify-between p-5"><div><p className="text-sm font-semibold text-emerald-900">Assigned Pickups</p><p className="mt-2 text-3xl font-bold tabular-nums text-slate-950">{jobsQ.isLoading || offersQ.isLoading || routesQ.isLoading ? "—" : assignments.length}</p><p className="mt-1 text-sm text-slate-600">Jobs assigned to you</p></div><div className="rounded-2xl bg-white p-3.5 text-emerald-700 shadow-sm ring-1 ring-emerald-100"><Package className="h-6 w-6" /></div></CardContent></Card>
