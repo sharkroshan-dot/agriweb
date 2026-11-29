@@ -5658,8 +5658,9 @@ async def assign_farmer_fulfillment_destination_warehouse(
         or nested_shipping_address.get("district_name")
         or nested_shipping_address.get("city")
         or nested_shipping_address.get("town")
-        or order.get("destinationDistrict")
+        or order.get("deliveryDistrict")
         or order.get("customerDistrict")
+        or order.get("destinationDistrict")
         or order.get("deliveryCity")
         or ""
     ).strip().casefold()
