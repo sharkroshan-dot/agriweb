@@ -3098,7 +3098,7 @@ async def get_farmer_fulfillment_transfers(
         source_warehouse_address_value = source_warehouse_doc.get("address")
         source_warehouse_address = source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else {}
         source_location = (
-            (warehouse.get("location") or warehouse.get("coordinates") or warehouse_address.get("location") or warehouse_address.get("coordinates"))
+            (warehouse.get("location") or warehouse.get("coordinates") or source_warehouse_address.get("location") or source_warehouse_address.get("coordinates"))
             if is_destination_warehouse and destination_receipt_complete else
             (
                 order.get("sourceWarehouseLocation")
