@@ -50,7 +50,7 @@ const orderDestinationLocality=(o:any)=>{
   const a=o.deliveryAddress||o.shippingAddress||{};
   return normDistrict(a.locality||a.area||a.village||a.town||a.city||a.municipality||o.deliveryLocality||o.deliveryVillage||o.deliveryTown||o.deliveryCity);
 };
-const orderDestinationDistrict=(o:any)=>normDistrict(o.destinationDistrict||o.deliveryDistrict||o.customerDistrict||o.district||(o.deliveryAddress||{}).district||(o.shippingAddress||{}).district);
+const orderDestinationDistrict=(o:any)=>{const delivery=o.deliveryAddress||o.shippingAddress||o.customerAddress||{};const nested=delivery.address&&typeof delivery.address==="object"?delivery.address:{};const location=delivery.location&&typeof delivery.location==="object"?delivery.location:{};return normDistrict(delivery.district||delivery.districtName||delivery.district_name||nested.district||nested.districtName||nested.district_name||location.district||location.districtName||delivery.city||delivery.town||delivery.municipality||o.deliveryDistrict||o.customerDistrict||o.deliveryCity||o.destinationDistrict||o.district);};
 const recommendedLocalHub=(order:any,hubs:any[])=>{
   const active=(hubs||[]).filter((h:any)=>norm(h.status)==="active"&&h.deletedAt==null);
   if(!active.length)return null;
@@ -95,7 +95,7 @@ function classify(row:any,source:Source):RouteKey {
   if(["same_district","local_hub","same_district_warehouse"].includes(raw)) return "same_district";
   if(["inter_district","destination_warehouse","warehouse_transfer"].includes(raw)) return "inter_district";
   const from=normDistrict(row.sourceDistrict||row.sourceWarehouseDistrict);
-  const to=normDistrict(row.destinationDistrict||row.deliveryDistrict||row.customerDistrict||row.deliveryAddress?.district);
+  const to=orderDestinationDistrict(row);
   if(!from||!to) return "route_review";
   if(from!==to) return "inter_district";
   const distance=Number(row.routeDistanceKm);
@@ -152,7 +152,7 @@ const getQuantitySummary=(x:any)=>{
   const fallback=firstText(x.totalQuantity,x.quantity,x.orderedQuantity);
   return fallback!==undefined?String(fallback)+(unit?" "+unit:""):"Quantity not provided";
 };
-const destinationDistrictName=(x:any)=>firstText(x.destinationWarehouseDistrict,x.destinationDistrict,x.deliveryDistrict,x.customerDistrict,x.deliveryAddress?.district,x.shippingAddress?.district,x.destinationWarehouse?.district,x.district)||"District not identified";
+const destinationDistrictName=(x:any)=>{const district=orderDestinationDistrict(x);return district||"District not identified";};
 const destinationName=(x:any)=>{const warehouse=firstText(x.destinationWarehouseName,x.destinationWarehouse?.name,x.assignedDestinationWarehouseName,x.consolidationWarehouseName);const district=destinationDistrictName(x);return warehouse?warehouse+" · "+district:district;};
 function farmerStage(x:any) {
   const s=norm(x.stage||x.warehouseFulfillmentStage||x.transferStatus||x.status||x.fulfillmentStatus||x.currentStage);
