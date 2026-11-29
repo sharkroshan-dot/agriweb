@@ -213,10 +213,19 @@ export default function WarehouseQualityInspectionPage() {
       .filter((row: Inspection) => Boolean(row.id));
   }, [data]);
 
+  const priorityCounts = useMemo(() => ({
+    all: queue.length,
+    urgent: queue.filter(item => String(item.priority || "normal").toLowerCase() === "urgent").length,
+    critical: queue.filter(item => String(item.priority || "normal").toLowerCase() === "critical").length,
+    normal: queue.filter(item => !["urgent", "critical"].includes(String(item.priority || "normal").toLowerCase())).length,
+  }), [queue]);
+
   const visibleQueue = useMemo(() => queue.filter(item => {
     const q = queueSearch.trim().toLowerCase();
     const matchesSearch = !q || [item.batch?.cropName, item.batch?.lotNumber, item.id].some(value => String(value || "").toLowerCase().includes(q));
-    return matchesSearch && (priorityFilter === "all" || (item.priority || "normal") === priorityFilter);
+    const priority = String(item.priority || "normal").toLowerCase();
+    const matchesPriority = priorityFilter === "all" || priority === priorityFilter;
+    return matchesSearch && matchesPriority;
   }), [queue, queueSearch, priorityFilter]);
 
   const claimMutation = useMutation({
@@ -345,7 +354,21 @@ export default function WarehouseQualityInspectionPage() {
           <CardHeader className="space-y-3 border-b border-slate-100 bg-slate-50/70 pb-4">
             <div className="flex items-center justify-between gap-2"><div><CardTitle className="text-lg text-slate-900">Inspection queue</CardTitle><p className="mt-1 text-sm text-slate-500">Farmer-submitted harvest evidence</p></div><Badge variant="outline">{visibleQueue.length} shown</Badge></div>
             <input value={queueSearch} onChange={e => setQueueSearch(e.target.value)} placeholder="Search crop, lot or inspection ID…" className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm placeholder:text-slate-400"/>
-            <div className="flex flex-wrap gap-2">{["all","critical","urgent","normal"].map(value=><button type="button" key={value} onClick={()=>setPriorityFilter(value)} className={`rounded-full border px-3 py-1.5 text-xs font-medium capitalize transition ${priorityFilter===value?"border-emerald-700 bg-emerald-700 text-white":"border-slate-200 bg-white text-slate-600 hover:border-emerald-300"}`}>{value==="all"?"All priorities":value}</button>)}</div>
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter inspection queue by priority">
+              {[
+                { value: "all", label: "All", count: priorityCounts.all },
+                { value: "urgent", label: "Urgent", count: priorityCounts.urgent },
+                { value: "critical", label: "Critical", count: priorityCounts.critical },
+                { value: "normal", label: "Normal", count: priorityCounts.normal },
+              ].map(filter => {
+                const active = priorityFilter === filter.value;
+                const tone = filter.value === "urgent" ? "border-amber-200 bg-amber-50 text-amber-800" : filter.value === "critical" ? "border-red-200 bg-red-50 text-red-700" : filter.value === "normal" ? "border-slate-200 bg-slate-50 text-slate-700" : "border-emerald-200 bg-emerald-50 text-emerald-800";
+                return <button type="button" key={filter.value} aria-pressed={active} onClick={() => setPriorityFilter(filter.value)}
+                  className={"inline-flex min-h-9 items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 " + (active ? "border-emerald-700 bg-emerald-700 text-white shadow-sm" : tone + " hover:border-emerald-300 hover:bg-emerald-50")}>
+                  <span>{filter.label}</span><span className={"rounded-full px-1.5 py-0.5 text-[10px] leading-none " + (active ? "bg-white/20 text-white" : "bg-white/80 text-current")}>{filter.count}</span>
+                </button>;
+              })}
+            </div>
           </CardHeader>
           <CardContent className="space-y-2 p-3">
             {isLoading && <p className="p-4 text-sm text-slate-500">Loading inspection requests…</p>}
