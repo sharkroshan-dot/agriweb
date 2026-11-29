@@ -7345,14 +7345,26 @@ async def handoff_farmer_fulfillment_to_local_hub(
         if str(order.get("consolidationWarehouseId") or "") != warehouse_id:
             raise HTTPException(status_code=403, detail="Only the consolidation warehouse can hand the complete order to the local hub")
     elif mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        if str(order.get("destinationWarehouseId") or "") != warehouse_id:
-            raise HTTPException(status_code=403, detail="Only the destination warehouse can hand this order to the local hub")
+        # The transfer-leg record is the authoritative record of which warehouse
+        # physically received this order. Older orders may have a stale or
+        # string-form destinationWarehouseId on the order snapshot.
         destination_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
             "orderId": ObjectId(order_id), "legType": "warehouse_to_destination_warehouse",
-            "destinationWarehouseId": ObjectId(warehouse_id), "status": "received_at_destination", "deletedAt": None,
+            "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "status": "received_at_destination", "deletedAt": None,
         })
         if not destination_leg:
-            raise HTTPException(status_code=400, detail="Confirm destination warehouse receipt before transferring to the local hub")
+            raise HTTPException(status_code=403, detail="Only the warehouse that confirmed destination receipt can hand this order to the local hub")
+        # Normalize the order snapshot from the verified receipt before creating
+        # the local-hub manifest.
+        if str(order.get("destinationWarehouseId") or "") != warehouse_id:
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "destinationWarehouseId": ObjectId(warehouse_id),
+                "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "updatedAt": datetime.utcnow(),
+            })
+            order["destinationWarehouseId"] = ObjectId(warehouse_id)
+            order["destinationWarehouseName"] = warehouse.get("name") or warehouse.get("warehouseName")
     else:
         source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
         if source_id != warehouse_id:
@@ -11274,8 +11286,16 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
         authorized = str(order.get("consolidationWarehouseId") or "") == warehouse_id
         ready = str(order.get("consolidationStatus") or "") == "hub_handoff_pending"
     elif mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        authorized = str(order.get("destinationWarehouseId") or "") == warehouse_id
-        ready = str(order.get("transferStatus") or "") == "hub_handoff_pending"
+        # Authorize against the received destination leg, not only the legacy
+        # denormalized order field. This keeps handoff and team assignment
+        # consistent for older orders with stale destinationWarehouseId values.
+        received_destination_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": ObjectId(order_id), "legType": "warehouse_to_destination_warehouse",
+            "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "status": "received_at_destination", "deletedAt": None,
+        })
+        authorized = bool(received_destination_leg)
+        ready = str(order.get("transferStatus") or "") == "hub_handoff_pending" or bool(received_destination_leg)
     else:
         authorized = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "") == warehouse_id
         ready = str(order.get("transferStatus") or "") == "hub_handoff_pending"
