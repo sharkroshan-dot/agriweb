@@ -414,7 +414,7 @@ export default function FulfillmentDispatchPage() {
     if(!chosen.length){toast.error("Select received farmer orders in this route group first");return;}
     setWorking("bulk");
     let done=0;const errors:string[]=[];
-    for(const o of chosen){try{if(route==="same_district")await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");else{if(!o.destinationWarehouseId)await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-destination");}done++;}catch(e:any){errors.push((o.orderNumber||o.id)+": "+(e?.message||"failed"));}}
+    for(const o of chosen){try{if(route==="same_district"){if(o.currentWarehouseRole==="destination")await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/handoff-local-hub");else await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");}else{if(!o.destinationWarehouseId)await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-destination");}done++;}catch(e:any){errors.push((o.orderNumber||o.id)+": "+(e?.message||"failed"));}}
     if(done)toast.success("Planned "+done+" route(s)");
     if(errors.length)toast.error(errors.slice(0,2).join("; "));
     setWorking("");await refresh();
@@ -426,10 +426,6 @@ export default function FulfillmentDispatchPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-700"><Truck className="h-7 w-7"/></div><div className="min-w-0"><h1 className="text-2xl font-bold tracking-tight text-slate-950">Fulfillment &amp; Dispatch</h1><p className="text-sm text-slate-600">Manage farmer fulfillment, warehouse transfers and customer deliveries.</p></div></div>
         <div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={()=>refresh()} disabled={farmerQuery.isFetching||outgoingQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button><Button variant="outline" onClick={()=>toast("Select an order to view its route-specific steps and available actions.")}><CheckCircle2 className="mr-2 h-4 w-4"/>Workflow Guide</Button></div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button asChild className="h-10 min-w-[260px] justify-center bg-emerald-700 text-white hover:bg-emerald-800"><Link href="/warehouse/farmer-fulfillment"><Leaf className="mr-2 h-4 w-4"/>Farmer Fulfillment Workflow</Link></Button>
-        <Button asChild variant="outline" className="h-10 min-w-[280px] justify-center border-slate-300 bg-white"><Link href="/outgoing"><Warehouse className="mr-2 h-4 w-4"/>Warehouse Outgoing / Dispatch Workflow</Link></Button>
       </div>
     </div>
 
