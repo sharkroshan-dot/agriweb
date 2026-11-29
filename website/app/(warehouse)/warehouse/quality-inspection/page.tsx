@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Camera, CheckCircle2, Clock3, MapPin, ShieldCheck, XCircle, ClipboardCheck, PackageCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock3, MapPin, ShieldCheck, XCircle, ClipboardCheck, PackageCheck } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { WarehousePageHeader } from "../../../components/warehouse/warehouse-page-header";
 import { Button } from "../../../components/ui/button";
@@ -83,7 +83,6 @@ export default function WarehouseQualityInspectionPage() {
     queryKey: ["warehouseQualityInspectionHistory"],
     queryFn: () => api.get("/quality/inspections"),
     refetchInterval: 30000,
-    enabled: activeSection === "history",
   });
 
   const inspectionHistory: Inspection[] = useMemo(() => {
