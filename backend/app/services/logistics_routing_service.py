@@ -563,6 +563,29 @@ def _warehouse_serves_district(warehouse: Dict[str, Any], district: str) -> bool
     return False
 
 
+def _warehouse_physically_in_district(warehouse: Dict[str, Any], district: str) -> bool:
+    """Match the warehouse's registered physical district, never service-area coverage."""
+    normalized = _normalized_district(district)
+    if not normalized:
+        return False
+    address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+    location = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    fields = (
+        warehouse.get("district"), warehouse.get("districtName"), warehouse.get("district_name"),
+        warehouse.get("city"), warehouse.get("cityName"), warehouse.get("city_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        address.get("city"), address.get("cityName"), address.get("city_name"),
+        location.get("district"), location.get("districtName"), location.get("district_name"),
+        location.get("city"), location.get("cityName"), location.get("city_name"),
+        nested_address.get("district"), nested_address.get("districtName"), nested_address.get("district_name"),
+        nested_address.get("city"), nested_location.get("district"), nested_location.get("districtName"),
+        nested_location.get("district_name"), nested_location.get("city"),
+    )
+    return any(_normalized_district(value) == normalized for value in fields if value)
+
+
 def _warehouse_available_capacity(warehouse: Dict[str, Any]) -> Optional[float]:
     def _number(*values):
         for value in values:
@@ -601,6 +624,7 @@ async def warehouse_for_district(
     exclude_warehouse_id: Optional[str] = None,
     allow_capacity_override: bool = False,
     allow_regional_fallback: bool = True,
+    physical_district_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Find an active warehouse serving a district with enough available capacity.
 
@@ -641,7 +665,7 @@ async def warehouse_for_district(
         doc_id = str(doc.get("_id") or "")
         if exclude_warehouse_id and doc_id == str(exclude_warehouse_id):
             continue
-        if not _is_active(doc) or not _warehouse_serves_district(doc, normalized):
+        if not _is_active(doc) or not (_warehouse_physically_in_district(doc, normalized) if physical_district_only else _warehouse_serves_district(doc, normalized)):
             continue
 
         try:
@@ -670,6 +694,10 @@ async def warehouse_for_district(
 
     matches.sort(key=lambda item: str(item.get("name") or item.get("warehouseName") or item.get("_id") or ""))
     if matches:
+        # A strict district must map to one physical warehouse. Never silently
+        # choose between duplicate active records for the same district.
+        if physical_district_only and len(matches) > 1:
+            return None
         return matches[0]
 
     # Do not dead-end an already received, sealed customer order merely because
