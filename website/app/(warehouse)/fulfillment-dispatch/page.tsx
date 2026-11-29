@@ -93,6 +93,39 @@ function readableOrderNumber(item: any, source: Source) {
   return suffix ? `${source === "farmer" ? "FARM" : "WH"}-${suffix}` : source === "farmer" ? "Farmer fulfillment order" : "Warehouse fulfillment order";
 }
 
+function dispatchProductSummary(item: any) {
+  const lines = Array.isArray(item.items) ? item.items : [];
+  const names = lines
+    .map((line: any) => String(line.productName || line.name || "").trim())
+    .filter((name: string) => name && !["product", "order items"].includes(name.toLowerCase()));
+  if (names.length) return [...new Set(names)].join(", ");
+  const singleName = String(item.productName || "").trim();
+  return singleName && singleName.toLowerCase() !== "product"
+    ? singleName
+    : "Product details unavailable";
+}
+
+function dispatchQuantitySummary(item: any) {
+  const lines = Array.isArray(item.items) ? item.items : [];
+  if (lines.length) {
+    const totals = new Map<string, number>();
+    for (const line of lines) {
+      const quantity = Number(line.quantity ?? line.packedQuantity ?? line.allocatedQuantityKg);
+      if (!Number.isFinite(quantity)) continue;
+      const unit = String(line.unit || "").trim();
+      totals.set(unit, (totals.get(unit) || 0) + quantity);
+    }
+    if (totals.size) {
+      return [...totals.entries()]
+        .map(([unit, quantity]) => `${Number(quantity.toFixed(3))} ${unit}`.trim())
+        .join(" + ");
+    }
+  }
+  if (item.totalQuantity != null) return String(item.totalQuantity);
+  if (item.quantity != null) return String(item.quantity);
+  return "—";
+}
+
 function normalizeFarmer(item: any) {
   const stage = farmerStage(item);
   return {
@@ -104,10 +137,11 @@ function normalizeFarmer(item: any) {
     stage,
     route: routeOf(item),
     destinationGroup: warehouseName(item),
-    customerName: item.customerName || item.customer?.name || item.businessName || "Customer details unavailable",
+    customerName: item.customerName || item.buyerName || item.customer?.name || item.businessName || "Customer details unavailable",
+    buyerType: item.buyerType || item.customerType || "Buyer type unavailable",
     district: item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || item.customer?.district || "Location unavailable",
-    itemSummary: item.productName || item.items?.map((x: any) => x.productName || x.name).filter(Boolean).join(", ") || "Order items",
-    quantitySummary: item.totalQuantity != null ? String(item.totalQuantity) : item.quantity != null ? String(item.quantity) : "—",
+    itemSummary: dispatchProductSummary(item),
+    quantitySummary: dispatchQuantitySummary(item),
     currentStatus: item.status || item.fulfillmentStatus || item.currentStage || "Awaiting receipt",
   };
 }
@@ -123,10 +157,11 @@ function normalizeWarehouse(item: any) {
     stage,
     route: routeOf(item),
     destinationGroup: warehouseName(item),
-    customerName: item.customerName || item.customer?.name || "Customer details unavailable",
+    customerName: item.customerName || item.buyerName || item.customer?.name || "Customer details unavailable",
+    buyerType: item.buyerType || item.customerType || "Buyer type unavailable",
     district: item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || "Location unavailable",
-    itemSummary: item.productName || item.items?.map((x: any) => x.productName || x.name).filter(Boolean).join(", ") || "Order items",
-    quantitySummary: item.totalQuantity != null ? String(item.totalQuantity) : item.quantity != null ? String(item.quantity) : "—",
+    itemSummary: dispatchProductSummary(item),
+    quantitySummary: dispatchQuantitySummary(item),
     currentStatus: item.status || "Ready for route review",
   };
 }
@@ -295,7 +330,7 @@ export default function FulfillmentDispatchPage() {
                           <td className="px-3 py-3"><input aria-label={`Select order ${row.orderNumber}`} type="checkbox" checked={checked} onChange={(e) => toggleOrder(key, e.target.checked)} className="h-4 w-4 accent-emerald-600"/></td>
                           <td className="whitespace-nowrap px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td>
                           <td className="px-3 py-3"><Badge className={row.source === "farmer" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{row.source === "farmer" ? "Farmer" : "Warehouse"}</Badge></td>
-                          <td className="px-3 py-3">{row.customerName}</td><td className="px-3 py-3">{row.itemSummary}</td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
+                          <td className="px-3 py-3"><div className="min-w-[125px]"><p className="font-semibold text-slate-800">{row.customerName}</p><p className="mt-0.5 text-[11px] capitalize text-slate-500">{row.buyerType}</p></div></td><td className="px-3 py-3"><div className="min-w-[120px] max-w-[220px]"><p className="whitespace-normal font-medium leading-5 text-slate-800">{row.itemSummary}</p>{Array.isArray(row.items) && row.items.length > 1 && <p className="mt-0.5 text-[11px] text-slate-500">{row.items.length} products in this order</p>}</div></td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
                           <td className="px-3 py-3 align-middle">
                             <span className={`inline-flex max-w-[132px] items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold leading-4 whitespace-normal ${row.route === "nearby" || row.route === "same_district" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : row.route === "inter_district" || row.route === "multi_warehouse" ? "border-violet-200 bg-violet-50 text-violet-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
                               {({ nearby: "Nearby Delivery", same_district: "Same-District", inter_district: "Inter-District Transfer", multi_warehouse: "Multi-Warehouse", needs_location: "Location Needed", route_review: "Route Review" } as Record<RouteKey, string>)[row.route]}
