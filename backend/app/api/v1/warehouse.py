@@ -170,6 +170,38 @@ async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) 
     ]
 
 
+@router.get("/me/destination-warehouses")
+async def get_active_destination_warehouses(current_user: dict = Depends(get_current_user)):
+    """Return active physical warehouses for district-based inter-district routing."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only warehouse managers can access this endpoint")
+    collection = MongoDB.get_collection("warehouses")
+    cursor = collection.find({
+        "$and": [
+            {"$or": [{"isActive": True}, {"status": {"$in": ["active", "verified", "approved"]}}]},
+            {"$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}]},
+        ]
+    })
+    rows = await cursor.to_list(length=2000)
+    result = []
+    for row in rows:
+        address = row.get("address") if isinstance(row.get("address"), dict) else {}
+        district = (
+            row.get("district") or row.get("districtName") or row.get("district_name")
+            or address.get("district") or address.get("districtName") or address.get("district_name")
+            or address.get("city") or row.get("city") or ""
+        )
+        result.append({
+            "id": str(row.get("_id")),
+            "name": row.get("name") or row.get("warehouseName") or row.get("businessName") or "Unnamed warehouse",
+            "district": str(district).strip(),
+            "status": row.get("status") or ("active" if row.get("isActive") else "inactive"),
+            "isActive": bool(row.get("isActive")) or str(row.get("status") or "").lower() in {"active", "verified", "approved"},
+            "address": address,
+        })
+    return {"warehouses": result}
+
+
 @router.get("/me", response_model=WarehouseResponse)
 async def get_my_warehouse(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse":
