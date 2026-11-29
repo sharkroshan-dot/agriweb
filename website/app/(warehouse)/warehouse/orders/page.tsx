@@ -84,17 +84,20 @@ const getJourneyIndex = (order: any, rawStage: string) => {
   const deliveryStatus = normalizeStage(order?.deliveryStatus);
   const collectionStatus = normalizeStage(order?.warehouseCollectionStatus);
   const history = Array.isArray(order?.statusHistory) ? order.statusHistory : [];
-  const latestEvent = [...history].reverse().find((event: any) => event?.eventType || event?.title);
-  const eventType = normalizeStage(latestEvent?.eventType);
+  const orderedHistory = [...history].sort((a: any, b: any) =>
+    new Date(a?.timestamp || a?.createdAt || a?.updatedAt || 0).getTime() -
+    new Date(b?.timestamp || b?.createdAt || b?.updatedAt || 0).getTime()
+  );
+  const latestEvent = [...orderedHistory].reverse().find((event: any) =>
+    event?.eventType || event?.status || event?.stage || event?.title
+  );
+  const eventType = normalizeStage(latestEvent?.eventType || latestEvent?.status || latestEvent?.stage);
   const eventText = normalizeStage(latestEvent?.title);
 
   if (["delivered", "completed"].includes(stage) || ["delivered", "completed"].includes(deliveryStatus)) return 11;
 
-  // Prefer the explicit operational stage/status values. The latest tracking
-  // event is a fallback for workflows that record an event without updating
-  // warehouseFulfillmentStage on the parent order.
-  const candidates = [stage, transferStatus, collectionStatus, eventType, eventText].filter(Boolean);
-
+  // Translate any recorded event into the journey step it represents. Some
+  // workflows update statusHistory before the denormalized order stage fields.
   const eventRules: Array<[number, string[]]> = [
     [11, ["delivered", "order_status_delivered", "completed_delivery"]],
     [10, ["out_for_delivery", "final_delivery_in_transit", "delivery_in_transit"]],
@@ -110,7 +113,8 @@ const getJourneyIndex = (order: any, rawStage: string) => {
     [0, ["confirmed", "accepted", "processing", "pending", "fulfillment_selected"]],
   ];
 
-  for (const candidate of candidates) {
+  const resolveJourneyIndex = (candidate: string) => {
+    if (!candidate) return -1;
     for (const [index, aliases] of eventRules) {
       if (aliases.includes(candidate) || aliases.some((alias) => candidate.includes(alias))) return index;
     }
@@ -118,8 +122,32 @@ const getJourneyIndex = (order: any, rawStage: string) => {
     if (["dispatched", "shipped", "delivery_assigned"].includes(candidate)) return 10;
     if (["quality_check", "quality_checked", "quality_passed", "quality_approved"].includes(candidate)) return 4;
     if (["preparing", "incoming", "ready_for_packing", "packing_team_assigned", "packing", "partially_packed"].includes(candidate)) return 1;
-  }
-  return 0;
+    return -1;
+  };
+
+  // Use the furthest milestone present in the saved history, not just the
+  // newest event's title. This prevents a generic "updated" event from
+  // hiding a real transfer/delivery milestone.
+  const historyIndex = orderedHistory.reduce((furthest: number, event: any) => {
+    const values = [
+      normalizeStage(event?.eventType),
+      normalizeStage(event?.status),
+      normalizeStage(event?.stage),
+      normalizeStage(event?.title),
+    ];
+    return Math.max(furthest, ...values.map(resolveJourneyIndex));
+  }, -1);
+
+  // Operational fields remain a fallback for legacy orders that have no
+  // status history. If both exist, keep the timeline from moving backwards.
+  const fieldIndex = Math.max(
+    resolveJourneyIndex(stage),
+    resolveJourneyIndex(transferStatus),
+    resolveJourneyIndex(collectionStatus),
+    resolveJourneyIndex(eventType),
+    resolveJourneyIndex(eventText),
+  );
+  return Math.max(0, historyIndex, fieldIndex);
 };
 
 const getStepCompletion = (order: any, index: number, currentIndex: number) => {
@@ -146,7 +174,11 @@ export default function WarehouseOrdersPage() {
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ["warehouseCustomerOrders"],
     queryFn: () => api.get("/warehouse/me/customer-orders"),
-    refetchInterval: 30000,
+    // Refresh active warehouse order timelines promptly after another role updates an order.
+    refetchInterval: 4000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
   });
 
   const allOrders = useMemo(() => {
