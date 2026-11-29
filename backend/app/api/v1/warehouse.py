@@ -4298,6 +4298,21 @@ async def get_farmer_fulfillment_transfers(
             "consolidation": {"isConsolidationWarehouse": False, "canReceive": False, "canComplete": False, "canHandoffLocalHub": False, "canConfirmHubReceipt": False, "hubTransferStatus": None, "totalLegs": len(receipt_lines), "inTransitLegs": 0, "receivedLegs": 0, "allSourcePortionsStored": all_received},
         })
 
+    # Resolve customer and product labels from canonical order/user/product records.
+    for transfer in result:
+        transfer_order_id = str(transfer.get("id") or transfer.get("orderId") or "")
+        if not ObjectId.is_valid(transfer_order_id):
+            continue
+        source_order = await order_repository.get_by_id(transfer_order_id)
+        if not source_order:
+            continue
+        display = await _resolve_dispatch_order_display(source_order)
+        transfer["customerName"] = display["customerName"]
+        transfer["buyerName"] = display["customerName"]
+        transfer["buyerType"] = display["buyerType"]
+        if display["items"]:
+            transfer["items"] = display["items"]
+
     return {"success": True, "data": {"transfers": result, "unlinkedPackedPackets": unlinked_packed_packets}}
 
 
