@@ -72,6 +72,22 @@ const recommendedLocalHub=(order:any,hubs:any[])=>{
   return {...ranked[0].hub,_recommendedDistanceKm:null,_recommendationSource:ranked[0].localityMatch?"service-area":"district"};
 };
 function classify(row:any,source:Source):RouteKey {
+  // Once the destination warehouse confirms physical receipt, classify the
+  // next leg from the warehouse now holding the sealed order to the customer.
+  // Do not keep the original source-to-destination inter-district route.
+  const transferState=norm(row.destinationTransferStatus||row.transferStatus||row.warehouseFulfillmentStage||row.status);
+  const destinationReceived=source==="farmer"&&(row.physicalReceiptConfirmed===true||Boolean(row.destinationWarehouseReceivedAt)||["destination_warehouse_received","received_at_destination"].includes(transferState));
+  if(destinationReceived){
+    const from=normDistrict(row.currentWarehouseDistrict||row.destinationWarehouseDistrict||row.destinationWarehouse?.district||row.destinationDistrict||row.sourceWarehouseDistrict);
+    const to=orderDestinationDistrict(row);
+    if(!from||!to)return "route_review";
+    if(from!==to)return "inter_district";
+    const currentPoint=row.currentWarehouseLocation||row.destinationWarehouseLocation||row.destinationWarehouse?.location||row.destinationWarehouse?.coordinates;
+    const distance=geoDistanceKm(currentPoint,orderDestinationPoint(row));
+    const threshold=Number(row.nearbyThresholdKm??15);
+    if(distance!==null&&distance<=threshold&&row.directDeliveryConfigured===true)return "nearby";
+    return "same_district";
+  }
   const raw=norm(row.routeCategory||row.farmerFulfillmentRouteType||row.warehouseRouteCategory);
   if(raw==="multi_warehouse"||raw==="consolidation") return "multi_warehouse";
   if(row.routeDataComplete===false) return "route_review";
@@ -158,7 +174,7 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   // The transfer-leg record is authoritative for inter-district progress. The
   // parent order can still say ready_for_dispatch after a partner has started
   // or completed the warehouse-to-warehouse leg.
-  if(destinationLegStatus==="received_at_destination")return "Received at Destination";
+  if(destinationLegStatus==="received_at_destination")return "Ready for Dispatch";
   if(destinationLegStatus==="arrived_at_destination")return "Arrived at Destination";
   if(destinationLegStatus==="in_transit")return "Dispatched / In Transit";
   if(destinationLegStatus==="assigned")return "Partner Assigned";
@@ -290,7 +306,7 @@ export default function FulfillmentDispatchPage() {
     } catch(e:any) {toast.error(e?.message||"Unable to process this order");}
     finally {setWorking("");}
   };
-  const isBulkEligible=(o:any)=>o.dispatchStatus==="Ready for Dispatch"&&!["assigned","in_transit","arrived_at_destination","received_at_destination"].includes(norm(o.destinationTransferStatus))&&((o.source==="farmer"&&o.physicalReceiptConfirmed&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
+  const isBulkEligible=(o:any)=>o.dispatchStatus==="Ready for Dispatch"&&!["assigned","in_transit","arrived_at_destination"].includes(norm(o.destinationTransferStatus))&&((o.source==="farmer"&&Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received")&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
   const allEligibleDispatchOrders=orders.filter(isBulkEligible);
   const selectedDispatchOrders=orders.filter((o:any)=>selectedOrders[o.source+":"+o.id]);
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isBulkEligible);
@@ -408,7 +424,7 @@ export default function FulfillmentDispatchPage() {
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-700"><Truck className="h-7 w-7"/></div><div className="min-w-0"><h1 className="text-2xl font-bold tracking-tight text-slate-950">Fulfillment &amp; Dispatch</h1><p className="text-sm text-slate-600">Manage farmer fulfillment, warehouse transfers and customer deliveries.</p></div></div>
-        <div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={()=>refresh()} disabled={farmerQuery.isFetching||outgoingQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button><Button asChild><Link href="/warehouse/consolidation">Consolidation workspace <ArrowRight className="ml-2 h-4 w-4"/></Link></Button><Button variant="outline" onClick={()=>toast("Select an order to view its route-specific steps and available actions.")}><CheckCircle2 className="mr-2 h-4 w-4"/>Workflow Guide</Button></div>
+        <div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={()=>refresh()} disabled={farmerQuery.isFetching||outgoingQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button><Button variant="outline" onClick={()=>toast("Select an order to view its route-specific steps and available actions.")}><CheckCircle2 className="mr-2 h-4 w-4"/>Workflow Guide</Button></div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button asChild className="h-10 min-w-[260px] justify-center bg-emerald-700 text-white hover:bg-emerald-800"><Link href="/warehouse/farmer-fulfillment"><Leaf className="mr-2 h-4 w-4"/>Farmer Fulfillment Workflow</Link></Button>
@@ -594,6 +610,6 @@ export default function FulfillmentDispatchPage() {
         </div>}
       </CardContent></Card>
     </div>
-    <p className="text-xs text-muted-foreground">The original Farmer Fulfillment and Outgoing / Dispatch pages remain available as fallback. This workspace exposes the same order-specific transfer, local-hub and consolidation operations while retaining backend authorization and validation.</p>
+    <p className="text-xs text-muted-foreground">All transfer receipt, route reclassification, partner assignment and dispatch actions are managed in this Fulfillment &amp; Dispatch workspace. No separate Farmer Fulfillment or Outgoing / Dispatch page is required to continue a received transfer.</p>
   </div>;
 }
