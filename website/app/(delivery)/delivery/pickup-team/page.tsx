@@ -20,7 +20,8 @@ const statusTone = (value: string) => {
   const status = String(value || "").toLowerCase().replace(/[ -]+/g, "_");
   if (["completed", "received", "warehouse_received", "returned_to_warehouse", "stored"].includes(status)) return "success";
   if (["pending", "offered", "pending_approval"].includes(status)) return "warning";
-  if (["assigned", "accepted", "started", "in_progress"].includes(status)) return "info";
+  if (["assigned", "accepted", "started", "pickup_started", "picked_up", "in_transit", "in_progress"].includes(status)) return "info";
+  if (["arrived_at_hub"].includes(status)) return "success";
   if (["rejected", "cancelled", "failed"].includes(status)) return "destructive";
   return "secondary";
 };
