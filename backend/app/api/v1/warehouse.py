@@ -3036,7 +3036,7 @@ async def get_farmer_fulfillment_transfers(
                 "canReceive": bool(in_transit_legs),
                 "canComplete": legs_received and all_source_stored and consolidation_status != "consolidated",
                 "canHandoffLocalHub": consolidation_status == "consolidated",
-                "canConfirmHubReceipt": consolidation_status == "hub_handoff_pending" and str((hub_transfer or {}).get("status") or "") == "in_transit",
+                "canConfirmHubReceipt": consolidation_status == "hub_handoff_pending" and str((hub_transfer or {}).get("status") or "") == "arrived_at_hub",
                 "hubTransferStatus": (hub_transfer or {}).get("status"),
                 "totalLegs": len(legs),
                 "inTransitLegs": len(in_transit_legs),
