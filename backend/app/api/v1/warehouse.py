@@ -5794,12 +5794,13 @@ async def assign_farmer_fulfillment_destination_warehouse(
         required_capacity=0.0,
         exclude_warehouse_id=source_id,
         allow_capacity_override=False,
-            allow_regional_fallback=False,
+        allow_regional_fallback=False,
+        physical_district_only=True,
     )
     if not destination:
         raise HTTPException(
             status_code=409,
-            detail="No active destination warehouse other than the source warehouse is available. Add or activate the warehouse serving the customer district; a warehouse with a capacity shortfall can be assigned with explicit confirmation.",
+            detail=f"No unique active warehouse is physically registered in {customer_district.title()}. Configure exactly one active warehouse with that physical district; service-area coverage or a regional warehouse is not a substitute.",
         )
     destination_id = str(destination["_id"])
     if existing_destination_id == destination_id:
@@ -5835,7 +5836,10 @@ async def assign_farmer_fulfillment_destination_warehouse(
     destination_name = destination.get("name") or destination.get("warehouseName") or "Destination Warehouse"
     destination_location = destination.get("location") or destination.get("coordinates")
     resolved_destination_district = (
-        destination.get("district") or destination_address.get("district")
+        destination.get("district") or destination.get("districtName") or destination.get("district_name")
+        or destination.get("city") or destination.get("cityName")
+        or destination_address.get("district") or destination_address.get("districtName")
+        or destination_address.get("district_name") or destination_address.get("city")
         or customer_district
     )
     source_name = source_warehouse.get("name") or source_warehouse.get("warehouseName") or "Source Warehouse"
