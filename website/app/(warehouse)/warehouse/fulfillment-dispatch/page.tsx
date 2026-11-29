@@ -362,22 +362,46 @@ export default function FulfillmentDispatchPage() {
     }
     setWorking("assign-transfer-groups");
     let assigned=0;const errors:string[]=[];const skipped:string[]=[];
+    // Re-read the authoritative transfer queue immediately before writes.
+    // The page refresh interval is not sufficient protection against a transfer
+    // starting in another session while this assignment dialog remains open.
+    let latestFarmerOrders:any[]=[];
+    try{
+      const latestResponse=await api.get("/warehouse/me/farmer-fulfillment-transfers");
+      const latestPayload=latestResponse?.data||latestResponse;
+      latestFarmerOrders=latestPayload?.transfers||latestPayload?.data?.transfers||[];
+    }catch(e:any){
+      setWorking("");
+      toast.error("Could not verify the latest transfer status. Refresh and try again.");
+      return;
+    }
+    const latestById=new Map(latestFarmerOrders.map((x:any)=>[String(x.id||x._id||x.orderId||""),x]));
     for(const group of transferPreparationGroups){
       const teamId=transferTeamByGroup[group.key];
       for(const order of group.items){
         try{
-          const legStatus=destinationLegStatus(order);
+          const latest=latestById.get(String(order.id));
+          if(!latest){
+            skipped.push((order.orderNumber||order.id)+" (not found in latest transfer queue)");
+            continue;
+          }
+          const legStatus=destinationLegStatus(latest);
           if(["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)){
             skipped.push((order.orderNumber||order.id)+" ("+legStatus.replace(/_/g," ")+")");
             continue;
           }
-          // Existing manifests are reused. Never recreate or redispatch a transfer
-          // that already has a leg; only create a manifest when no leg exists.
-          if(legStatus!=="awaiting_team_assignment"){
-            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
+          if(legStatus==="awaiting_team_assignment"){
+            // Manifest already exists and is waiting for a team: assign only.
+            await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
+          }else{
+            // Correct lifecycle: set destination -> create pending manifest ->
+            // assign the team. Never start/dispatch before team assignment.
+            if(!latest.destinationWarehouseId){
+              await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
+            }
             await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
+            await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           }
-          await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           assigned++;
         }catch(e:any){errors.push((order.orderNumber||order.id)+": "+(e?.message||"assignment failed"));}
       }
