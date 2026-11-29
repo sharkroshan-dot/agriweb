@@ -11295,7 +11295,7 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
         raise HTTPException(status_code=409, detail="Create the local-hub transfer first, then assign the pickup team")
     if str(transfer.get("status") or "") == "received":
         raise HTTPException(status_code=409, detail="The local hub has already received this order")
-    if str(transfer.get("status") or "") not in ("in_transit", "assigned"):
+    if str(transfer.get("status") or "") not in ("awaiting_team_assignment", "in_transit", "assigned"):
         raise HTTPException(status_code=409, detail=f"Transfer cannot be assigned from status {transfer.get('status')}")
     required_capacity = float(transfer.get("quantity") or 0)
     vehicle_profile = await delivery_repository.get_by_id(profile_id)
@@ -11316,7 +11316,7 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
         raise HTTPException(status_code=409, detail="A pickup team is already assigned to this transfer")
     now = datetime.utcnow()
     await transfer_collection.update_one(
-        {"_id": transfer["_id"], "status": "in_transit"},
+        {"_id": transfer["_id"], "status": {"$in": ["awaiting_team_assignment", "in_transit", "assigned"]}},
         {"$set": {
             "status": "assigned",
             "assignedDeliveryPartnerId": ObjectId(profile_id),
