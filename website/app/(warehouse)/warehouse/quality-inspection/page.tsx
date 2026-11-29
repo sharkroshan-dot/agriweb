@@ -69,6 +69,7 @@ export default function WarehouseQualityInspectionPage() {
   const [incomingQualityNotes, setIncomingQualityNotes] = useState("");
   const [queueSearch, setQueueSearch] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("all");
+  const [activeSection, setActiveSection] = useState<"queue" | "incoming" | "history">("queue");
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["warehouseQualityQueue"],
@@ -77,6 +78,24 @@ export default function WarehouseQualityInspectionPage() {
     refetchOnWindowFocus: true,
     retry: 2,
   });
+
+  const historyQuery = useQuery({
+    queryKey: ["warehouseQualityInspectionHistory"],
+    queryFn: () => api.get("/quality/inspections"),
+    refetchInterval: 30000,
+    enabled: activeSection === "history",
+  });
+
+  const inspectionHistory: Inspection[] = useMemo(() => {
+    const response = historyQuery.data;
+    const root = response?.data ?? response;
+    const payload = root?.data?.inspections ?? root?.inspections ?? root?.data?.items ?? root?.items ?? [];
+    if (!Array.isArray(payload)) return [];
+    return payload.filter((item: any) => ["approved", "rejected"].includes(String(item.inspectionStatus || "").toLowerCase()))
+      .map((item: any) => ({ ...item, id: String(item.id || item._id || ""), batch: { ...(item.batch || {}), lotNumber: item.batch?.lotNumber || item.lotNumber, cropName: item.batch?.cropName || item.cropName, quantityKg: item.batch?.quantityKg ?? item.weightKg } }))
+      .filter((item: Inspection) => Boolean(item.id))
+      .sort((a: any, b: any) => new Date(b.verifiedAt || b.updatedAt || 0).getTime() - new Date(a.verifiedAt || a.updatedAt || 0).getTime());
+  }, [historyQuery.data]);
 
   const incomingQuery = useQuery({
     queryKey: ["warehouseIncomingQualityQueue"],
@@ -283,6 +302,18 @@ export default function WarehouseQualityInspectionPage() {
 
       {error && <Card className="rounded-xl border-red-200 bg-red-50"><CardContent className="flex flex-col gap-3 p-4 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-semibold">Unable to load inspection queue</p><p className="mt-1">{(error as Error).message || "The quality inspection API returned an error."}</p></div><Button type="button" size="sm" variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ["warehouseQualityQueue"] })}>Retry queue</Button></CardContent></Card>}
 
+      <div className="grid gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:grid-cols-3" role="tablist" aria-label="Quality inspection sections">
+        {[
+          { id: "queue" as const, label: "Inspection Queue", count: queue.length, icon: <ClipboardCheck className="h-4 w-4" /> },
+          { id: "incoming" as const, label: "Incoming Stock", count: incomingQualityQueue.length, icon: <PackageCheck className="h-4 w-4" /> },
+          { id: "history" as const, label: "Inspection History", count: inspectionHistory.length, icon: <Clock3 className="h-4 w-4" /> },
+        ].map(tab => <button key={tab.id} type="button" role="tab" aria-selected={activeSection === tab.id} onClick={() => setActiveSection(tab.id)}
+          className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${activeSection === tab.id ? "border-emerald-700 bg-emerald-700 text-white shadow-sm" : "border-transparent bg-slate-50 text-slate-600 hover:border-slate-200 hover:bg-slate-100"}`}>
+          {tab.icon}<span>{tab.label}</span><span className={`rounded-full px-2 py-0.5 text-xs ${activeSection === tab.id ? "bg-white/20 text-white" : "bg-white text-slate-600"}`}>{tab.count}</span>
+        </button>)}
+      </div>
+
+      {activeSection === "incoming" && <>
       <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
         <CardHeader className="border-b border-slate-100 bg-white pb-4"><div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle className="text-lg text-slate-900">Incoming Stock · Quality Recheck</CardTitle><p className="mt-1 text-sm leading-5 text-slate-500">Only received Warehouse Fulfillment shipments awaiting inspection appear here. Farmer Fulfillment orders are excluded.</p></div><Badge variant="outline" className="w-fit border-amber-200 bg-amber-50 text-amber-800">{incomingQualityQueue.length} awaiting recheck</Badge></div></CardHeader>
         <CardContent className="space-y-3 p-4">
@@ -306,7 +337,9 @@ export default function WarehouseQualityInspectionPage() {
         </DialogContent>
       </Dialog>
 
-      <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.4fr)]">
+      </>}
+
+      {activeSection === "queue" &&       <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(300px,0.85fr)_minmax(0,1.4fr)]">
         <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
           <CardHeader className="space-y-3 border-b border-slate-100 bg-white pb-4">
             <div className="flex items-center justify-between gap-2"><div><CardTitle className="text-lg text-slate-900">Inspection queue</CardTitle><p className="mt-1 text-sm text-slate-500">Farmer-submitted harvest evidence</p></div><Badge variant="outline">{visibleQueue.length} shown</Badge></div>
@@ -347,6 +380,36 @@ export default function WarehouseQualityInspectionPage() {
           </CardContent>
         </Card>
       </div>
+      </div>}
+
+      {activeSection === "history" && (
+        <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
+          <CardHeader className="border-b border-slate-100 bg-white pb-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div><CardTitle className="text-lg text-slate-900">Inspection History</CardTitle><p className="mt-1 text-sm text-slate-500">Previously approved and rejected batches for this warehouse.</p></div>
+              <Badge variant="outline">{inspectionHistory.length} completed decisions</Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3 p-4">
+            {historyQuery.isLoading && <p className="text-sm text-slate-500">Loading inspection history…</p>}
+            {historyQuery.isError && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">Unable to load inspection history. Refresh and try again.</div>}
+            {!historyQuery.isLoading && !historyQuery.isError && inspectionHistory.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center"><Clock3 className="mx-auto h-7 w-7 text-slate-400"/><p className="mt-2 text-sm font-semibold text-slate-800">No completed inspections yet</p><p className="mt-1 text-xs text-slate-500">Approved and rejected batches will appear here after an authorized decision.</p></div>}
+            {inspectionHistory.map((item: any) => {
+              const approved = item.inspectionStatus === "approved";
+              return <div key={item.id} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{item.batch?.cropName || "Produce"}</p><Badge variant={approved ? "success" : "destructive"}>{approved ? "Approved" : "Rejected"}</Badge></div>
+                  <p className="mt-1 text-xs text-slate-500">Lot {item.batch?.lotNumber || "—"} · {item.batch?.quantityKg ?? item.weightKg ?? "—"} kg · Grade {item.verifiedGrade || item.grade || "—"}</p>
+                  <p className="mt-1 text-xs text-slate-500">Decision: {item.verifiedAt || item.updatedAt ? new Date(item.verifiedAt || item.updatedAt).toLocaleString() : "Date unavailable"}</p>
+                  {item.verificationNotes && <p className="mt-2 text-sm text-slate-600">{item.verificationNotes}</p>}
+                </div>
+                <div className="shrink-0 text-xs text-slate-500">Inspection ID: {item.id}</div>
+              </div>;
+            })}
+          </CardContent>
+        </Card>
+      )}
+
     </div>
   );
 }
