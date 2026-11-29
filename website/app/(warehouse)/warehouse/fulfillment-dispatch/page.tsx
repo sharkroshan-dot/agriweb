@@ -377,7 +377,8 @@ export default function FulfillmentDispatchPage() {
           if(o.route==="nearby"){
             await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/publish-nearby-delivery");
           }else if(o.route==="same_district"){
-            await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");
+            if(o.currentWarehouseRole==="destination") await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/handoff-local-hub");
+            else await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");
           }else if(o.route==="inter_district"){
             let assignment:any;
             if(!o.destinationWarehouseId)assignment=await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");
@@ -562,7 +563,9 @@ export default function FulfillmentDispatchPage() {
               {selected.currentWarehouseRole==="destination"&&(norm(selected.localHubTransferStatus)==="received"||norm(selected.transferStatus)==="local_hub_ready")&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] font-medium text-emerald-800">Local hub receipt confirmed. Final-mile delivery job is available to the delivery partner.</p>}
               {selected.currentWarehouseRole!=="source"&&selected.currentWarehouseRole!=="destination"&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] text-amber-800">This stage belongs to the source or destination warehouse, not the current warehouse role.</p>}
             </>}
+            {selected.source==="farmer"&&selected.route==="nearby"&&selected.currentWarehouseRole==="destination"&&selected.dispatchStatus==="Ready for Dispatch"&&<Button size="sm" className="mt-2 w-full bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"nearby")}>Publish nearby delivery request</Button>}
             {selected.source==="farmer"&&selected.route==="same_district"&&<>
+              {selected.currentWarehouseRole==="destination"&&selected.dispatchStatus==="Ready for Dispatch"&&<Button size="sm" className="mt-2 w-full bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"hub-handoff")}>Continue same-district route to local hub</Button>}
               {selected.currentWarehouseRole==="source"&&!["hub_handoff_pending","hub_arrived_pending_receipt","local_hub_ready"].includes(norm(selected.transferStatus))&&!isBulkEligible(selected)&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy||!selected.physicalReceiptConfirmed} onClick={()=>act(selected,"same")}>Create local-hub transfer</Button>}
               {selected.currentWarehouseRole==="source"&&norm(selected.transferStatus)==="hub_handoff_pending"&&!selected.localHubTransferAssigned&&<div className="mt-2 space-y-2"><select aria-label="Local hub pickup team" className="h-9 w-full rounded-md border bg-white px-2 text-xs" value={partnerByOrder[selected.id]||""} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">Select approved pickup team</option>{teams.map((t:any)=><option key={t.id} value={t.id}>{t.name} · {t.vehicle} · {t.capacity} kg</option>)}</select><Button size="sm" className="bg-emerald-700 text-white" disabled={!!busy||!partnerByOrder[selected.id]||!teamCanCarry(teams.find((t:any)=>t.id===partnerByOrder[selected.id]),selected)} onClick={()=>act(selected,"assign-hub-team")}>Assign local-hub pickup team</Button></div>}
               {["assigned","in_transit"].includes(norm(selected.localHubTransferStatus))&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] text-slate-700">Pickup team assigned. The partner must record arrival before the hub can confirm receipt.</p>}
