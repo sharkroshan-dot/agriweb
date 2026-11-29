@@ -69,6 +69,12 @@ export default function WarehouseQualityInspectionPage() {
   const [incomingQualityNotes, setIncomingQualityNotes] = useState("");
   const [queueSearch, setQueueSearch] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("all");
+  const [incomingFilter, setIncomingFilter] = useState("all");
+  const [incomingSearch, setIncomingSearch] = useState("");
+  const [historyFilter, setHistoryFilter] = useState("all");
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyFrom, setHistoryFrom] = useState("");
+  const [historyTo, setHistoryTo] = useState("");
   const [activeSection, setActiveSection] = useState<"queue" | "incoming" | "history">("queue");
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
@@ -96,6 +102,19 @@ export default function WarehouseQualityInspectionPage() {
       .sort((a: any, b: any) => new Date(b.verifiedAt || b.updatedAt || 0).getTime() - new Date(a.verifiedAt || a.updatedAt || 0).getTime());
   }, [historyQuery.data]);
 
+  const visibleInspectionHistory = useMemo(() => inspectionHistory.filter((item: any) => {
+    const status=String(item.inspectionStatus||"").toLowerCase();
+    const matchesStatus=historyFilter==="all" || status===historyFilter;
+    const q=historySearch.trim().toLowerCase();
+    const searchable=[item.batch?.cropName,item.cropName,item.batch?.lotNumber,item.lotNumber,item.id,item.farmerName,item.farmer?.name,item.inspectorName,item.inspectedBy,item.verifiedBy,item.rejectionReason,item.verificationNotes];
+    const matchesSearch=!q || searchable.some(value=>String(value||"").toLowerCase().includes(q));
+    const rawDate=item.verifiedAt||item.updatedAt||item.createdAt;
+    const timestamp=rawDate?new Date(rawDate).getTime():0;
+    const fromOk=!historyFrom || timestamp>=new Date(historyFrom+"T00:00:00").getTime();
+    const toOk=!historyTo || timestamp<=new Date(historyTo+"T23:59:59").getTime();
+    return matchesStatus && matchesSearch && fromOk && toOk;
+  }), [inspectionHistory,historyFilter,historySearch,historyFrom,historyTo]);
+
   const incomingQuery = useQuery({
     queryKey: ["warehouseIncomingQualityQueue"],
     queryFn: () => api.get("/warehouse/me/incoming", { params: { limit: 100 } }),
@@ -111,7 +130,7 @@ export default function WarehouseQualityInspectionPage() {
     refetchInterval: 30000,
   });
 
-  const incomingQualityQueue: any[] = useMemo(() => {
+  const incomingWarehouseRecords: any[] = useMemo(() => {
     // The API client may expose either the axios response or its unwrapped data.
     // Accept both response shapes so the recheck list doesn't silently appear empty.
     const response = incomingQuery.data;
@@ -136,8 +155,6 @@ export default function WarehouseQualityInspectionPage() {
       const fulfillment = String(item.fulfillmentMethod || item.fulfillment_method || item.order?.fulfillmentMethod || "").trim().toLowerCase();
       const orderId = String(item.orderId || item.order?._id || item.order?.id || "").trim();
       const orderNumber = String(item.orderNumber || item.orderNo || item.order?.orderNumber || "").trim();
-      const receivedOrWaiting = ["received", "quality_check"].includes(status);
-      const qualityPending = ["", "pending", "quality_check", "not_checked"].includes(quality);
       const isFarmerFulfillment =
         fulfillment === "farmer"
         || ["farmer_fulfillment", "farmer_fulfillment_transfer", "packed_orders_transfer"].includes(mode)
@@ -148,9 +165,30 @@ export default function WarehouseQualityInspectionPage() {
         ["warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk", "warehouse_transfer"].includes(fulfillment)
         || ["warehouse_fulfillment", "warehouse_fulfillment_bulk"].includes(mode)
         || (item.packingRequired === true && !isFarmerFulfillment);
-      return receivedOrWaiting && qualityPending && isWarehouseFulfillment && !isFarmerFulfillment;
+      const eligibleStatus = ["received", "quality_check", "stored", "rejected", "quality_rejected", "quality_failed"].includes(status);
+      const eligibleQuality = ["", "pending", "quality_check", "not_checked", "passed", "approved", "failed", "rejected", "reinspection_required", "recheck_required", "reinspection"].includes(quality);
+      return eligibleStatus && eligibleQuality && isWarehouseFulfillment && !isFarmerFulfillment;
     });
   }, [incomingQuery.data, farmerTransfersQuery.data]);
+
+  const incomingQualityQueue = useMemo(() => incomingWarehouseRecords.filter((item: any) => {
+    const status = String(item.status || "").trim().toLowerCase();
+    const quality = String(item.qualityCheck || item.quality_check || item.qualityStatus || "").trim().toLowerCase();
+    return ["received", "quality_check"].includes(status) && ["", "pending", "quality_check", "not_checked"].includes(quality);
+  }), [incomingWarehouseRecords]);
+
+  const visibleIncomingRecords = useMemo(() => incomingWarehouseRecords.filter((item: any) => {
+    const quality=String(item.qualityCheck || item.quality_check || item.qualityStatus || "").toLowerCase();
+    const status=String(item.status || "").toLowerCase();
+    const approved=["passed","approved"].includes(quality);
+    const rejected=["failed","rejected"].includes(quality) || ["rejected","quality_rejected","quality_failed"].includes(status);
+    const reinspection=["reinspection_required","recheck_required","reinspection"].includes(quality);
+    const pending=!approved&&!rejected&&!reinspection;
+    const matches=incomingFilter==="all" || (incomingFilter==="awaiting"&&pending) || (incomingFilter==="reinspection"&&reinspection) || (incomingFilter==="approved"&&approved) || (incomingFilter==="rejected"&&rejected);
+    const q=incomingSearch.trim().toLowerCase();
+    const searchable=[item.orderNumber,item.orderNo,item.orderId,item.id,item._id,item.productName,item.displayProductName,item.order?.productName,item.farmName,item.farmerName,item.batchNumber,item.lotNumber];
+    return matches && (!q || searchable.some(value=>String(value||"").toLowerCase().includes(q)));
+  }), [incomingWarehouseRecords,incomingFilter,incomingSearch]);
 
   const incomingQualityMutation = useMutation({
     mutationFn: async (qualityCheck: "passed" | "failed") => {
@@ -261,8 +299,14 @@ export default function WarehouseQualityInspectionPage() {
     onSuccess: async () => {
       setSelected(null);
       setNotes("");
-      await queryClient.invalidateQueries({ queryKey: ["warehouseQualityQueue"] });
-      toast.success("Quality approved. The linked product can now be activated.");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["warehouseQualityQueue"] }),
+        queryClient.invalidateQueries({ queryKey: ["warehouseQualityInspectionHistory"] }),
+        queryClient.invalidateQueries({ queryKey: ["warehouseIncomingQualityQueue"] }),
+        queryClient.invalidateQueries({ queryKey: ["warehouseIncoming"] }),
+      ]);
+      setActiveSection("history");
+      toast.success("Quality approved. The inspection was moved to history and the linked product can continue to fulfillment.");
     },
     onError: (error: any) => {
       toast.error(error?.message || "Quality approval failed. Check the inspection and try again.");
@@ -271,10 +315,15 @@ export default function WarehouseQualityInspectionPage() {
 
   const rejectMutation = useMutation({
     mutationFn: (id: string) => api.post(`/quality/inspections/${id}/reject`, { reason: rejectReason }),
-    onSuccess: () => {
+    onSuccess: async () => {
       setSelected(null);
       setRejectReason("");
-      queryClient.invalidateQueries({ queryKey: ["warehouseQualityQueue"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["warehouseQualityQueue"] }),
+        queryClient.invalidateQueries({ queryKey: ["warehouseQualityInspectionHistory"] }),
+      ]);
+      setActiveSection("history");
+      toast.success("Batch rejected. The decision is now available in Inspection History.");
     },
   });
 
@@ -325,12 +374,35 @@ export default function WarehouseQualityInspectionPage() {
 
       {activeSection === "incoming" && <>
       <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-        <CardHeader className="border-b border-slate-100 bg-white pb-4"><div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle className="text-lg text-slate-900">Incoming Stock · Quality Recheck</CardTitle><p className="mt-1 text-sm leading-5 text-slate-500">Only received Warehouse Fulfillment shipments awaiting inspection appear here. Farmer Fulfillment orders are excluded.</p></div><Badge variant="outline" className="w-fit border-amber-200 bg-amber-50 text-amber-800">{incomingQualityQueue.length} awaiting recheck</Badge></div></CardHeader>
+        <CardHeader className="space-y-4 border-b border-slate-100 bg-white pb-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle className="text-lg text-slate-900">Incoming Stock · Quality Recheck</CardTitle><p className="mt-1 text-sm leading-5 text-slate-500">Warehouse Fulfillment receipts and their recorded quality outcomes. Farmer Fulfillment transfers remain excluded.</p></div><Badge variant="outline" className="w-fit border-amber-200 bg-amber-50 text-amber-800">{incomingQualityQueue.length} awaiting inspection</Badge></div>
+          <input value={incomingSearch} onChange={e=>setIncomingSearch(e.target.value)} placeholder="Search order, product, batch or farmer…" className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"/>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Filter incoming stock quality status">
+            {[
+              {value:"all",label:"All"},
+              {value:"awaiting",label:"Awaiting Inspection"},
+              {value:"reinspection",label:"Reinspection Required"},
+              {value:"approved",label:"Quality Approved"},
+              {value:"rejected",label:"Quality Rejected"},
+            ].map(filter=>{
+              const active=incomingFilter===filter.value;
+              return <button key={filter.value} type="button" aria-pressed={active} onClick={()=>setIncomingFilter(filter.value)} className={"rounded-lg border px-3 py-2 text-xs font-semibold transition "+(active?"border-emerald-700 bg-emerald-700 text-white":"border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50")}>{filter.label}</button>;
+            })}
+          </div>
+        </CardHeader>
         <CardContent className="space-y-3 p-4">
           {incomingQuery.isLoading && <p className="text-sm text-slate-500">Loading incoming quality checks…</p>}
           {incomingQuery.isError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">Could not load incoming receipt quality checks. Refresh and try again.</p>}
-          {!incomingQuery.isLoading && !incomingQuery.isError && incomingQualityQueue.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center"><CheckCircle2 className="mx-auto h-6 w-6 text-emerald-600"/><p className="mt-2 text-sm font-semibold text-slate-800">No incoming quality rechecks pending</p><p className="mt-1 text-xs text-slate-500">New eligible warehouse receipts will appear here.</p></div>}
-          <div className="grid gap-3 lg:grid-cols-2">{incomingQualityQueue.map((item: any) => <div key={item.id} className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-emerald-300 hover:shadow-sm sm:flex-row sm:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{item.orderNumber || item.order?.orderNumber || item.orderId || item.id}</p><Badge variant="warning">Quality pending</Badge></div><p className="mt-1 text-sm font-medium text-slate-700">{item.productName || item.displayProductName || "Product"}</p><p className="mt-1 text-xs text-slate-500">Farm: {item.farmName || item.farmerName || "Farm details unavailable"} · Received: {item.quantityReceived ?? item.quantity ?? "—"} {item.unit || "kg"}</p></div><Button type="button" onClick={() => openIncomingRecheck(item)} className="shrink-0"><ShieldCheck className="mr-2 h-4 w-4"/>Review quality</Button></div>)}</div>
+          {!incomingQuery.isLoading && !incomingQuery.isError && visibleIncomingRecords.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center"><CheckCircle2 className="mx-auto h-6 w-6 text-emerald-600"/><p className="mt-2 text-sm font-semibold text-slate-800">No incoming records match this filter</p><p className="mt-1 text-xs text-slate-500">New eligible warehouse receipts and recorded quality results will appear here.</p></div>}
+          <div className="grid gap-3 lg:grid-cols-2">{visibleIncomingRecords.map((item: any) => {
+            const quality=String(item.qualityCheck || item.quality_check || item.qualityStatus || "").toLowerCase();
+            const reinspection=["reinspection_required","recheck_required","reinspection"].includes(quality);
+            const approved=["passed","approved"].includes(quality);
+            const rejected=["failed","rejected"].includes(quality) || ["rejected","quality_rejected","quality_failed"].includes(String(item.status||"").toLowerCase());
+            const pending=!approved&&!rejected&&!reinspection;
+            const label=reinspection?"Reinspection Required":approved?"Quality Approved":rejected?"Quality Rejected":"Awaiting Inspection";
+            return <div key={item.id || item._id} className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-emerald-300 hover:shadow-sm sm:flex-row sm:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold text-slate-900">{item.orderNumber || item.order?.orderNumber || item.orderId || item.id || item._id}</p><Badge variant={approved?"success":rejected?"destructive":reinspection?"warning":"secondary"}>{label}</Badge></div><p className="mt-1 text-sm font-medium text-slate-700">{item.productName || item.displayProductName || item.order?.productName || "Product"}</p><p className="mt-1 text-xs text-slate-500">Farm: {item.farmName || item.farmerName || "Farm details unavailable"} · Received: {item.quantityReceived ?? item.quantity ?? "—"} {item.unit || "kg"}</p></div>{(pending||reinspection)&&<Button type="button" onClick={() => openIncomingRecheck(item)} className="shrink-0"><ShieldCheck className="mr-2 h-4 w-4"/>Review quality</Button>}</div>;
+          })}</div>
         </CardContent>
       </Card>
 
@@ -410,14 +482,30 @@ export default function WarehouseQualityInspectionPage() {
           <CardHeader className="border-b border-slate-100 bg-white pb-4">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div><CardTitle className="text-lg text-slate-900">Inspection History</CardTitle><p className="mt-1 text-sm text-slate-500">Previously approved and rejected batches for this warehouse.</p></div>
-              <Badge variant="outline">{inspectionHistory.length} completed decisions</Badge>
+              <Badge variant="outline">{visibleInspectionHistory.length} of {inspectionHistory.length} decisions</Badge>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_180px_180px]">
+              <input value={historySearch} onChange={e=>setHistorySearch(e.target.value)} placeholder="Search product, batch, farmer or inspector…" className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"/>
+              <input aria-label="From date" type="date" value={historyFrom} onChange={e=>setHistoryFrom(e.target.value)} className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"/>
+              <input aria-label="To date" type="date" min={historyFrom||undefined} value={historyTo} onChange={e=>setHistoryTo(e.target.value)} className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"/>
+            </div>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter inspection history">
+              {[
+                {value:"all",label:"All"},
+                {value:"approved",label:"Approved"},
+                {value:"rejected",label:"Rejected"},
+              ].map(filter=>{
+                const active=historyFilter===filter.value;
+                return <button key={filter.value} type="button" aria-pressed={active} onClick={()=>setHistoryFilter(filter.value)} className={"rounded-lg border px-3 py-2 text-xs font-semibold transition "+(active?"border-emerald-700 bg-emerald-700 text-white":"border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50")}>{filter.label}</button>;
+              })}
             </div>
           </CardHeader>
           <CardContent className="space-y-3 p-4">
             {historyQuery.isLoading && <p className="text-sm text-slate-500">Loading inspection history…</p>}
             {historyQuery.isError && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">Unable to load inspection history. Refresh and try again.</div>}
             {!historyQuery.isLoading && !historyQuery.isError && inspectionHistory.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center"><Clock3 className="mx-auto h-7 w-7 text-slate-400"/><p className="mt-2 text-sm font-semibold text-slate-800">No completed inspections yet</p><p className="mt-1 text-xs text-slate-500">Approved and rejected batches will appear here after an authorized decision.</p></div>}
-            {inspectionHistory.map((item: any) => {
+            {!historyQuery.isLoading && !historyQuery.isError && inspectionHistory.length > 0 && visibleInspectionHistory.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No history records match these filters.</p>}
+            {visibleInspectionHistory.map((item: any) => {
               const approved = item.inspectionStatus === "approved";
               return <div key={item.id} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
