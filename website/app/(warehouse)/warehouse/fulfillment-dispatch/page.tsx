@@ -152,15 +152,23 @@ function warehouseStage(x:any) {
   if(["pending","packed","ready_for_dispatch"].includes(s))return "To Route";
   return "To Dispatch";
 }
-type DispatchStatus = "Ready for Dispatch" | "Partner Assigned" | "Dispatched / In Transit" | "Delivered" | "Not Dispatch Ready";
+type DispatchStatus = "Ready for Dispatch" | "Partner Assigned" | "Dispatched / In Transit" | "Arrived at Destination" | "Received at Destination" | "Delivered" | "Not Dispatch Ready";
 const dispatchStatusOf=(x:any):DispatchStatus=>{
+  const destinationLegStatus=norm(x.destinationTransferStatus);
+  // The transfer-leg record is authoritative for inter-district progress. The
+  // parent order can still say ready_for_dispatch after a partner has started
+  // or completed the warehouse-to-warehouse leg.
+  if(destinationLegStatus==="received_at_destination")return "Received at Destination";
+  if(destinationLegStatus==="arrived_at_destination")return "Arrived at Destination";
+  if(destinationLegStatus==="in_transit")return "Dispatched / In Transit";
+  if(destinationLegStatus==="assigned")return "Partner Assigned";
   const values=[x.dispatchStatus,x.orderStatus,x.fulfillmentStatus,x.transferStatus,x.warehouseFulfillmentStage,x.currentStage,x.stage,x.status].map(norm);
   if(values.some(s=>["delivered","completed"].includes(s)))return "Delivered";
   if(values.some(s=>["dispatched","in_transit","out_for_delivery","shipped","dispatch_completed","delivery_in_progress"].includes(s)))return "Dispatched / In Transit";
   const assignedFields=[x.deliveryPartnerId,x.deliveryPartner,x.assignedDeliveryPartnerId,x.assignedDeliveryPartner,x.partnerId,x.assignedPartner,x.assignedTeam,x.transferTeam,x.destinationPickupTeam,x.localHubPickupTeam,x.pickupTeam];
   const hasAssignedPartner=assignedFields.some(v=>v!==null&&v!==undefined&&(typeof v==="object"?Object.keys(v).length>0:String(v).trim()!==""));
   if(hasAssignedPartner||values.some(s=>["partner_assigned","delivery_partner_assigned","assigned","team_assigned","transfer_team_assigned","pickup_team_assigned"].includes(s)))return "Partner Assigned";
-  const readyStates=["packed","packing_completed","packing_complete","quality_approved","qc_passed","ready_for_dispatch","ready_to_dispatch","to_route","ready_for_transfer","received_transfer","destination_warehouse_received","stored","consolidated","consolidation_portions_received"];
+  const readyStates=["packed","packing_completed","packing_complete","quality_approved","qc_passed","ready_for_dispatch","ready_to_dispatch","to_route","ready_for_transfer","received_transfer","stored","consolidated","consolidation_portions_received"];
   if(values.some(s=>readyStates.includes(s))||x.physicalReceiptConfirmed===true)return "Ready for Dispatch";
   return "Not Dispatch Ready";
 };
@@ -168,7 +176,7 @@ function normalizeFarmer(x:any) {
   const category=classify(x,"farmer");
   const nearbyJobId=x.deliveryJobId||x.deliveryPartnerJobId||x.nearbyDeliveryJobId||null;
   const nearbyPublished=Boolean(nearbyJobId||x.nearbyDeliveryPublishedAt||x.nearbyDeliveryPublished||x.partnerAssignmentOpen);
-  return {...x,deliveryJobId:nearbyJobId,nearbyDeliveryPublished:nearbyPublished,id:String(x.id||x._id||x.orderId||x.orderNumber),orderId:String(x.orderId||x.id||x._id||""),orderNumber:readableOrderReference(x,"farmer"),source:"farmer" as Source,route:category,stage:farmerStage(x),dispatchStatus:dispatchStatusOf(x),destinationGroup:destinationName(x),customerName:getBuyerName(x),district:x.destinationDistrict||x.deliveryDistrict||x.customerDistrict||"Location unavailable",itemSummary:getProductSummary(x),quantitySummary:getQuantitySummary(x),currentStatus:nearbyPublished&&category==="nearby"?"Delivery request published":x.transferStatus||x.status||x.stage||"Awaiting receipt"};
+  return {...x,deliveryJobId:nearbyJobId,nearbyDeliveryPublished:nearbyPublished,id:String(x.id||x._id||x.orderId||x.orderNumber),orderId:String(x.orderId||x.id||x._id||""),orderNumber:readableOrderReference(x,"farmer"),source:"farmer" as Source,route:category,stage:farmerStage(x),dispatchStatus:dispatchStatusOf(x),destinationGroup:destinationName(x),customerName:getBuyerName(x),district:x.destinationDistrict||x.deliveryDistrict||x.customerDistrict||"Location unavailable",itemSummary:getProductSummary(x),quantitySummary:getQuantitySummary(x),currentStatus:nearbyPublished&&category==="nearby"?"Delivery request published":({assigned:"Transfer team assigned",in_transit:"Transfer in transit",arrived_at_destination:"Arrived at destination warehouse",received_at_destination:"Received at destination warehouse"} as any)[norm(x.destinationTransferStatus)]||x.transferStatus||x.status||x.stage||"Awaiting receipt"};
 }
 function normalizeWarehouse(x:any) {
   const category=classify(x,"warehouse");
@@ -214,7 +222,7 @@ export default function FulfillmentDispatchPage() {
   const routeCounts=Object.fromEntries(ROUTES.map(r=>[r.key,orders.filter((o:any)=>o.route===r.key).length])) as Record<RouteKey,number>;
   const stageNames=["To Receive","To Route","In Transfer","To Dispatch","Delivered"];
   const stageCounts=Object.fromEntries(stageNames.map(s=>[s,orders.filter((o:any)=>o.stage===s).length])) as Record<string,number>;
-  const dispatchFilterNames=["Ready for Dispatch","Partner Assigned","Dispatched / In Transit","Delivered"] as const;
+  const dispatchFilterNames=["Ready for Dispatch","Partner Assigned","Dispatched / In Transit","Arrived at Destination","Received at Destination","Delivered"] as const;
   // Counts in the status cards follow route, source and search filters. Keep activeStage
   // out of this scope so users can still compare and switch to the other statuses.
   const orderSectionBase=useMemo(()=>{const q=search.trim().toLowerCase();return orders.filter((o:any)=>(activeRoute==="all"||o.route===activeRoute)&&(sourceFilter==="all"||o.source===sourceFilter)&&(!q||[o.orderNumber,o.customerName,o.district,o.destinationGroup,o.itemSummary,o.currentStatus].some(v=>String(v||"").toLowerCase().includes(q))));},[orders,activeRoute,sourceFilter,search]);
@@ -282,7 +290,7 @@ export default function FulfillmentDispatchPage() {
     } catch(e:any) {toast.error(e?.message||"Unable to process this order");}
     finally {setWorking("");}
   };
-  const isBulkEligible=(o:any)=>o.dispatchStatus==="Ready for Dispatch"&&((o.source==="farmer"&&o.physicalReceiptConfirmed&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
+  const isBulkEligible=(o:any)=>o.dispatchStatus==="Ready for Dispatch"&&!["assigned","in_transit","arrived_at_destination","received_at_destination"].includes(norm(o.destinationTransferStatus))&&((o.source==="farmer"&&o.physicalReceiptConfirmed&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
   const allEligibleDispatchOrders=orders.filter(isBulkEligible);
   const selectedDispatchOrders=orders.filter((o:any)=>selectedOrders[o.source+":"+o.id]);
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isBulkEligible);
