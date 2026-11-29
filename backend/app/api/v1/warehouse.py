@@ -3484,13 +3484,23 @@ async def get_farmer_fulfillment_transfers(
             # now belong to this destination warehouse's Fulfillment & Dispatch queue.
             order_stage = "ready_for_dispatch"
 
+        # Always hydrate the persisted destination leg when this order is
+        # inter-district or has a destination warehouse. Legacy orders may have
+        # an incomplete/older logisticsMode value even though their transfer
+        # manifest exists; omitting the leg status makes the dispatch UI offer
+        # an invalid second assignment.
         destination_transfer = None
-        if logistics_mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
+        has_destination_leg_route = bool(
+            destination_warehouse_id
+            or route_category == "inter_district"
+            or "destination_warehouse" in logistics_mode
+        )
+        if has_destination_leg_route:
             destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
                 "orderId": order["_id"],
                 "legType": "warehouse_to_destination_warehouse",
                 "deletedAt": None,
-            })
+            }, sort=[("createdAt", -1)])
         local_hub_transfer = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({
             "orderId": order["_id"],
             "deletedAt": None,
