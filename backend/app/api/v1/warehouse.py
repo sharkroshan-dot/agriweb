@@ -3085,6 +3085,16 @@ async def get_farmer_fulfillment_transfers(
         if not source_warehouse_doc and is_source_warehouse:
             source_warehouse_doc = warehouse
         source_warehouse_doc = source_warehouse_doc or {}
+        # After a destination warehouse confirms physical receipt, it becomes
+        # the operational origin for the next customer-delivery leg. Preserve
+        # sourceWarehouseId/sourceWarehouseName for audit, but calculate route
+        # distance and district from the warehouse currently handling the order.
+        destination_receipt_complete = (
+            str(order.get("transferStatus") or "").strip().lower() == "destination_warehouse_received"
+            or order.get("destinationWarehouseReceivedAt") is not None
+        )
+        if is_destination_warehouse and destination_receipt_complete:
+            source_warehouse_doc = warehouse
         source_warehouse_address_value = source_warehouse_doc.get("address")
         source_warehouse_address = source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else {}
         source_location = (
@@ -3094,8 +3104,8 @@ async def get_farmer_fulfillment_transfers(
             or source_warehouse_address.get("location")
             or source_warehouse_address.get("coordinates")
             or (source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else None)
-            or (warehouse.get("location") if is_source_warehouse else None)
-            or (warehouse.get("coordinates") if is_source_warehouse else None)
+            or (warehouse.get("location") if (is_source_warehouse or (is_destination_warehouse and destination_receipt_complete)) else None)
+            or (warehouse.get("coordinates") if (is_source_warehouse or (is_destination_warehouse and destination_receipt_complete)) else None)
             or order.get("warehouseLocation")
         )
         source_point = _coords(source_location)
@@ -3179,7 +3189,7 @@ async def get_farmer_fulfillment_transfers(
             or source_warehouse_address.get("district")
             or source_warehouse_address.get("city")
             or source_warehouse_doc.get("city")
-            or (warehouse.get("district") if is_source_warehouse or str(source_warehouse_doc.get("_id") or "") == warehouse_id else None)
+            or (warehouse.get("district") if is_source_warehouse or (is_destination_warehouse and destination_receipt_complete) or str(source_warehouse_doc.get("_id") or "") == warehouse_id else None)
             or warehouse_address.get("district")
             or warehouse_address.get("city")
             or order.get("sourceDistrict")
@@ -3311,7 +3321,8 @@ async def get_farmer_fulfillment_transfers(
             )
         ]
         physical_receipt_confirmed = (
-            bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows)
+            (is_destination_warehouse and destination_receipt_complete)
+            or (bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows))
         ) or (
             not receipt_rows and order_stage in (
                 "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
@@ -3329,6 +3340,11 @@ async def get_farmer_fulfillment_transfers(
             and int(consolidation.get("receivedLegs") or 0) >= int(consolidation.get("totalLegs") or 0)
             and (not receipt_rows or len(fully_received_lines) == len(receipt_rows))
         )
+
+        if is_destination_warehouse and destination_receipt_complete:
+            # The inter-warehouse leg is complete. Route and dispatch operations
+            # now belong to this destination warehouse's Fulfillment & Dispatch queue.
+            order_stage = "ready_for_dispatch"
 
         destination_transfer = None
         if logistics_mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
@@ -3350,6 +3366,9 @@ async def get_farmer_fulfillment_transfers(
             "logisticsMode": logistics_mode,
             "farmerFulfillmentRouteType": order.get("farmerFulfillmentRouteType"),
             "sourceDistrict": source_district or order.get("sourceDistrict") or order.get("warehouseDistrict") or order.get("farmerDistrict"),
+            "currentWarehouseId": warehouse_id if (is_source_warehouse or is_destination_warehouse) else None,
+            "currentWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") if (is_source_warehouse or is_destination_warehouse) else None,
+            "currentWarehouseDistrict": str(warehouse.get("district") or warehouse_address.get("district") or warehouse_address.get("city") or "") if (is_source_warehouse or is_destination_warehouse) else None,
             "destinationDistrict": destination_district or order.get("destinationDistrict") or order.get("customerDistrict"),
             "sourceWarehouseId": (warehouse_id if is_allocated_source_warehouse else source_warehouse_id) or None,
             "sourceWarehouseName": order.get("sourceWarehouseName") or (order.get("warehouseName") if is_source_warehouse and not is_allocated_source_warehouse else (warehouse.get("name") or warehouse.get("warehouseName") if is_allocated_source_warehouse else None)),
