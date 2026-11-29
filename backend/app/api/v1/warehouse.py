@@ -61,6 +61,107 @@ def _make_json_safe(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     return value
+
+
+async def _resolve_dispatch_order_display(order: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve customer and product labels from their MongoDB records for dispatch UI."""
+    customer_ref = (
+        order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        or (order.get("customer") or {}).get("userId")
+        or (order.get("customer") or {}).get("_id")
+    )
+    customer_profile = None
+    user_profile = None
+    customer_ref_text = str(customer_ref or "")
+    if customer_ref_text and ObjectId.is_valid(customer_ref_text):
+        try:
+            customer_profile = await customer_repository.get_by_user_id(customer_ref_text)
+            if not customer_profile:
+                customer_profile = await customer_repository.get_by_id(customer_ref_text)
+            user_profile = await UserService.get_user_by_id(customer_ref_text)
+        except Exception as exc:
+            logger.warning("Could not resolve dispatch customer %s: %s", customer_ref_text, exc)
+
+    def _first_text(*values: Any) -> Optional[str]:
+        for value in values:
+            if isinstance(value, str) and value.strip() and value.strip().casefold() not in {
+                "customer", "customer name not provided", "customer details unavailable",
+                "unknown", "none", "null", "n/a",
+            }:
+                return " ".join(value.strip().split())
+        return None
+
+    def _person_name(profile: Optional[Dict[str, Any]]) -> Optional[str]:
+        if not profile:
+            return None
+        combined = " ".join(
+            part for part in (
+                _first_text(profile.get("firstName"), profile.get("first_name")),
+                _first_text(profile.get("lastName"), profile.get("last_name")),
+            ) if part
+        ).strip()
+        return _first_text(
+            profile.get("fullName"), profile.get("name"), profile.get("displayName"),
+            profile.get("businessName"), profile.get("companyName"),
+            profile.get("organizationName"), profile.get("contactName"), combined,
+        )
+
+    customer_name = _first_text(
+        _person_name(customer_profile), _person_name(user_profile),
+        order.get("customerName"), order.get("buyerName"),
+        (order.get("customer") or {}).get("fullName"),
+        (order.get("customer") or {}).get("name"),
+        (order.get("deliveryAddress") or {}).get("contactName"),
+        (order.get("deliveryAddress") or {}).get("name"),
+        (order.get("shippingAddress") or {}).get("contactName"),
+    )
+    buyer_type = _first_text(
+        (customer_profile or {}).get("buyerType"),
+        (customer_profile or {}).get("customerType"),
+        (customer_profile or {}).get("accountType"),
+        order.get("buyerType"), order.get("customerType"),
+        "Business" if _first_text(
+            (customer_profile or {}).get("businessName"),
+            (customer_profile or {}).get("companyName"),
+            order.get("businessName"), order.get("organizationName"),
+        ) else "Individual",
+    )
+
+    enriched_items: List[Dict[str, Any]] = []
+    product_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    for raw_line in order.get("items") or order.get("orderItems") or []:
+        if not isinstance(raw_line, dict):
+            continue
+        line = dict(raw_line)
+        product_ref = line.get("productId") or line.get("product_id") or line.get("_id")
+        product_key = str(product_ref or "")
+        product_doc = None
+        if product_key and ObjectId.is_valid(product_key):
+            if product_key not in product_cache:
+                try:
+                    product_cache[product_key] = await product_repository.find_one({
+                        "_id": ObjectId(product_key), "deletedAt": None,
+                    })
+                except Exception as exc:
+                    logger.warning("Could not resolve dispatch product %s: %s", product_key, exc)
+                    product_cache[product_key] = None
+            product_doc = product_cache[product_key]
+        product_name = _first_text(
+            (product_doc or {}).get("name"), (product_doc or {}).get("productName"),
+            (product_doc or {}).get("title"),
+            line.get("productName"), line.get("name"), line.get("title"),
+        )
+        line["productId"] = product_key or line.get("productId")
+        line["productName"] = product_name or "Product details unavailable"
+        line["unit"] = _first_text(line.get("unit"), (product_doc or {}).get("unit"), (product_doc or {}).get("measurementUnit")) or ""
+        enriched_items.append(line)
+
+    return {
+        "customerName": customer_name or "Customer details unavailable",
+        "buyerType": buyer_type or "Buyer type unavailable",
+        "items": enriched_items,
+    }
+
 class WarehouseRouteCorrectionRequest(BaseModel):
     deliveryAddress: str = Field(..., min_length=5, max_length=500)
     deliveryLocality: str = Field(..., min_length=2, max_length=120)
@@ -10290,25 +10391,23 @@ async def get_my_outgoing_stock(
             continue
         order = await order_repository.get_by_id(order_id)
         if order:
-            customer_ref = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
-            customer_profile = None
-            if customer_ref:
-                try:
-                    customer_profile = await UserService.get_user_by_id(str(customer_ref))
-                except Exception:
-                    customer_profile = None
-            item["customerName"] = (
-                order.get("customerName") or order.get("buyerName")
-                or (customer_profile or {}).get("fullName")
-                or (customer_profile or {}).get("name")
-                or (customer_profile or {}).get("displayName")
-                or (customer_profile or {}).get("businessName")
-                or (order.get("customer") or {}).get("fullName")
-                or (order.get("customer") or {}).get("name")
-                or (order.get("deliveryAddress") or {}).get("contactName")
-                or (order.get("deliveryAddress") or {}).get("name")
+            display = await _resolve_dispatch_order_display(order)
+            item["customerName"] = display["customerName"]
+            item["buyerName"] = display["customerName"]
+            item["buyerType"] = display["buyerType"]
+            item["items"] = display["items"]
+            product_id = str(item.get("productId") or "")
+            matched_line = next(
+                (line for line in display["items"] if str(line.get("productId") or "") == product_id),
+                None,
             )
-            item["buyerName"] = item["customerName"]
+            item["productName"] = (
+                (matched_line or {}).get("productName")
+                or item.get("productName")
+                or "Product details unavailable"
+            )
+            if matched_line:
+                item["unit"] = matched_line.get("unit") or item.get("unit")
         fulfillment_method = str((order or {}).get("fulfillmentMethod") or (order or {}).get("fulfillment_method") or "").strip().lower()
         if not order or fulfillment_method not in {"warehouse", "warehouse_fulfillment", "warehouse-fulfillment"}:
             continue
@@ -10428,6 +10527,20 @@ async def get_my_outgoing_stock(
     for item in outgoing:
         order_id_for_route = str(item.get("orderId") or "")
         order_for_route = await order_repository.get_by_id(order_id_for_route) if ObjectId.is_valid(order_id_for_route) else None
+        if order_for_route:
+            display = await _resolve_dispatch_order_display(order_for_route)
+            item["customerName"] = display["customerName"]
+            item["buyerName"] = display["customerName"]
+            item["buyerType"] = display["buyerType"]
+            item["items"] = display["items"]
+            product_id = str(item.get("productId") or "")
+            matched_line = next(
+                (line for line in display["items"] if str(line.get("productId") or "") == product_id),
+                None,
+            )
+            if matched_line:
+                item["productName"] = matched_line.get("productName") or item.get("productName")
+                item["unit"] = matched_line.get("unit") or item.get("unit")
         if not order_for_route:
             item.update({"routeCategory": "needs_location", "routeDataComplete": False, "routeDecisionReason": "Order details are unavailable"})
             continue
