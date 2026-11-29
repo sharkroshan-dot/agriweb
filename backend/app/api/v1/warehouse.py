@@ -7469,10 +7469,12 @@ async def handoff_farmer_fulfillment_to_local_hub(
         inserted = await transfer_collection.insert_one(existing_transfer)
         existing_transfer["_id"] = inserted.inserted_id
     else:
+        # Re-opening the handoff action must never mark a physical journey as
+        # started. Preserve the current manifest status until a partner accepts
+        # the assignment and performs the pickup/in-transit actions.
         await transfer_collection.update_one(
             {"_id": existing_transfer["_id"]},
             {"$set": {
-                "status": "in_transit",
                 "sourceWarehouseId": ObjectId(str(warehouse["_id"])),
                 "sourceWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Source Warehouse",
                 "destinationWarehouseId": (
@@ -7508,7 +7510,7 @@ async def handoff_farmer_fulfillment_to_local_hub(
     # The physical hub transfer is one manifest for the complete order. The
     # delivery marketplace job is intentionally created only after the local
     # hub confirms receipt, so the partner never gets sent to an unreceived load.
-    return {"success": True, "data": {"orderId": order_id, "status": "in_transit", "localHub": order.get("nearbyFulfillmentLocation")}, "message": "Complete order transferred to the local hub. Waiting for hub receipt."}
+    return {"success": True, "data": {"orderId": order_id, "transferId": str(existing_transfer["_id"]), "status": existing_transfer.get("status") or "awaiting_team_assignment", "localHub": order.get("nearbyFulfillmentLocation")}, "message": "Local-hub transfer is prepared. Assign an approved pickup team before the physical journey starts."}
 
 
 @router.post("/me/farmer-fulfillment/{order_id}/receive-local-hub")
