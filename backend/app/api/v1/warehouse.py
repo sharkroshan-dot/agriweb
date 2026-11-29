@@ -7364,13 +7364,49 @@ async def handoff_farmer_fulfillment_to_local_hub(
             and str(order.get("transferStatus") or "") == "destination_warehouse_received"
             and bool(order.get("destinationWarehouseReceivedAt"))
         )
-        if not destination_leg and not receipt_snapshot_matches:
+        operational_receipt = None
+        for collection_name in ("incoming_stock", "warehouse_collections"):
+            operational_receipt = await MongoDB.get_collection(collection_name).find_one({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "$or": [
+                    {"warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                    {"currentWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                ],
+                "status": {"$in": ["received", "stored", "quality_approved", "ready_for_dispatch"]},
+                "deletedAt": None,
+            })
+            if operational_receipt:
+                break
+        operational_receipt_matches = bool(operational_receipt) and (
+            str(operational_receipt.get("currentWarehouseId") or operational_receipt.get("warehouseId") or "") == warehouse_id
+            or str(operational_receipt.get("warehouseId") or "") == warehouse_id
+        )
+        if not destination_leg and not receipt_snapshot_matches and not operational_receipt_matches:
             raise HTTPException(
                 status_code=403,
-                detail="This warehouse has no confirmed destination receipt for this order. Verify the destination receipt and warehouse assignment before local-hub handoff.",
+                detail="Destination receipt is not recorded for this warehouse. Confirm receipt in Incoming Stock before assigning the Local Hub pickup partner.",
             )
         # Normalize the order snapshot from the verified receipt before creating
-        # the local-hub manifest.
+        # the local-hub manifest. The operational receipt is an accepted source
+        # because the destination-receipt workflow mirrors its confirmation there.
+        if operational_receipt_matches and not receipt_snapshot_matches:
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "destinationWarehouseId": ObjectId(warehouse_id),
+                "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "currentWarehouseId": ObjectId(warehouse_id),
+                "currentWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "currentWarehouseRole": "destination",
+                "destinationWarehouseReceivedAt": operational_receipt.get("updatedAt") or datetime.utcnow(),
+                "transferStatus": "destination_warehouse_received",
+                "updatedAt": datetime.utcnow(),
+            })
+            order.update({
+                "destinationWarehouseId": ObjectId(warehouse_id),
+                "currentWarehouseId": ObjectId(warehouse_id),
+                "currentWarehouseRole": "destination",
+                "destinationWarehouseReceivedAt": operational_receipt.get("updatedAt") or datetime.utcnow(),
+                "transferStatus": "destination_warehouse_received",
+            })
         if str(order.get("destinationWarehouseId") or "") != warehouse_id:
             await order_repository.update({"_id": ObjectId(order_id)}, {
                 "destinationWarehouseId": ObjectId(warehouse_id),
@@ -11314,11 +11350,29 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
             and str(order.get("transferStatus") or "") == "destination_warehouse_received"
             and bool(order.get("destinationWarehouseReceivedAt"))
         )
-        authorized = bool(received_destination_leg) or receipt_snapshot_matches
+        operational_receipt = None
+        for collection_name in ("incoming_stock", "warehouse_collections"):
+            operational_receipt = await MongoDB.get_collection(collection_name).find_one({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "$or": [
+                    {"warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                    {"currentWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                ],
+                "status": {"$in": ["received", "stored", "quality_approved", "ready_for_dispatch"]},
+                "deletedAt": None,
+            })
+            if operational_receipt:
+                break
+        operational_receipt_matches = bool(operational_receipt) and (
+            str(operational_receipt.get("currentWarehouseId") or operational_receipt.get("warehouseId") or "") == warehouse_id
+            or str(operational_receipt.get("warehouseId") or "") == warehouse_id
+        )
+        authorized = bool(received_destination_leg) or receipt_snapshot_matches or operational_receipt_matches
         ready = (
             str(order.get("transferStatus") or "") == "hub_handoff_pending"
             or bool(received_destination_leg)
             or receipt_snapshot_matches
+            or operational_receipt_matches
         )
     else:
         authorized = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "") == warehouse_id
