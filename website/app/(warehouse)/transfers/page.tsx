@@ -250,57 +250,31 @@ export default function WarehouseTransfersPage() {
         <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-blue-600">{active}</p><p className="text-xs text-muted-foreground">In Transit</p></CardContent></Card>
         <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-yellow-600">{pending}</p><p className="text-xs text-muted-foreground">Pending</p></CardContent></Card>
       </div>
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="mb-3 flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700"><Search className="h-4 w-4" /></div>
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">Find orders and transfers</h2>
-            <p className="text-xs text-slate-500">Search by order number, product, source or destination, or filter by status.</p>
-          </div>
+      <section className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
+        <div role="group" aria-label="Filter orders and transfers by status" className="flex shrink-0 flex-wrap items-center gap-2">
+          {[
+            { value: "all", label: "All" },
+            { value: "pending", label: "Pending" },
+            { value: "in_transit", label: "In Transit" },
+            { value: "completed", label: "Completed" },
+            { value: "cancelled", label: "Cancelled" }
+          ].map((filter) => {
+            const selected = statusFilter === filter.value;
+            return (
+              <button key={filter.value} type="button" aria-pressed={selected} onClick={() => setStatusFilter(filter.value)}
+                className="inline-flex h-10 items-center justify-center rounded-lg border px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                style={{ color: selected ? "#ffffff" : "#475569", backgroundColor: selected ? "#047857" : "#ffffff", borderColor: selected ? "#047857" : "#cbd5e1" }}>
+                {filter.label}
+              </button>
+            );
+          })}
         </div>
-        <div className="relative">
+        <div className="relative min-w-0 flex-1 lg:max-w-xl">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <Input
-            aria-label="Search orders and transfers"
-            placeholder="Enter order number, ID, product, source or destination…"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); if (e.target.value.trim().length < 2) setSearchedOrders([]); }}
+          <Input aria-label="Search orders and transfers" placeholder="Search by order number, ID, product, source or destination..."
+            value={search} onChange={(e) => { setSearch(e.target.value); if (e.target.value.trim().length < 2) setSearchedOrders([]); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchOrderHistory(search); } }}
-            className="h-11 rounded-lg border-slate-200 bg-slate-50 pl-10 text-sm placeholder:text-slate-400 focus-visible:bg-white"
-          />
-        </div>
-        <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filter by status</p>
-            <p className="text-xs text-slate-400">Choose one status to narrow the list</p>
-          </div>
-          <div role="group" aria-label="Filter orders and transfers by status" className="flex flex-wrap items-center gap-2">
-            {[
-              { value: "all", label: "All", active: "All orders and transfers" },
-              { value: "pending", label: "Pending" },
-              { value: "in_transit", label: "In Transit" },
-              { value: "completed", label: "Completed" },
-              { value: "cancelled", label: "Cancelled" }
-            ].map((filter) => {
-              const selected = statusFilter === filter.value;
-              return (
-                <button
-                  key={filter.value}
-                  type="button"
-                  aria-label={filter.active || `Show ${filter.label} orders and transfers`}
-                  aria-pressed={selected}
-                  onClick={() => setStatusFilter(filter.value)}
-                  className="inline-flex min-h-9 items-center justify-center rounded-lg border px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
-                  style={{
-                    color: selected ? "#ffffff" : "#475569",
-                    backgroundColor: selected ? "#047857" : "#ffffff",
-                    borderColor: selected ? "#047857" : "#cbd5e1",
-                    boxShadow: selected ? "0 1px 2px rgba(15,23,42,0.12)" : "none"
-                  }}
-                >{filter.label}</button>
-              );
-            })}
-          </div>
+            className="h-10 rounded-lg border-slate-200 bg-slate-50 pl-10 text-sm placeholder:text-slate-400 focus-visible:bg-white" />
         </div>
       </section>
       <div className="grid gap-3 sm:grid-cols-3">
