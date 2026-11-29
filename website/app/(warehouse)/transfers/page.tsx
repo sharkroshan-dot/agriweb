@@ -252,7 +252,51 @@ export default function WarehouseTransfersPage() {
       </div>
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input placeholder="Search orders or transfers by order number, ID, product, source or destination…" value={search} onChange={(e) => { setSearch(e.target.value); if (e.target.value.trim().length < 2) setSearchedOrders([]); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchOrderHistory(search); } }} className="pl-9" /></div>
-        <div role="group" aria-label="Filter transfers by status" className="flex flex-wrap items-center gap-2 overflow-x-auto">{[{ value: "all", label: "All" }, { value: "pending", label: "Pending" }, { value: "in_transit", label: "In Transit" }, { value: "completed", label: "Completed" }, { value: "cancelled", label: "Cancelled" }].map((filter) => <button key={filter.value} type="button" aria-pressed={statusFilter === filter.value} onClick={() => setStatusFilter(filter.value)} className={`inline-flex min-h-9 min-w-[64px] items-center justify-center rounded-md border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${statusFilter === filter.value ? "border-emerald-700 bg-emerald-700 !text-white shadow-sm" : "border-slate-200 bg-white !text-slate-700 hover:bg-slate-50"}`}><span>{filter.label}</span></button>)}</div>
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:min-w-[360px]">
+          <button
+            type="button"
+            aria-pressed={statusFilter === "all"}
+            onClick={() => setStatusFilter("all")}
+            style={{
+              display: "flex",
+              width: "100%",
+              minHeight: 42,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 8,
+              border: statusFilter === "all" ? "2px solid #047857" : "1px solid #047857",
+              background: statusFilter === "all" ? "#047857" : "#ecfdf5",
+              color: statusFilter === "all" ? "#ffffff" : "#065f46",
+              fontSize: 13,
+              fontWeight: 800,
+              letterSpacing: "0.04em",
+              cursor: "pointer"
+            }}
+          >ALL ORDERS</button>
+          <div role="group" aria-label="Filter transfers by status" className="flex flex-wrap items-center gap-2">
+            {[
+              { value: "pending", label: "Pending" },
+              { value: "in_transit", label: "In Transit" },
+              { value: "completed", label: "Completed" },
+              { value: "cancelled", label: "Cancelled" }
+            ].map((filter) => (
+              <button
+                key={filter.value}
+                type="button"
+                aria-pressed={statusFilter === filter.value}
+                onClick={() => setStatusFilter(filter.value)}
+                className="rounded-md border px-3 py-2 text-xs font-semibold"
+                style={{
+                  minHeight: 38,
+                  color: statusFilter === filter.value ? "#ffffff" : "#334155",
+                  background: statusFilter === filter.value ? "#047857" : "#ffffff",
+                  borderColor: statusFilter === filter.value ? "#047857" : "#cbd5e1",
+                  cursor: "pointer"
+                }}
+              >{filter.label}</button>
+            ))}
+          </div>
+        </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
         {[{key:"all",title:"All Orders",count:orderRows.length,desc:"Warehouse and farmer fulfillment"},{key:"warehouse",title:"Warehouse Fulfillment Orders",count:orderRows.filter((o:any)=>o.fulfillmentType==="warehouse").length,desc:"Orders packed and dispatched by warehouse"},{key:"farmer",title:"Farmer Fulfillment Orders",count:orderRows.filter((o:any)=>o.fulfillmentType==="farmer").length,desc:"Farmer-packed orders and warehouse transfer stages"}].map((s:any)=><button type="button" key={s.key} onClick={()=>setOrderSection(s.key)} className={"rounded-lg border p-4 text-left transition-colors "+(orderSection===s.key?"border-primary bg-primary/5 shadow-sm":"bg-card hover:bg-muted/40")}><div className="flex items-center justify-between gap-2"><span className="font-semibold">{s.title}</span><Badge variant={orderSection===s.key?"default":"outline"}>{s.count}</Badge></div><p className="mt-2 text-xs text-muted-foreground">{s.desc}</p></button>)}
