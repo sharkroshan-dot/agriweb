@@ -20,6 +20,15 @@ const ROUTES: {key:RouteKey;label:string;description:string}[] = [
   {key:"route_review",label:"Route Review Required",description:"Review missing location details and routing exceptions before dispatch."},
 ];
 const norm=(v:any)=>String(v??"").trim().toLowerCase().replace(/[\s-]+/g,"_");
+const destinationLegStatus=(order:any)=>{
+  const raw=norm(order?.destinationTransferStatus||order?.destination_transfer_status||order?.destinationTransfer?.status||order?.destinationTransferLeg?.status||"");
+  if(["started","start","inprogress","in_progress","dispatched","in_transit","transfer_started"].includes(raw))return "in_transit";
+  if(["arrived","arrived_at_destination","destination_arrived","awaiting_destination_receipt"].includes(raw))return "arrived_at_destination";
+  if(["received","received_at_destination","destination_warehouse_received","completed"].includes(raw))return "received_at_destination";
+  if(["team_assigned","pickup_team_assigned","assigned"].includes(raw))return "assigned";
+  if(["awaiting_team_assignment","pending_team_assignment","transfer_pending"].includes(raw))return "awaiting_team_assignment";
+  return raw;
+};
 const normDistrict=(v:any)=>String(v??"").trim().toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
 const hubPoint=(value:any):{lat:number;lng:number}|null=>{
   if(!value||typeof value!=="object")return null;
@@ -318,7 +327,7 @@ export default function FulfillmentDispatchPage() {
   };
   const destinationWarehouseMatches=(o:any)=>{const district=orderDestinationDistrict(o);if(!district)return [];return destinationWarehouses.filter((w:any)=>normDistrict(w.district)===district);};
   const hasExactlyOneDestinationWarehouse=(o:any)=>o.route!=="inter_district"||destinationWarehouseMatches(o).length===1;
-  const isBulkEligible=(o:any)=>o.dispatchStatus==="Ready for Dispatch"&&!["assigned","in_transit","arrived_at_destination"].includes(norm(o.destinationTransferStatus))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received")&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
+  const isBulkEligible=(o:any)=>o.dispatchStatus==="Ready for Dispatch"&&!["assigned","in_transit","arrived_at_destination","received_at_destination"].includes(destinationLegStatus(o))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received")&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
   const allEligibleDispatchOrders=orders.filter(isBulkEligible);
   const selectedDispatchOrders=orders.filter((o:any)=>selectedOrders[o.source+":"+o.id]);
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isBulkEligible);
@@ -342,7 +351,7 @@ export default function FulfillmentDispatchPage() {
     return [...grouped.entries()].map(([key,group])=>({key,name:group.name,items:group.items,quantity:group.items.reduce((sum:number,o:any)=>sum+orderQuantity(o),0),warehouse:destinationWarehouses.find((w:any)=>normDistrict(w.district)===normDistrict(group.items[0] ? orderDestinationDistrict(group.items[0]) : ""))||null,warehouseMatchCount:destinationWarehouses.filter((w:any)=>normDistrict(w.district)===normDistrict(group.items[0] ? orderDestinationDistrict(group.items[0]) : "")).length}));
   },[selectedDispatchOrders,destinationWarehouses]);
   const assignSelectedTransferTeams=async()=>{
-    if(!selectedInterDistrictFarmerOrders.length){toast.error("Select inter-district farmer orders first");return;}
+    if(!selectedInterDistrictFarmerOrders.length){toast.error("Select inter-district farmer orders that still need a transfer team");return;}
     for(const group of transferPreparationGroups){
       if(destinationWarehousesQuery.isLoading){toast.error("Wait while active destination warehouses are loaded");return;}
       if(group.warehouseMatchCount!==1||!group.warehouse){toast.error(group.warehouseMatchCount>1?"Multiple active warehouses are registered for "+group.items[0]?.district+". Correct the warehouse records before processing.":"There is no warehouse for this order in "+group.items[0]?.district+". This order cannot be processed.");return;}
@@ -352,32 +361,40 @@ export default function FulfillmentDispatchPage() {
       if(!team||Number(team.capacity||0)<group.quantity){toast.error("Selected team does not have enough capacity for "+group.name);return;}
     }
     setWorking("assign-transfer-groups");
-    let assigned=0;const errors:string[]=[];
+    let assigned=0;const errors:string[]=[];const skipped:string[]=[];
     for(const group of transferPreparationGroups){
       const teamId=transferTeamByGroup[group.key];
       for(const order of group.items){
         try{
-          // Create the destination-transfer manifest first; the assignment endpoint
-          // requires an existing manifest in "awaiting_team_assignment" status.
-          // Re-resolve every selected order against its own customer delivery
-          // district, even when an older destination warehouse ID is present.
-          await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
-          await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
+          const legStatus=destinationLegStatus(order);
+          if(["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)){
+            skipped.push((order.orderNumber||order.id)+" ("+legStatus.replace(/_/g," ")+")");
+            continue;
+          }
+          // Existing manifests are reused. Never recreate or redispatch a transfer
+          // that already has a leg; only create a manifest when no leg exists.
+          if(legStatus!=="awaiting_team_assignment"){
+            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
+            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
+          }
           await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           assigned++;
         }catch(e:any){errors.push((order.orderNumber||order.id)+": "+(e?.message||"assignment failed"));}
       }
     }
-    if(errors.length){
-      toast.error(errors.slice(0,3).join("; "));
-      setWorking("");
-      await refresh();
-      return;
-    }
-    toast.success("Transfer pickup team assigned for "+assigned+" order(s). Orders are prepared and have not been dispatched.");
-    setTransferPreparationOpen(false);
     setWorking("");
     await refresh();
+    if(errors.length){
+      toast.error(errors.slice(0,3).join("; "));
+      return;
+    }
+    if(skipped.length&&assigned===0){
+      toast.error("No pickup team was assigned. These transfers have already been assigned, started, or arrived: "+skipped.slice(0,4).join("; "));
+      return;
+    }
+    if(skipped.length)toast.success("Assigned "+assigned+" transfer team(s). Already assigned or started orders were left unchanged: "+skipped.slice(0,3).join("; "));
+    else toast.success("Transfer pickup team assigned for "+assigned+" order(s). Orders are prepared and have not been dispatched.");
+    setTransferPreparationOpen(false);
   };
   const selectAllEligibleOrders=()=>setSelectedOrders(Object.fromEntries(allEligibleDispatchOrders.map((o:any)=>[o.source+":"+o.id,true])));
   const clearSelectedOrders=()=>setSelectedOrders({});
