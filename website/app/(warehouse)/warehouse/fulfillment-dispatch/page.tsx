@@ -318,7 +318,7 @@ export default function FulfillmentDispatchPage() {
     selectedInterDistrictFarmerOrders.forEach((o:any)=>{
       const district=destinationDistrictName(o);
       const warehouseId=String(o.destinationWarehouseId||o.destinationWarehouse?._id||o.destinationWarehouse?.id||"");
-      const key=district!=="District not identified"?"district:"+normDistrict(district):warehouseId?"warehouse:"+warehouseId:"name:"+norm(o.destinationWarehouseName||o.destinationGroup||"destination not assigned");
+      const key=warehouseId?"warehouse:"+warehouseId:district!=="District not identified"?"district:"+normDistrict(district):"name:"+norm(o.destinationWarehouseName||o.destinationGroup||"destination not assigned");
       const warehouse=firstText(o.destinationWarehouseName,o.destinationWarehouse?.name,o.assignedDestinationWarehouseName,o.eventDestinationWarehouseName);
       const name=warehouse?warehouse+" · "+district:district;
       const existing=grouped.get(key);
