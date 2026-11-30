@@ -66,15 +66,15 @@ export default function FarmerFulfillmentWarehousePage() {
   const routeOrder: Record<string, number> = { nearby: 0, same_district: 1, inter_district: 2, multi_warehouse: 3, needs_location: 4 };
   const routeLabels: Record<string, string> = {
     nearby: "Nearby delivery",
-    same_district: "Same-district warehouse → local hub",
+    same_district: "Same-district warehouse route",
     inter_district: "Inter-district → destination warehouse",
     multi_warehouse: "Inter-district · Multi-warehouse consolidation",
     needs_location: "Needs location / route review",
   };
   const routeDescriptions: Record<string, string> = {
     nearby: "Within 15 km by default: publish direct to an eligible delivery partner, choose a local hub, or bypass distance for urgent direct delivery.",
-    same_district: "Beyond the nearby threshold, with matching source and destination districts. Plan the sealed transfer to the local hub and assign a pickup team.",
-    inter_district: "Beyond the nearby threshold and in a different district. Dispatch to the destination warehouse first, then continue to the local hub.",
+    same_district: "Beyond the 15 km nearby threshold but within the same district. Process through the district warehouse and its configured local-hub/final-mile workflow.",
+    inter_district: "Different delivery district: transfer the sealed order to that district’s single active warehouse. After destination receipt, assign final delivery directly to the customer. No Local Hub transfer is part of this route.",
     multi_warehouse: "Receive each allocated sealed portion at its assigned source warehouse, transfer portions to the consolidation warehouse, then send the complete order to the local hub for one final delivery job.",
     needs_location: "Distance or district information is incomplete. Resolve the address/coordinates before dispatch; do not auto-assign a route.",
   };
@@ -102,8 +102,8 @@ export default function FarmerFulfillmentWarehousePage() {
   };
   const routeSectionMeta=[
     {key:"nearby" as const,label:"Nearby Delivery",description:"Within 15 km by default; choose direct delivery or a local hub. Urgent orders can go directly from the warehouse."},
-    {key:"same_district" as const,label:"Same-District Warehouse Fulfillment",description:"Beyond the nearby threshold, same district: create a sealed transfer to the local hub."},
-    {key:"inter_district" as const,label:"Inter-District Warehouse Fulfillment",description:"Different district: destination warehouse, transfer team, destination receipt, then local hub."},
+    {key:"same_district" as const,label:"Same-District Warehouse Route",description:"Same district and beyond 15 km: process through the same-district warehouse route."},
+    {key:"inter_district" as const,label:"Inter-District Warehouse Transfer",description:"Different district: transfer to the single active warehouse serving the customer’s district, confirm receipt there, then assign final customer delivery. No Local Hub stage."},
     {key:"route_review" as const,label:"Route Review Required",description:"Orders waiting for warehouse assignment or physical receipt before route planning."},
     {key:"needs_location" as const,label:"Needs Location Data",description:"Missing or unverified coordinates/districts. Correct location data before dispatch."},
   ];
@@ -530,7 +530,7 @@ export default function FarmerFulfillmentWarehousePage() {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-slate-900">Process this order</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{multi ? "Allocated Source Warehouses → Consolidation Warehouse → Local Hub → One Final Delivery Partner → Customer" : routeCategory==="nearby" ? "Source Warehouse → Final Delivery Partner → Customer" : interDistrict ? "Source Warehouse → Destination Warehouse → Local Hub → Final Delivery Partner → Customer" : sameDistrict ? "Source Warehouse → Local Hub → Final Delivery Partner → Customer" : "Resolve route classification before dispatch"}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{multi ? "Allocated Source Warehouses → Consolidation Warehouse → Local Hub → One Final Delivery Partner → Customer" : routeCategory==="nearby" ? "Source Warehouse → Final Delivery Partner → Customer" : interDistrict ? "Source Warehouse → Destination-District Warehouse → Final Delivery Partner → Customer" : sameDistrict ? "Source Warehouse → Local Hub → Final Delivery Partner → Customer" : "Resolve route classification before dispatch"}</p>
                   </div>
                   <Badge variant="outline">{STAGES[o.stage] || o.stage || "Awaiting warehouse action"}</Badge>
                 </div>
@@ -557,7 +557,7 @@ export default function FarmerFulfillmentWarehousePage() {
                     {incomingRows.filter((x:any)=>x.status === "received").map((x:any)=><Button key={x.id} size="sm" variant="outline" onClick={()=>store(x.id)}>Store / Hold Packed Shipment</Button>)}
                     <Button size="sm" onClick={()=>handoffHub(o.id)} disabled={routeNeedsReview || !receiptComplete || !["received","stored"].every((s:string)=>["received","stored"].includes(s) && incomingRows.some((x:any)=>["received","stored"].includes(x.status))) || ["hub_handoff_pending","local_hub_ready"].includes(transferStatus)}><Route className="mr-2 h-4 w-4"/>Plan Route & Create Local-Hub Transfer</Button>
                     {transferStatus==="hub_handoff_pending" && <div className="flex flex-wrap items-center gap-2"><select className="h-9 rounded-md border bg-white px-2 text-sm" value={selectedTeams[o.id]||""} onChange={e=>setSelectedTeams(v=>({...v,[o.id]:e.target.value}))}><option value="">Select approved pickup team</option>{pickupTeams.map((t:any)=><option key={t.deliveryPartnerId||t.id} value={t.deliveryPartnerId||t.id}>{t.name||t.fullName||t.partnerName||"Pickup team"} · {t.vehicleType||"Vehicle"} · capacity {t.capacity??t.vehicleCapacity??"N/A"}</option>)}</select><Button size="sm" variant="outline" disabled={!selectedTeams[o.id]||assigningOrder===o.id} onClick={()=>assignPickupTeam(o.id,"hub")}>{assigningOrder===o.id?"Assigning…":"Assign Pickup Team"}</Button></div>}
-                    {transferStatus === "hub_arrived_pending_receipt" && <Button size="sm" onClick={()=>receiveHub(o.id)}><MapPin className="mr-2 h-4 w-4"/>Confirm Local Hub Receipt</Button>}
+                    {!interDistrict && transferStatus === "hub_arrived_pending_receipt" && <Button size="sm" onClick={()=>receiveHub(o.id)}><MapPin className="mr-2 h-4 w-4"/>Confirm Local Hub Receipt</Button>}
                   </>}
                   {interDistrict && <>
                     {sourceRole && incomingRows.filter((x:any)=>["pending","scheduled","in_transit","ready_for_pickup"].includes(x.status)).map((x:any)=><Button key={x.id} size="sm" onClick={()=>openReceiptDialog({...x,quantity:x.expectedQuantity})}><PackageCheck className="mr-2 h-4 w-4"/>Receive + Verify</Button>)}
@@ -567,7 +567,7 @@ export default function FarmerFulfillmentWarehousePage() {
                     {sourceRole && transferStatus === "destination_warehouse_transfer_pending" && (!destinationLegStatus || ["awaiting_team_assignment","assigned"].includes(destinationLegStatus)) && <div className="flex flex-wrap items-center gap-2"><select className="h-9 rounded-md border bg-white px-2 text-sm" value={selectedTeams[o.id]||""} onChange={e=>setSelectedTeams(v=>({...v,[o.id]:e.target.value}))}><option value="">Select approved pickup team</option>{pickupTeams.map((t:any)=><option key={t.deliveryPartnerId||t.id} value={t.deliveryPartnerId||t.id}>{t.name||t.fullName||t.partnerName||"Pickup team"} · {t.vehicleType||"Vehicle"} · capacity {t.capacity??t.vehicleCapacity??"N/A"}</option>)}</select><Button size="sm" variant="outline" disabled={!selectedTeams[o.id]||assigningOrder===o.id} onClick={()=>assignPickupTeam(o.id,"destination")}>{assigningOrder===o.id?"Assigning…":"Assign Transfer Team"}</Button></div>}
                     {sourceRole && ["in_transit","arrived_at_destination"].includes(destinationLegStatus) && <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">Transfer {destinationLegStatus === "arrived_at_destination" ? "has arrived at the destination warehouse and is awaiting receipt confirmation." : "has already started. Pickup-team assignment is locked."}</p>}
                     {destinationRole && <Button size="sm" onClick={()=>receiveDestination(o.id)} disabled={destinationLegStatus !== "arrived_at_destination" && transferStatus !== "destination_warehouse_arrived_pending_receipt"}><Warehouse className="mr-2 h-4 w-4"/>Confirm Destination Receipt</Button>}
-                    {destinationRole && <Button size="sm" onClick={()=>handoffHub(o.id)} disabled={transferStatus !== "destination_warehouse_received"}><Route className="mr-2 h-4 w-4"/>Transfer to Local Hub</Button>}
+                    
                     {destinationRole && <Button size="sm" variant="outline" onClick={()=>chooseDeliveryRoute(o.id,"direct",false)} disabled={transferStatus !== "destination_warehouse_received"||routingOrder===o.id}>{routingOrder===o.id?"Publishing…":"Publish Direct Delivery"}</Button>}
                     {destinationRole && <Button size="sm" variant="destructive" onClick={()=>chooseDeliveryRoute(o.id,"direct",true)} disabled={transferStatus !== "destination_warehouse_received"||routingOrder===o.id}>Urgent · Deliver Directly</Button>}
                     {transferStatus === "hub_arrived_pending_receipt" && <Button size="sm" onClick={()=>receiveHub(o.id)}><MapPin className="mr-2 h-4 w-4"/>Confirm Local Hub Receipt</Button>}
