@@ -10625,12 +10625,15 @@ async def get_my_outgoing_stock(
                 },
             )
 
-    skip = (page - 1) * limit
-    outgoing, total = await WarehouseService.get_outgoing_stock(
+    # Eligibility depends on related order + packing-task records, so applying
+    # database pagination before that validation can hide valid ready-for-dispatch
+    # orders on later pages of raw outgoing-stock rows. Fetch the warehouse's
+    # matching rows first, validate them, then paginate the eligible result.
+    outgoing, _raw_total = await WarehouseService.get_outgoing_stock(
         str(warehouse["_id"]),
         status,
-        skip,
-        limit
+        0,
+        1000
     )
     # Only explicitly warehouse-fulfilled orders with a verified packing task
     # may appear here. Farmer fulfillment belongs to its separate transfer page.
@@ -10684,7 +10687,11 @@ async def get_my_outgoing_stock(
         item["packingStatus"] = task_status
         item["packingVerified"] = task_status in {"ready_for_dispatch", "dispatched"} or bool(task.get("verified"))
         eligible_outgoing.append(item)
-    outgoing = eligible_outgoing
+    # Paginate only after filtering. This guarantees that a page containing
+    # many ineligible/legacy rows does not suppress later valid dispatch orders.
+    total = len(eligible_outgoing)
+    skip = (page - 1) * limit
+    outgoing = eligible_outgoing[skip:skip + limit]
 
     # Reconcile legacy outgoing rows against existing local-hub transfer records.
     # Older dispatches may have a transfer marked dispatched while their outgoing
