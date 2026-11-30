@@ -1265,13 +1265,17 @@ class WarehouseService:
                     )
             except Exception:
                 logger.exception("Failed to send warehouse dispatch workflow notification")
-            await warehouse_stock_repository.release_stock(
-                str(outgoing["productId"]),
-                outgoing.get("quantity", 0),
-                str(outgoing["warehouseId"]) if outgoing.get("warehouseId") else None,
-                str(outgoing["variantId"]) if outgoing.get("variantId") else None,
-            )
-            await warehouse_repository.sync_capacity_usage(str(outgoing["warehouseId"]))
+            # Recovered dispatch rows created from an already completed packing
+            # task may not have reserved stock through this service. Do not release
+            # an unrelated reservation when that explicit marker is false.
+            if outgoing.get("stockReservationCreated") is not False:
+                await warehouse_stock_repository.release_stock(
+                    str(outgoing["productId"]),
+                    outgoing.get("quantity", 0),
+                    str(outgoing["warehouseId"]) if outgoing.get("warehouseId") else None,
+                    str(outgoing["variantId"]) if outgoing.get("variantId") else None,
+                )
+                await warehouse_repository.sync_capacity_usage(str(outgoing["warehouseId"]))
             # Complete the warehouse -> delivery handoff. An outgoing record
             # always carries orderId, so dispatching it must move the order
             # into the delivery-ready state instead of leaving the order stuck
