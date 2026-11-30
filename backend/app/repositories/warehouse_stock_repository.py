@@ -91,6 +91,7 @@ class WarehouseStockRepository(BaseRepository):
         quantity: int,
         warehouse_id: Optional[str] = None,
         variant_id: Optional[str] = None,
+        stock_id: Optional[str] = None,
     ) -> bool:
         try:
             product_ref = ObjectId(product_id)
@@ -103,6 +104,11 @@ class WarehouseStockRepository(BaseRepository):
                 filter["warehouseId"] = {"$in": [warehouse_ref, warehouse_id]}
             variant_ref = ObjectId(variant_id) if variant_id else None
             filter["variantId"] = {"$in": [variant_ref, str(variant_ref)]} if variant_ref else {"$in": [None, ""]}
+            # Reserve the exact stock row that was validated by the caller.
+            # Without this, find_one() and update_one() can select different
+            # duplicate rows for the same warehouse/product/variant.
+            if stock_id:
+                filter["_id"] = ObjectId(stock_id)
 
             # Older warehouse_stock documents may predate reservedQuantity.
             # Mongo arithmetic with a missing field returns null, so the old
