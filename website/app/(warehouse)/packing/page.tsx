@@ -83,7 +83,7 @@ export default function WarehousePackingPage() {
   });
   const packingRoot = data?.data ?? data;
   const serverTasks = packingRoot?.data?.tasks ?? packingRoot?.tasks ?? [];
-  const tasks = serverTasks.map((task: any) => ({ ...task, status: taskStatusOverrides[task.id] || task.status }));
+  const tasks = useMemo(() => serverTasks.map((task: any) => ({ ...task, status: taskStatusOverrides[String(task.id || task._id)] || task.status })), [serverTasks, taskStatusOverrides]);
   const { data: shortageData, refetch: refetchShortages } = useQuery({
     queryKey: ["warehouseShortages"],
     queryFn: () => api.get("/warehouse/me/shortages", { params: { status: "all" } }),
