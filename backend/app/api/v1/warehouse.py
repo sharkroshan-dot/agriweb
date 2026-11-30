@@ -9784,16 +9784,22 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                         status_code=400,
                         detail=f"Could not create dispatch record for {line.get('productName') or line.get('productId')}. {' '.join(dispatch_failure) if dispatch_failure else reason} The packing task has been kept resumable; correct the warehouse/order data and click Finish Order again.",
                     )
-        await warehouse_packing_repository.update_task(task_id, {
+        task_updated = await warehouse_packing_repository.update_task(task_id, {
             "status": "ready_for_dispatch",
             "verified": True,
             "verifiedAt": datetime.utcnow(),
             "packingItems": [{**line, "verified": True} for line in packing_items],
         })
-        await order_repository.update(
+        if not task_updated:
+            raise HTTPException(status_code=500, detail="Packed quantities were saved, but the packing task status could not be updated. Refresh and retry.")
+        persisted_task = await warehouse_packing_repository.get_by_id(task_id)
+        if not persisted_task or str(persisted_task.get("status") or "") != "ready_for_dispatch":
+            raise HTTPException(status_code=500, detail="Packing completion could not be confirmed in the database. The order remains blocked from dispatch.")
+        order_updated = await order_repository.update(
             {"_id": ObjectId(order_id)},
             {
                 "warehouseFulfillmentStage": "ready_for_dispatch",
+                "fulfillmentStage": "packed",
                 "packingComplete": True,
                 "packingVerified": True,
                 "packingTaskId": task["_id"],
@@ -9802,6 +9808,8 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                 "updatedAt": datetime.utcnow(),
             },
         )
+        if not order_updated:
+            raise HTTPException(status_code=500, detail="Packing task is complete, but the customer order fulfillment status could not be updated. Refresh before dispatch.")
         event = ("packing_completed_verified", "Packing completed and checked",
                  "Actual packed quantities were checked during Finish Order. All quantities match the final order; dispatch records are ready.")
     else:
@@ -9859,7 +9867,13 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
         metadata={"packedQuantity": packed_total, "quantityRequired": required,
                   "packageId": data.packageId or f"PKG-{str(task['_id'])[-8:]}"}
     )
-    return {"success": True, "data": await warehouse_packing_repository.get_by_id(task_id)}
+    final_task = await warehouse_packing_repository.get_by_id(task_id)
+    if not final_task:
+        raise HTTPException(status_code=500, detail="Packing task status was saved but could not be reloaded.")
+    final_task = _make_json_safe(final_task)
+    final_task["id"] = str(final_task.get("_id") or task_id)
+    final_task["status"] = str(final_task.get("status") or "")
+    return {"success": True, "data": final_task}
 
 @router.get("/me/orders/{order_id}/fulfillment-check")
 async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depends(get_current_user)):
