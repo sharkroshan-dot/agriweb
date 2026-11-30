@@ -154,8 +154,17 @@ export default function WarehouseOutgoingPage() {
     let succeeded = 0; const failed: string[] = [];
     for (const item of eligible) {
       try {
-        if (!item.orderId) throw new Error("Missing customer order");
-        const response = await api.get("/warehouse/me/orders/" + item.orderId + "/fulfillment-check");
+        // Prefer the canonical MongoDB order ID. Some legacy outgoing
+        // payloads expose the readable ORD-... number in orderId; the backend
+        // fulfillment-check endpoint also accepts that reference for backwards
+        // compatibility, so never send the outgoing-row ID by mistake.
+        const canonicalOrderId = [
+          item.customerOrderId, item.orderMongoId, item.order?._id, item.order?.id,
+          item.orderId,
+        ].map((value: any) => String(value || "").trim()).find((value: string) => /^[a-f0-9]{24}$/i.test(value));
+        const orderReference = canonicalOrderId || String(item.orderId || item.orderNumber || item.customerOrderNumber || "").trim();
+        if (!orderReference) throw new Error("Missing customer order ID / order number");
+        const response = await api.get("/warehouse/me/orders/" + encodeURIComponent(orderReference) + "/fulfillment-check");
         const audit = response?.data || response;
         if (!audit?.readyForDispatch) throw new Error("Packing not verified");
         if (section === "inter_district") {
