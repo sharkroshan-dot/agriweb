@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bson import ObjectId
+from fastapi import HTTPException
 
 from app.api.v1 import warehouse as warehouse_api
 from app.api.v1.warehouse import (
@@ -9,6 +10,10 @@ from app.api.v1.warehouse import (
     _packing_task_fully_dispatched,
     _reconcile_dispatched_packing_tasks,
 )
+from app.repositories.order_repository import order_repository
+from app.repositories.outgoing_stock_repository import outgoing_stock_repository
+from app.services import warehouse_service
+from app.services.warehouse_service import WarehouseService
 
 
 def test_legacy_order_with_matching_warehouse_packing_task_is_dispatchable():
@@ -57,6 +62,109 @@ def test_warehouse_dispatch_task_requires_matching_order_and_warehouse():
         {"orderId": order_id, "warehouseId": other_warehouse_id},
         str(warehouse_id),
     )
+
+
+@pytest.mark.asyncio
+async def test_inter_district_dispatch_finds_outgoing_rows_with_string_references(monkeypatch):
+    order_id = str(ObjectId())
+    warehouse_id = str(ObjectId())
+    outgoing_id = str(ObjectId())
+    outgoing = {
+        "_id": ObjectId(outgoing_id),
+        "orderId": order_id,
+        "warehouseId": warehouse_id,
+        "quantity": 2,
+        "status": "pending",
+    }
+
+    monkeypatch.setattr(
+        warehouse_api.WarehouseService,
+        "get_warehouse_by_manager",
+        AsyncMock(return_value={"_id": ObjectId(warehouse_id)}),
+    )
+    monkeypatch.setattr(
+        warehouse_api.outgoing_stock_repository,
+        "get_by_id",
+        AsyncMock(return_value=outgoing),
+    )
+    monkeypatch.setattr(
+        warehouse_api.order_repository,
+        "get_by_id",
+        AsyncMock(return_value={
+            "_id": ObjectId(order_id),
+            "warehouseId": ObjectId(warehouse_id),
+            "fulfillmentMethod": "warehouse",
+            "deliveryAddress": {"district": "Destination"},
+        }),
+    )
+    async def find_outgoing(query, **_kwargs):
+        order_values = query["orderId"]["$in"]
+        warehouse_values = query["warehouseId"]["$in"]
+        if order_id in order_values and warehouse_id in warehouse_values:
+            return [outgoing]
+        return []
+
+    find_many = AsyncMock(side_effect=find_outgoing)
+    monkeypatch.setattr(warehouse_api.outgoing_stock_repository, "find_many", find_many)
+    monkeypatch.setattr(
+        warehouse_api,
+        "warehouse_for_district",
+        AsyncMock(return_value=None),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await warehouse_api.dispatch_ordinary_inter_district_order(
+            outgoing_id,
+            current_user={"_id": str(ObjectId()), "role": "warehouse"},
+        )
+
+    query = find_many.await_args.args[0]
+    assert order_id in query["orderId"]["$in"]
+    assert ObjectId(order_id) in query["orderId"]["$in"]
+    assert warehouse_id in query["warehouseId"]["$in"]
+    assert ObjectId(warehouse_id) in query["warehouseId"]["$in"]
+    assert str(exc_info.value.detail).startswith("No eligible active warehouse")
+
+
+@pytest.mark.asyncio
+async def test_dispatching_outgoing_line_persists_dispatch_timestamp(monkeypatch):
+    order_id = ObjectId()
+    warehouse_id = ObjectId()
+    outgoing_id = str(ObjectId())
+    outgoing = {
+        "_id": ObjectId(outgoing_id),
+        "orderId": order_id,
+        "warehouseId": warehouse_id,
+        "productId": ObjectId(),
+        "quantity": 1,
+        "status": "pending",
+        "deliveryPartnerRoute": "long_distance",
+    }
+    order = {
+        "_id": order_id,
+        "fulfillmentMethod": "warehouse",
+        "warehouseFulfillmentStage": "delivery_decision",
+        "orderStatus": "processing",
+    }
+    update_status = AsyncMock(return_value=True)
+    monkeypatch.setattr(outgoing_stock_repository, "get_by_id", AsyncMock(return_value=outgoing))
+    monkeypatch.setattr(outgoing_stock_repository, "update_status", update_status)
+    monkeypatch.setattr(order_repository, "get_by_id", AsyncMock(return_value=order))
+    monkeypatch.setattr(order_repository, "update", AsyncMock(return_value=True))
+    monkeypatch.setattr(warehouse_service.warehouse_stock_repository, "release_stock", AsyncMock())
+    monkeypatch.setattr(warehouse_service.warehouse_repository, "sync_capacity_usage", AsyncMock())
+    monkeypatch.setattr(warehouse_service.NotificationService, "send_order_workflow_update", AsyncMock())
+
+    await WarehouseService.update_outgoing_status(
+        outgoing_id,
+        "dispatched",
+        str(warehouse_id),
+        {"notes": "Transfer partner assigned"},
+    )
+
+    persisted_status_data = update_status.await_args.args[2]
+    assert persisted_status_data["notes"] == "Transfer partner assigned"
+    assert persisted_status_data["dispatchedAt"] is not None
 
 
 def test_packing_task_is_dispatched_only_when_every_packed_line_was_dispatched():

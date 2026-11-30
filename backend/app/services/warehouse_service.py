@@ -1233,7 +1233,10 @@ class WarehouseService:
             ):
                 return None
 
-        success = await outgoing_stock_repository.update_status(outgoing_id, status, data)
+        status_data = dict(data or {})
+        if status == "dispatched":
+            status_data.setdefault("dispatchedAt", datetime.utcnow())
+        success = await outgoing_stock_repository.update_status(outgoing_id, status, status_data)
         if not success:
             return None
         try:

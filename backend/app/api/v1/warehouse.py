@@ -11721,6 +11721,7 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
 @router.post("/me/outgoing/{outgoing_id}/inter-district-dispatch")
 async def dispatch_ordinary_inter_district_order(
     outgoing_id: str,
+    delivery_partner_id: Optional[str] = Query(None, alias="deliveryPartnerId"),
     current_user: dict = Depends(get_current_user),
 ):
     """Assign a real destination warehouse and approved transfer team before dispatching a warehouse order."""
@@ -11758,7 +11759,9 @@ async def dispatch_ordinary_inter_district_order(
         raise HTTPException(status_code=409, detail="Customer delivery district is missing. Complete the delivery address before dispatch.")
 
     all_outgoing = await outgoing_stock_repository.find_many({
-        "orderId": ObjectId(order_id), "warehouseId": ObjectId(warehouse_id), "deletedAt": None
+        "orderId": {"$in": [ObjectId(order_id), order_id]},
+        "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+        "deletedAt": None,
     }, skip=0, limit=1000)
     if not all_outgoing:
         raise HTTPException(status_code=409, detail="No outgoing shipment lines exist for this order.")
@@ -11783,18 +11786,27 @@ async def dispatch_ordinary_inter_district_order(
         raise HTTPException(status_code=409, detail="A valid destination warehouse in the delivery district could not be resolved.")
 
     teams = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
+    if delivery_partner_id and not ObjectId.is_valid(delivery_partner_id):
+        raise HTTPException(status_code=400, detail="Invalid transfer partner ID")
     eligible_team = None
     for member in teams:
         partner_id = str(member.get("deliveryPartnerId") or "")
         user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or "")
         capacity = float(member.get("capacity") or member.get("vehicleCapacity") or 0)
+        if delivery_partner_id and partner_id != delivery_partner_id:
+            continue
         if ObjectId.is_valid(partner_id) and ObjectId.is_valid(user_id) and capacity >= required_capacity:
             eligible_team = member
             break
     if not eligible_team:
         raise HTTPException(
             status_code=409,
-            detail=f"Destination warehouse {destination.get('name') or destination.get('warehouseName') or destination_id} was found, but no approved source-warehouse transfer team has valid accounts and enough capacity for {required_capacity:g} units. Approve/configure a suitable team, then retry.",
+            detail=(
+                f"The selected transfer partner is not approved, does not have valid accounts, "
+                f"or lacks capacity for {required_capacity:g} units."
+                if delivery_partner_id
+                else f"Destination warehouse {destination.get('name') or destination.get('warehouseName') or destination_id} was found, but no approved source-warehouse transfer team has valid accounts and enough capacity for {required_capacity:g} units. Approve/configure a suitable team, then retry."
+            ),
         )
 
     now = datetime.utcnow()
