@@ -1041,19 +1041,49 @@ class WarehouseService:
         order = await order_repository.get_by_id(data.orderId)
         if not order:
             return None
-        fulfillment_method = str(order.get("fulfillmentMethod") or "farmer")
+        fulfillment_method = str(order.get("fulfillmentMethod") or "").strip().lower()
         transfer_only = str(order.get("logisticsMode") or "") == "farmer_to_warehouse_to_local_hub_to_delivery_partner"
-        if fulfillment_method != "warehouse" and not transfer_only:
+
+        # Some older customer orders do not carry fulfillmentMethod/warehouseId
+        # even though Incoming Stock was physically received and stored against
+        # this exact order. Treat a verified receipt as authoritative evidence of
+        # warehouse fulfillment; never infer it from stock alone.
+        incoming_rows = await incoming_stock_repository.find_many({
+            "$and": [
+                {"orderId": {"$in": [ObjectId(data.orderId), data.orderId]}},
+                {"warehouseId": {"$in": [ObjectId(data.warehouseId), data.warehouseId]}},
+                {"productId": {"$in": [ObjectId(data.productId), data.productId]}},
+                {"variantId": ObjectId(data.variantId) if data.variantId else None},
+                {"status": "stored"},
+                {"qualityCheck": "passed"},
+                {"inventoryPostedAt": {"$exists": True, "$ne": None}},
+                {"deletedAt": None},
+            ]
+        }, skip=0, limit=1000)
+        valid_receipts = [
+            row for row in incoming_rows
+            if str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
+            and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
+        ]
+        has_verified_warehouse_receipt = bool(valid_receipts)
+        if fulfillment_method != "warehouse" and not transfer_only and not has_verified_warehouse_receipt:
             return None
-        if str(order.get("warehouseId")) != str(data.warehouseId):
+        assigned_warehouse_id = str(order.get("warehouseId") or "")
+        if assigned_warehouse_id and assigned_warehouse_id != str(data.warehouseId):
             return None
+
         stock = await warehouse_stock_repository.find_one({
             "warehouseId": ObjectId(data.warehouseId),
             "productId": ObjectId(data.productId),
             "variantId": ObjectId(data.variantId) if data.variantId else None,
             "deletedAt": None
         })
-        if not stock or stock.get("quantity", 0) < data.quantity:
+        if not stock or float(stock.get("quantity", 0) or 0) < float(data.quantity):
+            logger.warning(
+                "Cannot create outgoing stock: inventory missing/insufficient order=%s warehouse=%s product=%s variant=%s requested=%s stock=%s",
+                data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
+                stock.get("quantity") if stock else None,
+            )
             return None
         # Reserve inventory before creating the outgoing record. The previous
         # order created a pending outgoing row first, leaving orphan records when
