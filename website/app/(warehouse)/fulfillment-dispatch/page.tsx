@@ -174,10 +174,12 @@ export default function FulfillmentDispatchPage() {
   const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [transferPartnerByDistrict, setTransferPartnerByDistrict] = useState<Record<string, string>>({});
+  const [transferAssignmentSubmitting, setTransferAssignmentSubmitting] = useState(false);
+  const [transferAssignmentError, setTransferAssignmentError] = useState("");
   const [activeSource, setActiveSource] = useState<Source | "all">("all");
   const transferPartnersQuery = useQuery({
     queryKey: ["availableTransferPartners"],
-    queryFn: () => api.get("/delivery/partners/available"),
+    queryFn: () => api.get("/warehouse/me/farmer-fulfillment-warehouse-transfers/available-partners"),
     enabled: transferDialogOpen,
     staleTime: 30000,
   });
@@ -271,6 +273,41 @@ export default function FulfillmentDispatchPage() {
     (groups[district] ||= []).push(row);
     return groups;
   }, {});
+  const confirmTransferPartnerAssignment = async () => {
+    const districts = Object.keys(transferGroups);
+    if (!selectedRows.length || districts.some((district) => !transferPartnerByDistrict[district])) {
+      setTransferAssignmentError("Select an approved transfer partner for every destination warehouse.");
+      return;
+    }
+    setTransferAssignmentSubmitting(true);
+    setTransferAssignmentError("");
+    try {
+      const orders = selectedRows.map((row: any) => {
+        const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
+        const partnerId = transferPartnerByDistrict[district];
+        const destinationWarehouseId = row.destinationWarehouseId || row.destinationWarehouse?._id || row.destinationWarehouse?.id || row.assignedDestinationWarehouseId || undefined;
+        if (!row.orderId || !partnerId) {
+          throw new Error("A selected order is missing its database order ID or partner selection. Refresh the page and try again.");
+        }
+        return { orderId: String(row.orderId), deliveryPartnerId: String(partnerId), ...(destinationWarehouseId ? { destinationWarehouseId: String(destinationWarehouseId) } : {}) };
+      });
+      const response = await api.post("/warehouse/me/farmer-fulfillment-warehouse-transfers/assign-partner", { orders });
+      if (response?.data?.success === false) {
+        throw new Error(response?.data?.message || "Transfer partner assignment failed.");
+      }
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
+      setTransferDialogOpen(false);
+      setSelectedIds([]);
+      setTransferPartnerByDistrict({});
+      setWorkflowFrame(null);
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail;
+      const message = typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Unable to assign transfer partner. No success was recorded.";
+      setTransferAssignmentError(message);
+    } finally {
+      setTransferAssignmentSubmitting(false);
+    }
+  };
   const refresh = async () => {
     await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
   };
@@ -470,9 +507,10 @@ export default function FulfillmentDispatchPage() {
                   </section>
                 );
               })}
+              {transferAssignmentError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{transferAssignmentError}</div>}
               <div className="flex flex-col gap-4 rounded-xl border border-emerald-200 bg-emerald-50/90 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-start gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700"><Package className="h-5 w-5"/></div><div><h3 className="font-bold text-emerald-950">Transfer Summary</h3><p className="mt-1 text-sm text-emerald-900">Warehouses: {Object.keys(transferGroups).length}<span className="mx-2">|</span>Orders: {selectedRows.length}<span className="mx-2">|</span>Total Quantity: {totalQuantity}</p><p className="mt-1 text-xs text-emerald-800">Choose an available approved partner for each destination warehouse. Final vehicle capacity and transfer assignment are validated by the transfer workflow.</p></div></div>
-                <div className="flex shrink-0 justify-end gap-2"><Button type="button" variant="outline" onClick={() => setTransferDialogOpen(false)}>Cancel</Button><Button type="button" disabled={transferPartnersQuery.isLoading || Object.keys(transferGroups).some((district) => !transferPartnerByDistrict[district])} className="bg-emerald-700 hover:bg-emerald-800" onClick={() => { setTransferDialogOpen(false); setWorkflowFrame({ href: selectedSource === "farmer" ? routeOperations.inter_district.farmerHref : routeOperations.inter_district.warehouseHref, title: "Inter-District Transfer · Confirm Partner Assignment" }); }}>Continue to Partner Assignment <ArrowRight className="ml-2 h-4 w-4"/></Button></div>
+                <div className="flex shrink-0 justify-end gap-2"><Button type="button" variant="outline" disabled={transferAssignmentSubmitting} onClick={() => { setTransferDialogOpen(false); setTransferAssignmentError(""); }}>Cancel</Button><Button type="button" disabled={transferPartnersQuery.isLoading || transferAssignmentSubmitting || Object.keys(transferGroups).some((district) => !transferPartnerByDistrict[district])} className="bg-emerald-700 hover:bg-emerald-800" onClick={confirmTransferPartnerAssignment}>{transferAssignmentSubmitting ? "Assigning Partner…" : "Assign Pickup Partner"} <ArrowRight className="ml-2 h-4 w-4"/></Button></div>
               </div>
             </div>
           </div>
