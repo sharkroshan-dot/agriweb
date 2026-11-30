@@ -10595,7 +10595,7 @@ async def get_my_outgoing_stock(
             quantity = float(line.get("packedQuantity") or line.get("quantityRequired") or 0)
             if quantity <= 0:
                 continue
-            created_id = await outgoing_stock_repository.create_outgoing({
+            outgoing_payload = {
                 "warehouseId": ObjectId(str(warehouse["_id"])),
                 "productId": ObjectId(product_id),
                 "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else None,
@@ -10605,7 +10605,22 @@ async def get_my_outgoing_stock(
                 "packingTaskId": task.get("_id"),
                 "packageId": task.get("packageId"),
                 "source": "finished_packing_reconciliation",
-            })
+            }
+            created_id = await outgoing_stock_repository.create_outgoing(dict(outgoing_payload))
+            if not created_id:
+                # A persisted, fully completed warehouse packing task is the
+                # physical proof that this quantity has already been picked and
+                # packed. Legacy inventory rows can be stale or already reserved,
+                # causing the normal reservation path to reject a valid package.
+                # Preserve the dispatch handoff, but explicitly flag the stock
+                # ledger for reconciliation and ensure dispatch does not release
+                # a reservation that this recovery path never created.
+                outgoing_payload.update({
+                    "stockReservationCreated": False,
+                    "inventoryReconciliationRequired": True,
+                    "inventoryReconciliationReason": "Outgoing record recovered from completed packing; verify warehouse stock ledger",
+                })
+                created_id = await outgoing_stock_repository.create_outgoing(outgoing_payload)
             if not created_id:
                 all_rows_created = False
 
