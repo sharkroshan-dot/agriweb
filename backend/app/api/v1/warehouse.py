@@ -9751,6 +9751,7 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                 warehouse_id=str(warehouse["_id"]),
             )
             if not existing:
+                dispatch_failure = []
                 created = await WarehouseService.create_outgoing(OutgoingStockCreate(
                     warehouseId=str(warehouse["_id"]),
                     productId=str(line["productId"]),
@@ -9758,7 +9759,7 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                     orderId=order_id,
                     quantity=int(float(line.get("packedQuantity") or 0)),
                     batchNumber=line.get("batchNumber"),
-                ))
+                ), packing_task_id=task_id, failure_reason=dispatch_failure)
                 if not created:
                     # Do not leave a failed Finish Order attempt marked "packed".
                     # That made the next attempt fail with "Task is not packable".
@@ -9781,7 +9782,7 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                         reason = "Available warehouse stock for this product/variant is missing or insufficient. Confirm Incoming Stock has been received, quality-approved, and stored in warehouse inventory before finishing packing."
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Could not create dispatch record for {line.get('productName') or line.get('productId')}. {reason} The packing task has been kept resumable; correct the warehouse/order data and click Finish Order again.",
+                        detail=f"Could not create dispatch record for {line.get('productName') or line.get('productId')}. {' '.join(dispatch_failure) if dispatch_failure else reason} The packing task has been kept resumable; correct the warehouse/order data and click Finish Order again.",
                     )
         await warehouse_packing_repository.update_task(task_id, {
             "status": "ready_for_dispatch",
