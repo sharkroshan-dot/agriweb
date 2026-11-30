@@ -72,7 +72,11 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     # evidence that this warehouse performed the warehouse packing workflow.
     # Accept legacy warehouse fulfillment aliases, but never pull an explicitly
     # farmer-fulfilled order into this queue.
-    if fulfillment_method in {"farmer", "farmer_fulfillment", "farmer_fulfilled"}:
+    if fulfillment_method in {
+        "farmer", "farmer_fulfillment", "farmer_fulfilled",
+        "farmer_fulfillment_transfer", "farmer_to_warehouse",
+        "farmer_to_warehouse_fulfillment",
+    }:
         return False
     # Do not require a particular fulfillmentMethod label here. Older
     # customer orders use several legacy values (and some have no value at all),
@@ -10561,8 +10565,11 @@ async def get_my_outgoing_stock(
         str(warehouse["_id"]), status="all", limit=2000
     )
     for task in ready_tasks:
-        task_status = str(task.get("status") or "").strip().lower()
-        if task_status not in {"packed", "verified", "ready_for_dispatch", "dispatched"}:
+        task_status = str(task.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if task_status not in {
+            "packed", "verified", "ready_for_dispatch", "ready_to_dispatch",
+            "packing_completed", "packing_complete", "dispatched",
+        }:
             continue
         order_id = str(task.get("orderId") or "")
         if not ObjectId.is_valid(order_id):
@@ -10694,11 +10701,14 @@ async def get_my_outgoing_stock(
         if not task:
             tasks = await warehouse_packing_repository.get_by_order_all(order_id)
             task = next((t for t in tasks if str(t.get("warehouseId") or "") == str(warehouse["_id"])), None)
-        task_status = str((task or {}).get("status") or "").strip().lower()
+        task_status = str((task or {}).get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
         if (
             not task
             or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"]))
-            or task_status not in {"packed", "verified", "ready_for_dispatch", "dispatched"}
+            or task_status not in {
+                "packed", "verified", "ready_for_dispatch", "ready_to_dispatch",
+                "packing_completed", "packing_complete", "dispatched",
+            }
         ):
             continue
         task_lines = task.get("packingItems") or []
@@ -10709,7 +10719,10 @@ async def get_my_outgoing_stock(
         ):
             continue
         item["packingStatus"] = task_status
-        item["packingVerified"] = task_status in {"verified", "ready_for_dispatch", "dispatched"} or bool(task.get("verified"))
+        item["packingVerified"] = task_status in {
+            "verified", "ready_for_dispatch", "ready_to_dispatch",
+            "packing_completed", "packing_complete", "dispatched",
+        } or bool(task.get("verified"))
         eligible_outgoing.append(item)
     # Paginate only after filtering. This guarantees that a page containing
     # many ineligible/legacy rows does not suppress later valid dispatch orders.
