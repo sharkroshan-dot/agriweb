@@ -7214,7 +7214,8 @@ async def choose_farmer_fulfillment_delivery_route(
         # partner arrival/receipt process remain the single source of truth.
         return await handoff_farmer_fulfillment_to_local_hub(order_id, current_user)
 
-    if route_distance_km > threshold_km and not urgent:
+    is_inter_district_destination_delivery = mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner"
+    if route_distance_km > threshold_km and not urgent and not is_inter_district_destination_delivery:
         raise HTTPException(status_code=409, detail=f"Direct warehouse delivery is limited to {threshold_km:g} km unless the order is marked urgent")
     if str(order.get("transferStatus") or "") in ("local_hub_ready", "direct_delivery_pending"):
         raise HTTPException(status_code=409, detail="A downstream delivery route has already been started for this order")
@@ -7267,7 +7268,7 @@ async def choose_farmer_fulfillment_delivery_route(
     weight = job_weight_kg(patched_order)
     eligible = await eligible_partners_for_job(float(pickup_coords[1]), float(pickup_coords[0]), weight, job_type="customer_delivery")
     if not eligible:
-        raise HTTPException(status_code=409, detail="No verified, available delivery partner with a suitable vehicle and enough remaining capacity is currently eligible. Use the local hub or retry when a partner is available.")
+        raise HTTPException(status_code=409, detail=("No verified, available delivery partner with a suitable vehicle and enough remaining capacity is currently eligible. Retry when a partner is available." if is_inter_district_destination_delivery else "No verified, available delivery partner with a suitable vehicle and enough remaining capacity is currently eligible. Use the local hub or retry when a partner is available."))
     job_doc = build_job_document(
         patched_order,
         {"name": pickup_name, "address": pickup_address, "lat": float(pickup_coords[1]), "lng": float(pickup_coords[0])},
