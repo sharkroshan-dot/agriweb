@@ -1055,9 +1055,9 @@ class WarehouseService:
         })
         if not stock or stock.get("quantity", 0) < data.quantity:
             return None
-        outgoing_id = await outgoing_stock_repository.create_outgoing(data.dict())
-        if not outgoing_id:
-            return None
+        # Reserve inventory before creating the outgoing record. The previous
+        # order created a pending outgoing row first, leaving orphan records when
+        # reservation failed; a retry could then mistake that row for success.
         reserved = await warehouse_stock_repository.reserve_stock(
             data.productId,
             data.quantity,
@@ -1065,7 +1065,15 @@ class WarehouseService:
             data.variantId,
         )
         if not reserved:
-            await outgoing_stock_repository.update_status(outgoing_id, "pending", {"notes": "Stock reservation failed; outgoing record was not dispatched."})
+            return None
+        outgoing_id = await outgoing_stock_repository.create_outgoing(data.dict())
+        if not outgoing_id:
+            await warehouse_stock_repository.release_reservation(
+                data.productId,
+                data.quantity,
+                data.warehouseId,
+                data.variantId,
+            )
             return None
         return await outgoing_stock_repository.get_by_id(outgoing_id)
 
