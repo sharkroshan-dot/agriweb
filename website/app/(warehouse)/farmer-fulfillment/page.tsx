@@ -598,9 +598,9 @@ export default function FarmerFulfillmentWarehousePage() {
                 {interDistrict && !o.destinationWarehouseId && <p className="text-xs text-amber-700">A destination warehouse has not been assigned yet. Dispatch is unavailable until the route assignment is complete.</p>}
                  {interDistrict && transferStatus === "destination_warehouse_received" && <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">Destination warehouse receipt is confirmed. Continue with final-mile delivery directly to the customer's delivery address. Local Hub transfer is not part of this route.</p>}
                 {multi && !con?.allWarehousesReceived && <p className="text-xs text-amber-700">Waiting for all allocated farmer-packed portions to be received at their assigned warehouses.</p>}
-                {transferStatus === "hub_handoff_pending" && <p className="text-xs text-blue-700">The transfer is assigned/in progress. The pickup team must record arrival at the local hub before hub staff can confirm receipt.</p>}
-                {transferStatus === "hub_arrived_pending_receipt" && <p className="text-xs font-medium text-amber-800">The pickup team has recorded arrival. Confirm the physical order and quantity at the local hub to open the final delivery job.</p>}
-                {transferStatus === "local_hub_ready" && <p className="text-sm font-medium text-emerald-700">✓ Local hub receipt confirmed. One final delivery job has been created or reused for this customer order.</p>}
+                {!interDistrict && transferStatus === "hub_handoff_pending" && <p className="text-xs text-blue-700">The transfer is assigned/in progress. The pickup team must record arrival at the local hub before hub staff can confirm receipt.</p>}
+                {!interDistrict && transferStatus === "hub_arrived_pending_receipt" && <p className="text-xs font-medium text-amber-800">The pickup team has recorded arrival. Confirm the physical order and quantity at the local hub to open the final delivery job.</p>}
+                {!interDistrict && transferStatus === "local_hub_ready" && <p className="text-sm font-medium text-emerald-700">✓ Local hub receipt confirmed. One final delivery job has been created or reused for this customer order.</p>}
               </div>;
             })()}
             {o.stage==="dispatched"&&<Badge variant="success" className="justify-center py-2"><Truck className="mr-1 h-4 w-4"/>{o.routeCategory==="inter_district"?"Sent to Destination Warehouse":"Sent to Local Hub"}</Badge>}
