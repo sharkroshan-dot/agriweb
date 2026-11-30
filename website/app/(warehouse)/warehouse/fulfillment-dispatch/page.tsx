@@ -297,6 +297,8 @@ export default function FulfillmentDispatchPage() {
         } else if(action==="assign-transfer") {
           const partner=partnerByOrder[id];if(!partner)throw new Error("Select an approved transfer team first");
           const team=teams.find((t:any)=>t.id===partner);if(!teamCanCarry(team,order))throw new Error("Select a transfer team with sufficient vehicle capacity.");
+          // Ensure the backend transfer leg exists before assigning its pickup team.
+          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-destination");
           await api.put("/warehouse/me/farmer-fulfillment/"+id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:partner}});
         } else if(action==="destination-receive") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/receive-at-destination");
         else if(action==="hub-handoff") {if(order.route==="inter_district")throw new Error("Inter-District orders must never be handed off to a Local Hub.");await api.post("/warehouse/me/farmer-fulfillment/"+id+"/handoff-local-hub");}
@@ -396,7 +398,9 @@ export default function FulfillmentDispatchPage() {
             continue;
           }
           if(legStatus==="awaiting_team_assignment"){
-            // Destination manifest already exists and is waiting for a team.
+            // Ensure the manifest exists even for legacy parent statuses that
+            // predate the transfer-leg record, then assign the selected team.
+            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
             await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           }else{
             if(!latest.destinationWarehouseId){
