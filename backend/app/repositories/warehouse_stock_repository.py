@@ -102,7 +102,7 @@ class WarehouseStockRepository(BaseRepository):
                 warehouse_ref = ObjectId(warehouse_id)
                 filter["warehouseId"] = {"$in": [warehouse_ref, warehouse_id]}
             variant_ref = ObjectId(variant_id) if variant_id else None
-            filter["variantId"] = {"$in": [variant_ref, str(variant_ref)]} if variant_ref else None
+            filter["variantId"] = {"$in": [variant_ref, str(variant_ref)]} if variant_ref else {"$in": [None, ""]}
 
             # Older warehouse_stock documents may predate reservedQuantity.
             # Mongo arithmetic with a missing field returns null, so the old
