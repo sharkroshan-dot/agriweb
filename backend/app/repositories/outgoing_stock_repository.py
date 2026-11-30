@@ -33,7 +33,8 @@ class OutgoingStockRepository(BaseRepository):
         skip: int = 0,
         limit: int = 100
     ) -> List[Dict[str, Any]]:
-        filter = {"warehouseId": ObjectId(warehouse_id), "deletedAt": None}
+        warehouse_values = [ObjectId(warehouse_id), warehouse_id] if ObjectId.is_valid(warehouse_id) else [warehouse_id]
+        filter = {"warehouseId": {"$in": warehouse_values}, "deletedAt": None}
         if status:
             filter["status"] = status
 
