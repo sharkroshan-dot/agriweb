@@ -1036,11 +1036,34 @@ class WarehouseService:
         return incoming, total
 
     @staticmethod
-    async def create_outgoing(data: OutgoingStockCreate) -> Optional[Dict[str, Any]]:
+    async def create_outgoing(data: OutgoingStockCreate, packing_task_id: Optional[str] = None, failure_reason: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
         from app.repositories.order_repository import order_repository
         order = await order_repository.get_by_id(data.orderId)
         if not order:
+            if failure_reason is not None: failure_reason.append("The customer order record could not be found.")
             return None
+        # A warehouse-owned packing task is direct evidence that this order
+        # entered this warehouse's packing workflow. Older orders may not have
+        # fulfillmentMethod or a linked incoming receipt, so validate the task
+        # as an alternative workflow authorization; inventory quantity checks
+        # below remain mandatory.
+        valid_packing_task = False
+        if packing_task_id:
+            from app.repositories.warehouse_packing_repository import warehouse_packing_repository
+            packing_task = await warehouse_packing_repository.get_by_id(packing_task_id)
+            valid_packing_task = bool(
+                packing_task
+                and str(packing_task.get("orderId")) == str(data.orderId)
+                and str(packing_task.get("warehouseId")) == str(data.warehouseId)
+                and str(packing_task.get("status") or "") in ("packing", "partially_packed", "assigned", "ready_for_packing")
+                and any(
+                    str(line.get("productId")) == str(data.productId)
+                    and str(line.get("variantId") or "") == str(data.variantId or "")
+                    for line in (packing_task.get("packingItems") or [])
+                )
+            )
+            if not valid_packing_task and failure_reason is not None:
+                failure_reason.append("The packing task does not authorize this order, product and warehouse combination.")
         fulfillment_method = str(order.get("fulfillmentMethod") or "").strip().lower()
         transfer_only = str(order.get("logisticsMode") or "") == "farmer_to_warehouse_to_local_hub_to_delivery_partner"
 
@@ -1066,10 +1089,12 @@ class WarehouseService:
             and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
         ]
         has_verified_warehouse_receipt = bool(valid_receipts)
-        if fulfillment_method != "warehouse" and not transfer_only and not has_verified_warehouse_receipt:
+        if fulfillment_method != "warehouse" and not transfer_only and not has_verified_warehouse_receipt and not valid_packing_task:
+            if failure_reason is not None: failure_reason.append("The order is not marked for warehouse fulfillment and has no verified stored incoming-stock receipt or valid warehouse packing task.")
             return None
         assigned_warehouse_id = str(order.get("warehouseId") or "")
         if assigned_warehouse_id and assigned_warehouse_id != str(data.warehouseId):
+            if failure_reason is not None: failure_reason.append(f"The order is assigned to warehouse {assigned_warehouse_id}, not the active packing warehouse {data.warehouseId}.")
             return None
 
         warehouse_ref = ObjectId(data.warehouseId)
@@ -1085,6 +1110,12 @@ class WarehouseService:
         reserved_quantity = float(stock.get("reservedQuantity", 0) or 0) if stock else 0.0
         available_quantity = max(0.0, physical_quantity - reserved_quantity)
         if not stock or available_quantity + 1e-9 < float(data.quantity):
+            reason = (
+                "No matching warehouse stock record exists for this warehouse/product/variant."
+                if not stock else
+                f"Insufficient available stock: requested {data.quantity}, physical {physical_quantity}, reserved {reserved_quantity}, available {available_quantity}."
+            )
+            if failure_reason is not None: failure_reason.append(reason)
             logger.warning(
                 "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s stock_id=%s",
                 data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
@@ -1103,9 +1134,11 @@ class WarehouseService:
             stock_id=str(stock["_id"]),
         )
         if not reserved:
+            if failure_reason is not None: failure_reason.append("The stock record was found, but its atomic reservation failed. Refresh inventory and check concurrent reservations.")
             return None
         outgoing_id = await outgoing_stock_repository.create_outgoing(data.dict())
         if not outgoing_id:
+            if failure_reason is not None: failure_reason.append("Warehouse stock was reserved, but the outgoing dispatch record could not be created.")
             await warehouse_stock_repository.release_reservation(
                 data.productId,
                 data.quantity,
