@@ -1053,7 +1053,7 @@ class WarehouseService:
                 {"orderId": {"$in": [ObjectId(data.orderId), data.orderId]}},
                 {"warehouseId": {"$in": [ObjectId(data.warehouseId), data.warehouseId]}},
                 {"productId": {"$in": [ObjectId(data.productId), data.productId]}},
-                {"variantId": ObjectId(data.variantId) if data.variantId else None},
+                {"variantId": {"$in": [ObjectId(data.variantId), data.variantId]} if data.variantId else {"$in": [None, ""]}},
                 {"status": "stored"},
                 {"$or": [{"qualityCheck": "passed"}, {"quality_check": "passed"}]},
                 {"inventoryPostedAt": {"$exists": True, "$ne": None}},
@@ -1078,7 +1078,7 @@ class WarehouseService:
         stock = await warehouse_stock_repository.find_one({
             "warehouseId": {"$in": [warehouse_ref, data.warehouseId]},
             "productId": {"$in": [product_ref, data.productId]},
-            "variantId": {"$in": [variant_ref, str(variant_ref)]} if variant_ref else None,
+            "variantId": {"$in": [variant_ref, str(variant_ref)]} if variant_ref else {"$in": [None, ""]},
             "deletedAt": None,
         })
         if not stock or float(stock.get("quantity", 0) or 0) < float(data.quantity):
