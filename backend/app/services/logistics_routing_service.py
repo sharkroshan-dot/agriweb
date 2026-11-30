@@ -64,7 +64,7 @@ def classify_farmer_fulfillment_route(
     direct_delivery_configured: bool,
     is_multi_warehouse: bool = False,
 ) -> str:
-    """Classify a packed farmer order using distance, district, and delivery mode."""
+    """Classify a packed farmer order by district first, then the nearby-distance threshold."""
     if is_multi_warehouse:
         return "multi_warehouse"
 
@@ -74,10 +74,12 @@ def classify_farmer_fulfillment_route(
 
     if source and destination and source != destination:
         return "inter_district"
-    if is_nearby and direct_delivery_configured:
-        return "nearby"
+    # Route classification is determined by verified distance and district.
+    # Whether direct delivery is configured controls the available action, not
+    # the route bucket: a nearby order must remain in Nearby Delivery so staff
+    # can resolve partner/configuration issues there instead of misclassifying it.
     if source and destination and source == destination and route_distance_km is not None:
-        return "same_district" if route_distance_km > threshold_km else "route_review"
+        return "nearby" if is_nearby else "same_district"
     return "needs_location"
 
 
