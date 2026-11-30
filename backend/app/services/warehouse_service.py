@@ -1081,11 +1081,15 @@ class WarehouseService:
             "variantId": {"$in": [variant_ref, str(variant_ref)]} if variant_ref else {"$in": [None, ""]},
             "deletedAt": None,
         })
-        if not stock or float(stock.get("quantity", 0) or 0) < float(data.quantity):
+        physical_quantity = float(stock.get("quantity", 0) or 0) if stock else 0.0
+        reserved_quantity = float(stock.get("reservedQuantity", 0) or 0) if stock else 0.0
+        available_quantity = max(0.0, physical_quantity - reserved_quantity)
+        if not stock or available_quantity + 1e-9 < float(data.quantity):
             logger.warning(
-                "Cannot create outgoing stock: inventory missing/insufficient order=%s warehouse=%s product=%s variant=%s requested=%s stock=%s",
+                "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s stock_id=%s",
                 data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
-                stock.get("quantity") if stock else None,
+                physical_quantity, reserved_quantity, available_quantity,
+                str(stock.get("_id")) if stock else None,
             )
             return None
         # Reserve inventory before creating the outgoing record. The previous
@@ -1096,6 +1100,7 @@ class WarehouseService:
             data.quantity,
             data.warehouseId,
             data.variantId,
+            stock_id=str(stock["_id"]),
         )
         if not reserved:
             return None
