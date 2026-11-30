@@ -9719,7 +9719,7 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
     # customer decision; it must not remain an active packing task or dispatch.
     packed_status = "packed" if all_packed else "customer_approval_pending"
 
-    await warehouse_packing_repository.update_task(
+    task_saved = await warehouse_packing_repository.update_task(
         task_id,
         {
             "packedQuantity": packed_total,
@@ -9733,6 +9733,8 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
             "shortageDetectedAfterPacking": any_shortage,
         },
     )
+    if not task_saved:
+        raise HTTPException(status_code=500, detail="Actual packed quantities could not be saved. The order has not advanced.")
 
     from app.repositories.order_repository import order_repository
     order = await order_repository.get_by_id(str(task["orderId"]))
@@ -9765,13 +9767,25 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                     # That made the next attempt fail with "Task is not packable".
                     # Revert the task to a resumable packing stage and report the
                     # actual inventory/warehouse mismatch without claiming dispatch succeeded.
-                    await warehouse_packing_repository.update_task(task_id, {
+                    task_reopened = await warehouse_packing_repository.update_task(task_id, {
                         "status": "packing",
                         "verified": False,
                         "packingAttemptComplete": False,
                         "packingItems": packing_items,
                         "packedQuantity": packed_total,
                     })
+                    if not task_reopened:
+                        raise HTTPException(status_code=500, detail="Dispatch creation failed and the packing task could not be reopened. Contact support before retrying.")
+                    await order_repository.update(
+                        {"_id": ObjectId(order_id)},
+                        {
+                            "warehouseFulfillmentStage": "packing",
+                            "packingComplete": False,
+                            "packingVerified": False,
+                            "shortageResolutionRequired": False,
+                            "updatedAt": datetime.utcnow(),
+                        },
+                    )
                     order_warehouse_id = str(order.get("warehouseId") or "")
                     task_warehouse_id = str(warehouse.get("_id") or "")
                     if str(order.get("fulfillmentMethod") or "").lower() != "warehouse" and str(order.get("logisticsMode") or "") != "farmer_to_warehouse_to_local_hub_to_delivery_partner":
