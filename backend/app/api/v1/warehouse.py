@@ -74,14 +74,16 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     if logistics_mode == "farmer_to_warehouse_to_local_hub_to_delivery_partner":
         return False
 
-    assigned_warehouse_id = str(order.get("warehouseId") or "")
-    if assigned_warehouse_id and assigned_warehouse_id != str(warehouse_id):
-        return False
-
+    # The packing task is the operational assignment for this physical
+    # warehouse. Legacy orders can retain a stale/missing order.warehouseId
+    # after receipt or reassignment; do not hide a valid task for this
+    # warehouse because that denormalized order field is stale.
     order_id = str(order.get("_id") or order.get("id") or "")
+    task_order_id = str(task.get("orderId") or "")
+    task_warehouse_id = str(task.get("warehouseId") or "")
     return (
-        str(task.get("orderId") or "") == order_id
-        and str(task.get("warehouseId") or "") == str(warehouse_id)
+        task_order_id == order_id
+        and task_warehouse_id == str(warehouse_id)
     )
 
 
@@ -10549,7 +10551,7 @@ async def get_my_outgoing_stock(
     # without an outgoing row. Recover those rows idempotently when actual quantities
     # are complete; never dispatch a shortage or a farmer-fulfillment order here.
     ready_tasks = await warehouse_packing_repository.get_by_warehouse(
-        str(warehouse["_id"]), status="all", limit=500
+        str(warehouse["_id"]), status="all", limit=2000
     )
     for task in ready_tasks:
         task_status = str(task.get("status") or "").strip().lower()
@@ -10674,7 +10676,7 @@ async def get_my_outgoing_stock(
         if (
             not task
             or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"]))
-            or task_status not in {"ready_for_dispatch", "dispatched"}
+            or task_status not in {"packed", "verified", "ready_for_dispatch", "dispatched"}
         ):
             continue
         task_lines = task.get("packingItems") or []
@@ -10685,7 +10687,7 @@ async def get_my_outgoing_stock(
         ):
             continue
         item["packingStatus"] = task_status
-        item["packingVerified"] = task_status in {"ready_for_dispatch", "dispatched"} or bool(task.get("verified"))
+        item["packingVerified"] = task_status in {"verified", "ready_for_dispatch", "dispatched"} or bool(task.get("verified"))
         eligible_outgoing.append(item)
     # Paginate only after filtering. This guarantees that a page containing
     # many ineligible/legacy rows does not suppress later valid dispatch orders.
