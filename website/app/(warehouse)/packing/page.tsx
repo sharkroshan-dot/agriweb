@@ -84,7 +84,31 @@ export default function WarehousePackingPage() {
   });
   const packingRoot = data?.data ?? data;
   const serverTasks = packingRoot?.data?.tasks ?? packingRoot?.tasks ?? EMPTY_PACKING_TASKS;
-  const tasks = useMemo(() => serverTasks.map((task: any) => ({ ...task, status: String(task.status || "ready_for_packing").toLowerCase() })), [serverTasks]);
+  const tasks = useMemo(() => {
+    // The packing API can return duplicate task documents for the same customer
+    // order + product + variant. Keep one canonical task so the queue, counts,
+    // selection and packing cards do not show the same packed line twice.
+    const unique = new Map<string, any>();
+    const statusRank: Record<string, number> = {
+      ready_for_packing: 1, assigned: 2, packing: 3, partially_packed: 4,
+      packed: 5, verified: 6, ready_for_dispatch: 7, dispatched: 8,
+    };
+    for (const raw of serverTasks) {
+      const task = { ...raw, status: String(raw.status || "ready_for_packing").toLowerCase() };
+      const orderKey = String(task.orderNumber || task.orderId || task.order?._id || task.order?.id || task.id || task._id);
+      const productKey = String(task.productId || task.packingItems?.[0]?.productId || task.items?.[0]?.productId || "no-product");
+      const variantKey = String(task.variantId || task.packingItems?.[0]?.variantId || task.items?.[0]?.variantId || "no-variant");
+      const key = [orderKey, productKey, variantKey].join("::");
+      const previous = unique.get(key);
+      if (!previous) { unique.set(key, task); continue; }
+      const previousRank = statusRank[previous.status] || 0;
+      const nextRank = statusRank[task.status] || 0;
+      const previousTime = new Date(previous.updatedAt || previous.packedAt || previous.createdAt || 0).getTime();
+      const nextTime = new Date(task.updatedAt || task.packedAt || task.createdAt || 0).getTime();
+      if (nextRank > previousRank || (nextRank === previousRank && nextTime >= previousTime)) unique.set(key, task);
+    }
+    return Array.from(unique.values());
+  }, [serverTasks]);
   const { data: shortageData, refetch: refetchShortages } = useQuery({
     queryKey: ["warehouseShortages"],
     queryFn: () => api.get("/warehouse/me/shortages", { params: { status: "all" } }),
