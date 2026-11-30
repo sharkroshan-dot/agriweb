@@ -289,7 +289,6 @@ export default function FulfillmentDispatchPage() {
           if(result?.data?.destinationWarehouseCapacityOverrideRequired||order.destinationWarehouseCapacityOverrideRequired){
             if(!destinationCapacityAcknowledged[id])throw new Error(result?.message||"Confirm destination warehouse capacity in the Operations panel before dispatch.");
           }
-          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-destination",undefined,{params:destinationCapacityAcknowledged[id]?{capacityOverrideConfirmed:true}:undefined});
         } else if(action==="assign-transfer") {
           const partner=partnerByOrder[id];if(!partner)throw new Error("Select an approved transfer team first");
           const team=teams.find((t:any)=>t.id===partner);if(!teamCanCarry(team,order))throw new Error("Select a transfer team with sufficient vehicle capacity.");
