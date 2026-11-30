@@ -121,6 +121,32 @@ class WarehouseStockRepository(BaseRepository):
             logger.error(f"Error reserving stock: {str(e)}")
             return False
 
+    async def release_reservation(
+        self,
+        product_id: str,
+        quantity: int,
+        warehouse_id: Optional[str] = None,
+        variant_id: Optional[str] = None,
+    ) -> bool:
+        """Undo a reservation without decrementing physical warehouse quantity."""
+        try:
+            query = {
+                "productId": ObjectId(product_id),
+                "deletedAt": None,
+                "reservedQuantity": {"$gte": quantity},
+            }
+            if warehouse_id:
+                query["warehouseId"] = ObjectId(warehouse_id)
+            query["variantId"] = ObjectId(variant_id) if variant_id else None
+            result = await self.collection.update_one(
+                query,
+                {"$inc": {"reservedQuantity": -quantity}, "$set": {"updatedAt": datetime.utcnow()}},
+            )
+            return result.modified_count > 0
+        except Exception as e:
+            logger.error("Error releasing stock reservation: %s", str(e))
+            return False
+
     async def release_stock(
         self,
         product_id: str,
