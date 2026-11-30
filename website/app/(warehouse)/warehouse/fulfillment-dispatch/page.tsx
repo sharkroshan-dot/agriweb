@@ -297,7 +297,7 @@ export default function FulfillmentDispatchPage() {
         } else if(action==="destination-receive") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/receive-at-destination");
         else if(action==="final-delivery") {
           if(order.currentWarehouseRole!=="destination" || destinationLegStatus(order)!=="received_at_destination") throw new Error("Confirm physical receipt at the destination district warehouse before publishing final delivery");
-          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/choose-delivery-route",undefined,{params:{route:"direct",urgent:true}});
+          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/choose-delivery-route",undefined,{params:{route:"direct",urgent:false}});
         }
         else if(action==="hub-handoff") {
           if(order.route==="inter_district") throw new Error("Inter-District orders must go directly from the destination warehouse to the customer. Local Hub transfer is not allowed.");
@@ -435,7 +435,7 @@ export default function FulfillmentDispatchPage() {
           }else if(o.route==="inter_district"){
             if(destinationLegStatus(o)==="received_at_destination"){
               if(o.currentWarehouseRole!=="destination") throw new Error("The destination warehouse must own the order after confirming physical receipt");
-              await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/choose-delivery-route",undefined,{params:{route:"direct",urgent:true}});
+              await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/choose-delivery-route",undefined,{params:{route:"direct",urgent:false}});
             }else{
               if(o.currentWarehouseRole!=="source") throw new Error("This order is not at the source warehouse. Refresh the destination transfer status.");
               const assignment:any=await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");
