@@ -74,7 +74,6 @@ export default function WarehousePackingPage() {
   const [farmAssignmentMessages, setFarmAssignmentMessages] = useState<Record<string, { kind: "success" | "error" | "info"; text: string }>>({});
   const [farmAssignedLocally, setFarmAssignedLocally] = useState<Record<string, boolean>>({});
   const [farmStartedLocally, setFarmStartedLocally] = useState<Record<string, boolean>>({});
-  const [taskStatusOverrides, setTaskStatusOverrides] = useState<Record<string, string>>({});
   const { data, isLoading, error: packingError, refetch } = useQuery({
     queryKey: ["warehousePackingTasks"],
     queryFn: () => api.get("/warehouse/me/packing-tasks", { params: { status: "all" } }),
@@ -85,7 +84,7 @@ export default function WarehousePackingPage() {
   });
   const packingRoot = data?.data ?? data;
   const serverTasks = packingRoot?.data?.tasks ?? packingRoot?.tasks ?? EMPTY_PACKING_TASKS;
-  const tasks = useMemo(() => serverTasks.map((task: any) => ({ ...task, status: taskStatusOverrides[String(task.id || task._id)] || task.status })), [serverTasks, taskStatusOverrides]);
+  const tasks = useMemo(() => serverTasks.map((task: any) => ({ ...task, status: String(task.status || "ready_for_packing").toLowerCase() })), [serverTasks]);
   const { data: shortageData, refetch: refetchShortages } = useQuery({
     queryKey: ["warehouseShortages"],
     queryFn: () => api.get("/warehouse/me/shortages", { params: { status: "all" } }),
@@ -148,7 +147,7 @@ export default function WarehousePackingPage() {
   const shortageOrderIds = new Set(unresolvedShortages.flatMap((item: any) => [item.orderId, item.orderNumber, item.order?._id, item.order?.id].filter(Boolean).map(String)));
   const taskHasOpenShortage = (task: any) => [task.orderId, task.orderNumber, task.order?.id, task.order?._id, task.id].filter(Boolean).some((id: any) => shortageOrderIds.has(String(id)));
   const visibleTasks = useMemo(() => {
-    if (queueTab === "completed") return filteredTasks.filter((task: any) => ["packed", "verified", "ready_for_dispatch", "dispatched"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task));
+    if (queueTab === "completed") return filteredTasks.filter((task: any) => ["packed", "verified", "ready_for_dispatch"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task));
     if (queueTab === "shortage") return filteredTasks.filter((task: any) => taskHasOpenShortage(task) || String(task.status || "").toLowerCase() === "customer_approval_pending");
     if (queueTab === "packing") return filteredTasks.filter((task: any) => ["assigned", "packing", "partially_packed"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task));
     return filteredTasks.filter((task: any) => String(task.status || "").toLowerCase() === "ready_for_packing" && !taskHasOpenShortage(task));
@@ -223,7 +222,6 @@ export default function WarehousePackingPage() {
     for (const task of eligible) {
       try {
         await api.put("/warehouse/me/packing-tasks/" + task.id + "/assign", { packingTeamId: teamId });
-        setTaskStatusOverrides((current) => ({ ...current, [task.id]: "assigned" }));
         assigned += 1;
       } catch (error: any) {
         const detail = error?.response?.data?.detail || error?.message;
@@ -247,9 +245,6 @@ export default function WarehousePackingPage() {
   const run = async (path: string, payload?: any) => {
     try {
       const response = payload === undefined ? await api.put(path) : await api.put(path, payload);
-      const statusAction = path.includes("/start") ? "packing" : path.includes("/complete") ? "packed" : path.includes("/verify") ? "ready_for_dispatch" : path.includes("/assign") ? "assigned" : "";
-      const taskIdMatch = path.match(/packing-tasks\/([^/]+)\//);
-      if (statusAction && taskIdMatch) setTaskStatusOverrides((current) => current[taskIdMatch[1]] === statusAction ? current : ({ ...current, [taskIdMatch[1]]: statusAction }));
       toast.success(response?.data?.message || response?.message || "Packing task updated.");
       await Promise.all([refetch(), refetchShortages()]);
     } catch (error: any) {
@@ -275,8 +270,6 @@ export default function WarehousePackingPage() {
       const root = response?.data?.data ?? response?.data ?? response;
       const persistedStatus = String(root?.status || "").toLowerCase();
       const shortageFlag = persistedStatus === "customer_approval_pending" || Boolean(root?.shortageDetectedAfterPacking || root?.shortageResolutionRequired || items.some((item: any) => { const line = (t.packingItems || []).find((x: any) => String(x.productId) === String(item.productId) && String(x.variantId || "") === String(item.variantId || "")); return Number(item.packedQuantity) < Number(line?.quantityRequired || 0); }));
-      const nextStatus = shortageFlag ? "customer_approval_pending" : persistedStatus === "ready_for_dispatch" ? persistedStatus : "ready_for_dispatch";
-      setTaskStatusOverrides((current) => ({ ...current, [String(root?.id || root?._id || t.id)]: nextStatus }));
       if (shortageFlag) {
         await refetchShortages();
         const refreshed = await api.get("/warehouse/me/shortages", { params: { status: "all" } });
@@ -365,7 +358,7 @@ export default function WarehousePackingPage() {
                   { id: "queue", label: "Packing Queue", count: unfinishedCount },
                   { id: "packing", label: "In Packing", count: packingCount },
                   { id: "shortage", label: "Shortage", count: shortageTaskCount },
-                  { id: "completed", label: "Completed", count: completedCount },
+                  { id: "completed", label: "Ready for Dispatch", count: completedCount },
                 ] as const).map((tab) => (
                   <button key={tab.id} type="button" onClick={() => { setQueueTab(tab.id); setSelectedOrderId(""); }} className={`min-w-0 rounded-lg px-2 py-2 text-center transition-colors ${queueTab === tab.id ? "bg-emerald-700 text-white shadow-sm" : "text-slate-600 hover:bg-white"}`}>
                     <span className="block truncate text-xs font-semibold sm:text-sm">{tab.label}</span>
