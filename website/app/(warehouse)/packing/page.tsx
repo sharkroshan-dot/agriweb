@@ -50,6 +50,8 @@ const matchesPackingDate = (task: any, period: string): boolean => {
 const isUnfinishedPackingTask = (task: any) =>
   ["ready_for_packing", "assigned", "packing", "partially_packed"].includes(String(task?.status || "").toLowerCase());
 
+const EMPTY_PACKING_TASKS: any[] = [];
+
 export default function WarehousePackingPage() {
   const searchParams = useSearchParams();
   const requestedOrderId = searchParams.get("orderId") || "";
@@ -82,7 +84,7 @@ export default function WarehousePackingPage() {
     refetchOnReconnect: true,
   });
   const packingRoot = data?.data ?? data;
-  const serverTasks = packingRoot?.data?.tasks ?? packingRoot?.tasks ?? [];
+  const serverTasks = packingRoot?.data?.tasks ?? packingRoot?.tasks ?? EMPTY_PACKING_TASKS;
   const tasks = useMemo(() => serverTasks.map((task: any) => ({ ...task, status: taskStatusOverrides[String(task.id || task._id)] || task.status })), [serverTasks, taskStatusOverrides]);
   const { data: shortageData, refetch: refetchShortages } = useQuery({
     queryKey: ["warehouseShortages"],
@@ -247,7 +249,7 @@ export default function WarehousePackingPage() {
       const response = payload === undefined ? await api.put(path) : await api.put(path, payload);
       const statusAction = path.includes("/start") ? "packing" : path.includes("/complete") ? "packed" : path.includes("/verify") ? "ready_for_dispatch" : path.includes("/assign") ? "assigned" : "";
       const taskIdMatch = path.match(/packing-tasks\/([^/]+)\//);
-      if (statusAction && taskIdMatch) setTaskStatusOverrides((current) => ({ ...current, [taskIdMatch[1]]: statusAction }));
+      if (statusAction && taskIdMatch) setTaskStatusOverrides((current) => current[taskIdMatch[1]] === statusAction ? current : ({ ...current, [taskIdMatch[1]]: statusAction }));
       toast.success(response?.data?.message || response?.message || "Packing task updated.");
       await Promise.all([refetch(), refetchShortages()]);
     } catch (error: any) {
