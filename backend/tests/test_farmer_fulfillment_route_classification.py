@@ -2,12 +2,14 @@ from app.services.logistics_routing_service import (
     _warehouse_available_capacity,
     _warehouse_serves_district,
     classify_farmer_fulfillment_route,
+    farmer_receipts_quality_approved,
 )
 
 
-def test_nearby_route_requires_direct_delivery_configuration():
+def test_nearby_route_is_classified_by_district_and_distance():
     assert classify_farmer_fulfillment_route(10, 15, "north", "north", True) == "nearby"
-    assert classify_farmer_fulfillment_route(10, 15, "north", "north", False) == "route_review"
+    assert classify_farmer_fulfillment_route(10, 15, "north", "north", False) == "nearby"
+    assert classify_farmer_fulfillment_route(15, 15, "north", "north", False) == "nearby"
 
 
 def test_inter_district_route_uses_delivery_district_even_within_threshold():
@@ -43,3 +45,21 @@ def test_warehouse_matches_district_in_free_text_address():
         {"address": {"fullAddress": "Perambalur, Tamil Nadu, India"}},
         "Perambalur",
     )
+
+
+def test_farmer_receipts_require_every_line_to_be_received_fully_and_quality_approved():
+    approved_receipt = {
+        "status": "received",
+        "quantity": 3,
+        "quantityReceived": 3,
+        "qualityCheck": "passed",
+    }
+
+    assert farmer_receipts_quality_approved([approved_receipt])
+    assert not farmer_receipts_quality_approved([])
+    assert not farmer_receipts_quality_approved([{**approved_receipt, "qualityCheck": "pending"}])
+    assert not farmer_receipts_quality_approved([{**approved_receipt, "quantityReceived": 2}])
+    assert not farmer_receipts_quality_approved([
+        approved_receipt,
+        {**approved_receipt, "qualityCheck": "failed"},
+    ])

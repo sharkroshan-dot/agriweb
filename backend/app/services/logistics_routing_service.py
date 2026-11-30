@@ -83,6 +83,40 @@ def classify_farmer_fulfillment_route(
     return "needs_location"
 
 
+def farmer_receipts_quality_approved(receipts: list[Dict[str, Any]]) -> bool:
+    """Require a complete physical receipt and an explicit passing QC result per line."""
+    if not receipts:
+        return False
+
+    approved_values = {"passed", "pass", "approved", "accepted", "good", "ok"}
+    for row in receipts:
+        status = str(row.get("status") or "").strip().lower()
+        quality = str(row.get("qualityCheck") or row.get("quality_check") or row.get("qualityStatus") or "").strip().lower()
+        if status not in {"received", "stored"} or quality not in approved_values:
+            return False
+
+        expected_value = next(
+            (row.get(key) for key in ("quantity", "expectedQuantity", "plannedQuantity", "declaredQuantity") if row.get(key) is not None),
+            0,
+        )
+        received_value = next(
+            (row.get(key) for key in (
+                "quantityReceived", "receivedQuantity", "actualQuantityReceived",
+                "actualReceivedQuantity", "receivedQty", "usableQuantity",
+            ) if row.get(key) is not None),
+            expected_value,
+        )
+        try:
+            expected = float(expected_value or 0)
+            received = float(received_value or 0)
+        except (TypeError, ValueError):
+            return False
+        if expected < 0 or received + 1e-9 < expected:
+            return False
+
+    return True
+
+
 async def nearest_warehouse(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     docs = await MongoDB.get_collection("warehouses").find({
         "deletedAt": None,

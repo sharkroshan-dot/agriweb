@@ -28,7 +28,7 @@ from app.schemas.warehouse import (
 )
 from app.services.warehouse_service import WarehouseService
 from app.services.user_service import UserService
-from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, nearest_local_hub, warehouse_for_district
+from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, nearest_local_hub, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
 from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN
 from app.repositories.warehouse_packing_repository import warehouse_packing_repository
@@ -62,6 +62,81 @@ def _make_json_safe(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     return value
+
+
+def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], warehouse_id: str) -> bool:
+    fulfillment_method = str(
+        order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    if fulfillment_method and fulfillment_method not in {"warehouse", "warehouse_fulfillment"}:
+        return False
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower()
+    if logistics_mode == "farmer_to_warehouse_to_local_hub_to_delivery_partner":
+        return False
+
+    assigned_warehouse_id = str(order.get("warehouseId") or "")
+    if assigned_warehouse_id and assigned_warehouse_id != str(warehouse_id):
+        return False
+
+    order_id = str(order.get("_id") or order.get("id") or "")
+    return (
+        str(task.get("orderId") or "") == order_id
+        and str(task.get("warehouseId") or "") == str(warehouse_id)
+    )
+
+
+def _packing_task_fully_dispatched(task: Dict[str, Any], outgoing_rows: List[Dict[str, Any]]) -> bool:
+    packing_items = task.get("packingItems") or []
+    if not packing_items or not outgoing_rows:
+        return False
+    if any(str(row.get("status") or "").strip().lower() != "dispatched" for row in outgoing_rows):
+        return False
+
+    dispatched_by_item: Dict[tuple, float] = {}
+    for row in outgoing_rows:
+        key = (str(row.get("productId") or ""), str(row.get("variantId") or ""))
+        dispatched_by_item[key] = dispatched_by_item.get(key, 0.0) + float(row.get("quantity") or 0)
+
+    for item in packing_items:
+        key = (str(item.get("productId") or ""), str(item.get("variantId") or ""))
+        if not key[0]:
+            return False
+        quantity = item.get("packedQuantity")
+        if quantity is None:
+            quantity = item.get("quantityRequired")
+        required = float(quantity or 0)
+        if required <= 0 or dispatched_by_item.get(key, 0.0) + 1e-9 < required:
+            return False
+    return True
+
+
+async def _reconcile_dispatched_packing_tasks(warehouse_id: str, order_ids: List[str]) -> None:
+    for order_id in set(order_ids):
+        if not ObjectId.is_valid(order_id):
+            continue
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            continue
+        tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": None,
+        }, skip=0, limit=5000)
+        for task in tasks:
+            if str(task.get("status") or "").strip().lower() not in {
+                "packed", "verified", "ready_for_dispatch"
+            }:
+                continue
+            if not _is_warehouse_dispatch_task(order, task, warehouse_id):
+                continue
+            if not _packing_task_fully_dispatched(task, outgoing_rows):
+                continue
+            dispatched_at = task.get("dispatchedAt") or datetime.utcnow()
+            await warehouse_packing_repository.update_task(str(task["_id"]), {
+                "status": "dispatched",
+                "dispatchedAt": dispatched_at,
+            })
 
 
 async def _resolve_dispatch_order_display(order: Dict[str, Any]) -> Dict[str, Any]:
@@ -3478,6 +3553,14 @@ async def get_farmer_fulfillment_transfers(
             and int(consolidation.get("receivedLegs") or 0) >= int(consolidation.get("totalLegs") or 0)
             and (not receipt_rows or len(fully_received_lines) == len(receipt_rows))
         )
+        quality_receipts = receipt_rows
+        if destination_receipt_complete and not farmer_receipts_quality_approved(quality_receipts):
+            quality_receipts = await incoming_stock_repository.find_many({
+                "orderId": {"$in": [order["_id"], str(order["_id"])]},
+                "sourceMode": "farmer_fulfillment_transfer",
+                "deletedAt": None,
+            }, skip=0, limit=1000)
+        quality_approved = farmer_receipts_quality_approved(quality_receipts)
 
         if is_destination_warehouse and destination_receipt_complete:
             # The inter-warehouse leg is complete. Route and dispatch operations
@@ -3560,6 +3643,8 @@ async def get_farmer_fulfillment_transfers(
             "directDeliveryConfigured": direct_delivery_configured,
             "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
             "physicalReceiptConfirmed": physical_receipt_confirmed,
+            "qualityApproved": quality_approved,
+            "qualityCheckStatus": "passed" if quality_approved else "pending",
             "receivedLineCount": len(fully_received_lines),
             "incomingLineCount": len(receipt_rows),
             "routeDataComplete": route_category != "needs_location" or is_multi_warehouse_order,
@@ -3567,6 +3652,7 @@ async def get_farmer_fulfillment_transfers(
             "routeDecisionReason": order.get("routeDecisionReason"),
             "pickupSchedule": order.get("pickupSchedule") or {"timezone": "Asia/Kolkata", "start": "20:00", "end": "06:00"},
             "downstreamTransferSchedule": order.get("downstreamTransferSchedule") or {"timezone": "Asia/Kolkata", "start": "06:00", "end": "20:00"},
+            "currentWarehouseLocation": source_location,
             "sourceWarehouseLocation": order.get("sourceWarehouseLocation") or source_location,
             "destinationWarehouseLocation": order.get("destinationWarehouseLocation"),
             "localHubLocation": order.get("nearbyFulfillmentLocation") or order.get("localHubLocation"),
@@ -4723,6 +4809,8 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
             return False
     if not incoming or any(not _complete_sealed_receipt(x) for x in incoming):
         raise HTTPException(status_code=400, detail="Confirm physical arrival and complete quantity receipt before dispatching the sealed farmer-packed order")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before dispatching to the local hub.")
     hub_id = order.get("nearbyFulfillmentLocationId")
     hubs = MongoDB.get_collection("fulfillment_hubs")
     # Use the same transfer manifest collection consumed by partner assignment,
@@ -5276,6 +5364,8 @@ async def publish_nearby_farmer_fulfillment_delivery(
             received = expected if str(row.get("status") or "").lower() in ("received", "stored") else 0.0
         if str(row.get("status") or "").lower() not in ("received", "stored") or received + 1e-9 < expected:
             raise HTTPException(status_code=409, detail="The complete shipment must be physically received before publishing delivery")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before publishing delivery.")
     address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
     if not isinstance(address, dict):
         address = {}
@@ -5396,6 +5486,8 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
         expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
         if str(row.get("status") or "").lower() not in ("received", "stored") or _received_quantity(row) + 1e-9 < expected:
             raise HTTPException(status_code=409, detail="The complete shipment must be physically received before final delivery assignment")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before final delivery assignment.")
     members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
     member = next((m for m in members if str(m.get("deliveryPartnerId") or "") == deliveryPartnerId), None)
     if not member:
@@ -6369,6 +6461,8 @@ async def dispatch_farmer_fulfillment_to_destination(
             return False
     if not incoming or any(not _complete_transfer_receipt(row) for row in incoming):
         raise HTTPException(status_code=400, detail="Physically receive the complete farmer-packed shipment before dispatch")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before destination transfer.")
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     leg = await legs.find_one({
         "orderId": ObjectId(order_id),
@@ -9521,6 +9615,41 @@ async def get_packing_tasks(status: Optional[str] = None, current_user: dict = D
         logger.exception("Failed to reconcile stored warehouse orders into packing tasks")
 
     tasks = await warehouse_packing_repository.get_by_warehouse(str(warehouse["_id"]), status)
+    task_order_ids = {
+        str(task.get("orderId"))
+        for task in tasks
+        if task.get("orderId") and ObjectId.is_valid(str(task.get("orderId")))
+    }
+    if task_order_ids:
+        order_id_values = [
+            value
+            for order_id in task_order_ids
+            for value in (ObjectId(order_id), order_id)
+        ]
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": order_id_values},
+            "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+            "deletedAt": None,
+        }, skip=0, limit=5000)
+        outgoing_by_order: Dict[str, List[Dict[str, Any]]] = {}
+        for row in outgoing_rows:
+            outgoing_by_order.setdefault(str(row.get("orderId") or ""), []).append(row)
+
+        for task in tasks:
+            task_status = str(task.get("status") or "").strip().lower()
+            if task_status not in {"packed", "verified", "ready_for_dispatch"}:
+                continue
+            if not _packing_task_fully_dispatched(
+                task, outgoing_by_order.get(str(task.get("orderId") or ""), [])
+            ):
+                continue
+            dispatched_at = datetime.utcnow()
+            await warehouse_packing_repository.update_task(str(task["_id"]), {
+                "status": "dispatched",
+                "dispatchedAt": dispatched_at,
+            })
+            task["status"] = "dispatched"
+            task["dispatchedAt"] = dispatched_at
     tasks = _make_json_safe(tasks)
     for task in tasks:
         task["id"] = str(task["_id"])
@@ -10430,15 +10559,8 @@ async def get_my_outgoing_stock(
         if not ObjectId.is_valid(order_id):
             continue
         order = await order_repository.get_by_id(order_id)
-        fulfillment_method = str(
-            (order or {}).get("fulfillmentMethod")
-            or (order or {}).get("fulfillment_method")
-            or ""
-        ).strip().lower().replace("-", "_").replace(" ", "_")
-        if not order or fulfillment_method not in {"warehouse", "warehouse_fulfillment"}:
+        if not order or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"])):
             # Farmer Fulfillment uses its dedicated transfer workflow.
-            continue
-        if str(order.get("warehouseId") or "") != str(warehouse["_id"]):
             continue
         if bool(order.get("shortageResolutionRequired")) or str(
             order.get("warehouseFulfillmentStage") or ""
@@ -10536,8 +10658,7 @@ async def get_my_outgoing_stock(
             )
             if matched_line:
                 item["unit"] = matched_line.get("unit") or item.get("unit")
-        fulfillment_method = str((order or {}).get("fulfillmentMethod") or (order or {}).get("fulfillment_method") or "").strip().lower()
-        if not order or fulfillment_method not in {"warehouse", "warehouse_fulfillment", "warehouse-fulfillment"}:
+        if not order:
             continue
         if bool(order.get("shortageResolutionRequired")) or str(order.get("warehouseFulfillmentStage") or "").lower() == "shortage_pending":
             continue
@@ -10547,7 +10668,11 @@ async def get_my_outgoing_stock(
             tasks = await warehouse_packing_repository.get_by_order_all(order_id)
             task = next((t for t in tasks if str(t.get("warehouseId") or "") == str(warehouse["_id"])), None)
         task_status = str((task or {}).get("status") or "").strip().lower()
-        if not task or str(task.get("warehouseId") or "") != str(warehouse["_id"]) or task_status not in {"ready_for_dispatch", "dispatched"}:
+        if (
+            not task
+            or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"]))
+            or task_status not in {"ready_for_dispatch", "dispatched"}
+        ):
             continue
         task_lines = task.get("packingItems") or []
         if not task_lines or any(
@@ -10614,6 +10739,11 @@ async def get_my_outgoing_stock(
                 })
             except Exception as exc:
                 logger.warning("Could not reconcile outgoing status for order %s: %s", order_id, exc)
+
+    await _reconcile_dispatched_packing_tasks(
+        str(warehouse["_id"]),
+        [str(item.get("orderId") or "") for item in outgoing],
+    )
 
     # Enrich ordinary warehouse dispatch rows with the same distance/district
     # classification used by Farmer Fulfillment Transfers. Resolve saved-address

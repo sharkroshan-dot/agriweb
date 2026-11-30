@@ -42,6 +42,10 @@ docker-compose logs -f mobile
 - **Prometheus**: http://localhost:9090
 - **Grafana**: http://localhost:3001 (admin/admin)
 
+The development MongoDB service runs as a single-node replica set (`rs0`), which
+is required for atomic B2B quote acceptance. Compose initializes the replica set
+automatically before starting the backend.
+
 ---
 
 ## 💻 Option 2: Local Development
@@ -66,6 +70,31 @@ cp .env.example .env
 python run.py
 # Or with auto-reload: uvicorn app.main:app --reload --port 8000
 ```
+
+If you use a locally installed MongoDB instead of Docker, B2B batch acceptance
+requires it to run as a single-node replica set. Keep your existing data and add
+the following to the MongoDB configuration file. On this machine, it is
+`C:\Program Files\MongoDB\Server\8.2\bin\mongod.cfg`:
+
+```yaml
+replication:
+    replSetName: rs0
+```
+
+Edit the config as Administrator, then restart the Windows service from an
+elevated PowerShell. Initialize the replica set once from the backend Python
+environment:
+
+```powershell
+Restart-Service MongoDB
+python -c "from pymongo import MongoClient; print(MongoClient('mongodb://127.0.0.1:27017').admin.command('replSetInitiate', {'_id': 'rs0', 'members': [{'_id': 0, 'host': '127.0.0.1:27017'}]}))"
+python -c "from pymongo import MongoClient; h=MongoClient('mongodb://127.0.0.1:27017').admin.command('hello'); print(h.get('setName'), h.get('isWritablePrimary'))"
+```
+
+Set `MONGODB_URI` in the project-root `.env` to
+`mongodb://127.0.0.1:27017/?replicaSet=rs0`. If MongoDB uses authentication,
+retain your existing credentials and add `replicaSet=rs0` to its query string.
+Restart the backend after the replica set reports `PRIMARY`.
 
 ### Website (Next.js 15)
 
@@ -488,6 +517,62 @@ The website uses shared UI primitives and global design tokens for controls, car
 
 ### CI
 GitHub Actions validates website lint/build, backend compilation/tests, Flutter analysis/tests, dependency auditing, and basic committed-secret hygiene.
+
+
+
+
+it take more time to move to the other process for example if i fill the details after click the login button it can go the next page is correspondin login page that can display too late (take more time for the process) 
+
+checklist 
+
+delivery fee in buy the product
+
+farmers : 
+
+in the cooperative who can recieve quotation request and acept for the quotation
+
+
+voice assistant page can involve to the copilot bottom right corner 
+
+the AI Farm Advisor page have in the AI Predictions page but i want to involve the page to the crop advisor page 
+
+
+problem statement 
+
+1) the product validity is 3/4 days if the product no one can buy it what can i do for it --- solution ?????????????
+        form as a blackgold as per the actual rate of waste product then sell to the farmer (low price as per the market price)
+
+
+2) the delivery like a swigggy but if the user want the product particult time (they can go to outing then the reach to the house is late ) as per the user time the delivery partner deliver the product (include immediate) 
+
+
+
+
+
+in the farmer login the order page UI is not clear and neat so change the UI in neat and clean using the user experience 
+
+
+whatever the changes can made in the git https://github.com/sharkroshan-dot/agriweb/
+i have use this cmmand for pull the changes into the local machine for run the project 
+
+git checkout feature/farmer-fulfillment-order-workflow-20261002
+git pull origin feature/farmer-fulfillment-order-workflow-20261002
+
+
+
+how the AI price check is working in the create RFQ page 
+
+
+again it display only one order in the fullfillment&dispatch page so check and correct it and display the all order after packing 
+
+
+
+
+
+
+
+
+
 
 
 
