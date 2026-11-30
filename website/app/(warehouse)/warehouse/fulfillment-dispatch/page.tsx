@@ -369,9 +369,6 @@ export default function FulfillmentDispatchPage() {
     }
     setWorking("assign-transfer-groups");
     let assigned=0;const errors:string[]=[];const skipped:string[]=[];
-    // Re-read the authoritative transfer queue immediately before writes.
-    // The page refresh interval is not sufficient protection against a transfer
-    // starting in another session while this assignment dialog remains open.
     let latestFarmerOrders:any[]=[];
     try{
       const latestResponse=await api.get("/warehouse/me/farmer-fulfillment-transfers");
@@ -388,32 +385,18 @@ export default function FulfillmentDispatchPage() {
       for(const order of group.items){
         try{
           const latest=latestById.get(String(order.id));
-          if(!latest){
-            skipped.push((order.orderNumber||order.id)+" (not found in latest transfer queue)");
-            continue;
-          }
+          if(!latest){skipped.push((order.orderNumber||order.id)+" (not found in latest transfer queue)");continue;}
           const legStatus=destinationLegStatus(latest);
-          if(legStatus==="received_at_destination"){
-            skipped.push((order.orderNumber||order.id)+" (destination receipt confirmed; no inter-district pickup team is required)");
+          if(["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)){
+            skipped.push((order.orderNumber||order.id)+" ("+legStatus.replace(/_/g," ")+")");
             continue;
           }
-              throw new Error("Local-hub transfer is not ready for pickup-team assignment (status: "+(hubStatus||"not available")+")");
-            }
+          if(legStatus==="awaiting_team_assignment"){
+            await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           }else{
-            if(["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)){
-              skipped.push((order.orderNumber||order.id)+" ("+legStatus.replace(/_/g," ")+")");
-              continue;
-            }
-            if(legStatus==="awaiting_team_assignment"){
-              // Destination manifest already exists and is waiting for a team.
-              await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
-            }else{
-              if(!latest.destinationWarehouseId){
-                await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
-              }
-              await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
-              await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
-            }
+            if(!latest.destinationWarehouseId) await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
+            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
+            await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           }
           assigned++;
         }catch(e:any){errors.push((order.orderNumber||order.id)+": "+(e?.message||"assignment failed"));}
@@ -421,16 +404,10 @@ export default function FulfillmentDispatchPage() {
     }
     setWorking("");
     await refresh();
-    if(errors.length){
-      toast.error(errors.slice(0,3).join("; "));
-      return;
-    }
-    if(skipped.length&&assigned===0){
-      toast.error("No pickup team was assigned. These transfers have already been assigned, started, or arrived: "+skipped.slice(0,4).join("; "));
-      return;
-    }
+    if(errors.length){toast.error(errors.slice(0,3).join("; "));return;}
+    if(skipped.length&&assigned===0){toast.error("No transfer team was assigned. Already assigned, dispatched or received orders were left unchanged: "+skipped.slice(0,4).join("; "));return;}
     if(skipped.length)toast.success("Assigned "+assigned+" transfer team(s). Already assigned or started orders were left unchanged: "+skipped.slice(0,3).join("; "));
-    else toast.success("Transfer pickup team assigned for "+assigned+" order(s). Orders are prepared and have not been dispatched.");
+    else toast.success("Transfer pickup team assigned for "+assigned+" order(s). Orders are prepared for source-to-destination warehouse transfer.");
     setTransferPreparationOpen(false);
   };
   const selectAllEligibleOrders=()=>setSelectedOrders(Object.fromEntries(allEligibleDispatchOrders.map((o:any)=>[o.source+":"+o.id,true])));
@@ -459,15 +436,10 @@ export default function FulfillmentDispatchPage() {
             if(destinationLegStatus(o)==="received_at_destination"){
               if(o.currentWarehouseRole!=="destination") throw new Error("The destination warehouse must own the order after confirming physical receipt");
               await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/choose-delivery-route",undefined,{params:{route:"direct",urgent:true}});
-            }
-                await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/handoff-local-hub");
-              }
             }else{
-              // Only source-warehouse orders without an existing transfer
-              // receipt may create/dispatch the destination leg.
-              if(o.currentWarehouseRole!=="source")throw new Error("This order is not at the source warehouse and its destination receipt is not confirmed. Refresh the transfer status.");
+              if(o.currentWarehouseRole!=="source") throw new Error("This order is not at the source warehouse. Refresh the destination transfer status.");
               const assignment:any=await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");
-              if(assignment?.data?.destinationWarehouseCapacityOverrideRequired||o.destinationWarehouseCapacityOverrideRequired)throw new Error(assignment?.message||"Destination warehouse capacity requires manual review");
+              if(assignment?.data?.destinationWarehouseCapacityOverrideRequired||o.destinationWarehouseCapacityOverrideRequired) throw new Error(assignment?.message||"Destination warehouse capacity requires manual review");
               await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-destination");
             }
           }else if(o.route==="multi_warehouse"&&o.canDispatchToConsolidation){
