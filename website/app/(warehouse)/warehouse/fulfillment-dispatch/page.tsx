@@ -195,9 +195,14 @@ function warehouseStage(x:any) {
 type DispatchStatus = "Ready for Dispatch" | "Partner Assigned" | "Dispatched / In Transit" | "Arrived at Destination" | "Received at Destination" | "Delivered" | "Not Dispatch Ready";
 const destinationLegStatusOfOrder=(order:any)=>destinationLegStatus(order);
 const dispatchStatusOf=(x:any):DispatchStatus=>{
-  // Use the same normalized transfer-leg status as the Operations panel.
-  // A confirmed destination receipt is a completed warehouse-to-warehouse
-  // transfer and must leave the Ready for Dispatch queue.
+  // For warehouse orders, a completed packing task is the source of truth for
+  // the Packing -> Dispatch handoff. Legacy outgoing rows can carry a stale
+  // "dispatched" status without a real dispatch timestamp; honor the task first.
+  const packingState=norm(x.packingStatus);
+  const hasActualDispatchTimestamp=Boolean(x.dispatchedAt||x.dispatchCompletedAt||x.deliveryStartedAt||x.deliveredAt);
+  const readyPackingStates=["packed","packing_completed","packing_complete","quality_approved","qc_passed","ready_for_dispatch","ready_to_dispatch"];
+  if(x.source!=="farmer"&&readyPackingStates.includes(packingState)&&!hasActualDispatchTimestamp)return "Ready for Dispatch";
+  // Use the normalized transfer-leg status for actual warehouse transfers.
   const destinationLegStatus=destinationLegStatusOfOrder(x);
   if(destinationLegStatus==="received_at_destination")return "Received at Destination";
   if(destinationLegStatus==="awaiting_team_assignment")return "Ready for Dispatch";
@@ -215,9 +220,6 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   const hasAssignedPartner=assignedFields.some(v=>v!==null&&v!==undefined&&(typeof v==="object"?Object.keys(v).length>0:String(v).trim()!==""));
   if(hasAssignedPartner||values.some(s=>["partner_assigned","delivery_partner_assigned","assigned","team_assigned","transfer_team_assigned","pickup_team_assigned"].includes(s)))return "Partner Assigned";
   const readyStates=["packed","packing_completed","packing_complete","quality_approved","qc_passed","ready_for_dispatch","ready_to_dispatch","to_route","ready_for_transfer","received_transfer","stored","consolidated","consolidation_portions_received"];
-  const packingState=norm(x.packingStatus);
-  const hasActualDispatchTimestamp=Boolean(x.dispatchedAt||x.dispatchCompletedAt||x.deliveryStartedAt||x.deliveredAt);
-  if(readyStates.includes(packingState)&&!hasActualDispatchTimestamp)return "Ready for Dispatch";
   if(values.some(s=>["dispatched","in_transit","out_for_delivery","shipped","dispatch_completed","delivery_in_progress"].includes(s)))return "Dispatched / In Transit";
   if(values.some(s=>readyStates.includes(s))||x.physicalReceiptConfirmed===true)return "Ready for Dispatch";
   return "Not Dispatch Ready";
