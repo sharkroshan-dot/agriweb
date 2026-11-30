@@ -10033,15 +10033,45 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
 
 @router.get("/me/orders/{order_id}/fulfillment-check")
 async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depends(get_current_user)):
-    """Return a hard completion checklist before a warehouse order can dispatch."""
+    """Return a hard completion checklist before a warehouse order can dispatch.
+
+    Warehouse packing tasks and outgoing shipment rows are the authoritative
+    records for warehouse ownership. Older customer order documents may not
+    have warehouseId populated (or may retain a stale value), even though this
+    warehouse completed packing and created the outgoing shipment.
+    """
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can audit fulfillment")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     order = await order_repository.get_by_id(order_id)
-    if not warehouse or not order or str(order.get("warehouseId")) != str(warehouse["_id"]):
+    if not warehouse or not order:
         raise HTTPException(status_code=404, detail="Warehouse order not found")
-    tasks = await warehouse_packing_repository.get_by_order_all(order_id)
-    outgoing = await outgoing_stock_repository.find_many({"orderId": ObjectId(order_id), "warehouseId": ObjectId(str(warehouse["_id"])), "deletedAt": None}, skip=0, limit=1000)
+
+    warehouse_id = str(warehouse["_id"])
+    order_refs = [ObjectId(order_id), order_id]
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    all_tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+    tasks = [
+        task for task in all_tasks
+        if str(task.get("warehouseId") or "") == warehouse_id
+    ]
+    outgoing = await outgoing_stock_repository.find_many({
+        "orderId": {"$in": order_refs},
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": None,
+    }, skip=0, limit=1000)
+
+    # Fall back to the legacy order-level assignment only when neither
+    # warehouse-owned operational record exists. This prevents unrelated
+    # warehouses from auditing an order while supporting older schemas.
+    if (
+        str(order.get("warehouseId") or "") != warehouse_id
+        and not tasks
+        and not outgoing
+    ):
+        raise HTTPException(status_code=404, detail="Warehouse order not found for this warehouse")
     required = [{"productId": str(i.get("productId")), "variantId": str(i.get("variantId") or ""), "quantity": float(i.get("quantity") or 0), "productName": i.get("productName") or "Product"} for i in (order.get("items") or [])]
     packed = {}
     for t in tasks:
