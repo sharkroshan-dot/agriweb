@@ -74,18 +74,17 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     # farmer-fulfilled order into this queue.
     if fulfillment_method in {"farmer", "farmer_fulfillment", "farmer_fulfilled"}:
         return False
-    warehouse_methods = {
-        "warehouse", "warehouse_fulfillment", "warehouse_fulfilled",
-        "warehouse_fulfilment", "warehouse_order", "warehouse_delivery",
-    }
-    if fulfillment_method and fulfillment_method not in warehouse_methods:
-        return False
-
-    # Do not reject a real warehouse packing task solely because an old order
-    # snapshot still contains a farmer-to-warehouse logisticsMode. That field
-    # describes an earlier routing plan; the task's warehouseId and orderId
-    # establish which warehouse actually packed this order. Farmer-fulfilled
-    # orders remain excluded by the explicit fulfillment_method check above.
+    # Do not require a particular fulfillmentMethod label here. Older
+    # customer orders use several legacy values (and some have no value at all),
+    # while the warehouse-owned packing task is the authoritative record that
+    # this order entered and completed this warehouse's packing workflow.
+    # Explicit farmer-fulfillment orders remain excluded above. This avoids
+    # hiding correctly packed customer orders because a legacy enum differs.
+    #
+    # Also do not reject a real warehouse packing task solely because an old
+    # order snapshot still contains a farmer-to-warehouse logisticsMode. That
+    # field describes an earlier routing plan; task warehouseId + orderId
+    # establish which warehouse actually packed this order.
     order_id = str(order.get("_id") or order.get("id") or "")
     task_order_id = str(task.get("orderId") or "")
     task_warehouse_id = str(task.get("warehouseId") or "")
