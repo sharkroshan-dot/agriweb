@@ -196,7 +196,7 @@ export default function WarehousePackingPage() {
 
   const unfinishedCount = filteredTasks.filter((task: any) => String(task.status || "").toLowerCase() === "ready_for_packing" && !taskHasOpenShortage(task)).length;
   const packingCount = filteredTasks.filter((task: any) => ["assigned", "packing", "partially_packed"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task)).length;
-  const completedCount = filteredTasks.filter((task: any) => ["packed", "verified", "ready_for_dispatch", "dispatched"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task)).length;
+  const completedCount = filteredTasks.filter((task: any) => ["packed", "verified", "ready_for_dispatch"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task)).length;
   const shortageTaskCount = unresolvedShortages.length;
   const finishedCount = filteredTasks.filter((task: any) => !isUnfinishedPackingTask(task)).length;
 
