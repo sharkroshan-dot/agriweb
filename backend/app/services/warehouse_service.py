@@ -1072,11 +1072,14 @@ class WarehouseService:
         if assigned_warehouse_id and assigned_warehouse_id != str(data.warehouseId):
             return None
 
+        warehouse_ref = ObjectId(data.warehouseId)
+        product_ref = ObjectId(data.productId)
+        variant_ref = ObjectId(data.variantId) if data.variantId else None
         stock = await warehouse_stock_repository.find_one({
-            "warehouseId": ObjectId(data.warehouseId),
-            "productId": ObjectId(data.productId),
-            "variantId": ObjectId(data.variantId) if data.variantId else None,
-            "deletedAt": None
+            "warehouseId": {"$in": [warehouse_ref, data.warehouseId]},
+            "productId": {"$in": [product_ref, data.productId]},
+            "variantId": {"$in": [variant_ref, str(variant_ref)]} if variant_ref else None,
+            "deletedAt": None,
         })
         if not stock or float(stock.get("quantity", 0) or 0) < float(data.quantity):
             logger.warning(
