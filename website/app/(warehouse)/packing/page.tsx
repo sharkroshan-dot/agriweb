@@ -273,8 +273,10 @@ export default function WarehousePackingPage() {
     try {
       const response = await api.put("/warehouse/me/packing-tasks/" + t.id + "/complete", { items, packedQuantity: items.reduce((sum: number, item: any) => sum + Number(item.packedQuantity || 0), 0), packageId: t.packageId || undefined });
       const root = response?.data?.data ?? response?.data ?? response;
-      const shortageFlag = Boolean(root?.shortageDetectedAfterPacking || root?.shortageResolutionRequired || items.some((item: any) => { const line = (t.packingItems || []).find((x: any) => String(x.productId) === String(item.productId) && String(x.variantId || "") === String(item.variantId || "")); return Number(item.packedQuantity) < Number(line?.quantityRequired || 0); }));
-      setTaskStatusOverrides((current) => ({ ...current, [t.id]: shortageFlag ? "customer_approval_pending" : "ready_for_dispatch" }));
+      const persistedStatus = String(root?.status || "").toLowerCase();
+      const shortageFlag = persistedStatus === "customer_approval_pending" || Boolean(root?.shortageDetectedAfterPacking || root?.shortageResolutionRequired || items.some((item: any) => { const line = (t.packingItems || []).find((x: any) => String(x.productId) === String(item.productId) && String(x.variantId || "") === String(item.variantId || "")); return Number(item.packedQuantity) < Number(line?.quantityRequired || 0); }));
+      const nextStatus = shortageFlag ? "customer_approval_pending" : persistedStatus === "ready_for_dispatch" ? persistedStatus : "ready_for_dispatch";
+      setTaskStatusOverrides((current) => ({ ...current, [String(root?.id || root?._id || t.id)]: nextStatus }));
       if (shortageFlag) {
         await refetchShortages();
         const refreshed = await api.get("/warehouse/me/shortages", { params: { status: "all" } });
