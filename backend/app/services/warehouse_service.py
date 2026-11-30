@@ -1055,7 +1055,7 @@ class WarehouseService:
                 packing_task
                 and str(packing_task.get("orderId")) == str(data.orderId)
                 and str(packing_task.get("warehouseId")) == str(data.warehouseId)
-                and str(packing_task.get("status") or "") in ("packing", "partially_packed", "assigned", "ready_for_packing")
+                and str(packing_task.get("status") or "") in ("packing", "partially_packed", "assigned", "ready_for_packing", "packed")
                 and any(
                     str(line.get("productId")) == str(data.productId)
                     and str(line.get("variantId") or "") == str(data.variantId or "")
