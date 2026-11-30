@@ -22,7 +22,8 @@ const ROUTES: {key:RouteKey;label:string;description:string}[] = [
 const norm=(v:any)=>String(v??"").trim().toLowerCase().replace(/[\s-]+/g,"_");
 const destinationLegStatus=(order:any)=>{
   const raw=norm(order?.destinationTransferStatus||order?.destination_transfer_status||order?.destinationTransfer?.status||order?.destinationTransferLeg?.status||order?.transferStatus||order?.transfer_status||order?.currentTransferStatus||"");
-  if(["started","start","inprogress","in_progress","dispatched","in_transit","transfer_started"].includes(raw))return "in_transit";
+  if(["destination_warehouse_assignment_confirmed","destination_warehouse_transfer_pending","awaiting_transfer_manifest","manifest_created","awaiting_team_assignment","pending_team_assignment","transfer_pending"].includes(raw))return "awaiting_team_assignment";
+  if(["started","start","inprogress","in_progress","dispatched","in_transit","transfer_started","destination_warehouse_in_transit"].includes(raw))return "in_transit";
   if(["arrived","arrived_at_destination","destination_arrived","awaiting_destination_receipt"].includes(raw))return "arrived_at_destination";
   if(["received","received_at_destination","destination_warehouse_received","completed"].includes(raw))return "received_at_destination";
   if(["team_assigned","pickup_team_assigned","assigned"].includes(raw))return "assigned";
@@ -187,7 +188,7 @@ function warehouseStage(x:any) {
 }
 type DispatchStatus = "Ready for Dispatch" | "Partner Assigned" | "Dispatched / In Transit" | "Arrived at Destination" | "Received at Destination" | "Delivered" | "Not Dispatch Ready";
 const dispatchStatusOf=(x:any):DispatchStatus=>{
-  const destinationLegStatus=norm(x.destinationTransferStatus);
+  const destinationLegStatus=norm(x.destinationTransferStatus||x.transferStatus||x.warehouseFulfillmentStage);
   // The transfer-leg record is authoritative for inter-district progress. The
   // parent order can still say ready_for_dispatch after a partner has started
   // or completed the warehouse-to-warehouse leg.
@@ -337,7 +338,7 @@ export default function FulfillmentDispatchPage() {
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isSelectableForOperations);
   const blockedSelectedDispatchOrders=selectedDispatchOrders.filter((o:any)=>!isSelectableForOperations(o));
   const visibleEligibleDispatchOrders=filtered.filter(isSelectableForOperations);
-  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&["","awaiting_team_assignment","pending_team_assignment","transfer_pending"].includes(destinationLegStatus(o)));
+  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&["","awaiting_team_assignment"].includes(destinationLegStatus(o)));
   const transferPreparationGroups=useMemo(()=>{
     const grouped=new Map<string,{name:string;items:any[]}>();
     selectedInterDistrictFarmerOrders.forEach((o:any)=>{
@@ -473,18 +474,7 @@ export default function FulfillmentDispatchPage() {
     // the next stage (pickup-team assignment) immediately after refresh.
     setWorking("");await refresh();
   };
-  const bulkPlan=async(route:"same_district"|"inter_district")=>{
-    const chosen=filtered.filter((o:any)=>o.source==="farmer"&&o.route===route&&selectedOrders[o.source+":"+o.id]&&o.physicalReceiptConfirmed);
-    if(!chosen.length){toast.error("Select received farmer orders in this route group first");return;}
-    setWorking("bulk");
-    let done=0;const errors:string[]=[];
-    for(const o of chosen){try{if(route==="same_district"){if(o.currentWarehouseRole==="destination")await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/handoff-local-hub");else await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-local-hub");}else{if(!o.destinationWarehouseId)await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/assign-destination-warehouse");await api.post("/warehouse/me/farmer-fulfillment/"+o.id+"/dispatch-to-destination");}done++;}catch(e:any){errors.push((o.orderNumber||o.id)+": "+(e?.message||"failed"));}}
-    if(done)toast.success("Planned "+done+" route(s)");
-    if(errors.length)toast.error(errors.slice(0,2).join("; "));
-    setWorking("");await refresh();
-  };
-
-  const loading=farmerQuery.isLoading||outgoingQuery.isLoading||consolidationQuery.isLoading;
+  const loading=farmerQuery.isLoading||outgoingQuery.isLoading||consolidationQuery.isLoading||destinationWarehousesQuery.isLoading;
   return <div className="fulfillment-dispatch-page mx-auto w-full max-w-[1700px] space-y-3 pb-8">
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
