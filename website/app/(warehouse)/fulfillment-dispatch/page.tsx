@@ -173,7 +173,15 @@ export default function FulfillmentDispatchPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  const [transferPartnerByDistrict, setTransferPartnerByDistrict] = useState<Record<string, string>>({});
   const [activeSource, setActiveSource] = useState<Source | "all">("all");
+  const transferPartnersQuery = useQuery({
+    queryKey: ["availableTransferPartners"],
+    queryFn: () => api.get("/delivery/partners/available"),
+    enabled: transferDialogOpen,
+    staleTime: 30000,
+  });
+  const transferPartners = transferPartnersQuery.data?.data?.data || transferPartnersQuery.data?.data || [];
   const farmerQuery = useQuery({
     queryKey: ["unifiedFarmerFulfillmentTransfers"],
     queryFn: () => api.get("/warehouse/me/farmer-fulfillment-transfers"),
@@ -415,26 +423,57 @@ export default function FulfillmentDispatchPage() {
         </div>
       )}
       {transferDialogOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-6" role="dialog" aria-modal="true" aria-labelledby="transfer-dialog-title">
-          <div className="max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-gradient-to-r from-emerald-50 to-white px-5 py-4 sm:px-6">
-              <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-emerald-700 p-3 text-white"><Truck className="h-6 w-6"/></div><div><h2 id="transfer-dialog-title" className="text-xl font-bold text-slate-950">Assign Transfer Partner</h2><p className="mt-1 text-sm text-slate-600">Review selected orders grouped by their destination district warehouse.</p></div></div>
-              <div className="flex shrink-0 items-center gap-3"><Badge className="border-emerald-200 bg-emerald-100 px-3 py-1.5 text-emerald-900">Selected Orders: {selectedRows.length}</Badge><button type="button" aria-label="Close dialog" onClick={() => setTransferDialogOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><span className="text-2xl leading-none">×</span></button></div>
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-[2px] sm:p-6" role="dialog" aria-modal="true" aria-labelledby="transfer-dialog-title">
+          <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-emerald-300 bg-white shadow-2xl">
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-sky-50 px-5 py-4 sm:px-6">
+              <div className="flex min-w-0 items-center gap-4">
+                <div className="rounded-xl bg-emerald-700 p-3 text-white shadow-sm"><Truck className="h-7 w-7"/></div>
+                <div><h2 id="transfer-dialog-title" className="text-xl font-bold text-slate-950 sm:text-2xl">Assign Transfer Partner</h2><p className="mt-1 text-sm text-slate-600">Group the selected orders by destination warehouse and choose a transfer partner.</p></div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 sm:gap-4"><Badge className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">Selected Orders: {selectedRows.length}</Badge><button type="button" aria-label="Close dialog" onClick={() => setTransferDialogOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><span className="text-2xl leading-none">×</span></button></div>
             </div>
-            <div className="max-h-[calc(92vh-150px)] space-y-5 overflow-y-auto p-4 sm:p-6">
-              {Object.entries(transferGroups).map(([district, rows]: [string, any[]]) => (
-                <section key={district} className="overflow-hidden rounded-xl border border-slate-200">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 bg-emerald-50 px-4 py-3"><div className="flex items-center gap-2"><Warehouse className="h-5 w-5 text-emerald-700"/><h3 className="font-bold text-slate-900">{rows[0]?.destinationWarehouseName || rows[0]?.destinationWarehouse?.name || district + " District Warehouse"} <span className="font-medium text-emerald-800">— {district} District</span></h3></div><Badge className="bg-emerald-700 text-white">{rows.length} {rows.length === 1 ? "Order" : "Orders"}</Badge></div>
-                  <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-sm"><thead className="bg-slate-50 text-xs text-slate-600"><tr><th className="px-4 py-3">#</th><th className="px-4 py-3">Order Number</th><th className="px-4 py-3">Customer / Buyer</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Quantity</th><th className="px-4 py-3">Delivery District</th></tr></thead><tbody className="divide-y divide-slate-100">{rows.map((row: any, index: number) => <tr key={row.source + ":" + row.id}><td className="px-4 py-3 text-slate-500">{index + 1}</td><td className="px-4 py-3 font-semibold text-emerald-900">{row.orderNumber}</td><td className="px-4 py-3">{row.customerName}</td><td className="px-4 py-3">{row.itemSummary}</td><td className="px-4 py-3">{row.quantitySummary}</td><td className="px-4 py-3">{row.district}</td></tr>)}</tbody></table></div>
-                  <div className="grid gap-3 border-t border-slate-200 bg-slate-50/70 p-4 md:grid-cols-[1fr_1fr_auto_auto] md:items-end">
-                    <label className="block text-xs font-semibold text-slate-700">Transfer Partner<select disabled className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-500"><option>Choose approved transfer partner in transfer workspace</option></select></label>
-                    <label className="block text-xs font-semibold text-slate-700">Vehicle<select disabled className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-500"><option>Choose partner vehicle in transfer workspace</option></select></label>
-                    <div className="rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2"><p className="text-[11px] text-emerald-800">Transfer quantity</p><p className="font-bold text-emerald-950">{rows.map((row: any) => row.quantitySummary).join(" + ")}</p></div>
-                    <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2"><p className="text-[11px] text-blue-800">Partner capacity</p><p className="font-semibold text-blue-950">Verified during assignment</p></div>
-                  </div>
-                </section>
-              ))}
-              <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:flex-row sm:items-center sm:justify-between"><div><h3 className="font-bold text-emerald-950">Transfer Summary</h3><p className="mt-1 text-sm text-emerald-900">Warehouses: {Object.keys(transferGroups).length} <span className="mx-2">|</span> Orders: {selectedRows.length} <span className="mx-2">|</span> Total quantity: {totalQuantity}</p><p className="mt-1 text-xs text-emerald-800">Partner and vehicle options are loaded and validated in the existing transfer assignment workflow. This dialog does not save an assignment by itself.</p></div><div className="flex shrink-0 gap-2"><Button type="button" variant="outline" onClick={() => setTransferDialogOpen(false)}>Cancel</Button><Button type="button" className="bg-emerald-700 hover:bg-emerald-800" onClick={() => { setTransferDialogOpen(false); setWorkflowFrame({ href: selectedSource === "farmer" ? routeOperations.inter_district.farmerHref : routeOperations.inter_district.warehouseHref, title: "Inter-District Transfer · Assign Partner" }); }}>Continue to Partner Assignment <ArrowRight className="ml-2 h-4 w-4"/></Button></div></div>
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+              {Object.entries(transferGroups).map(([district, rows]: [string, any[]]) => {
+                const selectedPartnerId = transferPartnerByDistrict[district] || "";
+                const selectedPartner = transferPartners.find((partner: any) => String(partner.id || partner._id) === selectedPartnerId);
+                const groupQuantityParts = rows.map((row: any) => String(row.quantitySummary || "").match(/([\d,.]+)\s*(.*)/));
+                const groupUnits = [...new Set(groupQuantityParts.filter(Boolean).map((part: any) => String(part[2] || "").trim()).filter(Boolean))];
+                const groupQuantity = groupQuantityParts.length && groupQuantityParts.every(Boolean) && groupUnits.length <= 1
+                  ? groupQuantityParts.reduce((sum: number, part: any) => sum + Number(String(part[1]).replace(/,/g, "")), 0).toLocaleString() + " " + (groupUnits[0] || "")
+                  : "See individual orders";
+                const warehouseTitle = rows[0]?.destinationWarehouseName || rows[0]?.destinationWarehouse?.name || district + " District Warehouse";
+                return (
+                  <section key={district} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50 to-green-50 px-4 py-3">
+                      <div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700 shadow-sm"><Warehouse className="h-6 w-6"/></div><h3 className="font-bold text-slate-950">{warehouseTitle}<span className="ml-2 font-semibold text-emerald-800">— {district} District</span></h3></div>
+                      <Badge className="bg-emerald-700 px-3 py-1.5 text-white">{rows.length} {rows.length === 1 ? "Order" : "Orders"}</Badge>
+                    </div>
+                    <div className="overflow-x-auto px-2 pt-1">
+                      <table className="w-full min-w-[760px] text-left text-sm">
+                        <thead className="text-slate-700"><tr className="border-b border-slate-200"><th className="px-3 py-3">#</th><th className="px-3 py-3">Order Number</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Delivery District</th></tr></thead>
+                        <tbody className="divide-y divide-slate-100">{rows.map((row: any, index: number) => <tr key={row.source + ":" + row.id}><td className="px-3 py-3 text-slate-500">{index + 1}</td><td className="px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td><td className="px-3 py-3">{row.customerName}</td><td className="px-3 py-3">{row.itemSummary}</td><td className="px-3 py-3 font-medium">{row.quantitySummary}</td><td className="px-3 py-3">{row.district}</td></tr>)}</tbody>
+                      </table>
+                    </div>
+                    <div className="grid gap-3 border-t border-slate-200 bg-slate-50/70 p-4 lg:grid-cols-[1.2fr_1.1fr_.65fr_.65fr] lg:items-end">
+                      <label className="block text-xs font-semibold text-slate-700">Transfer Partner <span className="text-rose-600">*</span>
+                        <select value={selectedPartnerId} onChange={(event) => setTransferPartnerByDistrict((current) => ({ ...current, [district]: event.target.value }))} disabled={transferPartnersQuery.isLoading || !transferPartners.length} className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
+                          <option value="">{transferPartnersQuery.isLoading ? "Loading approved partners…" : transferPartners.length ? "Select approved transfer partner" : "No available partners"}</option>
+                          {transferPartners.map((partner: any) => <option key={partner.id || partner._id} value={String(partner.id || partner._id)}>{partner.name || "Delivery Partner"}{partner.isAvailable === false ? " (Unavailable)" : " (Available)"}</option>)}
+                        </select>
+                      </label>
+                      <div className="block text-xs font-semibold text-slate-700">Vehicle
+                        <div className="mt-1.5 flex h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800"><Truck className="h-4 w-4 shrink-0 text-slate-500"/><span className="truncate">{selectedPartner ? [selectedPartner.vehicleNumber, selectedPartner.vehicleType].filter(Boolean).join(" · ") : "Select a partner to view registered vehicle"}</span></div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2.5"><p className="text-[11px] font-medium text-emerald-800">Transfer Qty</p><p className="mt-1 text-lg font-bold text-emerald-950">{groupQuantity}</p></div>
+                      <div className="rounded-xl border border-sky-100 bg-sky-50 px-3 py-2.5"><p className="text-[11px] font-medium text-sky-800">Vehicle Capacity</p><p className="mt-1 text-sm font-bold text-sky-950">{selectedPartner ? "Checked during assignment" : "Select partner"}</p></div>
+                    </div>
+                  </section>
+                );
+              })}
+              <div className="flex flex-col gap-4 rounded-xl border border-emerald-200 bg-emerald-50/90 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700"><Package className="h-5 w-5"/></div><div><h3 className="font-bold text-emerald-950">Transfer Summary</h3><p className="mt-1 text-sm text-emerald-900">Warehouses: {Object.keys(transferGroups).length}<span className="mx-2">|</span>Orders: {selectedRows.length}<span className="mx-2">|</span>Total Quantity: {totalQuantity}</p><p className="mt-1 text-xs text-emerald-800">Choose an available approved partner for each destination warehouse. Final vehicle capacity and transfer assignment are validated by the transfer workflow.</p></div></div>
+                <div className="flex shrink-0 justify-end gap-2"><Button type="button" variant="outline" onClick={() => setTransferDialogOpen(false)}>Cancel</Button><Button type="button" disabled={transferPartnersQuery.isLoading || Object.keys(transferGroups).some((district) => !transferPartnerByDistrict[district])} className="bg-emerald-700 hover:bg-emerald-800" onClick={() => { setTransferDialogOpen(false); setWorkflowFrame({ href: selectedSource === "farmer" ? routeOperations.inter_district.farmerHref : routeOperations.inter_district.warehouseHref, title: "Inter-District Transfer · Confirm Partner Assignment" }); }}>Continue to Partner Assignment <ArrowRight className="ml-2 h-4 w-4"/></Button></div>
+              </div>
             </div>
           </div>
         </div>
