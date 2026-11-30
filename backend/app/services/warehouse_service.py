@@ -1055,7 +1055,7 @@ class WarehouseService:
                 {"productId": {"$in": [ObjectId(data.productId), data.productId]}},
                 {"variantId": ObjectId(data.variantId) if data.variantId else None},
                 {"status": "stored"},
-                {"qualityCheck": "passed"},
+                {"$or": [{"qualityCheck": "passed"}, {"quality_check": "passed"}]},
                 {"inventoryPostedAt": {"$exists": True, "$ne": None}},
                 {"deletedAt": None},
             ]
