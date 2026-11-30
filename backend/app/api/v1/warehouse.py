@@ -68,16 +68,24 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     fulfillment_method = str(
         order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
     ).strip().lower().replace("-", "_").replace(" ", "_")
-    if fulfillment_method and fulfillment_method not in {"warehouse", "warehouse_fulfillment"}:
+    # A completed task in warehouse_packing_tasks is the authoritative
+    # evidence that this warehouse performed the warehouse packing workflow.
+    # Accept legacy warehouse fulfillment aliases, but never pull an explicitly
+    # farmer-fulfilled order into this queue.
+    if fulfillment_method in {"farmer", "farmer_fulfillment", "farmer_fulfilled"}:
         return False
-    logistics_mode = str(order.get("logisticsMode") or "").strip().lower()
-    if logistics_mode == "farmer_to_warehouse_to_local_hub_to_delivery_partner":
+    warehouse_methods = {
+        "warehouse", "warehouse_fulfillment", "warehouse_fulfilled",
+        "warehouse_fulfilment", "warehouse_order", "warehouse_delivery",
+    }
+    if fulfillment_method and fulfillment_method not in warehouse_methods:
         return False
 
-    # The packing task is the operational assignment for this physical
-    # warehouse. Legacy orders can retain a stale/missing order.warehouseId
-    # after receipt or reassignment; do not hide a valid task for this
-    # warehouse because that denormalized order field is stale.
+    # Do not reject a real warehouse packing task solely because an old order
+    # snapshot still contains a farmer-to-warehouse logisticsMode. That field
+    # describes an earlier routing plan; the task's warehouseId and orderId
+    # establish which warehouse actually packed this order. Farmer-fulfilled
+    # orders remain excluded by the explicit fulfillment_method check above.
     order_id = str(order.get("_id") or order.get("id") or "")
     task_order_id = str(task.get("orderId") or "")
     task_warehouse_id = str(task.get("warehouseId") or "")
