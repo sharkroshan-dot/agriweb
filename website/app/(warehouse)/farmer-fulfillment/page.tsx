@@ -486,13 +486,14 @@ export default function FarmerFulfillmentWarehousePage() {
             <div className="rounded-xl border bg-slate-50 p-4 text-sm"><p className="font-semibold">No warehouse packing</p><p className="mt-1 text-xs text-muted-foreground">Farmer has already packed, checked and sealed this order.</p></div>
             {(() => {
               const mode = String(o.logisticsMode || "").toLowerCase();
-              const multi = mode === "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner" ||
+              // The backend route category is authoritative. Legacy warehouse counts,
+              // allocations and logisticsMode must never turn an explicitly classified
+              // Inter-District order into a Multi-Warehouse consolidation order.
+              const hasVerifiedRouteCategory = ["nearby","same_district","inter_district","multi_warehouse","needs_location","route_review"].includes(String(o.routeCategory||""));
+              const legacyMulti = mode === "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner" ||
                 mode.includes("multiple_warehouses") || Number(o.warehouseCount || 0) > 1 ||
                 (Array.isArray(o.warehouseAllocations) && o.warehouseAllocations.length > 1);
-              // The backend's verified distance/district classifier is authoritative.
-              // Legacy logisticsMode/warehouseId fields are fallback hints only; they
-              // must not override a verified Nearby or Same-District decision.
-              const hasVerifiedRouteCategory = ["nearby","same_district","inter_district","needs_location"].includes(String(o.routeCategory||""));
+              const multi = o.routeCategory === "multi_warehouse" || (!hasVerifiedRouteCategory && legacyMulti);
               const interDistrict = !multi && (o.routeCategory==="inter_district" || (!hasVerifiedRouteCategory && (
                 mode === "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner" ||
                 mode.includes("destination_warehouse") || Boolean(o.destinationWarehouseId)
