@@ -6626,7 +6626,7 @@ async def receive_farmer_fulfillment_at_destination(
                 stage="destination_warehouse_received",
                 status="transfer_received",
                 title=f"Order #{order.get('orderNumber') or order_id}: destination warehouse received",
-                message="The destination warehouse confirmed physical receipt. Continue with the local-hub transfer workflow.",
+                message="The destination warehouse confirmed physical receipt. Assign the final delivery partner to deliver to the customer.",
                 actor_role="warehouse",
                 priority=NotificationPriority.HIGH,
             )
@@ -7195,7 +7195,14 @@ async def choose_farmer_fulfillment_delivery_route(
         raise HTTPException(status_code=409, detail="Verified warehouse and customer coordinates are required to calculate the delivery route")
 
     now = datetime.utcnow()
+    if route == "local_hub" and mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
+        raise HTTPException(
+            status_code=409,
+            detail="Inter-district transfers end at the destination-district warehouse. Confirm destination receipt, then assign final customer delivery; a Local Hub transfer is not part of this route.",
+        )
+
     if route == "local_hub":
+
         await order_repository.update({"_id": ObjectId(order_id)}, {
             "warehouseDeliveryRouteChoice": "local_hub",
             "warehouseDeliveryRouteChosenAt": now,
