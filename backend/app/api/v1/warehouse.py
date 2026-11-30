@@ -287,6 +287,16 @@ class WarehouseDeliveryRouteRequest(BaseModel):
     radius: int = Field(15, ge=1, le=200)
 
 
+class WarehouseTransferPartnerOrder(BaseModel):
+    orderId: str = Field(..., min_length=1)
+    deliveryPartnerId: str = Field(..., min_length=1)
+    destinationWarehouseId: Optional[str] = None
+
+
+class WarehouseTransferPartnerAssignmentRequest(BaseModel):
+    orders: List[WarehouseTransferPartnerOrder] = Field(..., min_length=1, max_length=100)
+
+
 class WarehouseFarmerReturnRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
     notes: Optional[str] = Field(None, max_length=1000)
@@ -11865,6 +11875,303 @@ async def dispatch_ordinary_inter_district_order(
         "transferTeamName": eligible_team.get("name") or eligible_team.get("fullName") or "Warehouse Transfer Team",
         "status": "in_transit",
     }, "message": "Destination warehouse and approved transfer team assigned; inter-district shipment dispatched."}
+
+
+@router.get("/me/farmer-fulfillment-warehouse-transfers/available-partners")
+async def get_warehouse_transfer_partners(current_user: dict = Depends(get_current_user)):
+    """Return only approved delivery partners attached to this source warehouse."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view transfer partners")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    warehouse_id = str(warehouse["_id"])
+    members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
+    result = []
+    seen = set()
+    for member in members:
+        partner_id = str(member.get("deliveryPartnerId") or "")
+        if not ObjectId.is_valid(partner_id) or partner_id in seen:
+            continue
+        seen.add(partner_id)
+        profile = await delivery_repository.get_by_id(partner_id)
+        if not profile or profile.get("deletedAt"):
+            continue
+        user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or profile.get("userId") or "")
+        user = await UserService.get_user_by_id(user_id) if ObjectId.is_valid(user_id) else None
+        name = (
+            f"{(user or {}).get('firstName', '')} {(user or {}).get('lastName', '')}".strip()
+            or profile.get("name") or member.get("name") or "Delivery Partner"
+        )
+        capacity = (
+            member.get("capacity") or member.get("vehicleCapacity")
+            or profile.get("capacity") or profile.get("maxCapacityKg")
+            or profile.get("vehicleCapacity") or profile.get("maxWeightKg") or 0
+        )
+        result.append({
+            "id": partner_id,
+            "name": name,
+            "phone": (user or {}).get("phone") or profile.get("phone") or "",
+            "vehicleType": profile.get("vehicleType") or member.get("vehicleType") or "",
+            "vehicleNumber": profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
+            "vehicleCapacity": float(capacity or 0),
+            "isAvailable": bool(profile.get("isAvailable", True)) and profile.get("status") in ("available", None),
+            "membershipId": str(member.get("_id") or ""),
+        })
+    return {"success": True, "data": result}
+
+
+@router.post("/me/farmer-fulfillment-warehouse-transfers/assign-partner")
+async def assign_warehouse_transfer_partners(
+    data: WarehouseTransferPartnerAssignmentRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign selected approved partners to one or more inter-district orders.
+
+    A transfer leg is the canonical record consumed by the Delivery Partner
+    Warehouse Transfer Routes screen and its existing start/arrival actions.
+    All validation is completed before any order or leg is mutated.
+    """
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can assign transfer partners")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    source_id = str(warehouse["_id"])
+    source_name = warehouse.get("name") or warehouse.get("warehouseName") or "Source Warehouse"
+    legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    warehouses = MongoDB.get_collection("warehouses")
+    now = datetime.utcnow()
+
+    prepared = []
+    group_totals = {}
+    for selection in data.orders:
+        order_id = str(selection.orderId).strip()
+        partner_id = str(selection.deliveryPartnerId).strip()
+        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(partner_id):
+            raise HTTPException(status_code=400, detail="Every selected order and delivery partner must have a valid database ID")
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+        actual_source_id = str(
+            order.get("sourceWarehouseId") or order.get("warehouseId")
+            or order.get("fulfillmentWarehouseId") or ""
+        )
+        if actual_source_id != source_id:
+            # Warehouse-fulfilled orders can establish source ownership through
+            # their outgoing-stock rows when the legacy order snapshot is stale.
+            outgoing_filter = {
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": None,
+            }
+            outgoing_rows = await outgoing_stock_repository.find_many(outgoing_filter, skip=0, limit=1000)
+            if not outgoing_rows:
+                raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not owned by this source warehouse")
+            actual_source_id = source_id
+        else:
+            outgoing_rows = await outgoing_stock_repository.find_many({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": None,
+            }, skip=0, limit=1000)
+
+        destination_address = order.get("deliveryAddress") if isinstance(order.get("deliveryAddress"), dict) else {}
+        shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
+        destination_district = str(
+            order.get("destinationDistrict") or order.get("deliveryDistrict")
+            or destination_address.get("district") or destination_address.get("districtName")
+            or shipping_address.get("district") or shipping_address.get("districtName")
+            or order.get("customerDistrict") or ""
+        ).strip()
+        if not destination_district:
+            raise HTTPException(status_code=409, detail=f"Delivery district is missing for {order.get('orderNumber') or order_id}")
+
+        destination_id = str(selection.destinationWarehouseId or order.get("destinationWarehouseId") or "")
+        destination = None
+        if ObjectId.is_valid(destination_id):
+            destination = await warehouses.find_one({
+                "_id": ObjectId(destination_id),
+                "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}],
+            })
+        if not destination:
+            destination = await warehouse_for_district(
+                destination_district,
+                exclude_warehouse_id=source_id,
+            )
+            destination_id = str((destination or {}).get("_id") or "")
+        if not destination or not ObjectId.is_valid(destination_id) or destination_id == source_id:
+            raise HTTPException(status_code=409, detail=f"No active destination warehouse is configured for {destination_district}")
+        resolved_destination_district = str(
+            destination.get("district") or destination.get("districtName")
+            or ((destination.get("address") or {}).get("district") if isinstance(destination.get("address"), dict) else "")
+            or destination_district
+        ).strip()
+        source_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        source_district = str(warehouse.get("district") or source_address.get("district") or "").strip()
+        if source_district and source_district.casefold() == resolved_destination_district.casefold():
+            raise HTTPException(status_code=409, detail=f"{order.get('orderNumber') or order_id} is not an inter-district transfer")
+
+        members = await warehouse_pickup_team_repository.get_approved_members(source_id)
+        member = next((row for row in members if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+        if not member:
+            raise HTTPException(status_code=403, detail=f"The selected partner is not an approved transfer partner for {source_name}")
+        profile = await delivery_repository.get_by_id(partner_id)
+        if not profile:
+            raise HTTPException(status_code=404, detail=f"Delivery partner profile {partner_id} was not found")
+        partner_user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or profile.get("userId") or "")
+        if not ObjectId.is_valid(partner_user_id):
+            raise HTTPException(status_code=409, detail=f"The selected partner {partner_id} has no valid login account")
+        if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
+            raise HTTPException(status_code=409, detail=f"{profile.get('name') or 'Selected partner'} is currently unavailable")
+
+        is_farmer_fulfillment = str(order.get("logisticsMode") or "").strip().lower() == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner"
+        if is_farmer_fulfillment:
+            incoming = await _get_farmer_fulfillment_incoming_rows(order, source_id)
+            if not incoming:
+                raise HTTPException(status_code=409, detail=f"Confirm Incoming Stock receipt for {order.get('orderNumber') or order_id} before assigning its transfer partner")
+            for receipt in incoming:
+                receipt_status = str(receipt.get("status") or "").strip().lower()
+                received = next((receipt.get(key) for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty") if receipt.get(key) is not None), None)
+                expected = float(receipt.get("quantity") or receipt.get("expectedQuantity") or receipt.get("plannedQuantity") or 0)
+                if received is None:
+                    received = expected if receipt_status in ("received", "stored") else 0
+                if receipt_status not in ("received", "stored") or float(received or 0) + 1e-9 < expected:
+                    raise HTTPException(status_code=409, detail=f"Complete physical receipt for {order.get('orderNumber') or order_id} before assigning its transfer partner")
+            if not farmer_receipts_quality_approved(incoming):
+                raise HTTPException(status_code=409, detail=f"Quality approval is required for {order.get('orderNumber') or order_id} before transfer assignment")
+            quantity = sum(float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("actualReceivedQuantity") or row.get("actualQuantityReceived") or row.get("receivedQty") or row.get("quantity") or row.get("expectedQuantity") or 0) for row in incoming)
+        else:
+            if not outgoing_rows:
+                raise HTTPException(status_code=409, detail=f"No outgoing shipment rows are available for {order.get('orderNumber') or order_id}")
+            if any(str(row.get("status") or "pending").strip().lower() not in ("pending", "packed", "ready_for_dispatch", "dispatched") for row in outgoing_rows):
+                raise HTTPException(status_code=409, detail=f"Outgoing shipment for {order.get('orderNumber') or order_id} is not ready for transfer")
+            quantity = sum(float(row.get("quantity") or 0) for row in outgoing_rows)
+        if quantity <= 0:
+            raise HTTPException(status_code=409, detail=f"Shipment quantity is missing for {order.get('orderNumber') or order_id}")
+
+        group_key = (destination_id, partner_id)
+        group_totals[group_key] = group_totals.get(group_key, 0.0) + quantity
+        existing_leg = await legs.find_one({
+            "orderId": ObjectId(order_id),
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "destinationWarehouseId": ObjectId(destination_id),
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        if existing_leg and str(existing_leg.get("status") or "") in ("in_transit", "arrived_at_destination", "received_at_destination"):
+            raise HTTPException(status_code=409, detail=f"Transfer for {order.get('orderNumber') or order_id} has already started and cannot be reassigned")
+        if existing_leg and str(existing_leg.get("assignedDeliveryPartnerId") or "") not in ("", partner_id, "None"):
+            raise HTTPException(status_code=409, detail=f"A different partner is already assigned to {order.get('orderNumber') or order_id}")
+        prepared.append({
+            "order": order, "orderId": order_id, "partnerId": partner_id,
+            "partnerUserId": partner_user_id, "profile": profile, "member": member,
+            "destination": destination, "destinationId": destination_id,
+            "destinationDistrict": resolved_destination_district,
+            "quantity": quantity, "existingLeg": existing_leg,
+            "isFarmerFulfillment": is_farmer_fulfillment,
+        })
+
+    # Validate aggregate vehicle capacity per destination/partner before writes.
+    for (destination_id, partner_id), required_weight in group_totals.items():
+        profile = next(row["profile"] for row in prepared if row["destinationId"] == destination_id and row["partnerId"] == partner_id)
+        vehicle_data = {**profile}
+        matching_member = next(row["member"] for row in prepared if row["destinationId"] == destination_id and row["partnerId"] == partner_id)
+        vehicle_data.update(matching_member)
+        if not passes_vehicle_type(vehicle_data, required_weight):
+            raise HTTPException(status_code=409, detail=f"Selected vehicle for {profile.get('name') or 'partner'} cannot carry {required_weight:g} kg")
+        _, committed_weight = await partner_commitment(partner_id)
+        if not passes_capacity(vehicle_data, committed_weight, required_weight):
+            raise HTTPException(status_code=409, detail=f"Selected partner has insufficient remaining vehicle capacity for {required_weight:g} kg")
+
+    assigned = []
+    notified = set()
+    for row in prepared:
+        order = row["order"]
+        order_id = row["orderId"]
+        partner_id = row["partnerId"]
+        partner_user_id = row["partnerUserId"]
+        destination = row["destination"]
+        destination_id = row["destinationId"]
+        member = row["member"]
+        profile = row["profile"]
+        existing_leg = row["existingLeg"]
+        leg_update = {
+            "orderId": ObjectId(order_id),
+            "orderNumber": order.get("orderNumber") or order_id,
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "sourceWarehouseName": source_name,
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationWarehouseName": destination.get("name") or destination.get("warehouseName") or "Destination Warehouse",
+            "destinationDistrict": row["destinationDistrict"],
+            "quantity": row["quantity"],
+            "status": "assigned",
+            "assignedDeliveryPartnerId": ObjectId(partner_id),
+            "assignedPartnerUserId": ObjectId(partner_user_id),
+            "assignedPartnerName": profile.get("name") or member.get("name") or "Delivery Partner",
+            "transferVehicleType": profile.get("vehicleType") or member.get("vehicleType") or "",
+            "transferVehicleNumber": profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
+            "assignedAt": now,
+            "assignedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+            "deletedAt": None,
+        }
+        if existing_leg:
+            await legs.update_one({"_id": existing_leg["_id"]}, {"$set": leg_update})
+            leg_id = str(existing_leg["_id"])
+        else:
+            leg_update["createdAt"] = now
+            inserted = await legs.insert_one(leg_update)
+            leg_id = str(inserted.inserted_id)
+        order_update = {
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationWarehouseName": leg_update["destinationWarehouseName"],
+            "destinationDistrict": row["destinationDistrict"],
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
+            "assignedTransferPartnerId": ObjectId(partner_id),
+            "assignedTransferPartnerUserId": ObjectId(partner_user_id),
+            "transferAssignedAt": now,
+            "transferAssignedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }
+        await order_repository.update({"_id": ObjectId(order_id)}, order_update)
+        try:
+            await order_repository.append_tracking_event(
+                order_id, "warehouse_transfer_partner_assigned",
+                "Inter-district transfer partner assigned",
+                f"{profile.get('name') or 'Delivery Partner'} was assigned to transfer this order to {leg_update['destinationWarehouseName']} ({row['destinationDistrict']}).",
+                actor_id=str(current_user["_id"]), actor_role="warehouse",
+                metadata={"transferLegId": leg_id, "deliveryPartnerId": partner_id, "destinationWarehouseId": destination_id},
+            )
+        except Exception:
+            logger.exception("Unable to append transfer partner assignment tracking event for order %s", order_id)
+        if partner_user_id not in notified:
+            notified.add(partner_user_id)
+            try:
+                await NotificationService.send_custom_notification(
+                    partner_user_id,
+                    f"Inter-district warehouse transfer assigned: {order.get('orderNumber') or order_id}. Open Delivery Partner > Warehouse Transfer Routes to start the transfer.",
+                    title="Warehouse Transfer Assigned",
+                    data={"type": "farmer_fulfillment_warehouse_transfer_assigned", "transferLegId": leg_id, "orderId": order_id, "destinationWarehouseId": destination_id},
+                )
+            except Exception:
+                logger.exception("Unable to notify transfer partner %s", partner_user_id)
+        assigned.append({
+            "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+            "transferId": leg_id, "destinationWarehouseId": destination_id,
+            "destinationWarehouseName": leg_update["destinationWarehouseName"],
+            "destinationDistrict": row["destinationDistrict"],
+            "deliveryPartnerId": partner_id, "deliveryPartnerName": leg_update["assignedPartnerName"],
+            "status": "assigned", "quantity": row["quantity"],
+        })
+
+    return {
+        "success": True,
+        "data": {"assignments": assigned, "count": len(assigned)},
+        "message": f"Transfer partner assigned successfully to {len(assigned)} order(s). The orders are now visible in the selected partners' Warehouse Transfer Routes.",
+    }
 
 
 @router.get("/me/transfers/order-search")
