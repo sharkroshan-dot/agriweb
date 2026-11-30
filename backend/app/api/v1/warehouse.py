@@ -7345,6 +7345,11 @@ async def handoff_farmer_fulfillment_to_local_hub(
     )
     if not order or mode not in allowed_modes:
         raise HTTPException(status_code=404, detail="Farmer fulfillment order for local-hub transfer not found")
+    if mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
+        raise HTTPException(
+            status_code=409,
+            detail="Inter-district transfers end at the destination-district warehouse. Confirm destination receipt, then assign final customer delivery; Local Hub handoff is not part of this route.",
+        )
     warehouse_id = str(warehouse["_id"])
     if mode == "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner":
         if str(order.get("consolidationStatus")) != "consolidated":
