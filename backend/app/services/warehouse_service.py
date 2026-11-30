@@ -1109,42 +1109,71 @@ class WarehouseService:
         physical_quantity = float(stock.get("quantity", 0) or 0) if stock else 0.0
         reserved_quantity = float(stock.get("reservedQuantity", 0) or 0) if stock else 0.0
         available_quantity = max(0.0, physical_quantity - reserved_quantity)
-        if not stock or available_quantity + 1e-9 < float(data.quantity):
-            reason = (
-                "No matching warehouse stock record exists for this warehouse/product/variant."
-                if not stock else
-                f"Insufficient available stock: requested {data.quantity}, physical {physical_quantity}, reserved {reserved_quantity}, available {available_quantity}."
-            )
-            if failure_reason is not None: failure_reason.append(reason)
-            logger.warning(
-                "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s stock_id=%s",
-                data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
-                physical_quantity, reserved_quantity, available_quantity,
-                str(stock.get("_id")) if stock else None,
-            )
+        if not stock:
+            if failure_reason is not None:
+                failure_reason.append("No matching warehouse stock record exists for this warehouse/product/variant.")
             return None
-        # Reserve inventory before creating the outgoing record. The previous
-        # order created a pending outgoing row first, leaving orphan records when
-        # reservation failed; a retry could then mistake that row for success.
-        reserved = await warehouse_stock_repository.reserve_stock(
-            data.productId,
-            data.quantity,
-            data.warehouseId,
-            data.variantId,
-            stock_id=str(stock["_id"]),
+
+        # Farmer-fulfillment transfers arrive already reserved for this exact
+        # customer order. Requiring free stock here double-reserves the same
+        # physical quantity (e.g. physical=1, reserved=1, available=0) and
+        # incorrectly blocks packing. Only recognize the reservation when a
+        # stored, inventory-posted incoming transfer is linked to this order,
+        # warehouse, product and variant.
+        order_transfer_reserved = sum(
+            float(row.get("usableQuantity") or row.get("quantityReceived") or row.get("quantity") or 0)
+            for row in incoming_rows
+            if str(row.get("sourceMode") or "").strip().lower() == "farmer_fulfillment_transfer"
+            and str(row.get("status") or "").strip().lower() == "stored"
+            and row.get("inventoryPostedAt")
         )
-        if not reserved:
-            if failure_reason is not None: failure_reason.append("The stock record was found, but its atomic reservation failed. Refresh inventory and check concurrent reservations.")
+        quantity_to_dispatch = float(data.quantity)
+        consumes_existing_order_reservation = (
+            order_transfer_reserved + 1e-9 >= quantity_to_dispatch
+            and reserved_quantity + 1e-9 >= quantity_to_dispatch
+        )
+        if not consumes_existing_order_reservation and available_quantity + 1e-9 < quantity_to_dispatch:
+            reason = f"Insufficient available stock: requested {data.quantity}, physical {physical_quantity}, reserved {reserved_quantity}, available {available_quantity}. No matching order-specific stored transfer reservation was found."
+            if failure_reason is not None:
+                failure_reason.append(reason)
+            logger.warning(
+                "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s order_transfer_reserved=%s stock_id=%s",
+                data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
+                physical_quantity, reserved_quantity, available_quantity, order_transfer_reserved,
+                str(stock.get("_id")),
+            )
             return None
-        outgoing_id = await outgoing_stock_repository.create_outgoing(data.dict())
-        if not outgoing_id:
-            if failure_reason is not None: failure_reason.append("Warehouse stock was reserved, but the outgoing dispatch record could not be created.")
-            await warehouse_stock_repository.release_reservation(
+
+        # A farmer-fulfillment transfer already reserved its quantity when it
+        # was stored at the destination warehouse. Consume that reservation
+        # later at physical dispatch; do not reserve it a second time here.
+        # Ordinary warehouse stock still receives a fresh atomic reservation.
+        reservation_created_here = False
+        if not consumes_existing_order_reservation:
+            reserved = await warehouse_stock_repository.reserve_stock(
                 data.productId,
                 data.quantity,
                 data.warehouseId,
                 data.variantId,
+                stock_id=str(stock["_id"]),
             )
+            if not reserved:
+                if failure_reason is not None:
+                    failure_reason.append("The stock record was found, but its atomic reservation failed. Refresh inventory and check concurrent reservations.")
+                return None
+            reservation_created_here = True
+
+        outgoing_id = await outgoing_stock_repository.create_outgoing(data.dict())
+        if not outgoing_id:
+            if failure_reason is not None:
+                failure_reason.append("Warehouse stock was reserved, but the outgoing dispatch record could not be created.")
+            if reservation_created_here:
+                await warehouse_stock_repository.release_reservation(
+                    data.productId,
+                    data.quantity,
+                    data.warehouseId,
+                    data.variantId,
+                )
             return None
         return await outgoing_stock_repository.get_by_id(outgoing_id)
 
