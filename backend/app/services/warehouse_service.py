@@ -1120,6 +1120,17 @@ class WarehouseService:
         # incorrectly blocks packing. Only recognize the reservation when a
         # stored, inventory-posted incoming transfer is linked to this order,
         # warehouse, product and variant.
+        # Any verified, stored receipt tied to this exact order + warehouse +
+        # product + variant is order-scoped inventory evidence. The receipt may
+        # already have reserved the quantity (including ordinary warehouse
+        # receipts, not only farmer-fulfillment transfers). Do not require free
+        # stock a second time when that same order's quantity is already held.
+        order_scoped_receipt_quantity = sum(
+            float(row.get("usableQuantity") or row.get("quantityReceived") or row.get("quantity") or 0)
+            for row in valid_receipts
+            if str(row.get("status") or "").strip().lower() == "stored"
+            and row.get("inventoryPostedAt")
+        )
         order_transfer_reserved = sum(
             float(row.get("usableQuantity") or row.get("quantityReceived") or row.get("quantity") or 0)
             for row in incoming_rows
@@ -1127,19 +1138,20 @@ class WarehouseService:
             and str(row.get("status") or "").strip().lower() == "stored"
             and row.get("inventoryPostedAt")
         )
+        order_scoped_reserved_quantity = max(order_scoped_receipt_quantity, order_transfer_reserved)
         quantity_to_dispatch = float(data.quantity)
         consumes_existing_order_reservation = (
-            order_transfer_reserved + 1e-9 >= quantity_to_dispatch
+            order_scoped_reserved_quantity + 1e-9 >= quantity_to_dispatch
             and reserved_quantity + 1e-9 >= quantity_to_dispatch
         )
         if not consumes_existing_order_reservation and available_quantity + 1e-9 < quantity_to_dispatch:
-            reason = f"Insufficient available stock: requested {data.quantity}, physical {physical_quantity}, reserved {reserved_quantity}, available {available_quantity}. No matching order-specific stored transfer reservation was found."
+            reason = f"Insufficient available stock: requested {data.quantity}, physical {physical_quantity}, reserved {reserved_quantity}, available {available_quantity}. No matching order-specific stored receipt reservation was found."
             if failure_reason is not None:
                 failure_reason.append(reason)
             logger.warning(
-                "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s order_transfer_reserved=%s stock_id=%s",
+                "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s order_scoped_receipt_quantity=%s stock_id=%s",
                 data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
-                physical_quantity, reserved_quantity, available_quantity, order_transfer_reserved,
+                physical_quantity, reserved_quantity, available_quantity, order_scoped_reserved_quantity,
                 str(stock.get("_id")),
             )
             return None
