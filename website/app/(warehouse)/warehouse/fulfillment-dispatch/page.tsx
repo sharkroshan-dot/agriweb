@@ -187,13 +187,14 @@ function warehouseStage(x:any) {
   return "To Dispatch";
 }
 type DispatchStatus = "Ready for Dispatch" | "Partner Assigned" | "Dispatched / In Transit" | "Arrived at Destination" | "Received at Destination" | "Delivered" | "Not Dispatch Ready";
+const destinationLegStatusOfOrder=(order:any)=>destinationLegStatus(order);
 const dispatchStatusOf=(x:any):DispatchStatus=>{
-  const destinationLegStatus=norm(x.destinationTransferStatus||x.transferStatus||x.warehouseFulfillmentStage);
-  // The transfer-leg record is authoritative for inter-district progress. The
-  // parent order can still say ready_for_dispatch after a partner has started
-  // or completed the warehouse-to-warehouse leg.
+  // Use the same normalized transfer-leg status as the Operations panel.
+  // A confirmed destination receipt is a completed warehouse-to-warehouse
+  // transfer and must leave the Ready for Dispatch queue.
+  const destinationLegStatus=destinationLegStatusOfOrder(x);
+  if(destinationLegStatus==="received_at_destination")return "Received at Destination";
   if(destinationLegStatus==="awaiting_team_assignment")return "Ready for Dispatch";
-  if(destinationLegStatus==="received_at_destination")return "Ready for Dispatch";
   if(destinationLegStatus==="arrived_at_destination")return "Arrived at Destination";
   if(destinationLegStatus==="in_transit")return "Dispatched / In Transit";
   if(destinationLegStatus==="assigned")return "Partner Assigned";
