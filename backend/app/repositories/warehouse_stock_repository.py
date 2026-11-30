@@ -93,20 +93,29 @@ class WarehouseStockRepository(BaseRepository):
         variant_id: Optional[str] = None,
     ) -> bool:
         try:
+            product_ref = ObjectId(product_id)
             filter = {
-                "productId": ObjectId(product_id),
+                "productId": {"$in": [product_ref, product_id]},
                 "deletedAt": None,
             }
             if warehouse_id:
-                filter["warehouseId"] = ObjectId(warehouse_id)
-            filter["variantId"] = ObjectId(variant_id) if variant_id else None
+                warehouse_ref = ObjectId(warehouse_id)
+                filter["warehouseId"] = {"$in": [warehouse_ref, warehouse_id]}
+            variant_ref = ObjectId(variant_id) if variant_id else None
+            filter["variantId"] = {"$in": [variant_ref, str(variant_ref)]} if variant_ref else None
 
+            # Older warehouse_stock documents may predate reservedQuantity.
+            # Mongo arithmetic with a missing field returns null, so the old
+            # $subtract check rejected valid stock during reservation.
             result = await self.collection.update_one(
                 {
                     **filter,
                     "$expr": {
                         "$gte": [
-                            {"$subtract": ["$quantity", "$reservedQuantity"]},
+                            {"$subtract": [
+                                {"$ifNull": ["$quantity", 0]},
+                                {"$ifNull": ["$reservedQuantity", 0]},
+                            ]},
                             quantity,
                         ]
                     },
