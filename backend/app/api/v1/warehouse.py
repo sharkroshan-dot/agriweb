@@ -11895,7 +11895,7 @@ async def get_warehouse_transfer_partners(current_user: dict = Depends(get_curre
             continue
         seen.add(partner_id)
         profile = await delivery_repository.get_by_id(partner_id)
-        if not profile or profile.get("deletedAt"):
+        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
             continue
         user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or profile.get("userId") or "")
         user = await UserService.get_user_by_id(user_id) if ObjectId.is_valid(user_id) else None
@@ -12050,7 +12050,7 @@ async def assign_warehouse_transfer_partners(
         if quantity <= 0:
             raise HTTPException(status_code=409, detail=f"Shipment quantity is missing for {order.get('orderNumber') or order_id}")
 
-        group_key = (destination_id, partner_id)
+        group_key = partner_id
         group_totals[group_key] = group_totals.get(group_key, 0.0) + quantity
         existing_leg = await legs.find_one({
             "orderId": ObjectId(order_id),
@@ -12073,10 +12073,10 @@ async def assign_warehouse_transfer_partners(
         })
 
     # Validate aggregate vehicle capacity per destination/partner before writes.
-    for (destination_id, partner_id), required_weight in group_totals.items():
-        profile = next(row["profile"] for row in prepared if row["destinationId"] == destination_id and row["partnerId"] == partner_id)
+    for partner_id, required_weight in group_totals.items():
+        profile = next(row["profile"] for row in prepared if row["partnerId"] == partner_id)
         vehicle_data = {**profile}
-        matching_member = next(row["member"] for row in prepared if row["destinationId"] == destination_id and row["partnerId"] == partner_id)
+        matching_member = next(row["member"] for row in prepared if row["partnerId"] == partner_id)
         vehicle_data.update(matching_member)
         if not passes_vehicle_type(vehicle_data, required_weight):
             raise HTTPException(status_code=409, detail=f"Selected vehicle for {profile.get('name') or 'partner'} cannot carry {required_weight:g} kg")
