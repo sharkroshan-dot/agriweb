@@ -10042,11 +10042,34 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
     """
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can audit fulfillment")
-    if not ObjectId.is_valid(order_id):
-        raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
-    order = await order_repository.get_by_id(order_id)
-    if not warehouse or not order:
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    # Accept both the MongoDB order ID and the customer-facing order number.
+    # Older dispatch clients accidentally passed ORD-... references to this
+    # endpoint; resolve those references here, then continue all ownership and
+    # packing checks against the canonical MongoDB ID.
+    requested_order_ref = str(order_id or "").strip()
+    if ObjectId.is_valid(requested_order_ref):
+        order = await order_repository.get_by_id(requested_order_ref)
+    else:
+        order = await MongoDB.get_collection("orders").find_one({
+            "$or": [
+                {"orderNumber": requested_order_ref},
+                {"orderNo": requested_order_ref},
+                {"referenceNumber": requested_order_ref},
+                {"displayOrderNumber": requested_order_ref},
+            ],
+            "deletedAt": None,
+        })
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found. Use the database order ID or a valid order number.")
+        order_id = str(order.get("_id") or "")
+        if not ObjectId.is_valid(order_id):
+            raise HTTPException(status_code=409, detail="The matched order does not have a valid database ID.")
+
+    if not order:
         raise HTTPException(status_code=404, detail="Warehouse order not found")
 
     warehouse_id = str(warehouse["_id"])
