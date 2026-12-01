@@ -251,7 +251,23 @@ export default function DeliveryPickupRoutesPage() {
   const allPickupJobs = marketplaceQ.data?.data?.openJobs || [];
   const allAcceptedPickupJobs = marketplaceQ.data?.data?.acceptedJobs || [];
   const allHubTransfers = hubTransfersQ.data?.data?.transfers || [];
-  const allWarehouseTransfers = warehouseTransfersQ.data?.data?.transfers || [];
+  const allWarehouseTransfers = (warehouseTransfersQ.data?.data?.transfers || []).map((item: any) => {
+    const rawStatus = String(item?.status || "").trim().toLowerCase();
+    const status = [
+      "partner_assigned", "destination_warehouse_transfer_assigned",
+      "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+    ].includes(rawStatus)
+      ? "assigned"
+      : [
+          "started", "destination_warehouse_in_transit",
+          "destination_warehouse_transfer_in_transit",
+        ].includes(rawStatus)
+        ? "in_transit"
+        : rawStatus === "destination_warehouse_arrived_pending_receipt"
+          ? "arrived_at_destination"
+          : rawStatus;
+    return { ...item, status };
+  });
   const b2bDeliveries = b2bDeliveriesQ.data?.data?.orders || [];
 
   // Keep unfinished routes from earlier days visible while viewing Today so a
@@ -336,6 +352,10 @@ export default function DeliveryPickupRoutesPage() {
   // Yesterday. Date filters apply only to completed transfer history.
   const isActiveWarehouseTransfer = (item: any) => [
     "assigned", "accepted", "started", "in_transit", "arrived_at_destination",
+    "partner_assigned", "destination_warehouse_transfer_assigned",
+    "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+    "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
+    "destination_warehouse_arrived_pending_receipt",
   ].includes(normalizeRouteKey(item?.status));
   const hubTransfers = allHubTransfers.filter((item: any) =>
     isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
