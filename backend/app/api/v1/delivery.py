@@ -4993,11 +4993,21 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer ID")
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    partner_assignment_values = [ObjectId(str(current_user["_id"])), str(current_user["_id"])]
+    if ObjectId.is_valid(profile_id_text):
+        partner_assignment_values.extend([ObjectId(profile_id_text), profile_id_text])
     leg = await legs.find_one({
         "_id": ObjectId(transfer_id),
         "legType": "warehouse_to_destination_warehouse",
-        "assignedPartnerUserId": ObjectId(str(current_user["_id"])),
-        "deletedAt": None,
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"assignedPartnerUserId": {"$in": partner_assignment_values}},
+            {"assignedDeliveryPartnerId": {"$in": partner_assignment_values}},
+            {"assignedTransferPartnerUserId": {"$in": partner_assignment_values}},
+            {"assignedTransferPartnerId": {"$in": partner_assignment_values}},
+        ],
     })
     # B2B transfers are stored on the original b2b_orders record. Support the
     # same existing Pickup Routes actions without requiring a separate transfer
