@@ -226,6 +226,8 @@ function normalizeFarmer(item: any) {
     route: routeOf(item),
     destinationGroup: warehouseName(item),
     customerName: item.customerName || item.buyerName || item.customer?.name || item.businessName || "Customer details unavailable",
+    assignedPartnerName: item.assignedPartnerName || item.transferPartnerName || item.deliveryPartnerName || "",
+    assignedPartnerVehicle: [item.transferVehicleNumber, item.transferVehicleType].filter(Boolean).join(" · "),
     buyerType: item.buyerType || item.customerType || "Buyer type unavailable",
     district: item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || item.customer?.district || "Location unavailable",
     itemSummary: dispatchProductSummary(item),
@@ -248,6 +250,8 @@ function normalizeWarehouse(item: any) {
     route: routeOf(item),
     destinationGroup: warehouseName(item),
     customerName: item.customerName || item.buyerName || item.customer?.name || "Customer details unavailable",
+    assignedPartnerName: item.assignedPartnerName || item.transferPartnerName || item.deliveryPartnerName || "",
+    assignedPartnerVehicle: [item.transferVehicleNumber, item.transferVehicleType].filter(Boolean).join(" · "),
     buyerType: item.buyerType || item.customerType || "Buyer type unavailable",
     district: item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || "Location unavailable",
     itemSummary: dispatchProductSummary(item),
@@ -466,7 +470,7 @@ export default function FulfillmentDispatchPage() {
                   <table className="w-full min-w-[760px] text-left text-sm">
                     <thead className="bg-slate-50 text-xs text-slate-600"><tr>
                       <th className="w-10 px-3 py-3"><input aria-label="Select all visible orders" type="checkbox" checked={filtered.length > 0 && filtered.every((row: any) => selectedIds.includes(row.source + ":" + row.id))} onChange={(e) => toggleAllVisible(e.target.checked)} className="h-4 w-4 accent-emerald-600"/></th>
-                      <th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Order Type</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Route Type</th><th className="px-3 py-3">Status</th>
+                      <th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Order Type</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Route Type</th><th className="px-3 py-3">Assigned Partner</th><th className="px-3 py-3">Status</th>
                     </tr></thead>
                     <tbody className="divide-y divide-slate-100">
                       {filtered.map((row: any) => {
@@ -481,6 +485,9 @@ export default function FulfillmentDispatchPage() {
                             <span className={`inline-flex max-w-[132px] items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold leading-4 whitespace-normal ${row.route === "nearby" || row.route === "same_district" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : row.route === "inter_district" || row.route === "multi_warehouse" ? "border-violet-200 bg-violet-50 text-violet-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
                               {({ nearby: "Nearby Delivery", same_district: "Same-District", inter_district: "Inter-District Transfer", multi_warehouse: "Multi-Warehouse", needs_location: "Location Needed", route_review: "Route Review" } as Record<RouteKey, string>)[row.route]}
                             </span>
+                          </td>
+                          <td className="px-3 py-3 align-middle">
+                            {row.assignedPartnerName ? <div className="min-w-[130px]"><p className="font-semibold text-slate-800">{row.assignedPartnerName}</p>{row.assignedPartnerVehicle && <p className="mt-0.5 text-[11px] text-slate-500">{row.assignedPartnerVehicle}</p>}</div> : <span className="text-xs text-slate-400">{row.stage === "partner_assigned" || row.stage === "in_transfer" ? "Partner details unavailable" : "Not assigned"}</span>}
                           </td>
                           <td className="px-3 py-3 align-middle">
                             <span className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold leading-4 whitespace-nowrap ${row.stage === "in_transfer" ? "border-blue-200 bg-blue-50 text-blue-800" : row.stage === "delivered" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : row.stage === "review" ? "border-amber-200 bg-amber-50 text-amber-800" : row.stage === "to_dispatch" ? "border-indigo-200 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
