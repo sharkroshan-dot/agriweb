@@ -81,8 +81,16 @@ function farmerStage(item: any): Stage {
     "received_at_destination",
     "received",
   ].includes(status)) return "to_route";
-  if (["dispatched", "local_hub_ready", "delivered", "completed"].includes(status)) return status === "delivered" || status === "completed" ? "delivered" : "to_dispatch";
-  if (item.physicalReceiptConfirmed && item.routeDataComplete && item.currentWarehouseRole !== "assigned") return "to_route";
+  if (["destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit", "in_transit", "started", "source_portion_in_transit", "consolidation_in_transit"].includes(status)) return "in_transfer";
+  if (["destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived"].includes(status)) return "to_receive";
+  if (["destination_warehouse_received", "received_at_destination", "received"].includes(status)) return "to_route";
+  if (["delivered", "completed"].includes(status)) return "delivered";
+  if ([
+    "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
+    "ready_to_dispatch", "destination_warehouse_received", "consolidated",
+    "consolidation_portions_received", "hub_handoff_pending", "local_hub_ready",
+  ].includes(status) || (item.physicalReceiptConfirmed && item.routeDataComplete && item.currentWarehouseRole !== "assigned")) return "to_route";
+  if (["dispatched", "local_hub_ready"].includes(status)) return "to_dispatch";
   if (item.routeCategory === "needs_location") return "review";
   return "to_receive";
 }
@@ -230,7 +238,9 @@ function normalizeWarehouse(item: any) {
   const stage = warehouseStage(item);
   return {
     ...item,
-    id: String(item.id || item.orderId || item.orderNumber),
+    // Fulfillment & Dispatch is order-centric. Outgoing stock may contain
+    // one row per product, but those rows must render as one customer order.
+    id: String(item.orderId || item.id || item.orderNumber),
     orderId: String(item.orderId || ""),
     orderNumber: readableOrderNumber(item, "warehouse"),
     source: "warehouse" as Source,
