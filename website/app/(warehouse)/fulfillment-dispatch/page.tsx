@@ -10,7 +10,7 @@ import { Input } from "../../components/ui/input";
 import { api } from "../../lib/api/client";
 
 type Source = "farmer" | "warehouse";
-type Stage = "to_receive" | "to_route" | "in_transfer" | "to_dispatch" | "delivered" | "review";
+type Stage = "to_receive" | "to_route" | "partner_assigned" | "in_transfer" | "to_dispatch" | "delivered" | "review";
 type RouteKey = "nearby" | "same_district" | "inter_district" | "multi_warehouse" | "needs_location" | "route_review";
 
 const ROUTES: { key: RouteKey; label: string; description: string }[] = [
@@ -35,9 +35,43 @@ const routeOf = (item: any): RouteKey => {
 };
 
 function farmerStage(item: any): Stage {
-  const status = norm(item.status || item.fulfillmentStatus || item.currentStage);
-  if (item.physicalReceiptConfirmed && item.routeDataComplete && ["destination_warehouse_in_transit", "consolidation_in_transit", "source_portion_in_transit", "hub_handoff_pending", "in_transit"].includes(status)) return "in_transfer";
-  if (["destination_warehouse_in_transit", "consolidation_in_transit", "source_portion_in_transit", "hub_handoff_pending", "in_transit"].includes(status)) return "in_transfer";
+  // The warehouse transfer API exposes the parent workflow stage and the
+  // destination transfer-leg status as separate fields. Prefer the leg status
+  // when present so an assigned transfer is not misclassified as awaiting
+  // receipt merely because the response has no generic "status" field.
+  const status = norm(
+    item.destinationTransferStatus ||
+    item.transferStatus ||
+    item.status ||
+    item.fulfillmentStatus ||
+    item.currentStage ||
+    item.stage
+  );
+  if ([
+    "destination_warehouse_transfer_assigned",
+    "assigned",
+    "partner_assigned",
+    "destination_warehouse_partner_assigned",
+  ].includes(status)) return "partner_assigned";
+  if ([
+    "destination_warehouse_in_transit",
+    "destination_warehouse_transfer_in_transit",
+    "consolidation_in_transit",
+    "source_portion_in_transit",
+    "hub_handoff_pending",
+    "in_transit",
+    "started",
+  ].includes(status)) return "in_transfer";
+  if ([
+    "destination_warehouse_arrived_pending_receipt",
+    "arrived_at_destination",
+    "arrived",
+  ].includes(status)) return "to_receive";
+  if ([
+    "destination_warehouse_received",
+    "received_at_destination",
+    "received",
+  ].includes(status)) return "to_route";
   if (["dispatched", "local_hub_ready", "delivered", "completed"].includes(status)) return status === "delivered" || status === "completed" ? "delivered" : "to_dispatch";
   if (item.physicalReceiptConfirmed && item.routeDataComplete && item.currentWarehouseRole !== "assigned") return "to_route";
   if (item.routeCategory === "needs_location") return "review";
@@ -56,6 +90,7 @@ function warehouseStage(item: any): Stage {
 const stageMeta: Record<Stage, { label: string; short: string }> = {
   to_receive: { label: "To Receive", short: "Awaiting physical receipt" },
   to_route: { label: "To Route", short: "Ready for route classification" },
+  partner_assigned: { label: "Partner Assigned", short: "Transfer partner assigned; awaiting departure" },
   in_transfer: { label: "In Transfer", short: "Warehouse / delivery handoff underway" },
   to_dispatch: { label: "To Dispatch", short: "Ready for dispatch action" },
   delivered: { label: "Delivered", short: "Delivery completed" },
@@ -255,7 +290,7 @@ export default function FulfillmentDispatchPage() {
     : "See individual orders";
   const selectedStages = [...new Set(selectedRows.map((row: any) => row.stage))] as Stage[];
   const selectedStatus = selectedStages.length === 1 ? stageMeta[selectedStages[0]].label : selectedStages.length ? "Mixed statuses" : "No selection";
-  const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical warehouse receipt" : selectedStages[0] === "in_transfer" ? "Track transfer and confirm destination receipt" : selectedStages[0] === "to_dispatch" ? "Assign delivery partner and dispatch" : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Continue same-district delivery" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
+  const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical warehouse receipt" : selectedStages[0] === "partner_assigned" ? "Partner is assigned; wait for departure and track the transfer" : selectedStages[0] === "in_transfer" ? "Track transfer and confirm destination receipt" : selectedStages[0] === "to_dispatch" ? "Assign delivery partner and dispatch" : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Continue same-district delivery" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
   const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
   const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
   const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection;
@@ -342,7 +377,8 @@ export default function FulfillmentDispatchPage() {
         <Card className="border-emerald-200 bg-emerald-50/70 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-emerald-100 p-2.5 text-emerald-700"><Leaf className="h-5 w-5"/></div><div><p className="text-xs font-medium text-emerald-900">Farmer Orders</p><p className="mt-1 text-2xl font-bold leading-none text-slate-950">{farmerOrderCount}</p><p className="mt-1 text-[11px] text-emerald-800">Farmer-packed · {farmerShare}%</p></div></CardContent></Card>
         <Card className="border-blue-200 bg-blue-50/70 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><Warehouse className="h-5 w-5"/></div><div><p className="text-xs font-medium text-blue-900">Warehouse Orders</p><p className="mt-1 text-2xl font-bold leading-none text-slate-950">{warehouseOrderCount}</p><p className="mt-1 text-[11px] text-blue-800">Warehouse-packed · {warehouseShare}%</p></div></CardContent></Card>
         <Card className="border-emerald-200 bg-emerald-50/40 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-emerald-100 p-2.5 text-emerald-700"><Package className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Ready for Transfer / Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.to_route}</p></div></CardContent></Card>
-        <Card className="border-blue-200 bg-blue-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><ArrowLeftRight className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Transfer in Progress</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.in_transfer}</p></div></CardContent></Card>
+        <Card className="border-blue-200 bg-blue-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><ArrowLeftRight className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Partner Assigned</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.partner_assigned}</p><p className="mt-1 text-[11px] text-blue-800">Awaiting transfer departure</p></div></CardContent></Card>
+        <Card className="border-sky-200 bg-sky-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-sky-100 p-2.5 text-sky-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Transfer in Progress</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.in_transfer}</p></div></CardContent></Card>
         <Card className="border-amber-200 bg-amber-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-amber-100 p-2.5 text-amber-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Ready for Final Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.to_dispatch}</p></div></CardContent></Card>
         <Card className="border-violet-200 bg-violet-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-violet-100 p-2.5 text-violet-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Out for Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{orders.filter((row:any)=>["out_for_delivery","dispatched_to_customer","delivery_in_progress"].includes(norm(row.status || row.fulfillmentStatus))).length}</p></div></CardContent></Card>
         <Card className="border-green-200 bg-green-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-green-100 p-2.5 text-green-700"><CheckCircle2 className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Delivered</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.delivered}</p></div></CardContent></Card>
