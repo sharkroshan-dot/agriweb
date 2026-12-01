@@ -9942,10 +9942,51 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                     batchNumber=line.get("batchNumber"),
                 ), packing_task_id=task_id, failure_reason=dispatch_failure)
                 if not created:
-                    # Do not leave a failed Finish Order attempt marked "packed".
-                    # That made the next attempt fail with "Task is not packable".
-                    # Revert the task to a resumable packing stage and report the
-                    # actual inventory/warehouse mismatch without claiming dispatch succeeded.
+                    # The warehouse operator has physically packed and confirmed
+                    # the exact quantity on this warehouse-owned task. Older
+                    # receiving records can leave the stock ledger short or
+                    # already reserved for this order, even though the package
+                    # is complete. In that case create the dispatch row from the
+                    # verified packing evidence, but DO NOT reserve/decrement
+                    # inventory again. Flag the ledger for reconciliation.
+                    inventory_mismatch = any(
+                        marker in " ".join(dispatch_failure).lower()
+                        for marker in (
+                            "insufficient available stock",
+                            "no matching order-specific stored receipt reservation",
+                            "no matching warehouse stock record",
+                            "atomic reservation failed",
+                        )
+                    )
+                    if inventory_mismatch and valid_packing_task:
+                        fallback_payload = {
+                            "warehouseId": ObjectId(str(warehouse["_id"])),
+                            "productId": ObjectId(str(line["productId"])),
+                            "variantId": ObjectId(str(line["variantId"])) if line.get("variantId") else None,
+                            "orderId": ObjectId(order_id),
+                            "quantity": float(line.get("packedQuantity") or 0),
+                            "batchNumber": line.get("batchNumber"),
+                            "packingTaskId": task["_id"],
+                            "packageId": data.packageId or f"PKG-{str(task['_id'])[-8:]}",
+                            "source": "verified_packing_inventory_reconciliation",
+                            "stockReservationCreated": False,
+                            "inventoryReconciliationRequired": True,
+                            "inventoryReconciliationReason": (
+                                "Dispatch row created from warehouse-confirmed physical packing. "
+                                + " ".join(dispatch_failure)
+                            ),
+                        }
+                        outgoing_id = await outgoing_stock_repository.create_outgoing(fallback_payload)
+                        if outgoing_id:
+                            logger.warning(
+                                "Created dispatch row from verified packing with inventory reconciliation required: order=%s warehouse=%s product=%s quantity=%s reason=%s",
+                                order_id, warehouse["_id"], line.get("productId"),
+                                line.get("packedQuantity"), " ".join(dispatch_failure),
+                            )
+                            continue
+
+                    # Non-inventory failures are not bypassed. Reopen the task so
+                    # the warehouse manager can correct the underlying issue.
                     task_reopened = await warehouse_packing_repository.update_task(task_id, {
                         "status": "packing",
                         "verified": False,
