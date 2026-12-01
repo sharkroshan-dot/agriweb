@@ -12031,7 +12031,9 @@ async def assign_warehouse_transfer_partners(
         profile = await delivery_repository.get_by_id(partner_id)
         if not profile:
             raise HTTPException(status_code=404, detail=f"Delivery partner profile {partner_id} was not found")
-        partner_user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or profile.get("userId") or "")
+        # The delivery-partner profile is the canonical link to the login account.
+        # Membership userId is retained as a legacy fallback only.
+        partner_user_id = str(profile.get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
         if not ObjectId.is_valid(partner_user_id):
             raise HTTPException(status_code=409, detail=f"The selected partner {partner_id} has no valid login account")
         if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
@@ -12148,7 +12150,43 @@ async def assign_warehouse_transfer_partners(
             "transferAssignedBy": ObjectId(str(current_user["_id"])),
             "updatedAt": now,
         }
-        await order_repository.update({"_id": ObjectId(order_id)}, order_update)
+        order_updated = await order_repository.update({"_id": ObjectId(order_id)}, order_update)
+        persisted_order = await order_repository.get_by_id(order_id)
+        if not order_updated or not persisted_order or str(persisted_order.get("warehouseFulfillmentStage") or "") != "destination_warehouse_transfer_assigned":
+            raise HTTPException(status_code=500, detail=f"Transfer leg was assigned but order status could not be persisted for {order.get('orderNumber') or order_id}")
+
+        # The warehouse dispatch list is backed by outgoing_stock rows, not only
+        # the parent order. Move every source-warehouse outgoing line out of
+        # ready_for_dispatch at the same time as the transfer-leg assignment.
+        # Otherwise the order reappears in the Ready for Dispatch queue.
+        if not row["isFarmerFulfillment"]:
+            outgoing_collection = MongoDB.get_collection("outgoing_stock")
+            outgoing_refs = [ObjectId(order_id), order_id]
+            outgoing_documents = await outgoing_collection.find({
+                "orderId": {"$in": outgoing_refs},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }).to_list(length=2000)
+            if not outgoing_documents:
+                raise HTTPException(status_code=409, detail=f"No source-warehouse outgoing records were found for {order.get('orderNumber') or order_id}; transfer assignment was not fully completed")
+            for outgoing_document in outgoing_documents:
+                outgoing_result = await outgoing_collection.update_one(
+                    {"_id": outgoing_document["_id"]},
+                    {"$set": {
+                        "status": "dispatched",
+                        "transferStatus": "destination_warehouse_transfer_assigned",
+                        "destinationWarehouseId": ObjectId(destination_id),
+                        "destinationFacilityType": "warehouse",
+                        "assignedDeliveryPartnerId": ObjectId(partner_id),
+                        "assignedPartnerUserId": ObjectId(partner_user_id),
+                        "transferLegId": ObjectId(leg_id),
+                        "dispatchedAt": now,
+                        "updatedAt": now,
+                    }},
+                )
+                if outgoing_result.matched_count != 1:
+                    raise HTTPException(status_code=500, detail=f"Could not update outgoing shipment status for {order.get('orderNumber') or order_id}")
+
         try:
             await order_repository.append_tracking_event(
                 order_id, "warehouse_transfer_partner_assigned",
