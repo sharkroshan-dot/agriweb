@@ -10840,6 +10840,21 @@ async def get_my_outgoing_stock(
                 item["unit"] = matched_line.get("unit") or item.get("unit")
         if not order:
             continue
+        # Expose the parent order's transfer lifecycle alongside the generic
+        # outgoing-stock status. The latter is "dispatched" as soon as a
+        # transfer partner is assigned, while the transfer remains in the
+        # Partner Assigned stage until the driver starts the journey.
+        item["transferStatus"] = (
+            order.get("transferStatus")
+            or order.get("warehouseFulfillmentStage")
+            or item.get("transferStatus")
+            or ""
+        )
+        item["warehouseFulfillmentStage"] = order.get("warehouseFulfillmentStage") or item.get("warehouseFulfillmentStage")
+        item["assignedTransferPartnerId"] = str(order.get("assignedTransferPartnerId") or item.get("assignedTransferPartnerId") or "")
+        item["assignedTransferPartnerUserId"] = str(order.get("assignedTransferPartnerUserId") or item.get("assignedTransferPartnerUserId") or "")
+        item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or "")
+        item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or "")
         # Once an inter-district transfer partner has been assigned, the source
         # warehouse no longer owns this order in Ready for Dispatch. The packing
         # task may remain ready_for_dispatch for audit/history, so filter by the
