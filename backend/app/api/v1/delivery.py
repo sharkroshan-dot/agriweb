@@ -4972,6 +4972,20 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             if item.get(key) is not None:
                 item[key] = str(item[key])
         item["id"] = item.pop("_id", leg_id)
+        # Normalize legacy parent-order status aliases for the partner UI.
+        raw_transfer_status = str(item.get("status") or "").strip().lower()
+        if raw_transfer_status in {
+            "partner_assigned", "destination_warehouse_transfer_assigned",
+            "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+        }:
+            item["status"] = "assigned"
+        elif raw_transfer_status in {
+            "started", "destination_warehouse_in_transit",
+            "destination_warehouse_transfer_in_transit",
+        }:
+            item["status"] = "in_transit"
+        elif raw_transfer_status == "destination_warehouse_arrived_pending_receipt":
+            item["status"] = "arrived_at_destination"
         item["isEventOrder"] = bool(item.get("isEventOrder") or item.get("eventRequestId"))
         order_id = str(row.get("orderId") or row.get("eventRequestId") or "")
         order = await order_repository.get_by_id(order_id) if order_id else None
@@ -5087,18 +5101,35 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 raise HTTPException(status_code=409, detail=f"B2B transfer status could not be updated (current transfer status: {latest_status or 'assigned'}). Refresh and try again.")
         return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
         return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
-    current = str(leg.get("status") or "")
+    current = str(leg.get("status") or "").strip().lower()
+    assigned_aliases = {
+        "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+        "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+    }
+    in_transit_aliases = {
+        "in_transit", "started", "destination_warehouse_in_transit",
+        "destination_warehouse_transfer_in_transit",
+    }
     if transfer_status == "started":
-        if current != "assigned":
+        if current not in assigned_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
-        next_status, time_field = "in_transit", "startedAt"
+        next_status, time_field, allowed_current = "in_transit", "startedAt", assigned_aliases
     else:
-        if current != "in_transit":
+        if current not in in_transit_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot confirm destination arrival from status {current}")
-        next_status, time_field = "arrived_at_destination", "arrivedAtDestination"
+        next_status, time_field, allowed_current = "arrived_at_destination", "arrivedAtDestination", in_transit_aliases
     now = datetime.utcnow()
     result = await legs.update_one(
-        {"_id": leg["_id"], "status": current, "assignedPartnerUserId": ObjectId(str(current_user["_id"]))},
+        {
+            "_id": leg["_id"],
+            "status": {"$in": list(allowed_current)},
+            "$or": [
+                {"assignedPartnerUserId": {"$in": partner_assignment_values}},
+                {"assignedDeliveryPartnerId": {"$in": partner_assignment_values}},
+                {"assignedTransferPartnerUserId": {"$in": partner_assignment_values}},
+                {"assignedTransferPartnerId": {"$in": partner_assignment_values}},
+            ],
+        },
         {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
     )
     if not result.modified_count:
