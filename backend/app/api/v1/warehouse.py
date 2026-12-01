@@ -10844,41 +10844,45 @@ async def get_my_outgoing_stock(
         # outgoing-stock status. The latter is "dispatched" as soon as a
         # transfer partner is assigned, while the transfer remains in the
         # Partner Assigned stage until the driver starts the journey.
-        item["transferStatus"] = (
+        # Resolve the canonical transfer leg as well as parent-order fields.
+        # Older assignments may have a correct leg but stale/missing order status;
+        # keeping the leg as the source of truth makes every historical transfer
+        # visible in the matching warehouse stage.
+        transfer_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "legType": "warehouse_to_destination_warehouse",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+        leg_status = str((transfer_leg or {}).get("status") or "").strip().lower()
+        parent_transfer_status = str(
             order.get("transferStatus")
             or order.get("warehouseFulfillmentStage")
-            or item.get("transferStatus")
+            or ""
+        ).strip().lower()
+        transfer_status = leg_status or parent_transfer_status or str(item.get("transferStatus") or "").strip().lower()
+        item["destinationTransferStatus"] = transfer_status
+        item["transferStatus"] = transfer_status
+        item["warehouseFulfillmentStage"] = order.get("warehouseFulfillmentStage") or item.get("warehouseFulfillmentStage")
+        item["assignedTransferPartnerId"] = str(
+            (transfer_leg or {}).get("assignedDeliveryPartnerId")
+            or order.get("assignedTransferPartnerId")
+            or item.get("assignedTransferPartnerId")
             or ""
         )
-        item["warehouseFulfillmentStage"] = order.get("warehouseFulfillmentStage") or item.get("warehouseFulfillmentStage")
-        item["assignedTransferPartnerId"] = str(order.get("assignedTransferPartnerId") or item.get("assignedTransferPartnerId") or "")
-        item["assignedTransferPartnerUserId"] = str(order.get("assignedTransferPartnerUserId") or item.get("assignedTransferPartnerUserId") or "")
-        item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or "")
-        item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or "")
-        # Once an inter-district transfer partner has been assigned, the source
-        # warehouse no longer owns this order in Ready for Dispatch. The packing
-        # task may remain ready_for_dispatch for audit/history, so filter by the
-        # persisted transfer stage and outgoing-stock status before considering
-        # the task status.
+        item["assignedTransferPartnerUserId"] = str(
+            (transfer_leg or {}).get("assignedPartnerUserId")
+            or order.get("assignedTransferPartnerUserId")
+            or item.get("assignedTransferPartnerUserId")
+            or ""
+        )
+        item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or item["assignedTransferPartnerId"])
+        item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or item["assignedTransferPartnerUserId"])
+        # Keep transfer-assigned and completed-transfer records in this unified
+        # workspace. Their outgoing-stock status can be "dispatched" while the
+        # transfer leg progresses through assigned -> in_transit -> arrived ->
+        # received. They must be displayed under their real transfer stage, not
+        # discarded from the API response.
         order_stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
-        transfer_stage = str(order.get("transferStatus") or "").strip().lower()
-        outgoing_stage = str(item.get("status") or "").strip().lower()
-        if (
-            order_stage in {
-                "destination_warehouse_transfer_assigned",
-                "destination_warehouse_in_transit",
-                "destination_warehouse_arrived_pending_receipt",
-                "destination_warehouse_received",
-            }
-            or transfer_stage in {
-                "destination_warehouse_transfer_assigned",
-                "destination_warehouse_in_transit",
-                "destination_warehouse_arrived_pending_receipt",
-                "destination_warehouse_received",
-            }
-            or outgoing_stage in {"dispatched", "in_transit", "arrived_at_destination", "received"}
-        ):
-            continue
         if bool(order.get("shortageResolutionRequired")) or order_stage == "shortage_pending":
             continue
         task_id = str(item.get("packingTaskId") or "")
