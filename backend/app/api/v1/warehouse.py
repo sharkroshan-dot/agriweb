@@ -10922,6 +10922,15 @@ async def get_my_outgoing_stock(
         )
         item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or item["assignedTransferPartnerId"])
         item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or item["assignedTransferPartnerUserId"])
+        item["assignedPartnerName"] = (
+            (transfer_leg or {}).get("assignedPartnerName")
+            or order.get("assignedTransferPartnerName")
+            or order.get("transferPartnerName")
+            or item.get("assignedPartnerName")
+        )
+        item["transferVehicleNumber"] = (transfer_leg or {}).get("transferVehicleNumber") or item.get("transferVehicleNumber")
+        item["transferVehicleType"] = (transfer_leg or {}).get("transferVehicleType") or item.get("transferVehicleType")
+        item["transferAssignedAt"] = (transfer_leg or {}).get("assignedAt") or order.get("transferAssignedAt")
         # Keep transfer-assigned and completed-transfer records in this unified
         # workspace. Their outgoing-stock status can be "dispatched" while the
         # transfer leg progresses through assigned -> in_transit -> arrived ->
