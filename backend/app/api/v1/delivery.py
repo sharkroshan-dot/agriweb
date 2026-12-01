@@ -4764,8 +4764,18 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
             ]},
             {"$or": [
-                {"transferStatus": {"$in": ["destination_warehouse_transfer_assigned", "destination_warehouse_in_transit", "destination_warehouse_transfer_pending"]}},
-                {"warehouseFulfillmentStage": {"$in": ["destination_warehouse_transfer_assigned", "destination_warehouse_in_transit", "destination_warehouse_transfer_pending"]}},
+                {"transferStatus": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                    "destination_warehouse_transfer_pending",
+                ]}},
+                {"warehouseFulfillmentStage": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                    "destination_warehouse_transfer_pending",
+                ]}},
             ]},
         ]
     }).sort("transferAssignedAt", -1).to_list(length=200)
