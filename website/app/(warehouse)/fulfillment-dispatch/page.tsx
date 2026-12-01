@@ -36,8 +36,9 @@ const routeOf = (item: any): RouteKey => {
 
 function farmerStage(item: any): Stage {
   const status = norm(
-    item.destinationTransferStatus ||
+    item.transferLegStatus ||
     item.transferLeg?.status ||
+    item.destinationTransferStatus ||
     item.transferStatus ||
     item.status ||
     item.fulfillmentStatus ||
@@ -90,8 +91,9 @@ function farmerStage(item: any): Stage {
 
 function warehouseStage(item: any): Stage {
   const transferStatus = norm(
-    item.destinationTransferStatus ||
+    item.transferLegStatus ||
     item.transferLeg?.status ||
+    item.destinationTransferStatus ||
     item.transferStatus ||
     item.warehouseFulfillmentStage
   );
