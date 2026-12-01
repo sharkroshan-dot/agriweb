@@ -9920,6 +9920,21 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
+    # A fully completed, warehouse-owned packing task is the authoritative
+    # physical evidence for dispatch recovery. Keep this validation local to
+    # Finish Order (the similarly named flag inside WarehouseService is local
+    # to that separate function and is not available in this scope).
+    valid_packing_task = bool(
+        _is_warehouse_dispatch_task(order, task, str(warehouse["_id"]))
+        and packing_items
+        and all(
+            ObjectId.is_valid(str(line.get("productId") or ""))
+            and float(line.get("packedQuantity") or 0) + 1e-9 >= float(line.get("quantityRequired") or 0)
+            and float(line.get("quantityShort") or 0) <= 1e-9
+            for line in packing_items
+        )
+    )
+
     if all_packed:
         # Finish Order is the single physical quantity check and packing
         # verification action. When every actual quantity matches the final
