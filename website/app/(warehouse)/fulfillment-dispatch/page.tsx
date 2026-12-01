@@ -50,18 +50,30 @@ function farmerStage(item: any): Stage {
   const hasTransferPartner = Boolean(
     item.assignedTransferPartnerId ||
     item.assignedTransferPartnerUserId ||
-    item.assignedDeliveryPartnerId ||
-    item.assignedPartnerUserId ||
     item.transferLeg?.assignedDeliveryPartnerId ||
-    item.transferLeg?.assignedPartnerUserId
+    item.transferLeg?.assignedPartnerUserId ||
+    item.transferAssignedAt ||
+    item.assignedPartnerName ||
+    item.transferPartnerName
   );
+  const hasDestinationTransfer = Boolean(
+    routeOf(item) === "inter_district" ||
+    item.destinationWarehouseId ||
+    item.destinationTransferStatus ||
+    item.transferLeg?.legType === "warehouse_to_destination_warehouse"
+  );
+  // Assignment is not dispatch. Keep an assigned job in Partner Assigned
+  // until the partner explicitly starts the transfer.
   if ([
     "destination_warehouse_transfer_assigned",
     "destination_warehouse_partner_assigned",
     "destination_warehouse_transfer_pending",
     "assigned",
     "partner_assigned",
-  ].includes(status) || (hasTransferPartner && routeOf(item) === "inter_district")) return "partner_assigned";
+    "dispatched",
+    "ready_for_dispatch",
+  ].includes(status) && (hasTransferPartner || status !== "dispatched" && status !== "ready_for_dispatch")) return "partner_assigned";
+  if (hasTransferPartner && hasDestinationTransfer) return "partner_assigned";
   if ([
     "destination_warehouse_in_transit",
     "destination_warehouse_transfer_in_transit",
@@ -90,7 +102,7 @@ function farmerStage(item: any): Stage {
     "ready_to_dispatch", "destination_warehouse_received", "consolidated",
     "consolidation_portions_received", "hub_handoff_pending", "local_hub_ready",
   ].includes(status) || (item.physicalReceiptConfirmed && item.routeDataComplete && item.currentWarehouseRole !== "assigned")) return "to_route";
-  if (["dispatched", "local_hub_ready"].includes(status)) return "to_dispatch";
+  if (["dispatched", "local_hub_ready", "ready_for_dispatch", "ready_to_dispatch"].includes(status)) return "to_dispatch";
   if (item.routeCategory === "needs_location") return "review";
   return "to_receive";
 }
@@ -105,16 +117,30 @@ function warehouseStage(item: any): Stage {
     item.warehouseFulfillmentStage ||
     item.transferLeg?.status
   );
+  const hasTransferPartner = Boolean(
+    item.assignedTransferPartnerId ||
+    item.assignedTransferPartnerUserId ||
+    item.transferLeg?.assignedDeliveryPartnerId ||
+    item.transferLeg?.assignedPartnerUserId ||
+    item.transferAssignedAt ||
+    item.assignedPartnerName ||
+    item.transferPartnerName
+  );
+  const hasDestinationTransfer = Boolean(
+    routeOf(item) === "inter_district" ||
+    item.destinationWarehouseId ||
+    item.destinationTransferStatus ||
+    item.transferLeg?.legType === "warehouse_to_destination_warehouse"
+  );
+  // The outgoing-stock row may say dispatched immediately after assignment.
+  // Only an actual transfer-leg in_transit status means the partner started.
   if ([
     "destination_warehouse_transfer_assigned",
     "destination_warehouse_partner_assigned",
+    "destination_warehouse_transfer_pending",
     "partner_assigned",
     "assigned",
-    "destination_warehouse_transfer_pending",
-  ].includes(transferStatus) || (
-    routeOf(item) === "inter_district" &&
-    (item.assignedDeliveryPartnerId || item.assignedPartnerUserId || item.assignedTransferPartnerId || item.assignedTransferPartnerUserId)
-  )) return "partner_assigned";
+  ].includes(transferStatus) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
   if ([
     "destination_warehouse_in_transit",
     "destination_warehouse_transfer_in_transit",
@@ -133,7 +159,8 @@ function warehouseStage(item: any): Stage {
   ].includes(transferStatus)) return "to_route";
 
   const status = norm(item.status);
-  if (["dispatched", "in_transit"].includes(status)) return "in_transfer";
+  if (["in_transit", "started"].includes(transferStatus) || ["destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit"].includes(transferStatus)) return "in_transfer";
+  if (status === "dispatched") return "to_dispatch";
   if (["delivered", "completed"].includes(status)) return "delivered";
   if (item.routeDataComplete === false || !item.routeCategory || ["needs_location", "route_review"].includes(norm(item.routeCategory))) return "review";
   if (["pending", "packed", "ready_for_dispatch"].includes(status)) return "to_route";
