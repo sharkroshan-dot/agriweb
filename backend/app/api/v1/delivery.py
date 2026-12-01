@@ -4734,7 +4734,12 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     query = {
         "legType": "warehouse_to_destination_warehouse",
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
+        "status": {"$in": [
+            "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+            "destination_warehouse_transfer_pending", "in_transit", "started",
+            "destination_warehouse_in_transit", "arrived_at_destination",
+            "destination_warehouse_arrived_pending_receipt",
+        ]},
         "$or": [
             {"assignedPartnerUserId": {"$in": all_partner_values}},
             {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
