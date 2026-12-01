@@ -5516,7 +5516,8 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
     if not member:
         raise HTTPException(status_code=400, detail="Select an approved delivery partner assigned to this warehouse")
     profile_id = str(member.get("deliveryPartnerId") or "")
-    user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or "")
+    partner_profile = await delivery_repository.get_by_id(profile_id) if ObjectId.is_valid(profile_id) else None
+    user_id = str((partner_profile or {}).get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
     if not ObjectId.is_valid(profile_id) or not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=400, detail="The selected delivery partner profile is incomplete")
     if order.get("deliveryPartnerId") and str(order.get("deliveryPartnerId")) != profile_id:
@@ -6638,11 +6639,37 @@ async def assign_farmer_fulfillment_destination_pickup_team(
             "deletedAt": {"$in": [None, False, ""]},
         }, {"$set": {"transferStatus": "destination_warehouse_in_transit", "updatedAt": now}})
     else:
-        await order_repository.update({"_id": ObjectId(order_id)}, {
-            "transferStatus": "destination_warehouse_in_transit",
-            "warehouseFulfillmentStage": "destination_warehouse_transfer_pending",
+        order_update_ok = await order_repository.update({"_id": ObjectId(order_id)}, {
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
+            "assignedTransferPartnerId": ObjectId(profile_id),
+            "assignedTransferPartnerUserId": ObjectId(user_id),
+            "transferAssignedAt": now,
             "updatedAt": now,
         })
+        persisted_order = await order_repository.get_by_id(order_id)
+        if not order_update_ok or not persisted_order or str(persisted_order.get("warehouseFulfillmentStage") or "") != "destination_warehouse_transfer_assigned":
+            raise HTTPException(status_code=500, detail="Transfer partner was saved, but the order workflow status could not be updated")
+        outgoing_collection = MongoDB.get_collection("outgoing_stock")
+        outgoing_rows = await outgoing_collection.find({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=2000)
+        for outgoing_row in outgoing_rows:
+            result = await outgoing_collection.update_one({"_id": outgoing_row["_id"]}, {"$set": {
+                "status": "dispatched",
+                "transferStatus": "destination_warehouse_transfer_assigned",
+                "destinationWarehouseId": leg.get("destinationWarehouseId"),
+                "destinationFacilityType": "warehouse",
+                "assignedDeliveryPartnerId": ObjectId(profile_id),
+                "assignedPartnerUserId": ObjectId(user_id),
+                "transferLegId": leg["_id"],
+                "dispatchedAt": now,
+                "updatedAt": now,
+            }})
+            if result.matched_count != 1:
+                raise HTTPException(status_code=500, detail="Transfer partner was assigned, but an outgoing shipment status could not be updated")
     try:
         await NotificationService.send_custom_notification(
             user_id,
