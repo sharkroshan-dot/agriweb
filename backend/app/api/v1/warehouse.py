@@ -3726,6 +3726,7 @@ async def get_farmer_fulfillment_transfers(
             "consolidation": consolidation,
             "transferStatus": order.get("transferStatus"),
             "destinationTransferStatus": (destination_transfer or {}).get("status") or order.get("transferStatus"),
+            "transferLegStatus": (destination_transfer or {}).get("status"),
             "assignedTransferPartnerId": str(
                 (destination_transfer or {}).get("assignedDeliveryPartnerId")
                 or order.get("assignedTransferPartnerId")
@@ -6685,8 +6686,8 @@ async def assign_farmer_fulfillment_destination_pickup_team(
         raise HTTPException(status_code=409, detail="Transfer assignment changed. Refresh and try again")
     if event_request:
         await MongoDB.get_collection("bulk_requests").update_one({"_id": ObjectId(order_id)}, {"$set": {
-            "transferStatus": "destination_warehouse_in_transit",
-            "warehouseFulfillmentStage": "destination_warehouse_transfer_pending",
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
             "assignedTransferPartnerId": ObjectId(profile_id),
             "assignedTransferPartnerUserId": ObjectId(user_id),
             "transferAssignedAt": now, "updatedAt": now,
@@ -6698,7 +6699,7 @@ async def assign_farmer_fulfillment_destination_pickup_team(
                 {"bulkRequestId": {"$in": [ObjectId(order_id), order_id]}},
             ],
             "deletedAt": {"$in": [None, False, ""]},
-        }, {"$set": {"transferStatus": "destination_warehouse_in_transit", "updatedAt": now}})
+        }, {"$set": {"transferStatus": "destination_warehouse_transfer_assigned", "updatedAt": now}})
     else:
         order_update_ok = await order_repository.update({"_id": ObjectId(order_id)}, {
             "transferStatus": "destination_warehouse_transfer_assigned",
@@ -10922,6 +10923,7 @@ async def get_my_outgoing_stock(
         ).strip().lower()
         transfer_status = leg_status or parent_transfer_status or str(item.get("transferStatus") or "").strip().lower()
         item["destinationTransferStatus"] = transfer_status
+        item["transferLegStatus"] = leg_status or None
         item["transferStatus"] = transfer_status
         item["warehouseFulfillmentStage"] = order.get("warehouseFulfillmentStage") or item.get("warehouseFulfillmentStage")
         item["routeCategory"] = (
