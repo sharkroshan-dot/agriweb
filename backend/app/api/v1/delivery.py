@@ -4750,6 +4750,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=200)
 
+    outgoing_collection = MongoDB.get_collection("outgoing_stock")
     # Recover transfer assignments from outgoing_stock as well. The warehouse
     # dispatch workflow writes the assigned partner and transferLegId onto these
     # shipment rows. Some older records have a missing/stale partner reference on
