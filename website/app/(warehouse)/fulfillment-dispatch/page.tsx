@@ -79,6 +79,41 @@ function farmerStage(item: any): Stage {
 }
 
 function warehouseStage(item: any): Stage {
+  // Inter-district transfer lifecycle is independent from the generic outgoing
+  // stock status. Assignment marks outgoing stock as "dispatched" for removal
+  // from the source queue, but the transfer itself is only awaiting departure.
+  const transferStatus = norm(
+    item.destinationTransferStatus ||
+    item.transferStatus ||
+    item.warehouseFulfillmentStage ||
+    item.transferLeg?.status
+  );
+  if ([
+    "destination_warehouse_transfer_assigned",
+    "destination_warehouse_partner_assigned",
+    "partner_assigned",
+    "assigned",
+  ].includes(transferStatus) || (
+    item.routeCategory === "inter_district" &&
+    (item.assignedDeliveryPartnerId || item.assignedPartnerUserId || item.assignedTransferPartnerId || item.assignedTransferPartnerUserId)
+  )) return "partner_assigned";
+  if ([
+    "destination_warehouse_in_transit",
+    "destination_warehouse_transfer_in_transit",
+    "in_transit",
+    "started",
+  ].includes(transferStatus)) return "in_transfer";
+  if ([
+    "destination_warehouse_arrived_pending_receipt",
+    "arrived_at_destination",
+    "arrived",
+  ].includes(transferStatus)) return "to_receive";
+  if ([
+    "destination_warehouse_received",
+    "received_at_destination",
+    "received",
+  ].includes(transferStatus)) return "to_route";
+
   const status = norm(item.status);
   if (["dispatched", "in_transit"].includes(status)) return "in_transfer";
   if (["delivered", "completed"].includes(status)) return "delivered";
