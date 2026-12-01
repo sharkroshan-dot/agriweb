@@ -4750,6 +4750,87 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=200)
 
+    # Recover transfer assignments from outgoing_stock as well. The warehouse
+    # dispatch workflow writes the assigned partner and transferLegId onto these
+    # shipment rows. Some older records have a missing/stale partner reference on
+    # the transfer-leg document, so relying on the leg collection alone hides a
+    # shipment that was successfully assigned by the warehouse.
+    outgoing_assignments = await outgoing_collection.find({
+        "$and": [
+            {"deletedAt": {"$in": [None, False, ""]}},
+            {"$or": [
+                {"assignedPartnerUserId": {"$in": all_partner_values}},
+                {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+                {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+                {"assignedTransferPartnerId": {"$in": all_partner_values}},
+            ]},
+            {"$or": [
+                {"transferStatus": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                ]}},
+                {"status": {"$in": ["dispatched", "in_transit", "transfer_in_transit"]}},
+            ]},
+        ]
+    }).sort("assignedAt", -1).to_list(length=500)
+    for shipment in outgoing_assignments:
+        order_value = shipment.get("orderId")
+        order_id = str(order_value or "")
+        source_id = str(shipment.get("warehouseId") or shipment.get("sourceWarehouseId") or "")
+        destination_id = str(shipment.get("destinationWarehouseId") or "")
+        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(destination_id) or source_id == destination_id:
+            continue
+        existing_leg = None
+        transfer_leg_id = str(shipment.get("transferLegId") or "")
+        if ObjectId.is_valid(transfer_leg_id):
+            existing_leg = await legs.find_one({"_id": ObjectId(transfer_leg_id), "legType": "warehouse_to_destination_warehouse"})
+        if not existing_leg:
+            existing_leg = await legs.find_one({
+                "orderId": ObjectId(order_id),
+                "legType": "warehouse_to_destination_warehouse",
+                "sourceWarehouseId": ObjectId(source_id),
+                "destinationWarehouseId": ObjectId(destination_id),
+                "deletedAt": {"$in": [None, False, ""]},
+            })
+        parent_order = await order_repository.get_by_id(order_id)
+        raw_status = str(shipment.get("transferStatus") or "").strip().lower()
+        shipment_status = str(shipment.get("status") or "").strip().lower()
+        if raw_status in {"destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit", "in_transit"} or shipment_status in {"in_transit", "transfer_in_transit"}:
+            canonical_status = "in_transit"
+        else:
+            canonical_status = "assigned"
+        recovery_fields = {
+            "orderId": ObjectId(order_id),
+            "orderNumber": (parent_order or {}).get("orderNumber") or shipment.get("orderNumber") or order_id,
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "sourceWarehouseName": shipment.get("sourceWarehouseName") or (parent_order or {}).get("sourceWarehouseName") or "Source Warehouse",
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationWarehouseName": shipment.get("destinationWarehouseName") or (parent_order or {}).get("destinationWarehouseName") or "Destination Warehouse",
+            "destinationDistrict": shipment.get("destinationDistrict") or (parent_order or {}).get("destinationDistrict") or (parent_order or {}).get("deliveryDistrict") or "",
+            "quantity": shipment.get("quantity") or shipment.get("packedQuantity") or 0,
+            "status": canonical_status,
+            "assignedDeliveryPartnerId": shipment.get("assignedDeliveryPartnerId") or shipment.get("assignedTransferPartnerId") or (profile_ids[0] if profile_ids else None),
+            "assignedPartnerUserId": shipment.get("assignedPartnerUserId") or shipment.get("assignedTransferPartnerUserId") or user_oid,
+            "assignedPartnerName": shipment.get("assignedPartnerName") or shipment.get("deliveryPartnerName") or partner_profile.get("name") or "Delivery Partner",
+            "assignedAt": shipment.get("assignedAt") or shipment.get("dispatchedAt") or datetime.utcnow(),
+            "updatedAt": datetime.utcnow(),
+            "deletedAt": None,
+        }
+        if existing_leg:
+            await legs.update_one({"_id": existing_leg["_id"]}, {"$set": recovery_fields})
+            recovered_leg = await legs.find_one({"_id": existing_leg["_id"]})
+        else:
+            recovery_fields["createdAt"] = datetime.utcnow()
+            inserted_leg = await legs.insert_one(recovery_fields)
+            recovery_fields["_id"] = inserted_leg.inserted_id
+            recovered_leg = recovery_fields
+        recovered_id = str(recovered_leg.get("orderId") or "")
+        if recovered_leg and recovered_id not in known_order_ids:
+            rows.append(recovered_leg)
+            known_order_ids.add(recovered_id)
+
     # Recover retail transfer assignments from the parent order as well. This
     # covers older writes where the order assignment was saved but the transfer
     # leg's partner fields were incomplete, which otherwise hides the job from
