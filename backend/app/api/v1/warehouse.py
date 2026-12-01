@@ -2890,6 +2890,49 @@ async def get_farmer_fulfillment_transfers(
         sort=[("orderDate", -1), ("createdAt", -1), ("updatedAt", -1), ("_id", -1)],
     )
 
+    # Transfer-leg assignments are the operational source of truth. Include
+    # active legs for this source warehouse even when legacy parent orders
+    # have missing fulfillmentMethod, logisticsMode, or warehouse route fields.
+    transfer_leg_collection = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    active_destination_legs = await transfer_leg_collection.find({
+        "sourceWarehouseId": {"$in": warehouse_refs},
+        "legType": "warehouse_to_destination_warehouse",
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": [
+            "assigned", "partner_assigned", "in_transit", "started",
+            "arrived_at_destination", "destination_warehouse_arrived_pending_receipt",
+            "received_at_destination", "destination_warehouse_received",
+        ]},
+    }).sort("updatedAt", -1).to_list(length=2000)
+    existing_order_ids = {str(item.get("_id")) for item in orders if item.get("_id")}
+    for transfer_leg in active_destination_legs:
+        leg_order_id = str(transfer_leg.get("orderId") or "")
+        if not ObjectId.is_valid(leg_order_id) or leg_order_id in existing_order_ids:
+            continue
+        linked_order = await order_repository.get_by_id(leg_order_id)
+        if not linked_order:
+            continue
+        linked_method = str(
+            linked_order.get("fulfillmentMethod") or linked_order.get("fulfillment_route") or ""
+        ).strip().lower()
+        linked_logistics = str(linked_order.get("logisticsMode") or "").strip().lower()
+        if linked_method in ("warehouse", "warehouse_fulfillment", "warehouse-fulfillment"):
+            continue
+        is_farmer_order = (
+            linked_method in ("farmer", "farm_direct")
+            or linked_logistics.startswith("farmer_to_")
+            or bool(linked_order.get("farmerId"))
+            or bool(linked_order.get("farmerName"))
+        )
+        if not is_farmer_order:
+            continue
+        if not include_completed and str(linked_order.get("orderStatus") or "").lower() in (
+            "delivered", "completed", "cancelled", "refunded"
+        ):
+            continue
+        orders.append(linked_order)
+        existing_order_ids.add(leg_order_id)
+
     # If the incoming transfer row exists but an older order is missing its
     # assignment/logistics metadata, use that physical warehouse record as the
     # authoritative link so the transfers page still shows the real shipment.
@@ -3596,17 +3639,17 @@ async def get_farmer_fulfillment_transfers(
         # manifest exists; omitting the leg status makes the dispatch UI offer
         # an invalid second assignment.
         destination_transfer = None
-        has_destination_leg_route = bool(
-            destination_warehouse_id
-            or route_category == "inter_district"
-            or "destination_warehouse" in logistics_mode
-        )
-        if has_destination_leg_route:
-            destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
-                "orderId": {"$in": [order["_id"], str(order["_id"])]},
-                "legType": "warehouse_to_destination_warehouse",
-                "deletedAt": {"$in": [None, False, ""]},
-            }, sort=[("updatedAt", -1), ("assignedAt", -1), ("createdAt", -1)])
+        destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": [order["_id"], str(order["_id"])]},
+            "legType": "warehouse_to_destination_warehouse",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("assignedAt", -1), ("createdAt", -1)])
+        if destination_transfer:
+            destination_warehouse_id = str(
+                destination_transfer.get("destinationWarehouseId") or destination_warehouse_id or ""
+            )
+            if not destination_district:
+                destination_district = destination_transfer.get("destinationDistrict")
         local_hub_transfer = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({
             "orderId": order["_id"],
             "deletedAt": None,
@@ -3650,7 +3693,7 @@ async def get_farmer_fulfillment_transfers(
             "sourceWarehouseId": (warehouse_id if is_allocated_source_warehouse else source_warehouse_id) or None,
             "sourceWarehouseName": order.get("sourceWarehouseName") or (order.get("warehouseName") if is_source_warehouse and not is_allocated_source_warehouse else (warehouse.get("name") or warehouse.get("warehouseName") if is_allocated_source_warehouse else None)),
             "destinationWarehouseId": destination_warehouse_id or None,
-            "destinationWarehouseName": order.get("destinationWarehouseName"),
+            "destinationWarehouseName": order.get("destinationWarehouseName") or (destination_transfer or {}).get("destinationWarehouseName"),
             "destinationWarehouseDistrict": order.get("destinationWarehouseDistrict"),
             "destinationWarehouseRegionalFallback": bool(order.get("destinationWarehouseRegionalFallback")),
             "destinationWarehouseCapacityOverrideRequired": bool(order.get("destinationWarehouseCapacityOverrideRequired")),
@@ -3662,7 +3705,7 @@ async def get_farmer_fulfillment_transfers(
             "deliveryJobId": str(order.get("deliveryJobId")) if order.get("deliveryJobId") else None,
             "routeDistanceKm": calculated_distance_km,
             "nearbyThresholdKm": threshold_km,
-            "routeCategory": route_category,
+            "routeCategory": route_category or ("inter_district" if destination_transfer else None),
             "directDeliveryConfigured": direct_delivery_configured,
             "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
             "physicalReceiptConfirmed": physical_receipt_confirmed,
