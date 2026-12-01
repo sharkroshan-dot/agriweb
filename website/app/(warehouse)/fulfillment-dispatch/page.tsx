@@ -22,7 +22,7 @@ const ROUTES: { key: RouteKey; label: string; description: string }[] = [
   { key: "needs_location", label: "Needs Location Data", description: "Customer or warehouse location data is missing or incomplete." },
 ];
 
-const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\\s_-]+/g, "_");
+const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
 const routeOf = (item: any): RouteKey => {
   const value = norm(item.routeCategory || item.farmerFulfillmentRouteType || item.warehouseRouteCategory);
   if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
@@ -35,12 +35,9 @@ const routeOf = (item: any): RouteKey => {
 };
 
 function farmerStage(item: any): Stage {
-  // The warehouse transfer API exposes the parent workflow stage and the
-  // destination transfer-leg status as separate fields. Prefer the leg status
-  // when present so an assigned transfer is not misclassified as awaiting
-  // receipt merely because the response has no generic "status" field.
   const status = norm(
     item.destinationTransferStatus ||
+    item.transferLeg?.status ||
     item.transferStatus ||
     item.status ||
     item.fulfillmentStatus ||
@@ -64,45 +61,27 @@ function farmerStage(item: any): Stage {
     item.destinationTransferStatus ||
     item.transferLeg?.legType === "warehouse_to_destination_warehouse"
   );
-  // Assignment is not dispatch. Keep an assigned job in Partner Assigned
-  // until the partner explicitly starts the transfer.
+
+  // A transfer leg's lifecycle always wins over generic order/outgoing status.
   if ([
-    "destination_warehouse_transfer_assigned",
-    "destination_warehouse_partner_assigned",
-    "destination_warehouse_transfer_pending",
-    "assigned",
-    "partner_assigned",
-    "dispatched",
-    "ready_for_dispatch",
-  ].includes(status) && (hasTransferPartner || status !== "dispatched" && status !== "ready_for_dispatch")) return "partner_assigned";
-  if (hasTransferPartner && hasDestinationTransfer) return "partner_assigned";
-  if ([
-    "destination_warehouse_in_transit",
-    "destination_warehouse_transfer_in_transit",
-    "consolidation_in_transit",
-    "source_portion_in_transit",
-    "hub_handoff_pending",
-    "in_transit",
-    "started",
+    "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
+    "in_transit", "started", "source_portion_in_transit", "consolidation_in_transit",
   ].includes(status)) return "in_transfer";
   if ([
-    "destination_warehouse_arrived_pending_receipt",
-    "arrived_at_destination",
-    "arrived",
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
   ].includes(status)) return "to_receive";
   if ([
-    "destination_warehouse_received",
-    "received_at_destination",
-    "received",
+    "destination_warehouse_received", "received_at_destination", "received",
   ].includes(status)) return "to_route";
-  if (["destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit", "in_transit", "started", "source_portion_in_transit", "consolidation_in_transit"].includes(status)) return "in_transfer";
-  if (["destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived"].includes(status)) return "to_receive";
-  if (["destination_warehouse_received", "received_at_destination", "received"].includes(status)) return "to_route";
+  if ([
+    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+    "destination_warehouse_transfer_pending", "assigned", "partner_assigned",
+  ].includes(status) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
   if (["delivered", "completed"].includes(status)) return "delivered";
   if ([
     "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
-    "ready_to_dispatch", "destination_warehouse_received", "consolidated",
-    "consolidation_portions_received", "hub_handoff_pending", "local_hub_ready",
+    "ready_to_dispatch", "consolidated", "consolidation_portions_received",
+    "hub_handoff_pending", "local_hub_ready",
   ].includes(status) || (item.physicalReceiptConfirmed && item.routeDataComplete && item.currentWarehouseRole !== "assigned")) return "to_route";
   if (["dispatched", "local_hub_ready", "ready_for_dispatch", "ready_to_dispatch"].includes(status)) return "to_dispatch";
   if (item.routeCategory === "needs_location") return "review";
@@ -110,18 +89,17 @@ function farmerStage(item: any): Stage {
 }
 
 function warehouseStage(item: any): Stage {
-  // Inter-district transfer lifecycle is independent from the generic outgoing
-  // stock status. Assignment marks outgoing stock as "dispatched" for removal
-  // from the source queue, but the transfer itself is only awaiting departure.
   const transferStatus = norm(
     item.destinationTransferStatus ||
+    item.transferLeg?.status ||
     item.transferStatus ||
-    item.warehouseFulfillmentStage ||
-    item.transferLeg?.status
+    item.warehouseFulfillmentStage
   );
   const hasTransferPartner = Boolean(
     item.assignedTransferPartnerId ||
     item.assignedTransferPartnerUserId ||
+    item.assignedDeliveryPartnerId ||
+    item.assignedPartnerUserId ||
     item.transferLeg?.assignedDeliveryPartnerId ||
     item.transferLeg?.assignedPartnerUserId ||
     item.transferAssignedAt ||
@@ -134,36 +112,26 @@ function warehouseStage(item: any): Stage {
     item.destinationTransferStatus ||
     item.transferLeg?.legType === "warehouse_to_destination_warehouse"
   );
-  // The outgoing-stock row may say dispatched immediately after assignment.
-  // Only an actual transfer-leg in_transit status means the partner started.
+
+  // Do not let the assignment's partner IDs mask a later transfer-leg status.
   if ([
-    "destination_warehouse_transfer_assigned",
-    "destination_warehouse_partner_assigned",
-    "destination_warehouse_transfer_pending",
-    "partner_assigned",
-    "assigned",
-  ].includes(transferStatus) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
-  if ([
-    "destination_warehouse_in_transit",
-    "destination_warehouse_transfer_in_transit",
-    "in_transit",
-    "started",
+    "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
+    "in_transit", "started",
   ].includes(transferStatus)) return "in_transfer";
   if ([
-    "destination_warehouse_arrived_pending_receipt",
-    "arrived_at_destination",
-    "arrived",
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
   ].includes(transferStatus)) return "to_receive";
   if ([
-    "destination_warehouse_received",
-    "received_at_destination",
-    "received",
+    "destination_warehouse_received", "received_at_destination", "received",
   ].includes(transferStatus)) return "to_route";
+  if ([
+    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+    "destination_warehouse_transfer_pending", "partner_assigned", "assigned",
+  ].includes(transferStatus) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
 
   const status = norm(item.status);
-  if (["in_transit", "started"].includes(transferStatus) || ["destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit"].includes(transferStatus)) return "in_transfer";
-  if (status === "dispatched") return "to_dispatch";
   if (["delivered", "completed"].includes(status)) return "delivered";
+  if (status === "dispatched") return "to_dispatch";
   if (item.routeDataComplete === false || !item.routeCategory || ["needs_location", "route_review"].includes(norm(item.routeCategory))) return "review";
   if (["pending", "packed", "ready_for_dispatch"].includes(status)) return "to_route";
   return "to_dispatch";
