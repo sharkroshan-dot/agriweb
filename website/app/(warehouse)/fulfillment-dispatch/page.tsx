@@ -50,6 +50,8 @@ function farmerStage(item: any): Stage {
   const hasTransferPartner = Boolean(
     item.assignedTransferPartnerId ||
     item.assignedTransferPartnerUserId ||
+    item.assignedDeliveryPartnerId ||
+    item.assignedPartnerUserId ||
     item.transferLeg?.assignedDeliveryPartnerId ||
     item.transferLeg?.assignedPartnerUserId ||
     item.transferAssignedAt ||
@@ -171,7 +173,7 @@ const stageMeta: Record<Stage, { label: string; short: string }> = {
   to_receive: { label: "To Receive", short: "Awaiting physical receipt" },
   to_route: { label: "To Route", short: "Ready for route classification" },
   partner_assigned: { label: "Partner Assigned", short: "Transfer partner assigned; awaiting departure" },
-  in_transfer: { label: "In Transfer", short: "Warehouse / delivery handoff underway" },
+  in_transfer: { label: "Dispatched / In Transit", short: "Partner has started the transfer journey" },
   to_dispatch: { label: "To Dispatch", short: "Ready for dispatch action" },
   delivered: { label: "Delivered", short: "Delivery completed" },
   review: { label: "Needs Review", short: "Resolve route or location issue" },
@@ -464,7 +466,7 @@ export default function FulfillmentDispatchPage() {
         <Card className="border-blue-200 bg-blue-50/70 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><Warehouse className="h-5 w-5"/></div><div><p className="text-xs font-medium text-blue-900">Warehouse Orders</p><p className="mt-1 text-2xl font-bold leading-none text-slate-950">{warehouseOrderCount}</p><p className="mt-1 text-[11px] text-blue-800">Warehouse-packed · {warehouseShare}%</p></div></CardContent></Card>
         <Card className="border-emerald-200 bg-emerald-50/40 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-emerald-100 p-2.5 text-emerald-700"><Package className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Ready for Transfer / Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.to_route}</p></div></CardContent></Card>
         <Card className="border-blue-200 bg-blue-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><ArrowLeftRight className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Partner Assigned</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.partner_assigned}</p><p className="mt-1 text-[11px] text-blue-800">Awaiting transfer departure</p></div></CardContent></Card>
-        <Card className="border-sky-200 bg-sky-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-sky-100 p-2.5 text-sky-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Transfer in Progress</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.in_transfer}</p></div></CardContent></Card>
+        <Card className="border-sky-200 bg-sky-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-sky-100 p-2.5 text-sky-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Dispatched / In Transit</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.in_transfer}</p></div></CardContent></Card>
         <Card className="border-amber-200 bg-amber-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-amber-100 p-2.5 text-amber-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Ready for Final Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.to_dispatch}</p></div></CardContent></Card>
         <Card className="border-violet-200 bg-violet-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-violet-100 p-2.5 text-violet-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Out for Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{orders.filter((row:any)=>["out_for_delivery","dispatched_to_customer","delivery_in_progress"].includes(norm(row.status || row.fulfillmentStatus))).length}</p></div></CardContent></Card>
         <Card className="border-green-200 bg-green-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-green-100 p-2.5 text-green-700"><CheckCircle2 className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Delivered</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.delivered}</p></div></CardContent></Card>
