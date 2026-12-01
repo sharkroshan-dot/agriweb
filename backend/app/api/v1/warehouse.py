@@ -2899,9 +2899,11 @@ async def get_farmer_fulfillment_transfers(
         "legType": "warehouse_to_destination_warehouse",
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": [
-            "assigned", "partner_assigned", "in_transit", "started",
-            "arrived_at_destination", "destination_warehouse_arrived_pending_receipt",
-            "received_at_destination", "destination_warehouse_received",
+            "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+            "destination_warehouse_transfer_pending", "in_transit", "started",
+            "destination_warehouse_in_transit", "arrived_at_destination",
+            "destination_warehouse_arrived_pending_receipt", "received_at_destination",
+            "destination_warehouse_received",
         ]},
     }).sort("updatedAt", -1).to_list(length=2000)
     existing_order_ids = {str(item.get("_id")) for item in orders if item.get("_id")}
