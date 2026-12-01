@@ -47,12 +47,21 @@ function farmerStage(item: any): Stage {
     item.currentStage ||
     item.stage
   );
+  const hasTransferPartner = Boolean(
+    item.assignedTransferPartnerId ||
+    item.assignedTransferPartnerUserId ||
+    item.assignedDeliveryPartnerId ||
+    item.assignedPartnerUserId ||
+    item.transferLeg?.assignedDeliveryPartnerId ||
+    item.transferLeg?.assignedPartnerUserId
+  );
   if ([
     "destination_warehouse_transfer_assigned",
+    "destination_warehouse_partner_assigned",
+    "destination_warehouse_transfer_pending",
     "assigned",
     "partner_assigned",
-    "destination_warehouse_partner_assigned",
-  ].includes(status)) return "partner_assigned";
+  ].includes(status) || (hasTransferPartner && routeOf(item) === "inter_district")) return "partner_assigned";
   if ([
     "destination_warehouse_in_transit",
     "destination_warehouse_transfer_in_transit",
@@ -93,8 +102,9 @@ function warehouseStage(item: any): Stage {
     "destination_warehouse_partner_assigned",
     "partner_assigned",
     "assigned",
+    "destination_warehouse_transfer_pending",
   ].includes(transferStatus) || (
-    item.routeCategory === "inter_district" &&
+    routeOf(item) === "inter_district" &&
     (item.assignedDeliveryPartnerId || item.assignedPartnerUserId || item.assignedTransferPartnerId || item.assignedTransferPartnerUserId)
   )) return "partner_assigned";
   if ([
