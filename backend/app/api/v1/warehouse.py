@@ -3603,10 +3603,10 @@ async def get_farmer_fulfillment_transfers(
         )
         if has_destination_leg_route:
             destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
-                "orderId": order["_id"],
+                "orderId": {"$in": [order["_id"], str(order["_id"])]},
                 "legType": "warehouse_to_destination_warehouse",
-                "deletedAt": None,
-            }, sort=[("createdAt", -1)])
+                "deletedAt": {"$in": [None, False, ""]},
+            }, sort=[("updatedAt", -1), ("assignedAt", -1), ("createdAt", -1)])
         local_hub_transfer = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({
             "orderId": order["_id"],
             "deletedAt": None,
@@ -3682,7 +3682,25 @@ async def get_farmer_fulfillment_transfers(
             "isConsolidationWarehouse": is_consolidation_warehouse,
             "consolidation": consolidation,
             "transferStatus": order.get("transferStatus"),
-            "destinationTransferStatus": (destination_transfer or {}).get("status"),
+            "destinationTransferStatus": (destination_transfer or {}).get("status") or order.get("transferStatus"),
+            "assignedTransferPartnerId": str(
+                (destination_transfer or {}).get("assignedDeliveryPartnerId")
+                or order.get("assignedTransferPartnerId")
+                or ""
+            ) or None,
+            "assignedTransferPartnerUserId": str(
+                (destination_transfer or {}).get("assignedPartnerUserId")
+                or order.get("assignedTransferPartnerUserId")
+                or ""
+            ) or None,
+            "assignedPartnerName": (
+                (destination_transfer or {}).get("assignedPartnerName")
+                or order.get("assignedTransferPartnerName")
+                or order.get("transferPartnerName")
+            ),
+            "transferVehicleNumber": (destination_transfer or {}).get("transferVehicleNumber"),
+            "transferVehicleType": (destination_transfer or {}).get("transferVehicleType"),
+            "transferAssignedAt": (destination_transfer or {}).get("assignedAt") or order.get("transferAssignedAt"),
             "localHubTransferStatus": (local_hub_transfer or {}).get("status"),
             "localHubTransferAssigned": bool((local_hub_transfer or {}).get("assignedDeliveryPartnerId")),
             "sourceTransfer": {
