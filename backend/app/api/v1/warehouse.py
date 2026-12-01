@@ -10863,6 +10863,33 @@ async def get_my_outgoing_stock(
         item["destinationTransferStatus"] = transfer_status
         item["transferStatus"] = transfer_status
         item["warehouseFulfillmentStage"] = order.get("warehouseFulfillmentStage") or item.get("warehouseFulfillmentStage")
+        item["routeCategory"] = (
+            item.get("routeCategory")
+            or order.get("routeCategory")
+            or order.get("warehouseRouteCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or ("inter_district" if transfer_leg else "")
+        )
+        item["destinationDistrict"] = (
+            item.get("destinationDistrict")
+            or order.get("destinationDistrict")
+            or order.get("deliveryDistrict")
+            or order.get("customerDistrict")
+            or (transfer_leg or {}).get("destinationDistrict")
+            or ""
+        )
+        item["destinationWarehouseId"] = str(
+            item.get("destinationWarehouseId")
+            or order.get("destinationWarehouseId")
+            or (transfer_leg or {}).get("destinationWarehouseId")
+            or ""
+        )
+        item["destinationWarehouseName"] = (
+            item.get("destinationWarehouseName")
+            or order.get("destinationWarehouseName")
+            or (transfer_leg or {}).get("destinationWarehouseName")
+            or ""
+        )
         item["assignedTransferPartnerId"] = str(
             (transfer_leg or {}).get("assignedDeliveryPartnerId")
             or order.get("assignedTransferPartnerId")
