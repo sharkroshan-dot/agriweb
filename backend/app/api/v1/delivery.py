@@ -4719,26 +4719,114 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can view warehouse transfers")
     user_oid = ObjectId(str(current_user["_id"]))
-    # Resolve this login to its delivery-partner profile too. Older assignments
-    # sometimes persisted the profile ID in assignedPartnerUserId.
-    partner_profile = await MongoDB.get_collection("delivery_partners").find_one({
-        "$or": [{"userId": user_oid}, {"userId": str(current_user["_id"])}, {"user_id": user_oid}, {"user_id": str(current_user["_id"])}],
-        "deletedAt": {"$in": [None, False, ""]},
-    })
-    profile_ids = [ObjectId(str(partner_profile["_id"]))] if partner_profile and ObjectId.is_valid(str(partner_profile.get("_id"))) else []
+    # Resolve through the same profile service used by the rest of the
+    # Delivery Partner workspace. This guarantees the profile ID and login ID
+    # used by assignment and by this list endpoint are identical.
+    partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    profile_ids = [ObjectId(profile_id_text)] if ObjectId.is_valid(profile_id_text) else []
     assigned_user_values = [user_oid, str(current_user["_id"])]
     assigned_profile_values = profile_ids + [str(x) for x in profile_ids]
+    # Be tolerant of historical records that stored the login ID in a profile
+    # field or the partner profile ID in a user field.
+    all_partner_values = list(dict.fromkeys(assigned_user_values + assigned_profile_values))
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     query = {
         "legType": "warehouse_to_destination_warehouse",
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
         "$or": [
-            {"assignedPartnerUserId": {"$in": assigned_user_values}},
-            {"assignedDeliveryPartnerId": {"$in": assigned_profile_values}},
+            {"assignedPartnerUserId": {"$in": all_partner_values}},
+            {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+            {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+            {"assignedTransferPartnerId": {"$in": all_partner_values}},
         ],
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=200)
+
+    # Recover retail transfer assignments from the parent order as well. This
+    # covers older writes where the order assignment was saved but the transfer
+    # leg's partner fields were incomplete, which otherwise hides the job from
+    # the correct partner's route list.
+    orders_collection = MongoDB.get_collection("orders")
+    assigned_orders = await orders_collection.find({
+        "$and": [
+            {"deletedAt": {"$in": [None, False, ""]}},
+            {"$or": [
+                {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+                {"assignedTransferPartnerId": {"$in": all_partner_values}},
+                {"assignedPartnerUserId": {"$in": all_partner_values}},
+                {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+            ]},
+            {"$or": [
+                {"transferStatus": {"$in": ["destination_warehouse_transfer_assigned", "destination_warehouse_in_transit", "destination_warehouse_transfer_pending"]}},
+                {"warehouseFulfillmentStage": {"$in": ["destination_warehouse_transfer_assigned", "destination_warehouse_in_transit", "destination_warehouse_transfer_pending"]}},
+            ]},
+        ]
+    }).sort("transferAssignedAt", -1).to_list(length=200)
+    known_order_ids = {str(row.get("orderId") or "") for row in rows if not row.get("isEventOrder")}
+    outgoing_collection = MongoDB.get_collection("outgoing_stock")
+    for order in assigned_orders:
+        order_id = str(order.get("_id") or "")
+        source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or order.get("fulfillmentWarehouseId") or "")
+        destination_id = str(order.get("destinationWarehouseId") or "")
+        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(destination_id) or source_id == destination_id:
+            continue
+        if order_id in known_order_ids:
+            continue
+        existing = await legs.find_one({
+            "orderId": ObjectId(order_id),
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "destinationWarehouseId": ObjectId(destination_id),
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        now = datetime.utcnow()
+        if existing:
+            existing_status = str(existing.get("status") or "")
+            next_leg_status = existing_status if existing_status in ("in_transit", "arrived_at_destination", "received_at_destination") else "assigned"
+            await legs.update_one({"_id": existing["_id"]}, {"$set": {
+                "status": next_leg_status,
+                "assignedDeliveryPartnerId": profile_ids[0] if profile_ids else existing.get("assignedDeliveryPartnerId"),
+                "assignedPartnerUserId": user_oid,
+                "assignedAt": existing.get("assignedAt") or order.get("transferAssignedAt") or now,
+                "updatedAt": now,
+            }})
+            recovered = await legs.find_one({"_id": existing["_id"]})
+        else:
+            outgoing_rows = await outgoing_collection.find({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }).to_list(length=1000)
+            quantity = sum(float(item.get("quantity") or item.get("packedQuantity") or 0) for item in outgoing_rows)
+            if quantity <= 0:
+                quantity = sum(float(item.get("packedQuantity") or item.get("quantity") or 0) for item in (order.get("items") or []) if isinstance(item, dict))
+            leg_doc = {
+                "orderId": ObjectId(order_id),
+                "orderNumber": order.get("orderNumber") or order_id,
+                "legType": "warehouse_to_destination_warehouse",
+                "sourceWarehouseId": ObjectId(source_id),
+                "sourceWarehouseName": order.get("sourceWarehouseName") or order.get("warehouseName") or "Source Warehouse",
+                "destinationWarehouseId": ObjectId(destination_id),
+                "destinationWarehouseName": order.get("destinationWarehouseName") or "Destination Warehouse",
+                "destinationDistrict": order.get("destinationDistrict") or order.get("deliveryDistrict") or "",
+                "quantity": quantity,
+                "status": "assigned",
+                "assignedDeliveryPartnerId": profile_ids[0] if profile_ids else None,
+                "assignedPartnerUserId": user_oid,
+                "assignedAt": order.get("transferAssignedAt") or now,
+                "assignedBy": order.get("transferAssignedBy"),
+                "createdAt": now,
+                "updatedAt": now,
+                "deletedAt": None,
+            }
+            inserted = await legs.insert_one(leg_doc)
+            leg_doc["_id"] = inserted.inserted_id
+            recovered = leg_doc
+        if recovered and str(recovered.get("status") or "") in ("assigned", "in_transit", "arrived_at_destination"):
+            rows.append(recovered)
+            known_order_ids.add(order_id)
 
     # Repair legacy Bulk/Event assignments saved on the parent request when the
     # corresponding transfer leg was never persisted. Create a real leg so the
