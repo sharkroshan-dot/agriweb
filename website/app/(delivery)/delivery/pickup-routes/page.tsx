@@ -331,8 +331,18 @@ export default function DeliveryPickupRoutesPage() {
       (datePeriod === "today" && isCarryoverRoute(item))
     )
   );
-  const hubTransfers = allHubTransfers.filter((item: any) => isInDatePeriod(item, datePeriod, "transfer"));
-  const warehouseTransfers = allWarehouseTransfers.filter((item: any) => isInDatePeriod(item, datePeriod, "transfer"));
+  // Active assignments must remain visible until the partner completes the
+  // transfer, even when the original assignment date is older than Today or
+  // Yesterday. Date filters apply only to completed transfer history.
+  const isActiveWarehouseTransfer = (item: any) => [
+    "assigned", "accepted", "started", "in_transit", "arrived_at_destination",
+  ].includes(normalizeRouteKey(item?.status));
+  const hubTransfers = allHubTransfers.filter((item: any) =>
+    isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
+  );
+  const warehouseTransfers = allWarehouseTransfers.filter((item: any) =>
+    isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
+  );
 
   // The same route can appear in both "My Routes" and the offers feed.
   // Count each actual route once; pickup jobs are stops/orders within routes,
