@@ -10757,7 +10757,31 @@ async def get_my_outgoing_stock(
                 item["unit"] = matched_line.get("unit") or item.get("unit")
         if not order:
             continue
-        if bool(order.get("shortageResolutionRequired")) or str(order.get("warehouseFulfillmentStage") or "").lower() == "shortage_pending":
+        # Once an inter-district transfer partner has been assigned, the source
+        # warehouse no longer owns this order in Ready for Dispatch. The packing
+        # task may remain ready_for_dispatch for audit/history, so filter by the
+        # persisted transfer stage and outgoing-stock status before considering
+        # the task status.
+        order_stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
+        transfer_stage = str(order.get("transferStatus") or "").strip().lower()
+        outgoing_stage = str(item.get("status") or "").strip().lower()
+        if (
+            order_stage in {
+                "destination_warehouse_transfer_assigned",
+                "destination_warehouse_in_transit",
+                "destination_warehouse_arrived_pending_receipt",
+                "destination_warehouse_received",
+            }
+            or transfer_stage in {
+                "destination_warehouse_transfer_assigned",
+                "destination_warehouse_in_transit",
+                "destination_warehouse_arrived_pending_receipt",
+                "destination_warehouse_received",
+            }
+            or outgoing_stage in {"dispatched", "in_transit", "arrived_at_destination", "received"}
+        ):
+            continue
+        if bool(order.get("shortageResolutionRequired")) or order_stage == "shortage_pending":
             continue
         task_id = str(item.get("packingTaskId") or "")
         task = await warehouse_packing_repository.get_by_id(task_id) if ObjectId.is_valid(task_id) else None
