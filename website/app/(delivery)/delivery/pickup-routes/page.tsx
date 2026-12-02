@@ -230,8 +230,8 @@ export default function DeliveryPickupRoutesPage() {
     refetchInterval: 5000,
   });
   const warehouseTransfersQ = useQuery({
-    queryKey: ["myFarmerFulfillmentWarehouseTransfers"],
-    queryFn: () => api.get("/delivery/me/farmer-fulfillment-warehouse-transfers"),
+    queryKey: ["myWarehouseFulfillmentTransfers"],
+    queryFn: () => api.get("/delivery/me/warehouse-fulfillment-transfers"),
     refetchInterval: 5000,
   });
   const b2bDeliveriesQ = useQuery({
@@ -431,7 +431,7 @@ export default function DeliveryPickupRoutesPage() {
 
   const actOnWarehouseTransfer = async (transfer:any,status:"started"|"arrived_at_destination") => {
     try {
-      await api.put("/delivery/me/farmer-fulfillment-warehouse-transfers/"+transfer.id+"/status", undefined, {params:{status}});
+      await api.put("/delivery/me/warehouse-fulfillment-transfers/"+transfer.id+"/status", undefined, {params:{status}});
       toast.success(status==="started"?"Warehouse-to-warehouse transfer started":"Arrival at destination warehouse recorded. Warehouse staff must confirm receipt.");
       await warehouseTransfersQ.refetch();
     } catch(e:any) {
