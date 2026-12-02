@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, Timer, Package, RefreshCw } from "lucide-react";
+import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, RefreshCw } from "lucide-react";
 import { Map as InteractiveMap } from "../../../components/shared/map";
 import { geocodeAddress } from "../../../lib/geo/geocode";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -9,7 +9,7 @@ import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
@@ -383,6 +383,55 @@ export default function DeliveryPickupRoutesPage() {
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item: any) => item.status === "assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item: any) => item.status === "in_transit").length;
+
+  const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers: Map<string, any>, group) => {
+    const first = group.transfers[0] || {};
+    const orderCount = group.transfers.length;
+    const assignedCount = group.transfers.filter((item: any) => item.status === "assigned").length;
+    const inTransitCount = group.transfers.filter((item: any) => item.status === "in_transit").length;
+    const addWarehouse = (kind: "source" | "destination") => {
+      const id = kind === "source"
+        ? String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source")
+        : String(first.destinationWarehouseId || first.destinationWarehouseName || "destination");
+      const location = kind === "source"
+        ? first.sourceWarehouseLocation || warehouseMapCoordinates[id] || {}
+        : first.destinationWarehouseLocation || warehouseMapCoordinates[id] || {};
+      const name = kind === "source" ? first.sourceWarehouseName : first.destinationWarehouseName;
+      const address = kind === "source" ? first.sourceWarehouseAddress : first.destinationWarehouseAddress;
+      const routeKey = group.key;
+      const current = markers.get(id);
+      if (current) {
+        current.info = `${current.routeCount + 1} connected route(s) · ${current.orderCount + orderCount} order(s)`;
+        current.routeCount += 1;
+        current.orderCount += orderCount;
+        current.assignedCount += assignedCount;
+        current.inTransitCount += inTransitCount;
+        current.routeKeys.push(routeKey);
+        current.hoverInfo = `<div style="padding:8px;min-width:190px"><strong>${name || "Warehouse"}</strong><p>${current.routeCount} connected route(s)</p><p>${current.orderCount} order(s) · ${current.assignedCount} assigned · ${current.inTransitCount} in transit</p><p>Click to inspect a connected route</p></div>`;
+      } else {
+        markers.set(id, {
+          id: "warehouse-" + id,
+          lat: location.lat != null ? Number(location.lat) : undefined,
+          lng: location.lng != null ? Number(location.lng) : undefined,
+          address: address || undefined,
+          title: name || "Warehouse",
+          color: kind === "source" ? "#059669" : "#dc2626",
+          label: String(orderCount),
+          info: `${orderCount} order(s) · ${assignedCount} assigned · ${inTransitCount} in transit`,
+          hoverInfo: `<div style="padding:8px;min-width:190px"><strong>${name || "Warehouse"}</strong><p>${orderCount} order(s) · ${assignedCount} assigned · ${inTransitCount} in transit</p><p>Click to inspect the connected route</p></div>`,
+          routeKey,
+          routeKeys: [routeKey],
+          routeCount: 1,
+          orderCount,
+          assignedCount,
+          inTransitCount,
+        });
+      }
+    };
+    addWarehouse("source");
+    addWarehouse("destination");
+    return markers;
+  }, new Map<string, any>()).values());
 
   useEffect(() => {
     if (!warehouseRouteGroups.length) {
@@ -832,41 +881,7 @@ export default function DeliveryPickupRoutesPage() {
                     center={selectedSourceWarehouse?.sourceWarehouseLocation?.lat != null
                       ? {lat:Number(selectedSourceWarehouse.sourceWarehouseLocation.lat),lng:Number(selectedSourceWarehouse.sourceWarehouseLocation.lng)}
                       : {lat:10.9,lng:78.7}}
-                    markers={warehouseRouteGroups.flatMap((group) => {
-                      const first = group.transfers[0] || {};
-                      const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
-                      const destinationId = String(first.destinationWarehouseId || first.destinationWarehouseName || "destination");
-                      const source = first.sourceWarehouseLocation || warehouseMapCoordinates[sourceId] || {};
-                      const destination = first.destinationWarehouseLocation || warehouseMapCoordinates[destinationId] || {};
-                      const selected = group.key === (selectedWarehouseRoute?.key || "");
-                      const orderCount = group.transfers.length;
-                      return [
-                        {
-                          id: "source-" + group.key,
-                          lat: source.lat != null ? Number(source.lat) : undefined,
-                          lng: source.lng != null ? Number(source.lng) : undefined,
-                          address: first.sourceWarehouseAddress || undefined,
-                          title: first.sourceWarehouseName || "Source warehouse",
-                          color: selected ? "#059669" : "#0f766e",
-                          label: String(orderCount),
-                          info: `${orderCount} transfer order(s) · ${first.destinationWarehouseName || "Destination warehouse"}`,
-                          hoverInfo: `<div style="padding:8px;min-width:180px"><strong>${first.sourceWarehouseName || "Source warehouse"}</strong><p>${orderCount} order(s) assigned</p><p>Destination: ${first.destinationWarehouseName || "Destination warehouse"}</p><p>Click to view operations</p></div>`,
-                          routeKey: group.key,
-                        },
-                        {
-                          id: "destination-" + group.key,
-                          lat: destination.lat != null ? Number(destination.lat) : undefined,
-                          lng: destination.lng != null ? Number(destination.lng) : undefined,
-                          address: first.destinationWarehouseAddress || undefined,
-                          title: first.destinationWarehouseName || "Destination warehouse",
-                          color: "#dc2626",
-                          label: String(orderCount),
-                          info: `Destination for ${orderCount} order(s) from ${first.sourceWarehouseName || "Source warehouse"}`,
-                          hoverInfo: `<div style="padding:8px;min-width:180px"><strong>${first.destinationWarehouseName || "Destination warehouse"}</strong><p>Receives ${orderCount} transfer order(s)</p><p>Source: ${first.sourceWarehouseName || "Source warehouse"}</p><p>Click to view route operations</p></div>`,
-                          routeKey: group.key,
-                        },
-                      ];
-                    })}
+                    markers={warehouseMapMarkers.map((marker:any) => ({...marker, routeKey: marker.routeKeys.includes(selectedWarehouseRoute?.key) ? selectedWarehouseRoute.key : marker.routeKeys[0]}))}
                     routeSegments={warehouseRouteGroups.map((group) => {
                       const first = group.transfers[0] || {};
                       const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
@@ -881,7 +896,7 @@ export default function DeliveryPickupRoutesPage() {
                           : [],
                         color: selected ? "#2563eb" : "#94a3b8",
                         title: `${first.sourceWarehouseName || "Source warehouse"} → ${first.destinationWarehouseName || "Destination warehouse"}`,
-                        info: `${group.transfers.length} order(s) · ${group.transfers.filter((item:any)=>item.status==="assigned").length} assigned · ${group.transfers.filter((item:any)=>item.status==="in_transit").length} in transit`,
+                        info: `${group.transfers.length} order(s) · ${group.transfers.filter((item:any)=>item.status==="assigned").length} assigned · ${group.transfers.filter((item:any)=>item.status==="in_transit").length} in transit · Quantity: ${group.transfers.reduce((sum:number,item:any)=>sum+Number(item.quantity ?? item.quantityKg ?? 0),0)} · Distance: ${first.distanceKm != null ? first.distanceKm + " km" : "not recorded"}`,
                       };
                     })}
                     onMarkerClick={(marker: any) => {
