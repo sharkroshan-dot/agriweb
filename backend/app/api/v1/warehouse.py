@@ -12116,6 +12116,7 @@ async def dispatch_ordinary_inter_district_order(
     }, "message": "Destination warehouse and approved transfer team assigned; inter-district shipment dispatched."}
 
 
+@router.get("/me/warehouse-fulfillment-transfers/available-partners")
 @router.get("/me/farmer-fulfillment-warehouse-transfers/available-partners")
 async def get_warehouse_transfer_partners(current_user: dict = Depends(get_current_user)):
     """Return only approved delivery partners attached to this source warehouse."""
@@ -12160,6 +12161,7 @@ async def get_warehouse_transfer_partners(current_user: dict = Depends(get_curre
     return {"success": True, "data": result}
 
 
+@router.post("/me/warehouse-fulfillment-transfers/assign-partner")
 @router.post("/me/farmer-fulfillment-warehouse-transfers/assign-partner")
 async def assign_warehouse_transfer_partners(
     data: WarehouseTransferPartnerAssignmentRequest,
