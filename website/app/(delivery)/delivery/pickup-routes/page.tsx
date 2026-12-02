@@ -479,9 +479,16 @@ export default function DeliveryPickupRoutesPage() {
         const seen = new Set<string>();
         transfers.forEach((transfer:any) => {
           const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
-          const sourceAddress = String(transfer.sourceWarehouseAddress || transfer.sourceWarehouse?.address || transfer.warehouseAddress || "").trim();
-          const sourceName = String(transfer.sourceWarehouseName || transfer.sourceWarehouse?.name || "Source warehouse").trim();
-          const sourceQuery = [sourceAddress, sourceName, "Tamil Nadu", "India"].filter(Boolean).join(", ");
+          const sourceAddress = String(
+            transfer.sourceWarehouseAddress ||
+            transfer.sourceWarehouse?.address ||
+            transfer.sourceWarehouseLocation?.address ||
+            transfer.warehouseAddress ||
+            ""
+          ).trim();
+          // Never geocode a warehouse display name by itself: common names such
+          // as "shark" can resolve to an unrelated place and mislead the driver.
+          const sourceQuery = sourceAddress ? [sourceAddress, "Tamil Nadu", "India"].join(", ") : "";
           if (!seen.has("source:"+sourceId) && sourceQuery && !warehouseMapCoordinates[sourceId]) {
             pending.push({key:sourceId,address:sourceQuery,force:true});
             seen.add("source:"+sourceId);
@@ -909,7 +916,7 @@ export default function DeliveryPickupRoutesPage() {
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap height="100%" zoom={7} center={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7}}
                 markers={warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||""))}
-                userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng,accuracy:partnerLiveLocation.accuracy}:null}
+                userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:null}
                 routeSegments={selectedWarehouseRoute?selectedDestinationStops.map((stop:any,index:number)=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);const src=warehouseMapCoordinates[sid]||normalizeWarehousePoint(first.sourceWarehouseLocation)||normalizeWarehousePoint(first.sourceWarehouse?.location)||{};const dst=warehouseMapCoordinates[did]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location)||{};return{id:selectedWarehouseRoute.key+"-"+index,points:isPlausibleWarehousePoint(src)&&isPlausibleWarehousePoint(dst)?[{lat:Number(src.lat),lng:Number(src.lng)},{lat:Number(dst.lat),lng:Number(dst.lng)}]:[],color:"#2563eb",title:"Stop "+(index+1)+" "+(stop.destinationWarehouseName||"Destination"),info:stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"};}):[]}
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
