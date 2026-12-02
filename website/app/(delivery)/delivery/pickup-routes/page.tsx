@@ -421,6 +421,10 @@ export default function DeliveryPickupRoutesPage() {
         current.assignedCount += assignedCount;
         current.inTransitCount += inTransitCount;
         current.routeKeys.push(routeKey);
+        if (!current.roles.includes(kind)) current.roles.push(kind);
+        current.markerType = current.roles.length > 1 ? "both" : current.roles[0];
+        current.color = current.markerType === "both" ? "#7c3aed" : current.markerType === "source" ? "#15803d" : "#dc2626";
+        current.label = String(current.orderCount);
         current.hoverInfo = `<div style="padding:8px;min-width:190px"><strong>${name || "Warehouse"}</strong><p>${current.routeCount} connected route(s)</p><p>${current.orderCount} order(s) · ${current.assignedCount} assigned · ${current.inTransitCount} in transit</p><p>Click to inspect a connected route</p></div>`;
       } else {
         markers.set(id, {
@@ -429,10 +433,12 @@ export default function DeliveryPickupRoutesPage() {
           lng: location.lng != null ? Number(location.lng) : undefined,
           address: address || undefined,
           title: name || "Warehouse",
-          color: kind === "source" ? "#059669" : "#dc2626",
+          markerType: kind,
+          roles: [kind],
+          color: kind === "source" ? "#15803d" : "#dc2626",
           label: String(orderCount),
           info: `${orderCount} order(s) · ${assignedCount} assigned · ${inTransitCount} in transit`,
-          hoverInfo: `<div style="padding:8px;min-width:190px"><strong>${name || "Warehouse"}</strong><p>${orderCount} order(s) · ${assignedCount} assigned · ${inTransitCount} in transit</p><p>Click to inspect the connected route</p></div>`,
+          hoverInfo: `<div style="padding:8px;min-width:190px"><strong>${name || "Warehouse"}</strong><p>${kind === "source" ? "Source warehouse · Pickup / Origin" : "Destination warehouse · Drop / Target"}</p><p>${orderCount} order(s) · ${assignedCount} assigned · ${inTransitCount} in transit</p><p>Click to inspect the connected route</p></div>`,
           routeKey,
           routeKeys: [routeKey],
           routeCount: 1,
