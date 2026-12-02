@@ -5157,8 +5157,15 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     warehouses_collection = MongoDB.get_collection("warehouses")
     warehouse_ids = set()
     for item in output:
+        # Warehouse Order Transfer records historically store the source under
+        # warehouseId, while newer transfer-leg records use sourceWarehouseId.
+        # Normalize that alias before resolving either map marker so both
+        # endpoints always use the canonical Warehouse Settings document.
+        if not item.get("sourceWarehouseId") and item.get("warehouseId"):
+            item["sourceWarehouseId"] = item.get("warehouseId")
         for field in ("sourceWarehouseId", "destinationWarehouseId"):
-            value = str(item.get(field) or "")
+            raw_value = item.get(field)
+            value = str(raw_value or "")
             if ObjectId.is_valid(value):
                 warehouse_ids.add(value)
     warehouse_details = {}
@@ -5222,8 +5229,10 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "location": {"lat": lat_value, "lng": lng_value},
         }
     for item in output:
-        source = warehouse_details.get(str(item.get("sourceWarehouseId") or ""))
-        destination = warehouse_details.get(str(item.get("destinationWarehouseId") or ""))
+        source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
+        destination_id = str(item.get("destinationWarehouseId") or "")
+        source = warehouse_details.get(source_id)
+        destination = warehouse_details.get(destination_id)
         if source:
             item["sourceWarehouseName"] = source["name"]
             item["sourceWarehouseAddress"] = source["address"]
