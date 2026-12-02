@@ -488,9 +488,17 @@ export default function DeliveryPickupRoutesPage() {
     : selectedWarehouseTransfers;
   const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
-  const operationDestinationStops = Array.from(new Map(operationWarehouseTransfers.map((item:any)=>[
+  const rawOperationDestinationStops = Array.from(new Map(operationWarehouseTransfers.map((item:any)=>[
     String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item
   ])).values());
+  const operationDestinationStops = optimizedWarehouseStopIds.length
+    ? [...rawOperationDestinationStops].sort((a:any,b:any) => {
+        const aId=String(a.destinationWarehouseId||a.destinationWarehouseName||a.id);
+        const bId=String(b.destinationWarehouseId||b.destinationWarehouseName||b.id);
+        const ai=optimizedWarehouseStopIds.indexOf(aId), bi=optimizedWarehouseStopIds.indexOf(bId);
+        return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
+      })
+    : rawOperationDestinationStops;
   useEffect(() => {
     if (!warehouseRouteGroups.length) {
       setSelectedWarehouseRouteKey("");
