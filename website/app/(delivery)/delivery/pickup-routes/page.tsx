@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, Timer, Package, RefreshCw } from "lucide-react";
 import { Map as InteractiveMap } from "../../../components/shared/map";
+import { geocodeAddress } from "../../../lib/geo/geocode";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
@@ -244,6 +245,7 @@ export default function DeliveryPickupRoutesPage() {
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
+  const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
   const marketplaceQ = useQuery({
     queryKey: ["warehousePickupJobs"],
     queryFn: () => api.get("/delivery/me/pickup-jobs"),
@@ -391,6 +393,34 @@ export default function DeliveryPickupRoutesPage() {
       setSelectedWarehouseRouteKey(warehouseRouteGroups[0].key);
     }
   }, [warehouseTransfersQ.data, selectedWarehouseRouteKey]);
+
+  // Prefer saved warehouse GPS coordinates. If a warehouse has only an address,
+  // resolve it through the app's geocoding route so its map marker and route
+  // connection can still be shown without inventing district-centre positions.
+  useEffect(() => {
+    let cancelled = false;
+    const resolveWarehouseLocations = async () => {
+      const pending: Array<{key:string; address:string}> = [];
+      warehouseRouteGroups.forEach(({transfers}) => {
+        const first = transfers[0] || {};
+        [
+          {key:String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source"), location:first.sourceWarehouseLocation, address:first.sourceWarehouseAddress},
+          {key:String(first.destinationWarehouseId || first.destinationWarehouseName || "destination"), location:first.destinationWarehouseLocation, address:first.destinationWarehouseAddress},
+        ].forEach(({key,location,address}) => {
+          if (location?.lat != null && location?.lng != null) return;
+          if (address && !warehouseMapCoordinates[key]) pending.push({key,address});
+        });
+      });
+      const unique = Array.from(new Map(pending.map((item) => [item.key,item])).values());
+      for (const item of unique) {
+        const coords = await geocodeAddress(item.address);
+        if (cancelled) return;
+        if (coords) setWarehouseMapCoordinates((current) => ({...current,[item.key]:coords}));
+      }
+    };
+    void resolveWarehouseLocations();
+    return () => { cancelled = true; };
+  }, [warehouseTransfersQ.data]);
 
   // The same route can appear in both "My Routes" and the offers feed.
   // Count each actual route once; pickup jobs are stops/orders within routes,
@@ -804,10 +834,10 @@ export default function DeliveryPickupRoutesPage() {
                       : {lat:10.9,lng:78.7}}
                     markers={warehouseRouteGroups.flatMap((group) => {
                       const first = group.transfers[0] || {};
-                      const source = first.sourceWarehouseLocation || {};
-                      const destination = first.destinationWarehouseLocation || {};
                       const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
                       const destinationId = String(first.destinationWarehouseId || first.destinationWarehouseName || "destination");
+                      const source = first.sourceWarehouseLocation || warehouseMapCoordinates[sourceId] || {};
+                      const destination = first.destinationWarehouseLocation || warehouseMapCoordinates[destinationId] || {};
                       const selected = group.key === (selectedWarehouseRoute?.key || "");
                       const orderCount = group.transfers.length;
                       return [
@@ -837,12 +867,28 @@ export default function DeliveryPickupRoutesPage() {
                         },
                       ];
                     })}
-                    route={[
-                      ...(selectedSourceWarehouse?.sourceWarehouseLocation?.lat != null ? [{lat:Number(selectedSourceWarehouse.sourceWarehouseLocation.lat),lng:Number(selectedSourceWarehouse.sourceWarehouseLocation.lng)}] : []),
-                      ...(selectedSourceWarehouse?.destinationWarehouseLocation?.lat != null ? [{lat:Number(selectedSourceWarehouse.destinationWarehouseLocation.lat),lng:Number(selectedSourceWarehouse.destinationWarehouseLocation.lng)}] : []),
-                    ]}
+                    routeSegments={warehouseRouteGroups.map((group) => {
+                      const first = group.transfers[0] || {};
+                      const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
+                      const destinationId = String(first.destinationWarehouseId || first.destinationWarehouseName || "destination");
+                      const source = first.sourceWarehouseLocation || warehouseMapCoordinates[sourceId] || {};
+                      const destination = first.destinationWarehouseLocation || warehouseMapCoordinates[destinationId] || {};
+                      const selected = group.key === (selectedWarehouseRoute?.key || "");
+                      return {
+                        id: group.key,
+                        points: source.lat != null && source.lng != null && destination.lat != null && destination.lng != null
+                          ? [{lat:Number(source.lat),lng:Number(source.lng)},{lat:Number(destination.lat),lng:Number(destination.lng)}]
+                          : [],
+                        color: selected ? "#2563eb" : "#94a3b8",
+                        title: `${first.sourceWarehouseName || "Source warehouse"} → ${first.destinationWarehouseName || "Destination warehouse"}`,
+                        info: `${group.transfers.length} order(s) · ${group.transfers.filter((item:any)=>item.status==="assigned").length} assigned · ${group.transfers.filter((item:any)=>item.status==="in_transit").length} in transit`,
+                      };
+                    })}
                     onMarkerClick={(marker: any) => {
                       if (marker?.routeKey) setSelectedWarehouseRouteKey(marker.routeKey);
+                    }}
+                    onRouteClick={(route: any) => {
+                      if (route?.id) setSelectedWarehouseRouteKey(route.id);
                     }}
                     className="h-full w-full rounded-none border-0"
                   />
