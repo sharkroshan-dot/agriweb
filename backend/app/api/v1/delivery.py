@@ -4750,6 +4750,31 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         ],
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=200)
+    # Warehouse Fulfillment retail orders use warehouse_order_transfers, not
+    # farmer_fulfillment_transfer_legs. Read the canonical warehouse transfer
+    # records directly so warehouse-packed orders appear for their assigned partner.
+    warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_rows = await warehouse_transfers.find({
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
+        "$or": [
+            {"transferTeamUserId": {"$in": assigned_user_values}},
+            {"transferTeamId": {"$in": assigned_profile_values}},
+            {"assignedPartnerUserId": {"$in": all_partner_values}},
+            {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+        ],
+    }).sort("assignedAt", -1).to_list(length=200)
+    for transfer in warehouse_rows:
+        rows.append({
+            **transfer,
+            "legType": "warehouse_to_destination_warehouse",
+            "assignedPartnerUserId": transfer.get("transferTeamUserId"),
+            "assignedDeliveryPartnerId": transfer.get("transferTeamId"),
+            "assignedPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
+            "status": transfer.get("status") or "assigned",
+            "isWarehouseFulfillmentOrder": True,
+        })
+    known_order_ids = {str(row.get("orderId") or "") for row in rows if row.get("orderId") is not None}
 
     outgoing_collection = MongoDB.get_collection("outgoing_stock")
     # Recover transfer assignments from outgoing_stock as well. The warehouse
@@ -4863,7 +4888,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             ]},
         ]
     }).sort("transferAssignedAt", -1).to_list(length=200)
-    known_order_ids = {str(row.get("orderId") or "") for row in rows if not row.get("isEventOrder")}
+    known_order_ids.update(str(row.get("orderId") or "") for row in rows if not row.get("isEventOrder"))
     outgoing_collection = MongoDB.get_collection("outgoing_stock")
     for order in assigned_orders:
         order_id = str(order.get("_id") or "")
@@ -5106,8 +5131,83 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         raise HTTPException(status_code=403, detail="Only delivery partners can update warehouse transfers")
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer ID")
-    legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    partner_assignment_values = [ObjectId(str(current_user["_id"])), str(current_user["_id"])]
+    if ObjectId.is_valid(profile_id_text):
+        partner_assignment_values.extend([ObjectId(profile_id_text), profile_id_text])
+
+    # Warehouse Fulfillment transfers are stored in warehouse_order_transfers.
+    # Process them here before checking the separate farmer-fulfillment leg store.
+    warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_transfer = await warehouse_transfers.find_one({
+        "_id": ObjectId(transfer_id),
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"transferTeamUserId": {"$in": partner_assignment_values}},
+            {"transferTeamId": {"$in": partner_assignment_values}},
+            {"assignedPartnerUserId": {"$in": partner_assignment_values}},
+            {"assignedDeliveryPartnerId": {"$in": partner_assignment_values}},
+        ],
+    })
+    if warehouse_transfer:
+        current_status = str(warehouse_transfer.get("status") or "").strip().lower()
+        if transfer_status == "started":
+            if current_status != "assigned":
+                raise HTTPException(status_code=409, detail=f"Cannot start warehouse transfer from status {current_status}")
+            next_status, time_field = "in_transit", "startedAt"
+        else:
+            if current_status != "in_transit":
+                raise HTTPException(status_code=409, detail=f"Cannot confirm warehouse arrival from status {current_status}")
+            next_status, time_field = "arrived_at_destination", "arrivedAtDestination"
+        now = datetime.utcnow()
+        updated = await warehouse_transfers.update_one(
+            {"_id": warehouse_transfer["_id"], "status": current_status},
+            {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
+        )
+        if not updated.modified_count:
+            latest = await warehouse_transfers.find_one({"_id": warehouse_transfer["_id"]})
+            if str((latest or {}).get("status") or "") != next_status:
+                raise HTTPException(status_code=409, detail="Warehouse transfer status changed. Refresh and try again.")
+        order_id = str(warehouse_transfer.get("orderId") or "")
+        if ObjectId.is_valid(order_id):
+            if transfer_status == "started":
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "destination_warehouse_transfer_in_transit",
+                    "warehouseFulfillmentStage": "destination_warehouse_transfer_in_transit",
+                    "transferStartedAt": now,
+                    "updatedAt": now,
+                })
+                outgoing_collection = MongoDB.get_collection("outgoing_stock")
+                await outgoing_collection.update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "dispatched", "transferStatus": "destination_warehouse_transfer_in_transit",
+                              "dispatchedAt": now, "transferStartedAt": now, "updatedAt": now}},
+                )
+            else:
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                    "warehouseFulfillmentStage": "destination_warehouse_arrived_pending_receipt",
+                    "transferArrivedAtDestination": now,
+                    "updatedAt": now,
+                })
+                order = await order_repository.get_by_id(order_id)
+                if order:
+                    try:
+                        await NotificationService.send_order_workflow_update(
+                            order, stage="destination_warehouse_arrived_pending_receipt",
+                            title=f"Order #{order.get('orderNumber') or order_id}: arrived at destination warehouse",
+                            message="The transfer partner recorded arrival. Destination warehouse staff must confirm physical receipt before continuing.",
+                            actor_role="delivery",
+                        )
+                    except Exception:
+                        logger.exception("Unable to notify destination warehouse about warehouse transfer arrival")
+        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isWarehouseFulfillmentOrder": True},
+                "message": "Warehouse transfer started" if transfer_status == "started" else "Arrival at destination recorded. Destination warehouse receipt is required."}
+
+    legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
     partner_assignment_values = [ObjectId(str(current_user["_id"])), str(current_user["_id"])]
     if ObjectId.is_valid(profile_id_text):
