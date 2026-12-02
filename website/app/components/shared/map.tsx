@@ -35,9 +35,12 @@ interface MapProps {
     info?: string;
     hoverInfo?: string;
     address?: string;
+    routeKey?: string;
   }>;
   route?: Array<{ lat: number; lng: number }>;
+  routeSegments?: Array<{ id: string; points: Array<{ lat: number; lng: number }>; color?: string; title?: string; info?: string }>;
   onMarkerClick?: (marker: any) => void;
+  onRouteClick?: (route: any) => void;
   onMapClick?: (coords: { lat: number; lng: number }) => void;
   className?: string;
   height?: string | number;
@@ -54,7 +57,9 @@ export function Map({
   zoom = 12,
   markers = [],
   route = [],
+  routeSegments = [],
   onMarkerClick,
+  onRouteClick,
   onMapClick,
   className = "",
   height = "400px",
@@ -79,6 +84,9 @@ export function Map({
   const fallbackFrameRef = useRef<HTMLIFrameElement | null>(null);
   const onMapClickRef = useRef(onMapClick);
   onMapClickRef.current = onMapClick;
+  const onRouteClickRef = useRef(onRouteClick);
+  onRouteClickRef.current = onRouteClick;
+  const routeSegmentsRef = useRef<any[]>([]);
   const drawRouteEnabledRef = useRef(drawRoute);
   drawRouteEnabledRef.current = drawRoute;
   const [mapReady, setMapReady] = useState(false);
@@ -221,6 +229,7 @@ export function Map({
 
   const markersKey = JSON.stringify(markers);
   const routeKey = JSON.stringify(route);
+  const routeSegmentsKey = JSON.stringify(routeSegments);
   const circleKey = JSON.stringify(circle);
 
   // Update markers + route polyline on the existing map (no map re-creation).
@@ -520,6 +529,49 @@ export function Map({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGoogleMapsKey, mapReady, markersKey, routeKey]);
 
+  // Draw every warehouse-to-warehouse connection independently. The selected
+  // route is also rendered by the primary route prop; the other routes remain
+  // visible as muted overlays and expose route details on hover/click.
+  useEffect(() => {
+    const mapInstance = mapInstanceRef.current;
+    const libs = libsRef.current;
+    if (!hasGoogleMapsKey || !mapReady || !mapInstance || !libs) return;
+    const { maps } = libs;
+    routeSegmentsRef.current.forEach((line) => line.setMap(null));
+    routeSegmentsRef.current = [];
+    const infoWindow = new maps.InfoWindow();
+    routeSegments.forEach((segment) => {
+      const points = (segment.points || []).filter((point) =>
+        Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
+      );
+      if (points.length < 2) return;
+      const line = new maps.Polyline({
+        path: points,
+        geodesic: true,
+        strokeColor: segment.color || "#94a3b8",
+        strokeWeight: 4,
+        strokeOpacity: 0.72,
+        map: mapInstance,
+      });
+      line.addListener("mouseover", (event: any) => {
+        infoWindow.setContent(
+          `<div style="padding:8px;max-width:240px"><strong>${segment.title || "Warehouse route"}</strong><p style="margin:4px 0;font-size:12px">${segment.info || "Select this route to view its orders and operations."}</p></div>`
+        );
+        infoWindow.setPosition(event.latLng);
+        infoWindow.open(mapInstance);
+      });
+      line.addListener("mouseout", () => infoWindow.close());
+      line.addListener("click", () => onRouteClickRef.current?.(segment));
+      routeSegmentsRef.current.push(line);
+    });
+    return () => {
+      routeSegmentsRef.current.forEach((line) => line.setMap(null));
+      routeSegmentsRef.current = [];
+      infoWindow.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasGoogleMapsKey, mapReady, routeSegmentsKey]);
+
   // Draw the selected delivery radius as a translucent circle around the origin
   // (the farm or the farmer's live location). Re-created only when it changes.
   useEffect(() => {
@@ -658,22 +710,27 @@ export function Map({
       if (data.type === "agri-map-click" && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
         onMapClick?.({ lat: Number(data.lat), lng: Number(data.lng) });
       }
+      if (data.type === "agri-map-route" && data.id != null) {
+        onRouteClick?.(routeSegments.find((segment) => String(segment.id) === String(data.id)));
+      }
     };
     window.addEventListener("message", handleFallbackMessage);
     return () => window.removeEventListener("message", handleFallbackMessage);
-  }, [hasGoogleMapsKey, mapLoadFailed, markers, onMarkerClick, onMapClick]);
+  }, [hasGoogleMapsKey, mapLoadFailed, markers, routeSegments, onMarkerClick, onRouteClick, onMapClick]);
 
   if (!hasGoogleMapsKey || mapLoadFailed) {
     const fallbackMarkers = markers.filter((m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))).map((m) => ({ id: String(m.id), lat: Number(m.lat), lng: Number(m.lng), title: String(m.title || ""), displayLabel: m.displayLabel ? String(m.displayLabel) : "", label: String(m.label || ""), color: String(m.color || "#10B981"), info: String(m.info || "") }));
     const fallbackRoute = route.filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+    const fallbackRouteSegments = routeSegments.map((segment) => ({ ...segment, points: (segment.points || []).filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({lat:Number(p.lat),lng:Number(p.lng)})) }));
     const fallbackCenter = { lat: Number(center.lat), lng: Number(center.lng) };
     const fallbackCircle = circle ? { lat: Number(circle.center.lat), lng: Number(circle.center.lng), radiusKm: Number(circle.radiusKm || 0) } : null;
     const fallbackUser = userLocation ? { lat: Number(userLocation.lat), lng: Number(userLocation.lng) } : null;
-    const leafletDocument = String.raw`<!doctype html>\n<html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\"/>\n<style>html,body,#map{height:100%;margin:0}body{font-family:Arial,sans-serif}.leaflet-control-attribution{font-size:9px}.pin{min-width:34px;height:34px;padding:0 8px;border-radius:18px;display:flex;align-items:center;justify-content:center;border:3px solid #fff;background:#047857;box-shadow:0 2px 7px rgba(0,0,0,.55)}.pin span{color:#fff;font-weight:800;font-size:13px;text-shadow:0 1px 2px #064e3b}</style></head>\n<body><div id=\"map\"></div><script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"><\/script><script>\nconst center=__CENTER__;const markers=__MARKERS__;const route=__ROUTE__;const circle=__CIRCLE__;const user=__USER__;\nconst map=L.map('map',{zoomControl:true}).setView([center.lat,center.lng],12);\nL.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);\nconst bounds=[];\nfunction addPoint(m){const text=String(m.displayLabel||m.title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');const pinColor=m.color||'#2563EB';const parts=String(text).split(' · ');const line1=parts.shift()||String(text);const line2=parts.join(' · ');const short1=line1.length>28?line1.slice(0,26)+'…':line1;const short2=line2.length>32?line2.slice(0,30)+'…':line2;const html=m.displayLabel?'<div style="display:flex;flex-direction:column;align-items:center;transform:translateY(-2px);white-space:nowrap;text-align:center;text-shadow:-2px -2px 0 #fff,2px -2px 0 #fff,-2px 2px 0 #fff,2px 2px 0 #fff,0 2px 5px rgba(255,255,255,.95)"><div style="font:800 13px Arial,sans-serif;line-height:15px;color:#047857">'+short1+'</div>'+(line2?'<div style="font:700 11px Arial,sans-serif;line-height:14px;color:#0f172a">'+short2+'</div>':'')+'<div style="font-size:25px;line-height:30px;margin-top:1px">📍</div></div>':'<div class="pin" style="background:'+pinColor+'"><span>'+String(m.label||'').replace(/</g,'&lt;')+'</span></div>';const icon=L.divIcon({className:'',html,iconSize:m.displayLabel?[190,62]:[Math.max(34,String(m.label||'').length*9+20),34],iconAnchor:m.displayLabel?[95,61]:[Math.max(17,(String(m.label||'').length*9+20)/2),17],popupAnchor:[0,-40]});const marker=L.marker([m.lat,m.lng],{icon}).addTo(map);marker.bindPopup('<strong>'+m.title.replace(/</g,'&lt;')+'</strong><br><small>'+m.info.replace(/</g,'&lt;')+'</small>');marker.on('click',()=>parent.postMessage({type:'agri-map-marker',id:m.id},'*'));bounds.push([m.lat,m.lng]);}markers.forEach(addPoint);\nif(user){L.circleMarker([user.lat,user.lng],{radius:9,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindTooltip('Your location');bounds.push([user.lat,user.lng]);}\nif(circle&&circle.radiusKm>0){L.circle([circle.lat,circle.lng],{radius:circle.radiusKm*1000,color:'#6366f1',weight:2,fillOpacity:.08}).addTo(map);bounds.push([circle.lat,circle.lng]);}\nif(route.length>1){const line=L.polyline(route.map(p=>[p.lat,p.lng]),{color:'#2563eb',weight:5}).addTo(map);const pts=line.getLatLngs();for(let i=0;i<pts.length-1;i++){const a=pts[i],b=pts[i+1];const mid=L.latLng((a.lat+b.lat)/2,(a.lng+b.lng)/2);const angle=Math.atan2(b.lng-a.lng,b.lat-a.lat)*180/Math.PI;const arrow=L.divIcon({className:'route-direction-arrow',html:'<div style="transform:rotate('+angle+'deg);color:#1d4ed8;font-size:22px;font-weight:900;text-shadow:-1px -1px #fff,1px 1px #fff">➤</div>',iconSize:[22,22],iconAnchor:[11,11]});L.marker(mid,{icon:arrow,interactive:false}).addTo(map);}}\nif(bounds.length>1)map.fitBounds(bounds,{padding:[30,30]});\nmap.on('click',e=>parent.postMessage({type:'agri-map-click',lat:e.latlng.lat,lng:e.latlng.lng},'*'));\n<\/script></body></html>`
+    const leafletDocument = String.raw`<!doctype html>\n<html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\"/>\n<style>html,body,#map{height:100%;margin:0}body{font-family:Arial,sans-serif}.leaflet-control-attribution{font-size:9px}.pin{min-width:34px;height:34px;padding:0 8px;border-radius:18px;display:flex;align-items:center;justify-content:center;border:3px solid #fff;background:#047857;box-shadow:0 2px 7px rgba(0,0,0,.55)}.pin span{color:#fff;font-weight:800;font-size:13px;text-shadow:0 1px 2px #064e3b}</style></head>\n<body><div id=\"map\"></div><script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"><\/script><script>\nconst center=__CENTER__;const markers=__MARKERS__;const route=__ROUTE__;const routeSegments=__ROUTE_SEGMENTS__;const circle=__CIRCLE__;const user=__USER__;\nconst map=L.map('map',{zoomControl:true}).setView([center.lat,center.lng],12);\nL.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);\nconst bounds=[];\nfunction addPoint(m){const text=String(m.displayLabel||m.title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');const pinColor=m.color||'#2563EB';const parts=String(text).split(' · ');const line1=parts.shift()||String(text);const line2=parts.join(' · ');const short1=line1.length>28?line1.slice(0,26)+'…':line1;const short2=line2.length>32?line2.slice(0,30)+'…':line2;const html=m.displayLabel?'<div style="display:flex;flex-direction:column;align-items:center;transform:translateY(-2px);white-space:nowrap;text-align:center;text-shadow:-2px -2px 0 #fff,2px -2px 0 #fff,-2px 2px 0 #fff,2px 2px 0 #fff,0 2px 5px rgba(255,255,255,.95)"><div style="font:800 13px Arial,sans-serif;line-height:15px;color:#047857">'+short1+'</div>'+(line2?'<div style="font:700 11px Arial,sans-serif;line-height:14px;color:#0f172a">'+short2+'</div>':'')+'<div style="font-size:25px;line-height:30px;margin-top:1px">📍</div></div>':'<div class="pin" style="background:'+pinColor+'"><span>'+String(m.label||'').replace(/</g,'&lt;')+'</span></div>';const icon=L.divIcon({className:'',html,iconSize:m.displayLabel?[190,62]:[Math.max(34,String(m.label||'').length*9+20),34],iconAnchor:m.displayLabel?[95,61]:[Math.max(17,(String(m.label||'').length*9+20)/2),17],popupAnchor:[0,-40]});const marker=L.marker([m.lat,m.lng],{icon}).addTo(map);marker.bindPopup('<strong>'+m.title.replace(/</g,'&lt;')+'</strong><br><small>'+m.info.replace(/</g,'&lt;')+'</small>');marker.on('click',()=>parent.postMessage({type:'agri-map-marker',id:m.id},'*'));bounds.push([m.lat,m.lng]);}markers.forEach(addPoint);\nif(user){L.circleMarker([user.lat,user.lng],{radius:9,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindTooltip('Your location');bounds.push([user.lat,user.lng]);}\nif(circle&&circle.radiusKm>0){L.circle([circle.lat,circle.lng],{radius:circle.radiusKm*1000,color:'#6366f1',weight:2,fillOpacity:.08}).addTo(map);bounds.push([circle.lat,circle.lng]);}\nif(route.length>1){const line=L.polyline(route.map(p=>[p.lat,p.lng]),{color:'#2563eb',weight:5}).addTo(map);const pts=line.getLatLngs();for(let i=0;i<pts.length-1;i++){const a=pts[i],b=pts[i+1];const mid=L.latLng((a.lat+b.lat)/2,(a.lng+b.lng)/2);const angle=Math.atan2(b.lng-a.lng,b.lat-a.lat)*180/Math.PI;const arrow=L.divIcon({className:'route-direction-arrow',html:'<div style="transform:rotate('+angle+'deg);color:#1d4ed8;font-size:22px;font-weight:900;text-shadow:-1px -1px #fff,1px 1px #fff">➤</div>',iconSize:[22,22],iconAnchor:[11,11]});L.marker(mid,{icon:arrow,interactive:false}).addTo(map);}}\nif(bounds.length>1)map.fitBounds(bounds,{padding:[30,30]});\nmap.on('click',e=>parent.postMessage({type:'agri-map-click',lat:e.latlng.lat,lng:e.latlng.lng},'*'));\n<\/script></body></html>`
 
       .replace("__CENTER__", JSON.stringify(fallbackCenter))
       .replace("__MARKERS__", JSON.stringify(fallbackMarkers))
       .replace("__ROUTE__", JSON.stringify(fallbackRoute))
+      .replace("__ROUTE_SEGMENTS__", JSON.stringify(fallbackRouteSegments))
       .replace("__CIRCLE__", JSON.stringify(fallbackCircle))
       .replace("__USER__", JSON.stringify(fallbackUser));
     return (
