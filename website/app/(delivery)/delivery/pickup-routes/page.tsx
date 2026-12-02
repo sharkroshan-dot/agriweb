@@ -260,6 +260,7 @@ export default function DeliveryPickupRoutesPage() {
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
+  const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
   const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy?:number} | null>(null);
   const lastWarehouseLocationSentAt = useRef(0);
@@ -420,6 +421,20 @@ export default function DeliveryPickupRoutesPage() {
     dests.forEach(rows=>add(rows[0],"destination",rows.length));
     return markers;
   },new Map<string,any>()).values());
+  const selectedWarehouseMarker = warehouseMapMarkers.find((marker:any) =>
+    marker.id === selectedWarehouseMarkerId && marker.routeKeys.includes(selectedWarehouseRoute?.key || "")
+  ) || null;
+  const operationWarehouseTransfers = selectedWarehouseMarker?.roles?.includes("destination")
+    ? selectedWarehouseTransfers.filter((item:any) =>
+        String(item.destinationWarehouseId || item.destinationWarehouseName || item.id) ===
+        String(selectedWarehouseMarker.id).replace(/^warehouse-/, "")
+      )
+    : selectedWarehouseTransfers;
+  const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
+  const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
+  const operationDestinationStops = Array.from(new Map(operationWarehouseTransfers.map((item:any)=>[
+    String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item
+  ])).values());
   useEffect(() => {
     if (!warehouseRouteGroups.length) {
       setSelectedWarehouseRouteKey("");
@@ -427,8 +442,18 @@ export default function DeliveryPickupRoutesPage() {
     }
     if (!warehouseRouteGroups.some((group) => group.key === selectedWarehouseRouteKey)) {
       setSelectedWarehouseRouteKey(warehouseRouteGroups[0].key);
+      setSelectedWarehouseMarkerId("");
     }
   }, [warehouseTransfersQ.data, selectedWarehouseRouteKey]);
+
+  useEffect(() => {
+    if (!selectedWarehouseRoute) { setSelectedWarehouseMarkerId(""); return; }
+    const routeMarkers = warehouseMapMarkers.filter((marker:any)=>marker.routeKeys.includes(selectedWarehouseRoute.key));
+    if (!routeMarkers.some((marker:any)=>marker.id===selectedWarehouseMarkerId)) {
+      const sourceMarker = routeMarkers.find((marker:any)=>marker.roles?.includes("source")) || routeMarkers[0];
+      setSelectedWarehouseMarkerId(sourceMarker?.id || "");
+    }
+  }, [selectedWarehouseRoute?.key, warehouseMapMarkers.map((marker:any)=>marker.id).join("|"), selectedWarehouseMarkerId]);
 
   // Prefer saved warehouse GPS coordinates. If a warehouse has only an address,
   // resolve it through the app's geocoding route so its map marker and route
@@ -862,16 +887,17 @@ export default function DeliveryPickupRoutesPage() {
               <InteractiveMap height="420px" zoom={7} center={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7}}
                 markers={[...warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||"")),...(partnerLiveLocation?[{id:"partner-live-location",lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng,title:"Your live location",markerType:"partner",label:"YOU",color:"#2563eb",info:"Delivery partner live GPS"}]:[])]}
                 routeSegments={selectedWarehouseRoute?selectedDestinationStops.map((stop:any,index:number)=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);const src=first.sourceWarehouseLocation||warehouseMapCoordinates[sid]||{};const dst=stop.destinationWarehouseLocation||warehouseMapCoordinates[did]||{};return{id:selectedWarehouseRoute.key+"-"+index,points:isPlausibleWarehousePoint(src)&&isPlausibleWarehousePoint(dst)?[{lat:Number(src.lat),lng:Number(src.lng)},{lat:Number(dst.lat),lng:Number(dst.lng)}]:[],color:"#2563eb",title:"Stop "+(index+1)+" "+(stop.destinationWarehouseName||"Destination"),info:stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"};}):[]}
-                onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);}} onRouteClick={()=>{}} className="h-full w-full rounded-none border-0"/>
+                onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
             </div></CardContent></Card>
             <Card className="overflow-hidden border-emerald-200 shadow-sm">
             <CardHeader className="border-b bg-gradient-to-r from-emerald-50 to-white py-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2 text-lg"><Warehouse className="h-5 w-5 text-emerald-700"/>Operation Panel</CardTitle>
-                {selectedWarehouseRoute && <Badge className={selectedInTransitCount>0?"bg-blue-100 text-blue-800":selectedAssignedCount>0?"bg-amber-100 text-amber-800":"bg-emerald-100 text-emerald-800"}>{selectedInTransitCount>0?"In Transit":selectedAssignedCount>0?"Partner Assigned":"Destination Arrived"}</Badge>}
+                {selectedWarehouseRoute && <Badge className={operationInTransitCount>0?"bg-blue-100 text-blue-800":operationAssignedCount>0?"bg-amber-100 text-amber-800":"bg-emerald-100 text-emerald-800"}>{operationInTransitCount>0?"In Transit":operationAssignedCount>0?"Partner Assigned":"Destination Arrived"}</Badge>}
               </div>
               <p className="text-xs text-slate-600">Selected route details, shipment status and next available action.</p>
+              {selectedWarehouseMarker && <p className="mt-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900">Selected on map: {selectedWarehouseMarker.title} · {selectedWarehouseMarker.roles?.includes("source") ? "Source warehouse · all route orders" : "Destination warehouse · only orders for this stop"}</p>}
             </CardHeader>
             <CardContent className="space-y-3 p-4">
               {selectedSourceWarehouse ? <>
@@ -885,31 +911,31 @@ export default function DeliveryPickupRoutesPage() {
                   <div className="min-w-0 rounded-xl border border-red-200 bg-red-50 p-3">
                     <Warehouse className="mb-1 h-5 w-5 text-red-600"/>
                     <p className="text-[10px] font-bold uppercase tracking-wide text-red-700">Destination</p>
-                    <p className="break-words text-sm font-bold text-slate-900">{selectedDestinationStops.length===1?(selectedDestinationStops[0].destinationWarehouseName||"Destination warehouse"):selectedDestinationStops.length+" destination warehouses"}</p>
+                    <p className="break-words text-sm font-bold text-slate-900">{operationDestinationStops.length===1?(operationDestinationStops[0].destinationWarehouseName||"Destination warehouse"):operationDestinationStops.length+" destination warehouses"}</p>
                   </div>
                 </div>
                 <div className="rounded-lg border bg-slate-50 px-3 py-2">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Route summary</p>
-                  <p className="mt-1 text-sm font-semibold text-slate-800">{selectedSourceWarehouse.sourceWarehouseName||"Source"} <span className="text-emerald-700">→</span> {selectedDestinationStops.map((stop:any)=>stop.destinationWarehouseName||"Destination").join(" → ")||"No destination assigned"}</p>
+                  <p className="mt-1 text-sm font-semibold text-slate-800">{selectedSourceWarehouse.sourceWarehouseName||"Source"} <span className="text-emerald-700">→</span> {operationDestinationStops.map((stop:any)=>stop.destinationWarehouseName||"Destination").join(" → ")||"No destination assigned"}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {[
-                    {label:"Total Orders",value:selectedWarehouseTransfers.length,tone:"border-slate-200 bg-white",valueTone:"text-slate-900"},
-                    {label:"Assigned",value:selectedAssignedCount,tone:"border-amber-200 bg-amber-50",valueTone:"text-amber-700"},
-                    {label:"In Transit",value:selectedInTransitCount,tone:"border-blue-200 bg-blue-50",valueTone:"text-blue-700"},
-                    {label:"Total Quantity",value:selectedWarehouseTransfers.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0).toLocaleString("en-IN"),tone:"border-slate-200 bg-white",valueTone:"text-slate-900"}
+                    {label:"Total Orders",value:operationWarehouseTransfers.length,tone:"border-slate-200 bg-white",valueTone:"text-slate-900"},
+                    {label:"Assigned",value:operationAssignedCount,tone:"border-amber-200 bg-amber-50",valueTone:"text-amber-700"},
+                    {label:"In Transit",value:operationInTransitCount,tone:"border-blue-200 bg-blue-50",valueTone:"text-blue-700"},
+                    {label:"Total Quantity",value:operationWarehouseTransfers.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0).toLocaleString("en-IN"),tone:"border-slate-200 bg-white",valueTone:"text-slate-900"}
                   ].map((metric:any)=><div key={metric.label} className={ "rounded-xl border p-3 "+metric.tone }><p className="text-[11px] text-slate-500">{metric.label}</p><p className={"mt-1 text-2xl font-extrabold "+metric.valueTone}>{metric.value}{metric.label==="Total Quantity"?"":""}</p>{metric.label==="Total Quantity"&&<p className="text-[10px] text-slate-500">Units / quantity</p>}</div>)}
                 </div>
                 <div className="space-y-2 rounded-xl border p-3">
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto text-right">{partnerLiveLocation?"GPS active":"Waiting for permission"}</strong></div>
-                  <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{selectedInTransitCount>0?"In Transit":selectedAssignedCount>0?"Partner Assigned":"Awaiting destination receipt"}</strong></div>
-                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{(()=>{const ds=selectedDestinationStops.map((x:any)=>Number(x.distanceKm)).filter((x:number)=>Number.isFinite(x)&&x>0);return ds.length===selectedDestinationStops.length&&ds.length?ds.reduce((a:number,b:number)=>a+b,0).toFixed(1)+" km":"Not recorded";})()}</strong></div>
-                  <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{selectedDestinationStops.map((x:any)=>x.estimatedDuration||x.estimatedTime).filter(Boolean).join(" + ")||"Not recorded"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationInTransitCount>0?"In Transit":operationAssignedCount>0?"Partner Assigned":"Awaiting destination receipt"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{(()=>{const ds=operationDestinationStops.map((x:any)=>Number(x.distanceKm)).filter((x:number)=>Number.isFinite(x)&&x>0);return ds.length===operationDestinationStops.length&&ds.length?ds.reduce((a:number,b:number)=>a+b,0).toFixed(1)+" km":"Not recorded";})()}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{operationDestinationStops.map((x:any)=>x.estimatedDuration||x.estimatedTime).filter(Boolean).join(" + ")||"Not recorded"}</strong></div>
                 </div>
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{selectedDestinationStops.length} stops</Badge></div>
-                  {selectedDestinationStops.length?selectedDestinationStops.map((stop:any,i:number)=>{
-                    const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));
+                  <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
+                  {operationDestinationStops.length?operationDestinationStops.map((stop:any,i:number)=>{
+                    const rows=operationWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));
                     const qty=rows.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0);
                     const moving=rows.filter((x:any)=>x.status==="in_transit").length;
                     const assigned=rows.filter((x:any)=>x.status==="assigned").length;
@@ -923,11 +949,11 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                   <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Navigation className="h-4 w-4"/>Next Operation</p>
-                  <p className="mt-1 text-xs leading-5 text-emerald-900">{selectedAssignedCount>0?"Start the transfer from the source warehouse. The assigned orders will move to In Transit only after this action.":selectedInTransitCount>0?"Continue to the destination warehouse and record arrival when the shipment physically reaches it.":"All assigned transfer orders have progressed; verify destination receipt status."}</p>
+                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationAssignedCount>0?"Start the transfer from the source warehouse. The assigned orders will move to In Transit only after this action.":operationInTransitCount>0?"Continue to the destination warehouse and record arrival when the shipment physically reaches it.":"All assigned transfer orders have progressed; verify destination receipt status."}</p>
                 </div>
                 <div className="space-y-2 border-t pt-3">
-                  {selectedAssignedCount>0&&<Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(selectedWarehouseTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>Start Transfer (All {selectedAssignedCount})</Button>}
-                  {selectedInTransitCount>0&&<Button variant="outline" className="w-full" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(selectedWarehouseTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}>Mark Arrived ({selectedInTransitCount})</Button>}
+                  {operationAssignedCount>0&&<Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(operationWarehouseTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>Start Transfer (All {operationAssignedCount})</Button>}
+                  {operationInTransitCount>0&&<Button variant="outline" className="w-full" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(operationWarehouseTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}>Mark Arrived ({operationInTransitCount})</Button>}
                 </div>
               </>:<p className="py-6 text-center text-sm text-slate-500">Select a source warehouse marker or route to view its details.</p>}
             </CardContent>
