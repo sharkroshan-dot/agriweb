@@ -1,13 +1,14 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare } from "lucide-react";
+import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, Timer, Package, RefreshCw } from "lucide-react";
+import { Map as InteractiveMap } from "../../../components/shared/map";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
@@ -242,6 +243,7 @@ export default function DeliveryPickupRoutesPage() {
   const [b2bProof, setB2bProof] = useState<Record<string, string>>({});
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
+  const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const marketplaceQ = useQuery({
     queryKey: ["warehousePickupJobs"],
     queryFn: () => api.get("/delivery/me/pickup-jobs"),
@@ -364,6 +366,31 @@ export default function DeliveryPickupRoutesPage() {
   const warehouseTransfers = allWarehouseTransfers.filter((item: any) =>
     isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
   );
+
+  // One map route represents a source → destination warehouse pair. Multiple
+  // orders on that same pair are grouped together for selection and bulk work.
+  const warehouseRouteGroups = Object.entries(warehouseTransfers.reduce((groups: Record<string, any[]>, transfer: any) => {
+    const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
+    const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
+    const key = sourceId + "->" + destinationId;
+    (groups[key] ||= []).push(transfer);
+    return groups;
+  }, {})).map(([key, transfers]) => ({ key, transfers }));
+  const selectedWarehouseRoute = warehouseRouteGroups.find((group) => group.key === selectedWarehouseRouteKey) || warehouseRouteGroups[0] || null;
+  const selectedWarehouseTransfers = selectedWarehouseRoute?.transfers || [];
+  const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
+  const selectedAssignedCount = selectedWarehouseTransfers.filter((item: any) => item.status === "assigned").length;
+  const selectedInTransitCount = selectedWarehouseTransfers.filter((item: any) => item.status === "in_transit").length;
+
+  useEffect(() => {
+    if (!warehouseRouteGroups.length) {
+      setSelectedWarehouseRouteKey("");
+      return;
+    }
+    if (!warehouseRouteGroups.some((group) => group.key === selectedWarehouseRouteKey)) {
+      setSelectedWarehouseRouteKey(warehouseRouteGroups[0].key);
+    }
+  }, [warehouseTransfersQ.data, selectedWarehouseRouteKey]);
 
   // The same route can appear in both "My Routes" and the offers feed.
   // Count each actual route once; pickup jobs are stops/orders within routes,
@@ -747,61 +774,150 @@ export default function DeliveryPickupRoutesPage() {
       )}
 
       {warehouseTransfers.length > 0 && (
-        <Card className="border-amber-200">
-          <CardHeader className="border-b bg-amber-50/70">
-            <CardTitle className="flex items-center gap-2 text-base"><Truck className="h-5 w-5"/>Warehouse → Destination Warehouse Transfers</CardTitle>
-            <p className="text-sm text-muted-foreground">Orders are grouped by their source warehouse. Use the warehouse-level action to process all eligible orders together, or process an individual order below.</p>
-          </CardHeader>
-          <CardContent className="space-y-4 p-5">
-            {Object.entries(warehouseTransfers.reduce((groups:Record<string, any[]>, transfer:any) => {
-              const key = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source-warehouse");
-              (groups[key] ||= []).push(transfer);
-              return groups;
-            }, {})).map(([groupKey, group]:[string, any[]]) => {
-              const sourceName = group[0]?.sourceWarehouseName || "Source warehouse";
-              const assignedCount = group.filter((item:any) => item.status === "assigned").length;
-              const inTransitCount = group.filter((item:any) => item.status === "in_transit").length;
-              const busy = warehouseBulkBusy.startsWith(groupKey + ":");
-              return (
-                <section key={groupKey} className="overflow-hidden rounded-xl border border-slate-200">
-                  <div className="flex flex-col gap-3 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <h3 className="font-semibold text-slate-900">{sourceName}</h3>
-                      <p className="text-xs text-muted-foreground">{group.length} assigned order(s) · {assignedCount} ready to start · {inTransitCount} in transit</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {assignedCount > 0 && <Button size="sm" disabled={!!warehouseBulkBusy} onClick={() => void actOnWarehouseGroup(group, "started", groupKey)}>
-                        <Navigation className="mr-2 h-4 w-4"/>{busy && warehouseBulkBusy.endsWith(":started") ? "Starting…" : `Start All (${assignedCount})`}
-                      </Button>}
-                      {inTransitCount > 0 && <Button size="sm" variant="outline" disabled={!!warehouseBulkBusy} onClick={() => void actOnWarehouseGroup(group, "arrived_at_destination", groupKey)}>
-                        <MapPin className="mr-2 h-4 w-4"/>{busy && warehouseBulkBusy.endsWith(":arrived_at_destination") ? "Updating…" : `Mark All Arrived (${inTransitCount})`}
-                      </Button>}
-                    </div>
-                  </div>
-                  <div className="space-y-3 p-3">
-                    {group.map((transfer:any)=>(
-                      <div key={transfer.id} className="rounded-lg border p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="space-y-1">
-                    <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
-                    <p className="text-sm text-muted-foreground">From: {transfer.sourceWarehouseName || "Source warehouse"}</p>
-                    <p className="text-sm text-muted-foreground">To: {transfer.destinationWarehouseName || "Destination warehouse"}</p>
-                    <p className="text-sm text-muted-foreground">Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {transfer.status==="assigned"&&<Button onClick={()=>actOnWarehouseTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>}
-                    {transfer.status==="in_transit"&&<Button onClick={()=>actOnWarehouseTransfer(transfer,"arrived_at_destination")}><MapPin className="mr-2 h-4 w-4"/>Arrived at Destination Warehouse</Button>}
-                    {transfer.status==="arrived_at_destination"&&<Badge variant="outline">Waiting for warehouse receipt</Badge>}
+        <section className="space-y-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="flex items-center gap-2 text-xl font-bold text-slate-950"><Truck className="h-6 w-6 text-emerald-700"/>Warehouse Transfer Routes</h2>
+              <p className="text-sm text-slate-600">All assigned warehouses and transfer routes on one map. Select a warehouse marker or route to inspect its orders.</p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void warehouseTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh routes</Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <Card className="overflow-hidden border-slate-200">
+              <CardHeader className="border-b bg-slate-50/80 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-base"><Layers className="h-5 w-5 text-emerald-700"/>All warehouse locations</CardTitle>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    <Badge variant="outline">{warehouseRouteGroups.length} routes</Badge>
+                    <Badge className="bg-emerald-100 text-emerald-800">{new Set(warehouseRouteGroups.flatMap((group) => group.transfers.flatMap((item: any) => [String(item.sourceWarehouseId || item.sourceWarehouseName), String(item.destinationWarehouseId || item.destinationWarehouseName)]))).size} warehouses</Badge>
                   </div>
                 </div>
-              </div>
-                    ))}
+              </CardHeader>
+              <CardContent className="p-0">
+                <div className="relative h-[420px] bg-slate-100">
+                  <InteractiveMap
+                    height="420px"
+                    zoom={7}
+                    center={selectedSourceWarehouse?.sourceWarehouseLocation?.lat != null
+                      ? {lat:Number(selectedSourceWarehouse.sourceWarehouseLocation.lat),lng:Number(selectedSourceWarehouse.sourceWarehouseLocation.lng)}
+                      : {lat:10.9,lng:78.7}}
+                    markers={warehouseRouteGroups.flatMap((group) => {
+                      const first = group.transfers[0] || {};
+                      const source = first.sourceWarehouseLocation || {};
+                      const destination = first.destinationWarehouseLocation || {};
+                      const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
+                      const destinationId = String(first.destinationWarehouseId || first.destinationWarehouseName || "destination");
+                      const selected = group.key === (selectedWarehouseRoute?.key || "");
+                      const orderCount = group.transfers.length;
+                      return [
+                        {
+                          id: "source-" + group.key,
+                          lat: source.lat != null ? Number(source.lat) : undefined,
+                          lng: source.lng != null ? Number(source.lng) : undefined,
+                          address: first.sourceWarehouseAddress || undefined,
+                          title: first.sourceWarehouseName || "Source warehouse",
+                          color: selected ? "#059669" : "#0f766e",
+                          label: String(orderCount),
+                          info: `${orderCount} transfer order(s) · ${first.destinationWarehouseName || "Destination warehouse"}`,
+                          hoverInfo: `<div style="padding:8px;min-width:180px"><strong>${first.sourceWarehouseName || "Source warehouse"}</strong><p>${orderCount} order(s) assigned</p><p>Destination: ${first.destinationWarehouseName || "Destination warehouse"}</p><p>Click to view operations</p></div>`,
+                          routeKey: group.key,
+                        },
+                        {
+                          id: "destination-" + group.key,
+                          lat: destination.lat != null ? Number(destination.lat) : undefined,
+                          lng: destination.lng != null ? Number(destination.lng) : undefined,
+                          address: first.destinationWarehouseAddress || undefined,
+                          title: first.destinationWarehouseName || "Destination warehouse",
+                          color: "#dc2626",
+                          label: String(orderCount),
+                          info: `Destination for ${orderCount} order(s) from ${first.sourceWarehouseName || "Source warehouse"}`,
+                          hoverInfo: `<div style="padding:8px;min-width:180px"><strong>${first.destinationWarehouseName || "Destination warehouse"}</strong><p>Receives ${orderCount} transfer order(s)</p><p>Source: ${first.sourceWarehouseName || "Source warehouse"}</p><p>Click to view route operations</p></div>`,
+                          routeKey: group.key,
+                        },
+                      ];
+                    })}
+                    route={[
+                      ...(selectedSourceWarehouse?.sourceWarehouseLocation?.lat != null ? [{lat:Number(selectedSourceWarehouse.sourceWarehouseLocation.lat),lng:Number(selectedSourceWarehouse.sourceWarehouseLocation.lng)}] : []),
+                      ...(selectedSourceWarehouse?.destinationWarehouseLocation?.lat != null ? [{lat:Number(selectedSourceWarehouse.destinationWarehouseLocation.lat),lng:Number(selectedSourceWarehouse.destinationWarehouseLocation.lng)}] : []),
+                    ]}
+                    onMarkerClick={(marker: any) => {
+                      if (marker?.routeKey) setSelectedWarehouseRouteKey(marker.routeKey);
+                    }}
+                    className="h-full w-full rounded-none border-0"
+                  />
+                  <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2">
+                    <span className="rounded-full border border-white bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow-sm">● Source warehouse</span>
+                    <span className="rounded-full border border-white bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow-sm">● Destination warehouse</span>
+                    <span className="rounded-full border border-white bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm">➜ Selected route</span>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="border-emerald-200 shadow-sm">
+              <CardHeader className="border-b bg-emerald-50/70 py-3">
+                <CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-5 w-5 text-emerald-700"/>Operation Panel</CardTitle>
+                <p className="text-xs text-slate-600">Select a warehouse marker or route to see its details.</p>
+              </CardHeader>
+              <CardContent className="space-y-4 p-4">
+                {selectedSourceWarehouse ? (
+                  <>
+                    <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">Source warehouse</p>
+                      <p className="mt-1 font-bold text-slate-900">{selectedSourceWarehouse.sourceWarehouseName || "Source warehouse"}</p>
+                      <p className="mt-2 text-xs text-slate-600">Destination</p>
+                      <p className="font-semibold text-slate-900">{selectedSourceWarehouse.destinationWarehouseName || "Destination warehouse"}</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Orders</p><p className="text-xl font-bold">{selectedWarehouseTransfers.length}</p></div>
+                      <div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Assigned</p><p className="text-xl font-bold text-amber-700">{selectedAssignedCount}</p></div>
+                      <div className="rounded-lg border p-3"><p className="text-xs text-slate-500">In transit</p><p className="text-xl font-bold text-blue-700">{selectedInTransitCount}</p></div>
+                      <div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Quantity</p><p className="text-xl font-bold">{selectedWarehouseTransfers.reduce((sum:number,item:any)=>sum+Number(item.quantity ?? item.quantityKg ?? 0),0).toLocaleString("en-IN")}</p></div>
+                    </div>
+                    <div className="space-y-2 text-sm">
+                      <div className="flex items-center justify-between gap-2"><span className="text-slate-500">Distance</span><strong>{selectedSourceWarehouse.distanceKm != null ? `${selectedSourceWarehouse.distanceKm} km` : "Not available"}</strong></div>
+                      <div className="flex items-center justify-between gap-2"><span className="text-slate-500">Estimated time</span><strong>{selectedSourceWarehouse.estimatedDurationMinutes != null ? `${Math.floor(Number(selectedSourceWarehouse.estimatedDurationMinutes)/60)} h ${Math.round(Number(selectedSourceWarehouse.estimatedDurationMinutes)%60)} min` : "Not available"}</strong></div>
+                      <div className="flex items-center justify-between gap-2"><span className="text-slate-500">Status</span><Badge variant="outline">{selectedAssignedCount ? "Partner Assigned" : selectedInTransitCount ? "In Transit" : "Arrival pending"}</Badge></div>
+                    </div>
+                    <div className="border-t pt-3">
+                      <p className="mb-2 text-sm font-semibold text-slate-900">Next operation</p>
+                      {selectedAssignedCount > 0 && <Button className="w-full bg-emerald-700 hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={() => void actOnWarehouseGroup(selectedWarehouseTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-4 w-4"/>{warehouseBulkBusy === selectedWarehouseRoute!.key + ":started" ? "Starting…" : `Start Transfer (All ${selectedAssignedCount})`}</Button>}
+                      {selectedInTransitCount > 0 && <Button className="w-full" variant="outline" disabled={!!warehouseBulkBusy} onClick={() => void actOnWarehouseGroup(selectedWarehouseTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-4 w-4"/>Mark All Arrived ({selectedInTransitCount})</Button>}
+                      {!selectedAssignedCount && !selectedInTransitCount && <p className="text-xs text-slate-500">No partner action is currently available for this route.</p>}
+                    </div>
+                  </>
+                ) : <p className="text-sm text-slate-500">No warehouse route selected.</p>}
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4">
+            {warehouseRouteGroups.map(({key:groupKey,transfers:group}) => {
+              const first = group[0] || {};
+              const assignedCount = group.filter((item:any)=>item.status==="assigned").length;
+              const inTransitCount = group.filter((item:any)=>item.status==="in_transit").length;
+              const selected = selectedWarehouseRoute?.key === groupKey;
+              return (
+                <section key={groupKey} className={`overflow-hidden rounded-xl border bg-white ${selected ? "border-emerald-400 ring-1 ring-emerald-100" : "border-slate-200"}`}>
+                  <button type="button" onClick={()=>setSelectedWarehouseRouteKey(groupKey)} className="flex w-full flex-col gap-3 bg-slate-50 px-4 py-3 text-left sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="font-bold text-slate-900">{first.sourceWarehouseName || "Source warehouse"} <ArrowUpRight className="inline h-4 w-4"/> {first.destinationWarehouseName || "Destination warehouse"}</p>
+                      <p className="text-xs text-slate-500">{group.length} orders · {assignedCount} assigned · {inTransitCount} in transit</p>
+                    </div>
+                    <div className="flex gap-2"><Badge variant="outline">{group.length} orders</Badge><Badge className="bg-amber-100 text-amber-800">{assignedCount} assigned</Badge><Badge className="bg-blue-100 text-blue-800">{inTransitCount} in transit</Badge></div>
+                  </button>
+                  <div className="overflow-x-auto p-3">
+                    <table className="w-full min-w-[720px] text-left text-sm">
+                      <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-2">Order</th><th className="p-2">Quantity</th><th className="p-2">Destination</th><th className="p-2">Status</th><th className="p-2">Action</th></tr></thead>
+                      <tbody>{group.map((transfer:any)=><tr key={transfer.id} className="border-t"><td className="p-2 font-semibold">{transfer.orderNumber || transfer.orderId}</td><td className="p-2">{transfer.quantity ?? transfer.quantityKg ?? "—"}</td><td className="p-2">{transfer.destinationWarehouseName || "Destination warehouse"}</td><td className="p-2"><Badge variant="outline">{String(transfer.status||"assigned").replace(/_/g," ")}</Badge></td><td className="p-2">{transfer.status==="assigned" ? <Button size="sm" onClick={()=>void actOnWarehouseTransfer(transfer,"started")}><Navigation className="mr-1 h-4 w-4"/>Start Transfer</Button> : transfer.status==="in_transit" ? <Button size="sm" variant="outline" onClick={()=>void actOnWarehouseTransfer(transfer,"arrived_at_destination")}><MapPin className="mr-1 h-4 w-4"/>Mark Arrived</Button> : <Badge variant="outline">Awaiting receipt</Badge>}</td></tr>)}</tbody>
+                    </table>
                   </div>
                 </section>
               );
             })}
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       )}
 
       {hubTransfers.length > 0 && (
