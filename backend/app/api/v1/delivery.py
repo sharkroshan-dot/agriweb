@@ -5161,13 +5161,32 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # warehouseId, while newer transfer-leg records use sourceWarehouseId.
         # Normalize that alias before resolving either map marker so both
         # endpoints always use the canonical Warehouse Settings document.
-        if not item.get("sourceWarehouseId") and item.get("warehouseId"):
-            item["sourceWarehouseId"] = item.get("warehouseId")
-        for field in ("sourceWarehouseId", "destinationWarehouseId"):
-            raw_value = item.get(field)
-            value = str(raw_value or "")
-            if ObjectId.is_valid(value):
-                warehouse_ids.add(value)
+        # The transfer's warehouseId is the source-of-truth for the dispatching
+        # warehouse. Older transfer records can also contain a stale
+        # sourceWarehouseId copied from an earlier assignment, so prefer the
+        # canonical warehouseId whenever it is present.
+        source_value = item.get("warehouseId") or item.get("sourceWarehouseId")
+        source_id = str(source_value or "")
+        if ObjectId.is_valid(source_id):
+            item["sourceWarehouseId"] = ObjectId(source_id)
+            warehouse_ids.add(source_id)
+        elif isinstance(item.get("sourceWarehouse"), dict):
+            nested_source_id = str(item["sourceWarehouse"].get("_id") or item["sourceWarehouse"].get("id") or "")
+            if ObjectId.is_valid(nested_source_id):
+                item["sourceWarehouseId"] = ObjectId(nested_source_id)
+                warehouse_ids.add(nested_source_id)
+
+        destination_value = (
+            item.get("destinationWarehouseId")
+            or item.get("targetWarehouseId")
+            or item.get("toWarehouseId")
+            or (item.get("destinationWarehouse") or {}).get("_id")
+            or (item.get("destinationWarehouse") or {}).get("id")
+        )
+        destination_id = str(destination_value or "")
+        if ObjectId.is_valid(destination_id):
+            item["destinationWarehouseId"] = ObjectId(destination_id)
+            warehouse_ids.add(destination_id)
     warehouse_details = {}
     for warehouse_id in warehouse_ids:
         warehouse = await warehouses_collection.find_one({"_id": ObjectId(warehouse_id)})
@@ -5229,8 +5248,15 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "location": {"lat": lat_value, "lng": lng_value},
         }
     for item in output:
-        source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
-        destination_id = str(item.get("destinationWarehouseId") or "")
+        source_id = str(item.get("warehouseId") or item.get("sourceWarehouseId") or "")
+        destination_id = str(
+            item.get("destinationWarehouseId")
+            or item.get("targetWarehouseId")
+            or item.get("toWarehouseId")
+            or (item.get("destinationWarehouse") or {}).get("_id")
+            or (item.get("destinationWarehouse") or {}).get("id")
+            or ""
+        )
         source = warehouse_details.get(source_id)
         destination = warehouse_details.get(destination_id)
         if source:
