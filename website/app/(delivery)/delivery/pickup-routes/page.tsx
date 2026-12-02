@@ -241,6 +241,7 @@ export default function DeliveryPickupRoutesPage() {
   });
   const [b2bProof, setB2bProof] = useState<Record<string, string>>({});
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
+  const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
   const marketplaceQ = useQuery({
     queryKey: ["warehousePickupJobs"],
     queryFn: () => api.get("/delivery/me/pickup-jobs"),
@@ -436,6 +437,37 @@ export default function DeliveryPickupRoutesPage() {
       await warehouseTransfersQ.refetch();
     } catch(e:any) {
       toast.error(e?.message || "Unable to update warehouse transfer");
+    }
+  };
+
+  // Process every eligible order grouped under the same source warehouse.
+  // Each transfer still uses its own existing status endpoint so the backend
+  // validates and records every order independently.
+  const actOnWarehouseGroup = async (group:any[], status:"started"|"arrived_at_destination", groupKey:string) => {
+    const eligible = group.filter((transfer:any) =>
+      status === "started" ? transfer.status === "assigned" : transfer.status === "in_transit"
+    );
+    if (!eligible.length || warehouseBulkBusy) return;
+    setWarehouseBulkBusy(groupKey + ":" + status);
+    const failures:string[] = [];
+    let succeeded = 0;
+    for (const transfer of eligible) {
+      try {
+        await api.put("/delivery/me/warehouse-fulfillment-transfers/"+transfer.id+"/status", undefined, {params:{status}});
+        succeeded += 1;
+      } catch (error:any) {
+        failures.push(String(transfer.orderNumber || transfer.orderId || transfer.id) + ": " + (error?.response?.data?.detail || error?.message || "Failed"));
+      }
+    }
+    setWarehouseBulkBusy("");
+    await warehouseTransfersQ.refetch();
+    if (failures.length) {
+      toast.error(`${succeeded} of ${eligible.length} orders processed. ${failures.length} failed; review the affected orders.`);
+      console.error("Warehouse bulk transfer errors", failures);
+    } else {
+      toast.success(status === "started"
+        ? `Started transfer for all ${succeeded} eligible order(s) from this warehouse.`
+        : `Recorded destination arrival for all ${succeeded} eligible order(s) from this warehouse.`);
     }
   };
 
@@ -718,11 +750,37 @@ export default function DeliveryPickupRoutesPage() {
         <Card className="border-amber-200">
           <CardHeader className="border-b bg-amber-50/70">
             <CardTitle className="flex items-center gap-2 text-base"><Truck className="h-5 w-5"/>Warehouse → Destination Warehouse Transfers</CardTitle>
-            <p className="text-sm text-muted-foreground">Start the assigned inter-district route and confirm physical arrival. The destination warehouse must then confirm receipt before the order can move to the local hub.</p>
+            <p className="text-sm text-muted-foreground">Orders are grouped by their source warehouse. Use the warehouse-level action to process all eligible orders together, or process an individual order below.</p>
           </CardHeader>
-          <CardContent className="space-y-3 p-5">
-            {warehouseTransfers.map((transfer:any)=>(
-              <div key={transfer.id} className="rounded-xl border p-4">
+          <CardContent className="space-y-4 p-5">
+            {Object.entries(warehouseTransfers.reduce((groups:Record<string, any[]>, transfer:any) => {
+              const key = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source-warehouse");
+              (groups[key] ||= []).push(transfer);
+              return groups;
+            }, {})).map(([groupKey, group]:[string, any[]]) => {
+              const sourceName = group[0]?.sourceWarehouseName || "Source warehouse";
+              const assignedCount = group.filter((item:any) => item.status === "assigned").length;
+              const inTransitCount = group.filter((item:any) => item.status === "in_transit").length;
+              const busy = warehouseBulkBusy.startsWith(groupKey + ":");
+              return (
+                <section key={groupKey} className="overflow-hidden rounded-xl border border-slate-200">
+                  <div className="flex flex-col gap-3 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h3 className="font-semibold text-slate-900">{sourceName}</h3>
+                      <p className="text-xs text-muted-foreground">{group.length} assigned order(s) · {assignedCount} ready to start · {inTransitCount} in transit</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {assignedCount > 0 && <Button size="sm" disabled={!!warehouseBulkBusy} onClick={() => void actOnWarehouseGroup(group, "started", groupKey)}>
+                        <Navigation className="mr-2 h-4 w-4"/>{busy && warehouseBulkBusy.endsWith(":started") ? "Starting…" : `Start All (${assignedCount})`}
+                      </Button>}
+                      {inTransitCount > 0 && <Button size="sm" variant="outline" disabled={!!warehouseBulkBusy} onClick={() => void actOnWarehouseGroup(group, "arrived_at_destination", groupKey)}>
+                        <MapPin className="mr-2 h-4 w-4"/>{busy && warehouseBulkBusy.endsWith(":arrived_at_destination") ? "Updating…" : `Mark All Arrived (${inTransitCount})`}
+                      </Button>}
+                    </div>
+                  </div>
+                  <div className="space-y-3 p-3">
+                    {group.map((transfer:any)=>(
+                      <div key={transfer.id} className="rounded-lg border p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="space-y-1">
                     <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
@@ -737,7 +795,11 @@ export default function DeliveryPickupRoutesPage() {
                   </div>
                 </div>
               </div>
-            ))}
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
           </CardContent>
         </Card>
       )}
