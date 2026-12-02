@@ -367,48 +367,31 @@ export function Map({
         map: mapInstance,
         title: marker.title || "",
       };
-      if (marker.displayLabel) {
-        // Transparent grouped-location label: no white card behind the order count.
-        const label = String(marker.displayLabel).replace(/\\s+/g, " ").trim();
-        const escapeSvg = (value: string) =>
-          value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\"/g, "&quot;");
-        const markerParts = label.split(" · ");
-        const stopNumber = markerParts.shift() || label;
-        const orderCount = markerParts.join(" · ");
-        const width = Math.min(190, Math.max(92, Math.max(stopNumber.length * 9, orderCount.length * 6.5) + 24));
-        const height = 62;
-        const textX = width / 2;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-          <text x="${textX}" y="15" text-anchor="middle" fill="#047857" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-family="Arial,sans-serif" font-size="13" font-weight="800">${escapeSvg(stopNumber)}</text>
-          ${orderCount ? `<text x="${textX}" y="29" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-family="Arial,sans-serif" font-size="11" font-weight="700">${escapeSvg(orderCount)}</text>` : ""}
-          <text x="${textX}" y="57" text-anchor="middle" font-family="Arial,sans-serif" font-size="25">📍</text>
-        </svg>`;
-        markerOptions.icon = {
-          url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
-          scaledSize: new core.Size(width, height),
-          anchor: new core.Point(width / 2, height),
-        };
-      } else if (marker.color || marker.label) {
-        // Use a high-contrast, opaque badge for stop numbers. PinElement glyphs
-        // can appear as white text directly over map tiles on some Maps builds.
-        const label = String(marker.label || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-        const width = Math.max(34, Math.min(116, label.length * 9 + 20));
-        const height = 38;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-          <rect x="2" y="2" width="${width - 4}" height="34" rx="17" fill="#047857" stroke="#ffffff" stroke-width="3"/>
-          <text x="${width / 2}" y="24" text-anchor="middle" fill="#ffffff" stroke="#064e3b" stroke-width="1.2" paint-order="stroke" font-family="Arial,sans-serif" font-size="14" font-weight="700">${label}</text>
-        </svg>`;
-        markerOptions.icon = {
-          url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
-          scaledSize: new core.Size(width, height),
-          anchor: new core.Point(width / 2, height / 2),
-        };
-      } else if (marker.icon) {
-        markerOptions.icon = {
-          url: marker.icon,
-          scaledSize: new core.Size(40, 40),
-        };
-      }
+      const markerType = String(marker.markerType || "source");
+      const markerStyles: Record<string,{color:string;short:string}> = {
+        source: {color:"#15803d",short:"S"},
+        destination: {color:"#dc2626",short:"D"},
+        both: {color:"#7c3aed",short:"S/D"},
+        partner: {color:"#2563eb",short:"YOU"},
+      };
+      const style = markerStyles[markerType] || markerStyles.source;
+      const count = String(marker.label || "");
+      const escapeSvg = (value: string) => value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+      const badgeWidth = Math.max(22, count.length * 8 + 12);
+      const width = 64 + badgeWidth;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
+        <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
+        <rect x="18" y="15" width="26" height="19" rx="2" fill="#ffffff"/>
+        <path d="M15 17 L31 7 L47 17" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="31" y="29" text-anchor="middle" fill="${style.color}" font-family="Arial,sans-serif" font-size="${style.short.length>1?8:12}" font-weight="900">${style.short}</text>
+        <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
+        <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
+      </svg>`;
+      markerOptions.icon = {
+        url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
+        scaledSize: new core.Size(width, 62),
+        anchor: new core.Point(31, 60),
+      };
       const markerInstance = new markerLib.Marker(markerOptions);
 
       if (marker.hoverInfo || marker.info) {
@@ -741,13 +724,13 @@ export function Map({
   }, [hasGoogleMapsKey, mapLoadFailed, markers, routeSegments, onMarkerClick, onRouteClick, onMapClick]);
 
   if (!hasGoogleMapsKey || mapLoadFailed) {
-    const fallbackMarkers = markers.filter((m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))).map((m) => ({ id: String(m.id), lat: Number(m.lat), lng: Number(m.lng), title: String(m.title || ""), displayLabel: m.displayLabel ? String(m.displayLabel) : "", label: String(m.label || ""), color: String(m.color || "#10B981"), info: String(m.info || "") }));
+    const fallbackMarkers = markers.filter((m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))).map((m) => ({ id: String(m.id), lat: Number(m.lat), lng: Number(m.lng), title: String(m.title || ""), displayLabel: m.displayLabel ? String(m.displayLabel) : "", label: String(m.label || ""), markerType: String(m.markerType || "source"), color: String(m.color || "#15803d"), info: String(m.info || "") }));
     const fallbackRoute = route.filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
     const fallbackRouteSegments = routeSegments.map((segment) => ({ ...segment, points: (segment.points || []).filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({lat:Number(p.lat),lng:Number(p.lng)})) }));
     const fallbackCenter = { lat: Number(center.lat), lng: Number(center.lng) };
     const fallbackCircle = circle ? { lat: Number(circle.center.lat), lng: Number(circle.center.lng), radiusKm: Number(circle.radiusKm || 0) } : null;
     const fallbackUser = userLocation ? { lat: Number(userLocation.lat), lng: Number(userLocation.lng) } : null;
-    const leafletDocument = String.raw`<!doctype html>\n<html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\"/>\n<style>html,body,#map{height:100%;margin:0}body{font-family:Arial,sans-serif}.leaflet-control-attribution{font-size:9px}.pin{min-width:34px;height:34px;padding:0 8px;border-radius:18px;display:flex;align-items:center;justify-content:center;border:3px solid #fff;background:#047857;box-shadow:0 2px 7px rgba(0,0,0,.55)}.pin span{color:#fff;font-weight:800;font-size:13px;text-shadow:0 1px 2px #064e3b}</style></head>\n<body><div id=\"map\"></div><script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"><\/script><script>\nconst center=__CENTER__;const markers=__MARKERS__;const route=__ROUTE__;const routeSegments=__ROUTE_SEGMENTS__;const circle=__CIRCLE__;const user=__USER__;\nconst map=L.map('map',{zoomControl:true}).setView([center.lat,center.lng],12);\nL.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);\nconst bounds=[];\nfunction addPoint(m){const text=String(m.displayLabel||m.title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');const pinColor=m.color||'#2563EB';const parts=String(text).split(' · ');const line1=parts.shift()||String(text);const line2=parts.join(' · ');const short1=line1.length>28?line1.slice(0,26)+'…':line1;const short2=line2.length>32?line2.slice(0,30)+'…':line2;const html=m.displayLabel?'<div style="display:flex;flex-direction:column;align-items:center;transform:translateY(-2px);white-space:nowrap;text-align:center;text-shadow:-2px -2px 0 #fff,2px -2px 0 #fff,-2px 2px 0 #fff,2px 2px 0 #fff,0 2px 5px rgba(255,255,255,.95)"><div style="font:800 13px Arial,sans-serif;line-height:15px;color:#047857">'+short1+'</div>'+(line2?'<div style="font:700 11px Arial,sans-serif;line-height:14px;color:#0f172a">'+short2+'</div>':'')+'<div style="font-size:25px;line-height:30px;margin-top:1px">📍</div></div>':'<div class="pin" style="background:'+pinColor+'"><span>'+String(m.label||'').replace(/</g,'&lt;')+'</span></div>';const icon=L.divIcon({className:'',html,iconSize:m.displayLabel?[190,62]:[Math.max(34,String(m.label||'').length*9+20),34],iconAnchor:m.displayLabel?[95,61]:[Math.max(17,(String(m.label||'').length*9+20)/2),17],popupAnchor:[0,-40]});const marker=L.marker([m.lat,m.lng],{icon}).addTo(map);marker.bindPopup('<strong>'+m.title.replace(/</g,'&lt;')+'</strong><br><small>'+m.info.replace(/</g,'&lt;')+'</small>');marker.on('click',()=>parent.postMessage({type:'agri-map-marker',id:m.id},'*'));bounds.push([m.lat,m.lng]);}markers.forEach(addPoint);\nif(user){L.circleMarker([user.lat,user.lng],{radius:9,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindTooltip('Your location');bounds.push([user.lat,user.lng]);}\nif(circle&&circle.radiusKm>0){L.circle([circle.lat,circle.lng],{radius:circle.radiusKm*1000,color:'#6366f1',weight:2,fillOpacity:.08}).addTo(map);bounds.push([circle.lat,circle.lng]);}\nif(route.length>1){const line=L.polyline(route.map(p=>[p.lat,p.lng]),{color:'#2563eb',weight:5}).addTo(map);const pts=line.getLatLngs();for(let i=0;i<pts.length-1;i++){const a=pts[i],b=pts[i+1];const mid=L.latLng((a.lat+b.lat)/2,(a.lng+b.lng)/2);const angle=Math.atan2(b.lng-a.lng,b.lat-a.lat)*180/Math.PI;const arrow=L.divIcon({className:'route-direction-arrow',html:'<div style="transform:rotate('+angle+'deg);color:#1d4ed8;font-size:22px;font-weight:900;text-shadow:-1px -1px #fff,1px 1px #fff">➤</div>',iconSize:[22,22],iconAnchor:[11,11]});L.marker(mid,{icon:arrow,interactive:false}).addTo(map);}}\nif(bounds.length>1)map.fitBounds(bounds,{padding:[30,30]});\nmap.on('click',e=>parent.postMessage({type:'agri-map-click',lat:e.latlng.lat,lng:e.latlng.lng},'*'));\n<\/script></body></html>`
+    const leafletDocument = String.raw`<!doctype html>\n<html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\"/>\n<style>html,body,#map{height:100%;margin:0}body{font-family:Arial,sans-serif}.leaflet-control-attribution{font-size:9px}.pin-wrap{position:relative;width:46px;height:54px}.pin{width:38px;height:38px;border-radius:22px 22px 22px 4px;transform:rotate(-45deg);display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 2px 7px rgba(0,0,0,.45)}.pin span{transform:rotate(45deg);color:#fff;font-weight:900;font-size:11px}.pin-count{position:absolute;right:-3px;top:-2px;min-width:20px;height:20px;padding:0 4px;border-radius:12px;background:#0f172a;border:2px solid #fff;color:#fff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center}</style></head>\n<body><div id=\"map\"></div><script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"><\/script><script>\nconst center=__CENTER__;const markers=__MARKERS__;const route=__ROUTE__;const routeSegments=__ROUTE_SEGMENTS__;const circle=__CIRCLE__;const user=__USER__;\nconst map=L.map('map',{zoomControl:true}).setView([center.lat,center.lng],12);\nL.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);\nconst bounds=[];\nfunction addPoint(m){const title=String(m.title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');const type=String(m.markerType||'source');const styles={source:{color:'#15803d',short:'S',role:'SOURCE WAREHOUSE'},destination:{color:'#dc2626',short:'D',role:'DESTINATION WAREHOUSE'},both:{color:'#7c3aed',short:'S/D',role:'SOURCE + DESTINATION'},partner:{color:'#2563eb',short:'YOU',role:'PARTNER BASE'}};const style=styles[type]||styles.source;const count=String(m.label||'').replace(/</g,'&lt;');const html='<div class="pin-wrap"><div class="pin" style="background:'+style.color+'"><span>'+style.short+'</span></div><div class="pin-count">'+count+'</div></div>';const icon=L.divIcon({className:'',html,iconSize:[48,56],iconAnchor:[22,52],popupAnchor:[0,-48]});const marker=L.marker([m.lat,m.lng],{icon}).addTo(map);marker.bindPopup('<strong>'+title+'</strong><br><b>'+style.role+'</b><br><small>'+String(m.info||'').replace(/</g,'&lt;')+'</small>');marker.on('click',()=>parent.postMessage({type:'agri-map-marker',id:m.id},'*'));bounds.push([m.lat,m.lng]);}markers.forEach(addPoint);\nif(user){L.circleMarker([user.lat,user.lng],{radius:9,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindTooltip('Your location');bounds.push([user.lat,user.lng]);}\nif(circle&&circle.radiusKm>0){L.circle([circle.lat,circle.lng],{radius:circle.radiusKm*1000,color:'#6366f1',weight:2,fillOpacity:.08}).addTo(map);bounds.push([circle.lat,circle.lng]);}\nif(route.length>1){const line=L.polyline(route.map(p=>[p.lat,p.lng]),{color:'#2563eb',weight:5}).addTo(map);const pts=line.getLatLngs();for(let i=0;i<pts.length-1;i++){const a=pts[i],b=pts[i+1];const mid=L.latLng((a.lat+b.lat)/2,(a.lng+b.lng)/2);const angle=Math.atan2(b.lng-a.lng,b.lat-a.lat)*180/Math.PI;const arrow=L.divIcon({className:'route-direction-arrow',html:'<div style="transform:rotate('+angle+'deg);color:#1d4ed8;font-size:22px;font-weight:900;text-shadow:-1px -1px #fff,1px 1px #fff">➤</div>',iconSize:[22,22],iconAnchor:[11,11]});L.marker(mid,{icon:arrow,interactive:false}).addTo(map);}}\nif(bounds.length>1)map.fitBounds(bounds,{padding:[30,30]});\nmap.on('click',e=>parent.postMessage({type:'agri-map-click',lat:e.latlng.lat,lng:e.latlng.lng},'*'));\n<\/script></body></html>`
 
       .replace("__CENTER__", JSON.stringify(fallbackCenter))
       .replace("__MARKERS__", JSON.stringify(fallbackMarkers))
