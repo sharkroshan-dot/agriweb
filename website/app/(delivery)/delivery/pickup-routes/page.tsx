@@ -274,6 +274,7 @@ export default function DeliveryPickupRoutesPage() {
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
+  const [optimizedWarehouseStopIds, setOptimizedWarehouseStopIds] = useState<string[]>([]);
   const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy?:number} | null>(null);
   const lastWarehouseLocationSentAt = useRef(0);
   const marketplaceQ = useQuery({
@@ -414,7 +415,50 @@ export default function DeliveryPickupRoutesPage() {
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
-  const selectedDestinationStops = Array.from(new Map(selectedWarehouseTransfers.map((item:any)=>[String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item])).values());
+  const rawSelectedDestinationStops = Array.from(new Map(selectedWarehouseTransfers.map((item:any)=>[String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item])).values());
+  const selectedDestinationStops = optimizedWarehouseStopIds.length
+    ? [...rawSelectedDestinationStops].sort((a:any,b:any) => {
+        const aId=String(a.destinationWarehouseId||a.destinationWarehouseName||a.id);
+        const bId=String(b.destinationWarehouseId||b.destinationWarehouseName||b.id);
+        const ai=optimizedWarehouseStopIds.indexOf(aId), bi=optimizedWarehouseStopIds.indexOf(bId);
+        return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
+      })
+    : rawSelectedDestinationStops;
+  // Ask OSRM for one optimized open journey: source warehouse first, then
+  // every assigned destination in the recommended driving order. The live
+  // partner GPS remains a separate map marker and is not treated as a stop.
+  useEffect(() => {
+    let cancelled = false;
+    setOptimizedWarehouseStopIds([]);
+    const first = selectedWarehouseTransfers[0] || {};
+    const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
+    const sourcePoint = warehouseMapCoordinates[sourceId] || normalizeWarehousePoint(first.sourceWarehouseLocation) || normalizeWarehousePoint(first.sourceWarehouse?.location);
+    const stops = rawSelectedDestinationStops;
+    const stopPoints = stops.map((stop:any) => {
+      const id=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
+      return {id,point:warehouseMapCoordinates[id]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location)};
+    });
+    if (!sourcePoint || stopPoints.length < 2 || stopPoints.some((item:any)=>!item.point)) return () => { cancelled=true; };
+    const coordinates = [sourcePoint,...stopPoints.map((item:any)=>item.point)]
+      .map((point:any)=>point.lng+","+point.lat).join(";");
+    fetch("https://router.project-osrm.org/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false")
+      .then((response)=>{if(!response.ok) throw new Error("Route optimizer unavailable");return response.json();})
+      .then((data)=>{
+        if(cancelled) return;
+        const waypoints=data?.waypoints;
+        if(data?.code!=="Ok"||!Array.isArray(waypoints)||waypoints.length!==stopPoints.length+1) return;
+        const ordered=waypoints
+          .map((waypoint:any,inputIndex:number)=>({inputIndex,waypointIndex:Number(waypoint.waypoint_index)}))
+          .filter((item:any)=>item.inputIndex>0&&Number.isFinite(item.waypointIndex))
+          .sort((a:any,b:any)=>a.waypointIndex-b.waypointIndex)
+          .map((item:any)=>stopPoints[item.inputIndex-1]?.id)
+          .filter(Boolean);
+        if(ordered.length===stopPoints.length) setOptimizedWarehouseStopIds(ordered);
+      })
+      .catch(()=>{/* Keep the deterministic backend-provided order if optimization is unavailable. */});
+    return () => { cancelled=true; };
+  }, [selectedWarehouseRoute?.key, warehouseMapCoordinates, rawSelectedDestinationStops.map((stop:any)=>String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id)).join("|")]);
+
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
       const id=kind==="source"?String(item.sourceWarehouseId||item.warehouseId||item.sourceWarehouseName||"source"):String(item.destinationWarehouseId||item.destinationWarehouseName||item.id);
@@ -917,7 +961,7 @@ export default function DeliveryPickupRoutesPage() {
               <InteractiveMap height="100%" zoom={7} center={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7}}
                 markers={warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||""))}
                 userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:null}
-                routeSegments={selectedWarehouseRoute?selectedDestinationStops.map((stop:any,index:number)=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);const src=warehouseMapCoordinates[sid]||normalizeWarehousePoint(first.sourceWarehouseLocation)||normalizeWarehousePoint(first.sourceWarehouse?.location)||{};const dst=warehouseMapCoordinates[did]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location)||{};return{id:selectedWarehouseRoute.key+"-"+index,points:isPlausibleWarehousePoint(src)&&isPlausibleWarehousePoint(dst)?[{lat:Number(src.lat),lng:Number(src.lng)},{lat:Number(dst.lat),lng:Number(dst.lng)}]:[],color:"#2563eb",title:"Stop "+(index+1)+" "+(stop.destinationWarehouseName||"Destination"),info:stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"};}):[]}
+                routeSegments={selectedWarehouseRoute?(()=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const src=warehouseMapCoordinates[sid]||normalizeWarehousePoint(first.sourceWarehouseLocation)||normalizeWarehousePoint(first.sourceWarehouse?.location);const points=[src,...selectedDestinationStops.map((stop:any)=>{const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);return warehouseMapCoordinates[did]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location);})].filter(isPlausibleWarehousePoint).map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));return [{id:selectedWarehouseRoute.key+"-optimized-full-route",points:points.length===selectedDestinationStops.length+1?points:[],color:"#2563eb",title:"Optimized warehouse transfer route",info:"One continuous driving route: source warehouse followed by "+selectedDestinationStops.length+" destination stop(s)"}];})():[]}
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
             </div></CardContent></Card>
