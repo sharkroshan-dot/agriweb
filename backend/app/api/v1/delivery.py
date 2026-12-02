@@ -4713,6 +4713,7 @@ async def update_my_b2b_delivery_order_status(
     return {"success": True, "data": {"id": order_id, "status": update.get("status", current)}, "message": message}
 
 
+@router.get("/me/warehouse-fulfillment-transfers")
 @router.get("/me/farmer-fulfillment-warehouse-transfers")
 async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Depends(get_current_user)):
     """List assigned destination-warehouse transfer legs, including Bulk/Event requests."""
@@ -5093,6 +5094,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         output.append(item)
     return {"success": True, "data": {"transfers": output}}
 
+@router.put("/me/warehouse-fulfillment-transfers/{transfer_id}/status")
 @router.put("/me/farmer-fulfillment-warehouse-transfers/{transfer_id}/status")
 async def update_my_farmer_fulfillment_warehouse_transfer_status(
     transfer_id: str,
