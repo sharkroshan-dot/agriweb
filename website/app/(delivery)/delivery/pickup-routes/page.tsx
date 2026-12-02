@@ -14,13 +14,17 @@ import { useEffect, useRef, useState } from "react";
 const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | null => {
   if (!value) return null;
   // Support the coordinate shapes returned by warehouse, address and GeoJSON records.
-  const candidate = value?.location || value?.coordinates || value?.geometry?.coordinates || value;
+  const candidate = value?.location || value?.geometry || value;
   let lat: number;
   let lng: number;
+  const geoJsonCoordinates = candidate?.coordinates;
   if (Array.isArray(candidate) && candidate.length >= 2) {
-    // GeoJSON coordinates are [longitude, latitude].
+    // Coordinate arrays and GeoJSON are always [longitude, latitude].
     lng = Number(candidate[0]);
     lat = Number(candidate[1]);
+  } else if (Array.isArray(geoJsonCoordinates) && geoJsonCoordinates.length >= 2) {
+    lng = Number(geoJsonCoordinates[0]);
+    lat = Number(geoJsonCoordinates[1]);
   } else {
     lat = Number(candidate?.lat ?? candidate?.latitude);
     lng = Number(candidate?.lng ?? candidate?.lon ?? candidate?.longitude);
@@ -35,8 +39,11 @@ const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | nul
 const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
   normalizeWarehousePoint(value) !== null;
 
+// Saved warehouse coordinates are authoritative. Geocoding is only a fallback
+// for records that genuinely have no usable location; it must never override
+// a registered warehouse pin with a city-centre or name-based result.
 const getWarehouseMapPoint = (stored: any, geocoded?: any) =>
-  normalizeWarehousePoint(geocoded) || normalizeWarehousePoint(stored);
+  normalizeWarehousePoint(stored) || normalizeWarehousePoint(geocoded);
 
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
@@ -464,7 +471,7 @@ export default function DeliveryPickupRoutesPage() {
     const add=(item:any,kind:"source"|"destination",count:number) => {
       const id=kind==="source"?String(item.sourceWarehouseId||item.warehouseId||item.sourceWarehouseName||"source"):String(item.destinationWarehouseId||item.destinationWarehouseName||item.id);
       const stored=kind==="source"?item.sourceWarehouseLocation:item.destinationWarehouseLocation;
-      const point=(kind==="source"?getWarehouseMapPoint(warehouseMapCoordinates[id],stored):getWarehouseMapPoint(stored,warehouseMapCoordinates[id]))||{};
+      const point=getWarehouseMapPoint(stored,warehouseMapCoordinates[id])||{};
       const name=kind==="source"?item.sourceWarehouseName:item.destinationWarehouseName;
       const address=kind==="source"?item.sourceWarehouseAddress:item.destinationWarehouseAddress;
       const old=markers.get(id);
@@ -542,8 +549,9 @@ export default function DeliveryPickupRoutesPage() {
           // Never geocode a warehouse display name by itself: common names such
           // as "shark" can resolve to an unrelated place and mislead the driver.
           const sourceQuery = sourceAddress ? [sourceAddress, "Tamil Nadu", "India"].join(", ") : "";
-          if (!seen.has("source:"+sourceId) && sourceQuery && !warehouseMapCoordinates[sourceId]) {
-            pending.push({key:sourceId,address:sourceQuery,force:true});
+          const sourceLocation = transfer.sourceWarehouseLocation || transfer.sourceWarehouse?.location;
+          if (!seen.has("source:"+sourceId) && sourceQuery && !getWarehouseMapPoint(sourceLocation, warehouseMapCoordinates[sourceId])) {
+            pending.push({key:sourceId,address:sourceQuery,force:false});
             seen.add("source:"+sourceId);
           }
           const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
