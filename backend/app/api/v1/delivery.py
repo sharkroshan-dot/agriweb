@@ -5166,28 +5166,48 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         warehouse = await warehouses_collection.find_one({"_id": ObjectId(warehouse_id)})
         if not warehouse:
             continue
-        location = warehouse.get("location") or {}
-        coordinates = location.get("coordinates") if isinstance(location, dict) else None
-        latitude = location.get("latitude") if isinstance(location, dict) else None
-        longitude = location.get("longitude") if isinstance(location, dict) else None
+        location = warehouse.get("location") or warehouse.get("coordinates") or {}
+        coordinates = location.get("coordinates") if isinstance(location, dict) else location if isinstance(location, (list, tuple)) else None
+        latitude = location.get("lat", location.get("latitude")) if isinstance(location, dict) else None
+        longitude = location.get("lng", location.get("lon", location.get("longitude"))) if isinstance(location, dict) else None
         if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
+            # GeoJSON order is [longitude, latitude].
             longitude = longitude if longitude is not None else coordinates[0]
             latitude = latitude if latitude is not None else coordinates[1]
-        address = warehouse.get("address") or {}
+
+        address = warehouse.get("address") or warehouse.get("fullAddress") or warehouse.get("warehouseAddress") or {}
         if isinstance(address, dict):
-            address_text = ", ".join(str(address.get(key) or "").strip() for key in (
-                "line1", "line2", "street", "city", "district", "state", "postalCode", "country"
-            ) if str(address.get(key) or "").strip())
+            address_parts = (
+                "line1", "line2", "addressLine1", "addressLine2", "street", "area",
+                "locality", "village", "town", "city", "district", "districtName",
+                "state", "stateName", "postalCode", "pincode", "zipCode", "country",
+            )
+            address_text = ", ".join(dict.fromkeys(
+                str(address.get(key) or "").strip() for key in address_parts
+                if str(address.get(key) or "").strip()
+            ))
         else:
-            address_text = str(address or "")
+            address_text = str(address or "").strip()
+        if not address_text:
+            address_text = ", ".join(str(warehouse.get(key) or "").strip() for key in (
+                "addressLine1", "locality", "city", "district", "state", "pincode", "country"
+            ) if str(warehouse.get(key) or "").strip())
+
+        lat_value = float(latitude) if latitude is not None else None
+        lng_value = float(longitude) if longitude is not None else None
+        # Never publish missing/default (0,0), swapped, or out-of-India
+        # coordinates as a real warehouse location. The client can geocode
+        # the complete saved address instead of drawing a false route.
+        if not (lat_value is not None and lng_value is not None
+                and 6 <= lat_value <= 38.5 and 68 <= lng_value <= 98.5):
+            lat_value = None
+            lng_value = None
+
         warehouse_details[warehouse_id] = {
             "id": warehouse_id,
             "name": warehouse.get("name") or "Warehouse",
             "address": address_text,
-            "location": {
-                "lat": float(latitude) if latitude is not None else None,
-                "lng": float(longitude) if longitude is not None else None,
-            },
+            "location": {"lat": lat_value, "lng": lng_value},
         }
     for item in output:
         source = warehouse_details.get(str(item.get("sourceWarehouseId") or ""))
