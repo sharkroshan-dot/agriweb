@@ -5150,6 +5150,56 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 item["items"] = event_request.get("items") or event_request.get("products") or event_request.get("fulfillmentItems") or []
                 item["purpose"] = event_request.get("purpose") or event_request.get("eventName")
         output.append(item)
+
+    # Enrich transfer rows with the canonical warehouse locations so the
+    # delivery-partner route map uses saved warehouse coordinates/addresses,
+    # not guessed district-centre pins.
+    warehouses_collection = MongoDB.get_collection("warehouses")
+    warehouse_ids = set()
+    for item in output:
+        for field in ("sourceWarehouseId", "destinationWarehouseId"):
+            value = str(item.get(field) or "")
+            if ObjectId.is_valid(value):
+                warehouse_ids.add(value)
+    warehouse_details = {}
+    for warehouse_id in warehouse_ids:
+        warehouse = await warehouses_collection.find_one({"_id": ObjectId(warehouse_id)})
+        if not warehouse:
+            continue
+        location = warehouse.get("location") or {}
+        coordinates = location.get("coordinates") if isinstance(location, dict) else None
+        latitude = location.get("latitude") if isinstance(location, dict) else None
+        longitude = location.get("longitude") if isinstance(location, dict) else None
+        if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
+            longitude = longitude if longitude is not None else coordinates[0]
+            latitude = latitude if latitude is not None else coordinates[1]
+        address = warehouse.get("address") or {}
+        if isinstance(address, dict):
+            address_text = ", ".join(str(address.get(key) or "").strip() for key in (
+                "line1", "line2", "street", "city", "district", "state", "postalCode", "country"
+            ) if str(address.get(key) or "").strip())
+        else:
+            address_text = str(address or "")
+        warehouse_details[warehouse_id] = {
+            "id": warehouse_id,
+            "name": warehouse.get("name") or "Warehouse",
+            "address": address_text,
+            "location": {
+                "lat": float(latitude) if latitude is not None else None,
+                "lng": float(longitude) if longitude is not None else None,
+            },
+        }
+    for item in output:
+        source = warehouse_details.get(str(item.get("sourceWarehouseId") or ""))
+        destination = warehouse_details.get(str(item.get("destinationWarehouseId") or ""))
+        if source:
+            item["sourceWarehouseName"] = source["name"]
+            item["sourceWarehouseAddress"] = source["address"]
+            item["sourceWarehouseLocation"] = source["location"]
+        if destination:
+            item["destinationWarehouseName"] = destination["name"]
+            item["destinationWarehouseAddress"] = destination["address"]
+            item["destinationWarehouseLocation"] = destination["location"]
     return {"success": True, "data": {"transfers": output}}
 
 @router.put("/me/warehouse-fulfillment-transfers/{transfer_id}/status")
