@@ -293,6 +293,7 @@ export function Map({
       clearRouteLine();
       const remainingStops = route.length >= 2 ? stops : markerStops;
       const points = user ? [user, ...remainingStops] : remainingStops;
+      if (points.length < 2) return;
       const origin = { lat: points[0].lat, lng: points[0].lng };
       const destination = { lat: points[points.length - 1].lat, lng: points[points.length - 1].lng };
       const waypoints = points.slice(1, -1).map((p) => ({
@@ -520,6 +521,7 @@ export function Map({
     const libs = libsRef.current;
     if (!hasGoogleMapsKey || !mapReady || !mapInstance || !libs) return;
     const { maps } = libs;
+    let cancelled = false;
     routeSegmentsRef.current.forEach((line) => line.setMap(null));
     routeSegmentsRef.current = [];
     const infoWindow = new maps.InfoWindow();
@@ -570,6 +572,7 @@ export function Map({
         .catch(() => drawSegment(points));
     });
     return () => {
+      cancelled = true;
       routeSegmentsRef.current.forEach((line) => line.setMap(null));
       routeSegmentsRef.current = [];
       infoWindow.close();
