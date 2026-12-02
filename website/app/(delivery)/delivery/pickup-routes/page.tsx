@@ -865,13 +865,73 @@ export default function DeliveryPickupRoutesPage() {
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);}} onRouteClick={()=>{}} className="h-full w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
             </div></CardContent></Card>
-            <Card className="border-emerald-200"><CardHeader className="border-b bg-emerald-50/70 py-3"><CardTitle className="text-base">Operation Panel</CardTitle><p className="text-xs text-slate-600">Selected source route and next available operation.</p></CardHeader><CardContent className="space-y-4 p-4">
-              {selectedSourceWarehouse?<><div className="rounded-xl border border-emerald-100 bg-emerald-50 p-3"><p className="text-[11px] font-bold uppercase text-emerald-800">Source · Collect first</p><p className="font-bold">{selectedSourceWarehouse.sourceWarehouseName||"Source warehouse"}</p><p className="mt-2 text-xs text-slate-600">{selectedDestinationStops.length} destination stops</p>{selectedDestinationStops.map((stop:any,i:number)=><p key={String(stop.destinationWarehouseId||stop.id)} className="text-sm">{i+1}. {stop.destinationWarehouseName||"Destination"}</p>)}</div>
-                <div className="grid grid-cols-2 gap-2">{[["Orders",selectedWarehouseTransfers.length],["Destinations",selectedDestinationStops.length],["Assigned",selectedAssignedCount],["In transit",selectedInTransitCount]].map(([label,value]:any)=><div key={label} className="rounded-lg border p-3"><p className="text-xs text-slate-500">{label}</p><p className="text-xl font-bold">{value}</p></div>)}</div>
-                <div className="space-y-2 text-sm"><div className="flex justify-between"><span className="text-slate-500">Partner location</span><strong>{partnerLiveLocation?"GPS active":"Waiting for permission"}</strong></div><div className="flex justify-between"><span className="text-slate-500">Total quantity</span><strong>{selectedWarehouseTransfers.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0).toLocaleString("en-IN")}</strong></div></div>
-                <div className="border-t pt-3 space-y-2"><p className="text-sm font-semibold">Next operation</p>{selectedAssignedCount>0&&<Button className="w-full bg-emerald-700 hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(selectedWarehouseTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-4 w-4"/>Start Transfer (All {selectedAssignedCount} Orders)</Button>}{selectedInTransitCount>0&&<Button variant="outline" className="w-full" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(selectedWarehouseTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}>Mark Arrived ({selectedInTransitCount})</Button>}</div>
-              </>:<p className="text-sm text-slate-500">No selected warehouse route.</p>}
-            </CardContent></Card>
+            <Card className="overflow-hidden border-emerald-200 shadow-sm">
+            <CardHeader className="border-b bg-gradient-to-r from-emerald-50 to-white py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-2 text-lg"><Warehouse className="h-5 w-5 text-emerald-700"/>Operation Panel</CardTitle>
+                {selectedWarehouseRoute && <Badge className={selectedInTransitCount>0?"bg-blue-100 text-blue-800":selectedAssignedCount>0?"bg-amber-100 text-amber-800":"bg-emerald-100 text-emerald-800"}>{selectedInTransitCount>0?"In Transit":selectedAssignedCount>0?"Partner Assigned":"Destination Arrived"}</Badge>}
+              </div>
+              <p className="text-xs text-slate-600">Selected route details, shipment status and next available action.</p>
+            </CardHeader>
+            <CardContent className="space-y-3 p-4">
+              {selectedSourceWarehouse ? <>
+                <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                  <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                    <Warehouse className="mb-1 h-5 w-5 text-emerald-700"/>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">Source · Collect</p>
+                    <p className="break-words text-sm font-bold text-slate-900">{selectedSourceWarehouse.sourceWarehouseName||"Source warehouse"}</p>
+                  </div>
+                  <span className="text-xl font-bold text-slate-400">→</span>
+                  <div className="min-w-0 rounded-xl border border-red-200 bg-red-50 p-3">
+                    <Warehouse className="mb-1 h-5 w-5 text-red-600"/>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-red-700">Destination</p>
+                    <p className="break-words text-sm font-bold text-slate-900">{selectedDestinationStops.length===1?(selectedDestinationStops[0].destinationWarehouseName||"Destination warehouse"):selectedDestinationStops.length+" destination warehouses"}</p>
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-slate-50 px-3 py-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Route summary</p>
+                  <p className="mt-1 text-sm font-semibold text-slate-800">{selectedSourceWarehouse.sourceWarehouseName||"Source"} <span className="text-emerald-700">→</span> {selectedDestinationStops.map((stop:any)=>stop.destinationWarehouseName||"Destination").join(" → ")||"No destination assigned"}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[
+                    {label:"Total Orders",value:selectedWarehouseTransfers.length,tone:"border-slate-200 bg-white",valueTone:"text-slate-900"},
+                    {label:"Assigned",value:selectedAssignedCount,tone:"border-amber-200 bg-amber-50",valueTone:"text-amber-700"},
+                    {label:"In Transit",value:selectedInTransitCount,tone:"border-blue-200 bg-blue-50",valueTone:"text-blue-700"},
+                    {label:"Total Quantity",value:selectedWarehouseTransfers.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0).toLocaleString("en-IN"),tone:"border-slate-200 bg-white",valueTone:"text-slate-900"}
+                  ].map((metric:any)=><div key={metric.label} className={ "rounded-xl border p-3 "+metric.tone }><p className="text-[11px] text-slate-500">{metric.label}</p><p className={"mt-1 text-2xl font-extrabold "+metric.valueTone}>{metric.value}{metric.label==="Total Quantity"?"":""}</p>{metric.label==="Total Quantity"&&<p className="text-[10px] text-slate-500">Units / quantity</p>}</div>)}
+                </div>
+                <div className="space-y-2 rounded-xl border p-3">
+                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto text-right">{partnerLiveLocation?"GPS active":"Waiting for permission"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{selectedInTransitCount>0?"In Transit":selectedAssignedCount>0?"Partner Assigned":"Awaiting destination receipt"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{(()=>{const ds=selectedDestinationStops.map((x:any)=>Number(x.distanceKm)).filter((x:number)=>Number.isFinite(x)&&x>0);return ds.length===selectedDestinationStops.length&&ds.length?ds.reduce((a:number,b:number)=>a+b,0).toFixed(1)+" km":"Not recorded";})()}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{selectedDestinationStops.map((x:any)=>x.estimatedDuration||x.estimatedTime).filter(Boolean).join(" + ")||"Not recorded"}</strong></div>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{selectedDestinationStops.length} stops</Badge></div>
+                  {selectedDestinationStops.length?selectedDestinationStops.map((stop:any,i:number)=>{
+                    const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));
+                    const qty=rows.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0);
+                    const moving=rows.filter((x:any)=>x.status==="in_transit").length;
+                    const assigned=rows.filter((x:any)=>x.status==="assigned").length;
+                    const arrived=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status))).length;
+                    return <div key={String(stop.destinationWarehouseId||stop.id||i)} className="flex items-center gap-2 rounded-lg border bg-white p-2.5">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-red-600 text-xs font-bold text-white">{i+1}</span>
+                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{stop.destinationWarehouseName||"Destination warehouse"}</p><p className="text-[11px] text-slate-500">{rows.length} orders · Qty {qty}{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p></div>
+                      <Badge variant="outline" className="shrink-0">{arrived===rows.length&&rows.length?"Arrived":moving?"In Transit":assigned?"Pending":"Review"}</Badge>
+                    </div>;
+                  }):<p className="rounded-lg border border-dashed p-3 text-xs text-slate-500">No destination warehouses are attached to this route.</p>}
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Navigation className="h-4 w-4"/>Next Operation</p>
+                  <p className="mt-1 text-xs leading-5 text-emerald-900">{selectedAssignedCount>0?"Start the transfer from the source warehouse. The assigned orders will move to In Transit only after this action.":selectedInTransitCount>0?"Continue to the destination warehouse and record arrival when the shipment physically reaches it.":"All assigned transfer orders have progressed; verify destination receipt status."}</p>
+                </div>
+                <div className="space-y-2 border-t pt-3">
+                  {selectedAssignedCount>0&&<Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(selectedWarehouseTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>Start Transfer (All {selectedAssignedCount})</Button>}
+                  {selectedInTransitCount>0&&<Button variant="outline" className="w-full" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(selectedWarehouseTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}>Mark Arrived ({selectedInTransitCount})</Button>}
+                </div>
+              </>:<p className="py-6 text-center text-sm text-slate-500">Select a source warehouse marker or route to view its details.</p>}
+            </CardContent>
+          </Card>
           </div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.9fr)]">
             <Card className="overflow-hidden"><CardHeader className="border-b py-3"><CardTitle className="text-base">Route & Orders</CardTitle><p className="text-xs text-slate-500">Source collection followed by numbered destination stops.</p></CardHeader><CardContent className="space-y-3 p-3">
