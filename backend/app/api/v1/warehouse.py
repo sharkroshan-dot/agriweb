@@ -12075,31 +12075,47 @@ async def dispatch_ordinary_inter_district_order(
             })
     await order_repository.update({"_id": ObjectId(order_id)}, {
         "destinationWarehouseId": ObjectId(destination_id),
+        "destinationWarehouseName": destination.get("name") or destination.get("warehouseName") or "Destination Warehouse",
         "destinationDistrict": destination_district,
         "warehouseTransferId": transfer["_id"],
         "warehouseTransferTeamId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
-        "warehouseFulfillmentStage": "delivery_decision",
+        "assignedTransferPartnerId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
+        "assignedTransferPartnerUserId": ObjectId(str(eligible_team.get("userId") or eligible_team.get("deliveryPartnerUserId"))),
+        "transferAssignedAt": now,
+        "transferStatus": "destination_warehouse_transfer_assigned",
+        "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
         "deliveryPartnerRoute": "long_distance",
         "updatedAt": now,
     })
 
-    refreshed_rows = await outgoing_stock_repository.find_many({
-        "orderId": ObjectId(order_id), "warehouseId": ObjectId(warehouse_id), "deletedAt": None
-    }, skip=0, limit=1000)
-    for row in refreshed_rows:
-        if str(row.get("status") or "pending") == "dispatched":
-            continue
-        updated = await WarehouseService.update_outgoing_status(
-            str(row["_id"]), "dispatched", warehouse_id,
-            {"notes": f"Inter-district transfer assigned to {destination.get('name') or destination.get('warehouseName') or destination_id}; transfer team assigned."},
-        )
-        if not updated:
-            raise HTTPException(status_code=409, detail="Destination and team were assigned, but warehouse dispatch could not be completed. Refresh the order and inspect its packing/route status before retrying.")
-    await transfers.update_one({"_id": transfer["_id"]}, {"$set": {"status": "in_transit", "dispatchedAt": now, "updatedAt": now}})
+    # Assignment is not departure. Keep outgoing stock in Ready for Dispatch;
+    # the delivery partner's explicit Start Transfer action changes it to dispatched.
+    await outgoing_stock_repository.collection.update_many(
+        {"orderId": {"$in": [ObjectId(order_id), order_id]},
+         "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+         "deletedAt": None},
+        {"$set": {
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationDistrict": destination_district,
+            "assignedTransferPartnerId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
+            "assignedPartnerUserId": ObjectId(str(eligible_team.get("userId") or eligible_team.get("deliveryPartnerUserId"))),
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "transferLegId": transfer["_id"],
+            "updatedAt": now,
+        }},
+    )
+    await transfers.update_one({"_id": transfer["_id"]}, {"$set": {
+        "status": "assigned",
+        "transferTeamId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
+        "transferTeamUserId": ObjectId(str(eligible_team.get("userId") or eligible_team.get("deliveryPartnerUserId"))),
+        "transferTeamName": eligible_team.get("name") or eligible_team.get("fullName") or "Warehouse Transfer Team",
+        "assignedAt": now,
+        "updatedAt": now,
+    }})
     await order_repository.append_tracking_event(
-        order_id, "warehouse_inter_district_dispatched",
-        "Inter-district warehouse transfer dispatched",
-        f"Shipment dispatched from source warehouse to {destination.get('name') or destination.get('warehouseName') or destination_id} in {destination_district}.",
+        order_id, "warehouse_inter_district_partner_assigned",
+        "Inter-district transfer partner assigned",
+        f"{eligible_team.get('name') or eligible_team.get('fullName') or 'Transfer partner'} was assigned to transfer this order from the source warehouse to {destination.get('name') or destination.get('warehouseName') or destination_id} in {destination_district}. The transfer has not started yet.",
         actor_id=str(current_user["_id"]), actor_role="warehouse",
         metadata={"transferId": str(transfer["_id"]), "destinationWarehouseId": destination_id, "destinationDistrict": destination_district, "transferTeamId": str(eligible_team.get("deliveryPartnerId"))},
     )
@@ -12112,8 +12128,8 @@ async def dispatch_ordinary_inter_district_order(
         "destinationDistrict": destination_district,
         "transferTeamId": str(eligible_team.get("deliveryPartnerId")),
         "transferTeamName": eligible_team.get("name") or eligible_team.get("fullName") or "Warehouse Transfer Team",
-        "status": "in_transit",
-    }, "message": "Destination warehouse and approved transfer team assigned; inter-district shipment dispatched."}
+        "status": "assigned",
+    }, "message": "Destination warehouse and approved transfer partner assigned. The transfer partner must start the trip from Delivery Partner > Warehouse Transfer Routes."}
 
 
 @router.get("/me/warehouse-fulfillment-transfers/available-partners")
