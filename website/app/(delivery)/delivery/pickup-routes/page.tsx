@@ -11,20 +11,32 @@ import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 import { useEffect, useRef, useState } from "react";
 
-const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } => {
-  const lat = Number(value?.lat ?? value?.latitude);
-  const lng = Number(value?.lng ?? value?.lon ?? value?.longitude);
-  // AgriConnect warehouse operations are India-based. Reject Null Island,
-  // swapped lat/lng values, and stale coordinates outside India's bounds.
-  return Number.isFinite(lat) && Number.isFinite(lng) &&
-    lat >= 6 && lat <= 38.5 && lng >= 68 && lng <= 98.5;
+const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | null => {
+  if (!value) return null;
+  // Support the coordinate shapes returned by warehouse, address and GeoJSON records.
+  const candidate = value?.location || value?.coordinates || value?.geometry?.coordinates || value;
+  let lat: number;
+  let lng: number;
+  if (Array.isArray(candidate) && candidate.length >= 2) {
+    // GeoJSON coordinates are [longitude, latitude].
+    lng = Number(candidate[0]);
+    lat = Number(candidate[1]);
+  } else {
+    lat = Number(candidate?.lat ?? candidate?.latitude);
+    lng = Number(candidate?.lng ?? candidate?.lon ?? candidate?.longitude);
+  }
+  // AgriConnect warehouse operations are India-based. Reject swapped, stale,
+  // incomplete and out-of-country coordinates rather than pinning the wrong place.
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) ||
+      lat < 6 || lat > 38.5 || lng < 68 || lng > 98.5) return null;
+  return { lat, lng };
 };
 
-const getWarehouseMapPoint = (stored: any, geocoded?: any) => {
-  if (isPlausibleWarehousePoint(stored)) return { lat: Number(stored.lat ?? stored.latitude), lng: Number(stored.lng ?? stored.longitude ?? stored.lon) };
-  if (isPlausibleWarehousePoint(geocoded)) return { lat: Number(geocoded.lat), lng: Number(geocoded.lng) };
-  return null;
-};
+const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
+  normalizeWarehousePoint(value) !== null;
+
+const getWarehouseMapPoint = (stored: any, geocoded?: any) =>
+  normalizeWarehousePoint(geocoded) || normalizeWarehousePoint(stored);
 
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
@@ -455,29 +467,40 @@ export default function DeliveryPickupRoutesPage() {
     }
   }, [selectedWarehouseRoute?.key, warehouseMapMarkers.map((marker:any)=>marker.id).join("|"), selectedWarehouseMarkerId]);
 
-  // Prefer saved warehouse GPS coordinates. If a warehouse has only an address,
-  // resolve it through the app's geocoding route so its map marker and route
-  // connection can still be shown without inventing district-centre positions.
+  // Always resolve the source warehouse from its authoritative address before
+  // plotting it. Legacy transfer records can contain valid-looking but stale
+  // GPS coordinates (for example, the partner's previous location), so those
+  // must not override the warehouse address. Destination GPS is retained when valid.
   useEffect(() => {
     let cancelled = false;
     const resolveWarehouseLocations = async () => {
-      const pending: Array<{key:string; address:string}> = [];
+      const pending: Array<{key:string; address:string; force:boolean}> = [];
       warehouseRouteGroups.forEach(({transfers}) => {
-        const first = transfers[0] || {};
-        [
-          {key:String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source"), location:first.sourceWarehouseLocation, address:first.sourceWarehouseAddress, name:first.sourceWarehouseName},
-          {key:String(first.destinationWarehouseId || first.destinationWarehouseName || "destination"), location:first.destinationWarehouseLocation, address:first.destinationWarehouseAddress, name:first.destinationWarehouseName},
-        ].forEach(({key,location,address,name}) => {
-          if (getWarehouseMapPoint(location, warehouseMapCoordinates[key])) return;
-          const query = [address, name, "Tamil Nadu", "India"].filter(Boolean).join(", ");
-          if (address && !warehouseMapCoordinates[key]) pending.push({key,address:query});
+        const seen = new Set<string>();
+        transfers.forEach((transfer:any) => {
+          const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
+          const sourceAddress = String(transfer.sourceWarehouseAddress || transfer.sourceWarehouse?.address || transfer.warehouseAddress || "").trim();
+          const sourceName = String(transfer.sourceWarehouseName || transfer.sourceWarehouse?.name || "Source warehouse").trim();
+          const sourceQuery = [sourceAddress, sourceName, "Tamil Nadu", "India"].filter(Boolean).join(", ");
+          if (!seen.has("source:"+sourceId) && sourceQuery && !warehouseMapCoordinates[sourceId]) {
+            pending.push({key:sourceId,address:sourceQuery,force:true});
+            seen.add("source:"+sourceId);
+          }
+          const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
+          const destinationAddress = String(transfer.destinationWarehouseAddress || transfer.destinationWarehouse?.address || "").trim();
+          const destinationName = String(transfer.destinationWarehouseName || transfer.destinationWarehouse?.name || "Destination warehouse").trim();
+          const destinationLocation = transfer.destinationWarehouseLocation || transfer.destinationWarehouse?.location;
+          if (!getWarehouseMapPoint(destinationLocation, warehouseMapCoordinates[destinationId]) && destinationAddress && !warehouseMapCoordinates[destinationId] && !seen.has("destination:"+destinationId)) {
+            pending.push({key:destinationId,address:[destinationAddress,destinationName,"Tamil Nadu","India"].filter(Boolean).join(", "),force:false});
+            seen.add("destination:"+destinationId);
+          }
         });
       });
-      const unique = Array.from(new Map(pending.map((item) => [item.key,item])).values());
-      for (const item of unique) {
+      for (const item of pending) {
         const coords = await geocodeAddress(item.address);
         if (cancelled) return;
-        if (coords) setWarehouseMapCoordinates((current) => ({...current,[item.key]:coords}));
+        const valid = normalizeWarehousePoint(coords);
+        if (valid) setWarehouseMapCoordinates((current) => ({...current,[item.key]:valid}));
       }
     };
     void resolveWarehouseLocations();
@@ -886,7 +909,7 @@ export default function DeliveryPickupRoutesPage() {
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap height="100%" zoom={7} center={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7}}
                 markers={[...warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||"")),...(partnerLiveLocation?[{id:"partner-live-location",lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng,title:"Your live location",markerType:"partner",label:"YOU",color:"#2563eb",info:"Delivery partner live GPS"}]:[])]}
-                routeSegments={selectedWarehouseRoute?selectedDestinationStops.map((stop:any,index:number)=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);const src=first.sourceWarehouseLocation||warehouseMapCoordinates[sid]||{};const dst=stop.destinationWarehouseLocation||warehouseMapCoordinates[did]||{};return{id:selectedWarehouseRoute.key+"-"+index,points:isPlausibleWarehousePoint(src)&&isPlausibleWarehousePoint(dst)?[{lat:Number(src.lat),lng:Number(src.lng)},{lat:Number(dst.lat),lng:Number(dst.lng)}]:[],color:"#2563eb",title:"Stop "+(index+1)+" "+(stop.destinationWarehouseName||"Destination"),info:stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"};}):[]}
+                routeSegments={selectedWarehouseRoute?selectedDestinationStops.map((stop:any,index:number)=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);const src=warehouseMapCoordinates[sid]||normalizeWarehousePoint(first.sourceWarehouseLocation)||normalizeWarehousePoint(first.sourceWarehouse?.location)||{};const dst=warehouseMapCoordinates[did]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location)||{};return{id:selectedWarehouseRoute.key+"-"+index,points:isPlausibleWarehousePoint(src)&&isPlausibleWarehousePoint(dst)?[{lat:Number(src.lat),lng:Number(src.lng)},{lat:Number(dst.lat),lng:Number(dst.lng)}]:[],color:"#2563eb",title:"Stop "+(index+1)+" "+(stop.destinationWarehouseName||"Destination"),info:stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"};}):[]}
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
             </div></CardContent></Card>
