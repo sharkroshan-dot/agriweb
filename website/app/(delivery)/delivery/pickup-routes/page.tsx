@@ -11,6 +11,21 @@ import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 import { useEffect, useState } from "react";
 
+const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } => {
+  const lat = Number(value?.lat ?? value?.latitude);
+  const lng = Number(value?.lng ?? value?.lon ?? value?.longitude);
+  // AgriConnect warehouse operations are India-based. Reject Null Island,
+  // swapped lat/lng values, and stale coordinates outside India's bounds.
+  return Number.isFinite(lat) && Number.isFinite(lng) &&
+    lat >= 6 && lat <= 38.5 && lng >= 68 && lng <= 98.5;
+};
+
+const getWarehouseMapPoint = (stored: any, geocoded?: any) => {
+  if (isPlausibleWarehousePoint(stored)) return { lat: Number(stored.lat ?? stored.latitude), lng: Number(stored.lng ?? stored.longitude ?? stored.lon) };
+  if (isPlausibleWarehousePoint(geocoded)) return { lat: Number(geocoded.lat), lng: Number(geocoded.lng) };
+  return null;
+};
+
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
   assigned: "Assigned to you",
@@ -393,9 +408,8 @@ export default function DeliveryPickupRoutesPage() {
       const id = kind === "source"
         ? String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source")
         : String(first.destinationWarehouseId || first.destinationWarehouseName || "destination");
-      const location = kind === "source"
-        ? first.sourceWarehouseLocation || warehouseMapCoordinates[id] || {}
-        : first.destinationWarehouseLocation || warehouseMapCoordinates[id] || {};
+      const storedLocation = kind === "source" ? first.sourceWarehouseLocation : first.destinationWarehouseLocation;
+      const location = getWarehouseMapPoint(storedLocation, warehouseMapCoordinates[id]) || {};
       const name = kind === "source" ? first.sourceWarehouseName : first.destinationWarehouseName;
       const address = kind === "source" ? first.sourceWarehouseAddress : first.destinationWarehouseAddress;
       const routeKey = group.key;
@@ -453,11 +467,12 @@ export default function DeliveryPickupRoutesPage() {
       warehouseRouteGroups.forEach(({transfers}) => {
         const first = transfers[0] || {};
         [
-          {key:String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source"), location:first.sourceWarehouseLocation, address:first.sourceWarehouseAddress},
-          {key:String(first.destinationWarehouseId || first.destinationWarehouseName || "destination"), location:first.destinationWarehouseLocation, address:first.destinationWarehouseAddress},
-        ].forEach(({key,location,address}) => {
-          if (location?.lat != null && location?.lng != null) return;
-          if (address && !warehouseMapCoordinates[key]) pending.push({key,address});
+          {key:String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source"), location:first.sourceWarehouseLocation, address:first.sourceWarehouseAddress, name:first.sourceWarehouseName},
+          {key:String(first.destinationWarehouseId || first.destinationWarehouseName || "destination"), location:first.destinationWarehouseLocation, address:first.destinationWarehouseAddress, name:first.destinationWarehouseName},
+        ].forEach(({key,location,address,name}) => {
+          if (getWarehouseMapPoint(location, warehouseMapCoordinates[key])) return;
+          const query = [address, name, "Tamil Nadu", "India"].filter(Boolean).join(", ");
+          if (address && !warehouseMapCoordinates[key]) pending.push({key,address:query});
         });
       });
       const unique = Array.from(new Map(pending.map((item) => [item.key,item])).values());
@@ -891,7 +906,7 @@ export default function DeliveryPickupRoutesPage() {
                       const selected = group.key === (selectedWarehouseRoute?.key || "");
                       return {
                         id: group.key,
-                        points: source.lat != null && source.lng != null && destination.lat != null && destination.lng != null
+                        points: isPlausibleWarehousePoint(source) && isPlausibleWarehousePoint(destination)
                           ? [{lat:Number(source.lat),lng:Number(source.lng)},{lat:Number(destination.lat),lng:Number(destination.lng)}]
                           : [],
                         color: selected ? "#2563eb" : "#94a3b8",
