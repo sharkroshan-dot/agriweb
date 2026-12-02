@@ -5220,7 +5220,42 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             item["destinationWarehouseName"] = destination["name"]
             item["destinationWarehouseAddress"] = destination["address"]
             item["destinationWarehouseLocation"] = destination["location"]
-    return {"success": True, "data": {"transfers": output}}
+    live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one(
+        {"partnerUserId": str(current_user["_id"])},
+        {"_id": 0},
+    )
+    if live_location:
+        live_location["updatedAt"] = live_location.get("updatedAt").isoformat() if live_location.get("updatedAt") else None
+    for item in output:
+        item["partnerLiveLocation"] = live_location
+    return {"success": True, "data": {"transfers": output, "partnerLiveLocation": live_location}}
+
+
+@router.post("/me/warehouse-fulfillment-transfers/location")
+async def update_my_warehouse_transfer_live_location(
+    latitude: float = Query(..., ge=6, le=38.5),
+    longitude: float = Query(..., ge=68, le=98.5),
+    accuracy: Optional[float] = Query(None, ge=0),
+    current_user: dict = Depends(get_current_user),
+):
+    """Persist the authenticated delivery partner's latest GPS position for transfer tracking."""
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can share transfer location")
+    now = datetime.utcnow()
+    payload = {
+        "partnerUserId": str(current_user["_id"]),
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "accuracy": float(accuracy) if accuracy is not None else None,
+        "updatedAt": now,
+    }
+    await MongoDB.get_collection("delivery_partner_live_locations").update_one(
+        {"partnerUserId": str(current_user["_id"])},
+        {"$set": payload, "$setOnInsert": {"createdAt": now}},
+        upsert=True,
+    )
+    return {"success": True, "data": {"location": {**payload, "updatedAt": now.isoformat()}}, "message": "Live location updated"}
+
 
 @router.put("/me/warehouse-fulfillment-transfers/{transfer_id}/status")
 @router.put("/me/farmer-fulfillment-warehouse-transfers/{transfer_id}/status")
@@ -5266,7 +5301,15 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         now = datetime.utcnow()
         updated = await warehouse_transfers.update_one(
             {"_id": warehouse_transfer["_id"], "status": current_status},
-            {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
+            {
+                "$set": {"status": next_status, time_field: now, "updatedAt": now},
+                "$push": {"routeTimeline": {
+                    "status": next_status,
+                    "label": "Transfer started" if transfer_status == "started" else "Arrived at destination warehouse",
+                    "recordedAt": now,
+                    "recordedBy": str(current_user["_id"]),
+                }},
+            },
         )
         if not updated.modified_count:
             latest = await warehouse_transfers.find_one({"_id": warehouse_transfer["_id"]})
