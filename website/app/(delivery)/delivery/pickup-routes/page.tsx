@@ -270,6 +270,7 @@ export default function DeliveryPickupRoutesPage() {
   });
   const [b2bProof, setB2bProof] = useState<Record<string, string>>({});
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
+  const [expandedWarehouseStopOrders, setExpandedWarehouseStopOrders] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
@@ -1058,11 +1059,38 @@ export default function DeliveryPickupRoutesPage() {
                         <div className="flex min-w-0 items-center gap-2"><Badge className="shrink-0 bg-rose-600 text-white">Stop {i+1}</Badge><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{stop.destinationWarehouseName||"Destination warehouse"}</p><p className="text-xs text-slate-500">{rows.length} {rows.length===1?"order":"orders"} · {quantity} units{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p></div></div>
                         <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{assigned} assigned</Badge><Badge variant="outline">{moving} in transit</Badge><Badge variant="outline">{arrived} arrived</Badge></div>
                       </div>
-                      <div className="divide-y">
-                        {rows.length?rows.map((order:any)=><div key={order.id||order.orderId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-                          <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{order.orderNumber||order.orderId||"Order reference unavailable"}</p><p className="text-xs text-slate-500">Quantity: {order.quantity??order.quantityKg??"—"}</p></div>
-                          <Badge variant="outline" className="capitalize">{String(order.status||"assigned").replace(/_/g," ")}</Badge>
-                        </div>):<p className="px-3 py-4 text-center text-xs text-slate-500">No orders are currently assigned to this destination.</p>}
+                      <div className="px-3 py-2.5">
+                        {rows.length ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs text-slate-500">{rows.length} assigned order{rows.length===1?"":"s"} · {quantity} units total</p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              aria-expanded={Boolean(expandedWarehouseStopOrders[String(selectedWarehouseRoute.key)+"::"+stopKey])}
+                              onClick={() => setExpandedWarehouseStopOrders((current) => ({
+                                ...current,
+                                [String(selectedWarehouseRoute.key)+"::"+stopKey]: !current[String(selectedWarehouseRoute.key)+"::"+stopKey],
+                              }))}
+                            >
+                              {expandedWarehouseStopOrders[String(selectedWarehouseRoute.key)+"::"+stopKey] ? "Hide orders" : "View orders"}
+                              <ChevronDown className={"ml-1 h-3.5 w-3.5 transition-transform "+(expandedWarehouseStopOrders[String(selectedWarehouseRoute.key)+"::"+stopKey]?"rotate-180":"")} />
+                            </Button>
+                          </div>
+                        ) : <p className="py-2 text-center text-xs text-slate-500">No orders are currently assigned to this destination.</p>}
+                        {rows.length>0 && expandedWarehouseStopOrders[String(selectedWarehouseRoute.key)+"::"+stopKey] && (
+                          <div className="mt-2 divide-y overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                            {rows.map((order:any,orderIndex:number)=>(
+                              <div key={order.id||order.orderId||order.orderNumber||orderIndex} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-semibold text-slate-800">{order.orderNumber||order.orderId||"Order reference unavailable"}</p>
+                                  <p className="text-xs text-slate-500">Quantity: {order.quantity??order.quantityKg??"—"}</p>
+                                </div>
+                                <Badge variant="outline" className="capitalize">{String(order.status||"assigned").replace(/_/g," ")}</Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </section>;
                   })}
