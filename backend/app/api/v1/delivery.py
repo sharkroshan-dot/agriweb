@@ -4764,14 +4764,28 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
         ],
     }).sort("assignedAt", -1).to_list(length=200)
+    canonical_warehouse_order_ids = set()
     for transfer in warehouse_rows:
+        transfer_order_id = str(transfer.get("orderId") or "")
+        if transfer_order_id:
+            canonical_warehouse_order_ids.add(transfer_order_id)
+        # A legacy assignment path marked a transfer in_transit at assignment
+        # time. A real partner departure always writes startedAt. Repair those
+        # stale records so the partner sees the Start Transfer action.
+        transfer_status = str(transfer.get("status") or "assigned").strip().lower()
+        if transfer_status == "in_transit" and not (transfer.get("startedAt") or transfer.get("transferStartedAt")):
+            transfer_status = "assigned"
+            await warehouse_transfers.update_one(
+                {"_id": transfer["_id"], "status": "in_transit"},
+                {"$set": {"status": "assigned", "updatedAt": datetime.utcnow()}},
+            )
         rows.append({
             **transfer,
             "legType": "warehouse_to_destination_warehouse",
-            "assignedPartnerUserId": transfer.get("transferTeamUserId"),
-            "assignedDeliveryPartnerId": transfer.get("transferTeamId"),
+            "assignedPartnerUserId": transfer.get("transferTeamUserId") or transfer.get("assignedPartnerUserId"),
+            "assignedDeliveryPartnerId": transfer.get("transferTeamId") or transfer.get("assignedDeliveryPartnerId"),
             "assignedPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
-            "status": transfer.get("status") or "assigned",
+            "status": transfer_status,
             "isWarehouseFulfillmentOrder": True,
         })
     known_order_ids = {str(row.get("orderId") or "") for row in rows if row.get("orderId") is not None}
@@ -5081,11 +5095,30 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
 
     output = []
     seen = set()
+    seen_business_orders = set()
+    # The same retail order may exist in the canonical warehouse transfer
+    # collection and in a legacy farmer-fulfillment transfer-leg record.
+    # The warehouse transfer is authoritative for Warehouse Fulfillment;
+    # never return the stale legacy leg as a second card or let its old
+    # in_transit status override the real partner-start status.
+    canonical_order_ids = {
+        str(row.get("orderId") or "")
+        for row in rows
+        if row.get("isWarehouseFulfillmentOrder") and row.get("orderId") is not None
+    }
     for row in rows:
+        order_key = str(row.get("orderId") or row.get("eventRequestId") or "")
+        is_canonical_warehouse = bool(row.get("isWarehouseFulfillmentOrder"))
+        if order_key and order_key in canonical_order_ids and not is_canonical_warehouse:
+            continue
+        if order_key and order_key in seen_business_orders:
+            continue
         leg_id = str(row.get("_id") or "")
         if leg_id in seen:
             continue
         seen.add(leg_id)
+        if order_key:
+            seen_business_orders.add(order_key)
         item = dict(row)
         for key in ("_id", "orderId", "sourceWarehouseId", "destinationWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId", "eventRequestId"):
             if item.get(key) is not None:
