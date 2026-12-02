@@ -545,24 +545,46 @@ export function Map({
         Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
       );
       if (points.length < 2) return;
-      const line = new maps.Polyline({
-        path: points,
-        geodesic: true,
-        strokeColor: segment.color || "#94a3b8",
-        strokeWeight: 4,
-        strokeOpacity: 0.72,
-        map: mapInstance,
-      });
-      line.addListener("mouseover", (event: any) => {
-        infoWindow.setContent(
-          `<div style="padding:8px;max-width:240px"><strong>${segment.title || "Warehouse route"}</strong><p style="margin:4px 0;font-size:12px">${segment.info || "Select this route to view its orders and operations."}</p></div>`
-        );
-        infoWindow.setPosition(event.latLng);
-        infoWindow.open(mapInstance);
-      });
-      line.addListener("mouseout", () => infoWindow.close());
-      line.addListener("click", () => onRouteClickRef.current?.(segment));
-      routeSegmentsRef.current.push(line);
+      const drawSegment = (path: Array<{lat:number;lng:number}>) => {
+        if (cancelled || path.length < 2) return;
+        const line = new maps.Polyline({
+          path,
+          geodesic: true,
+          strokeColor: segment.color || "#94a3b8",
+          strokeWeight: 4,
+          strokeOpacity: 0.82,
+          map: mapInstance,
+          icons: [{
+            icon: { path: maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z", scale: 2.5, strokeColor: "#ffffff", strokeWeight: 1, fillColor: segment.color || "#64748b", fillOpacity: 1 },
+            offset: "55%",
+            repeat: "150px",
+          }],
+        });
+        line.addListener("mouseover", (event: any) => {
+          infoWindow.setContent(
+            `<div style="padding:8px;max-width:240px"><strong>${segment.title || "Warehouse route"}</strong><p style="margin:4px 0;font-size:12px">${segment.info || "Select this route to view its orders and operations."}</p></div>`
+          );
+          infoWindow.setPosition(event.latLng);
+          infoWindow.open(mapInstance);
+          line.setOptions({strokeWeight:7,strokeOpacity:1});
+        });
+        line.addListener("mouseout", () => { infoWindow.close(); line.setOptions({strokeWeight:4,strokeOpacity:0.82}); });
+        line.addListener("click", () => onRouteClickRef.current?.(segment));
+        routeSegmentsRef.current.push(line);
+      };
+      const coords = points.map((point) => `${point.lng},${point.lat}`).join(";");
+      fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
+        .then((response) => response.json())
+        .then((data) => {
+          if (cancelled) return;
+          const coordinates = data?.routes?.[0]?.geometry?.coordinates;
+          if (Array.isArray(coordinates) && coordinates.length > 1) {
+            drawSegment(coordinates.map((coordinate: number[]) => ({lat:coordinate[1],lng:coordinate[0]})));
+          } else {
+            drawSegment(points);
+          }
+        })
+        .catch(() => drawSegment(points));
     });
     return () => {
       routeSegmentsRef.current.forEach((line) => line.setMap(null));
