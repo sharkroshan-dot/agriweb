@@ -272,7 +272,7 @@ export default function FulfillmentDispatchPage() {
   const [activeSource, setActiveSource] = useState<Source | "all">("all");
   const transferPartnersQuery = useQuery({
     queryKey: ["availableTransferPartners"],
-    queryFn: () => api.get("/warehouse/me/farmer-fulfillment-warehouse-transfers/available-partners"),
+    queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
     enabled: transferDialogOpen,
     staleTime: 30000,
   });
@@ -384,7 +384,7 @@ export default function FulfillmentDispatchPage() {
         }
         return { orderId: String(row.orderId), deliveryPartnerId: String(partnerId), ...(destinationWarehouseId ? { destinationWarehouseId: String(destinationWarehouseId) } : {}) };
       });
-      const response = await api.post("/warehouse/me/farmer-fulfillment-warehouse-transfers/assign-partner", { orders });
+      const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/assign-partner", { orders });
       if (response?.data?.success === false) {
         throw new Error(response?.data?.message || "Transfer partner assignment failed.");
       }
