@@ -5167,13 +5167,25 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         if not warehouse:
             continue
         location = warehouse.get("location") or warehouse.get("coordinates") or {}
+        # Canonical MongoDB GeoJSON is [longitude, latitude]. Prefer that
+        # canonical pair over legacy lat/lng fields, which may be stale or
+        # belong to a previous manual location edit.
         coordinates = location.get("coordinates") if isinstance(location, dict) else location if isinstance(location, (list, tuple)) else None
-        latitude = location.get("lat", location.get("latitude")) if isinstance(location, dict) else None
-        longitude = location.get("lng", location.get("lon", location.get("longitude"))) if isinstance(location, dict) else None
+        latitude = None
+        longitude = None
         if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
-            # GeoJSON order is [longitude, latitude].
-            longitude = longitude if longitude is not None else coordinates[0]
-            latitude = latitude if latitude is not None else coordinates[1]
+            try:
+                longitude = float(coordinates[0])
+                latitude = float(coordinates[1])
+            except (TypeError, ValueError):
+                latitude = None
+                longitude = None
+        if latitude is None or longitude is None:
+            latitude = location.get("lat", location.get("latitude")) if isinstance(location, dict) else None
+            longitude = location.get("lng", location.get("lon", location.get("longitude"))) if isinstance(location, dict) else None
+        if latitude is None or longitude is None:
+            latitude = warehouse.get("latitude", warehouse.get("lat"))
+            longitude = warehouse.get("longitude", warehouse.get("lng", warehouse.get("lon")))
 
         address = warehouse.get("address") or warehouse.get("fullAddress") or warehouse.get("warehouseAddress") or {}
         if isinstance(address, dict):
