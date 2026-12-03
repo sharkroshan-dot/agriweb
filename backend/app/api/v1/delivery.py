@@ -5161,11 +5161,10 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # warehouseId, while newer transfer-leg records use sourceWarehouseId.
         # Normalize that alias before resolving either map marker so both
         # endpoints always use the canonical Warehouse Settings document.
-        # The transfer's warehouseId is the source-of-truth for the dispatching
-        # warehouse. Older transfer records can also contain a stale
-        # sourceWarehouseId copied from an earlier assignment, so prefer the
-        # canonical warehouseId whenever it is present.
-        source_value = item.get("warehouseId") or item.get("sourceWarehouseId")
+        # Warehouse Order Transfer documents are created with sourceWarehouseId.
+        # Prefer that explicit transfer endpoint; warehouseId is only a legacy
+        # fallback and can refer to a different order/fulfillment context.
+        source_value = item.get("sourceWarehouseId") or item.get("warehouseId")
         source_id = str(source_value or "")
         if ObjectId.is_valid(source_id):
             item["sourceWarehouseId"] = ObjectId(source_id)
@@ -5248,7 +5247,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "location": {"lat": lat_value, "lng": lng_value},
         }
     for item in output:
-        source_id = str(item.get("warehouseId") or item.get("sourceWarehouseId") or "")
+        source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
         destination_id = str(
             item.get("destinationWarehouseId")
             or item.get("targetWarehouseId")
@@ -5263,10 +5262,20 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             item["sourceWarehouseName"] = source["name"]
             item["sourceWarehouseAddress"] = source["address"]
             item["sourceWarehouseLocation"] = source["location"]
+        else:
+            # Do not leave stale snapshot/order-address fields looking like a
+            # warehouse location when the canonical warehouse record is missing.
+            item["sourceWarehouseName"] = None
+            item["sourceWarehouseAddress"] = None
+            item["sourceWarehouseLocation"] = None
         if destination:
             item["destinationWarehouseName"] = destination["name"]
             item["destinationWarehouseAddress"] = destination["address"]
             item["destinationWarehouseLocation"] = destination["location"]
+        else:
+            item["destinationWarehouseName"] = None
+            item["destinationWarehouseAddress"] = None
+            item["destinationWarehouseLocation"] = None
     live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one(
         {"partnerUserId": str(current_user["_id"])},
         {"_id": 0},
