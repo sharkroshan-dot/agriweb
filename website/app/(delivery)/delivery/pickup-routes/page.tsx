@@ -39,11 +39,11 @@ const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | nul
 const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
   normalizeWarehousePoint(value) !== null;
 
-// Saved warehouse coordinates are authoritative. Geocoding is only a fallback
-// for records that genuinely have no usable location; it must never override
-// a registered warehouse pin with a city-centre or name-based result.
+// Warehouse Settings address is the location source of truth for route pins.
+// Legacy warehouse GPS fields can be stale or copied from another warehouse;
+// prefer the address-resolved point whenever one is available.
 const getWarehouseMapPoint = (stored: any, geocoded?: any) =>
-  normalizeWarehousePoint(stored) || normalizeWarehousePoint(geocoded);
+  normalizeWarehousePoint(geocoded) || normalizeWarehousePoint(stored);
 
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
@@ -527,16 +527,17 @@ export default function DeliveryPickupRoutesPage() {
     }
   }, [selectedWarehouseRoute?.key, warehouseMapMarkers.map((marker:any)=>marker.id).join("|"), selectedWarehouseMarkerId]);
 
-  // Always resolve the source warehouse from its authoritative address before
-  // plotting it. Legacy transfer records can contain valid-looking but stale
-  // GPS coordinates (for example, the partner's previous location), so those
-  // must not override the warehouse address. Destination GPS is retained when valid.
+  // Resolve every warehouse pin from the full address in its canonical
+  // Warehouse Settings record. Do this even when a transfer snapshot contains
+  // plausible GPS: older transfer snapshots may carry another warehouse's
+  // coordinates (for example, Chennai/Coimbatore) and must not win over the
+  // registered address. Never geocode the warehouse display name alone.
   useEffect(() => {
     let cancelled = false;
     const resolveWarehouseLocations = async () => {
-      const pending: Array<{key:string; address:string; force:boolean}> = [];
+      const pending: Array<{key:string; address:string}> = [];
+      const seen = new Set<string>();
       warehouseRouteGroups.forEach(({transfers}) => {
-        const seen = new Set<string>();
         transfers.forEach((transfer:any) => {
           const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
           const sourceAddress = String(
@@ -546,21 +547,25 @@ export default function DeliveryPickupRoutesPage() {
             transfer.warehouseAddress ||
             ""
           ).trim();
-          // Never geocode a warehouse display name by itself: common names such
-          // as "shark" can resolve to an unrelated place and mislead the driver.
           const sourceQuery = sourceAddress ? [sourceAddress, "Tamil Nadu", "India"].join(", ") : "";
-          const sourceLocation = transfer.sourceWarehouseLocation || transfer.sourceWarehouse?.location;
-          if (!seen.has("source:"+sourceId) && sourceQuery && !getWarehouseMapPoint(sourceLocation, warehouseMapCoordinates[sourceId])) {
-            pending.push({key:sourceId,address:sourceQuery,force:false});
-            seen.add("source:"+sourceId);
+          const sourceKey = "source:"+sourceId;
+          if (sourceQuery && !seen.has(sourceKey)) {
+            pending.push({key:sourceId,address:sourceQuery});
+            seen.add(sourceKey);
           }
+
           const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
-          const destinationAddress = String(transfer.destinationWarehouseAddress || transfer.destinationWarehouse?.address || "").trim();
-          const destinationName = String(transfer.destinationWarehouseName || transfer.destinationWarehouse?.name || "Destination warehouse").trim();
-          const destinationLocation = transfer.destinationWarehouseLocation || transfer.destinationWarehouse?.location;
-          if (!getWarehouseMapPoint(destinationLocation, warehouseMapCoordinates[destinationId]) && destinationAddress && !warehouseMapCoordinates[destinationId] && !seen.has("destination:"+destinationId)) {
-            pending.push({key:destinationId,address:[destinationAddress,destinationName,"Tamil Nadu","India"].filter(Boolean).join(", "),force:false});
-            seen.add("destination:"+destinationId);
+          const destinationAddress = String(
+            transfer.destinationWarehouseAddress ||
+            transfer.destinationWarehouse?.address ||
+            transfer.destinationWarehouseLocation?.address ||
+            ""
+          ).trim();
+          const destinationQuery = destinationAddress ? [destinationAddress, "Tamil Nadu", "India"].join(", ") : "";
+          const destinationKey = "destination:"+destinationId;
+          if (destinationQuery && !seen.has(destinationKey)) {
+            pending.push({key:destinationId,address:destinationQuery});
+            seen.add(destinationKey);
           }
         });
       });
