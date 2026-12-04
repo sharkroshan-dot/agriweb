@@ -8876,6 +8876,22 @@ async def get_my_incoming_stock(
     except Exception:
         logger.exception("Failed to reconcile completed pickup routes into incoming stock")
 
+    # Warehouse-to-warehouse transfers use their own transfer collection rather
+    # than farm pickup routes. Reconcile arrived legs into this destination
+    # warehouse's Incoming Stock list so older arrivals are not hidden.
+    try:
+        transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+        destination_refs = [warehouse["_id"], str(warehouse["_id"])]
+        arrived_transfers = await transfer_collection.find({
+            "destinationWarehouseId": {"$in": destination_refs},
+            "status": "arrived_at_destination",
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=1000)
+        for transfer in arrived_transfers:
+            await WarehouseService.create_warehouse_transfer_incoming(str(transfer["_id"]))
+    except Exception:
+        logger.exception("Failed to reconcile arrived warehouse transfers into destination Incoming Stock")
+
     skip = (page - 1) * limit
     incoming, total = await WarehouseService.get_incoming_stock(
         str(warehouse["_id"]),
