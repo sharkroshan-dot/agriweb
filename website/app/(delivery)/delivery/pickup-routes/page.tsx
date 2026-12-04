@@ -1132,24 +1132,6 @@ export default function DeliveryPickupRoutesPage() {
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{(()=>{const ds=operationDestinationStops.map((x:any)=>Number(x.distanceKm)).filter((x:number)=>Number.isFinite(x)&&x>0);return ds.length===operationDestinationStops.length&&ds.length?ds.reduce((a:number,b:number)=>a+b,0).toFixed(1)+" km":"Not recorded";})()}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{operationDestinationStops.map((x:any)=>x.estimatedDuration||x.estimatedTime).filter(Boolean).join(" + ")||"Not recorded"}</strong></div>
                 </div>
-                <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-                  <div className="flex items-center justify-between gap-2"><p className="text-sm font-bold text-slate-900">Route Timeline</p><Badge variant="outline">{completedOperationStops}/{operationStopRows.length} stops arrived</Badge></div>
-                  <div className="space-y-0">
-                    <div className="flex items-center gap-2 py-1.5"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 text-xs text-white">✓</span><div className="min-w-0 flex-1"><p className="text-xs font-semibold">Partner Assigned</p><p className="text-[10px] text-slate-500">Orders assigned to delivery partner</p></div><Badge variant="outline">Ready</Badge></div>
-                    {operationStopRows.map((entry:any,i:number)=>{
-                      const {stop,assigned,inTransit,arrived,complete}=entry;
-                      const stopName=getWarehouseDisplayName(stop,"destination");
-                      const isActive=activeOperationStop?.stopId===entry.stopId;
-                      const arrival=entry.transfers.map((x:any)=>x.arrivedAtDestination||x.transferArrivedAtDestination||x.transferPartnerArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];
-                      const started=entry.transfers.map((x:any)=>x.startedAt||x.transferStartedAt||x.transferPartnerStartedAt).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];
-                      return <div key={"timeline-"+entry.stopId} className="ml-3 border-l-2 border-slate-200 pl-4">
-                        <div className="flex items-center gap-2 py-1.5"><span className={"-ml-[22px] flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white "+(complete?"bg-emerald-600":isActive?"bg-blue-600":"bg-slate-300")}>{complete?"✓":i+1}</span><div className="min-w-0 flex-1"><p className="text-xs font-semibold">In Transit to {stopName}</p>{started&&<p className="text-[10px] text-slate-500">Started: {new Date(started).toLocaleString()}</p>}</div><Badge variant="outline">{inTransit.length?"In Transit":complete?"Completed":assigned.length?"Pending":"Waiting"}</Badge></div>
-                        <div className="flex items-center gap-2 py-1.5"><span className={"-ml-[22px] flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white "+(complete?"bg-emerald-600":"bg-slate-300")}>{complete?"✓":"·"}</span><div className="min-w-0 flex-1"><p className="text-xs font-semibold">Arrived at {stopName}</p>{arrival&&<p className="text-[10px] text-slate-500">Recorded: {new Date(arrival).toLocaleString()}</p>}</div><Badge variant="outline">{complete?"Arrived":isActive&&inTransit.length?"Action required":"Pending"}</Badge></div>
-                      </div>;
-                    })}
-                    <div className="flex items-center gap-2 py-1.5"><span className={"flex h-6 w-6 items-center justify-center rounded-full text-xs text-white "+(operationRouteComplete?"bg-emerald-600":"bg-slate-300")}>{operationRouteComplete?"✓":"…"}</span><div className="min-w-0 flex-1"><p className="text-xs font-semibold">All destination transfers completed</p><p className="text-[10px] text-slate-500">{operationRouteComplete?"Every destination arrival has been recorded":"Complete each destination arrival to finish the route"}</p></div><Badge variant="outline">{operationRouteComplete?"Completed":"Pending"}</Badge></div>
-                  </div>
-                </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
                   {operationStopRows.length?operationStopRows.map((entry:any,i:number)=>{
