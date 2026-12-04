@@ -5467,7 +5467,7 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                     {"orderId": {"$in": [ObjectId(order_id), order_id]},
                      "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
                      "deletedAt": {"$in": [None, False, ""]}},
-                    {"$set": {"status": "dispatched", "transferStatus": "destination_warehouse_transfer_in_transit",
+                    {"$set": {"status": "in_transit", "transferStatus": "destination_warehouse_transfer_in_transit",
                               "dispatchedAt": now, "transferStartedAt": now, "updatedAt": now}},
                 )
             else:
@@ -5482,7 +5482,7 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                     {"orderId": {"$in": [ObjectId(order_id), order_id]},
                      "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
                      "deletedAt": {"$in": [None, False, ""]}},
-                    {"$set": {"status": "dispatched", "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                    {"$set": {"status": "arrived_at_destination", "transferStatus": "destination_warehouse_arrived_pending_receipt",
                               "transferArrivedAtDestination": now, "updatedAt": now}},
                 )
                 # Create destination-side Incoming Stock records as soon as the
