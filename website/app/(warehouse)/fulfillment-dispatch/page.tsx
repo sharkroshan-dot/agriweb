@@ -150,7 +150,26 @@ const stageMeta: Record<Stage, { label: string; short: string }> = {
 };
 
 function warehouseName(item: any) {
-  return item.destinationWarehouseName || item.destinationWarehouse?.name || item.assignedDestinationWarehouseName || item.consolidationWarehouseName || item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || "Destination not assigned";
+  const configuredName =
+    item.destinationWarehouseName ||
+    item.destinationWarehouse?.name ||
+    item.assignedDestinationWarehouseName ||
+    item.consolidationWarehouseName;
+  if (configuredName && String(configuredName).trim()) return String(configuredName).trim();
+
+  const district = item.destinationWarehouseDistrict || item.destinationDistrict || item.deliveryDistrict || item.customerDistrict;
+  const resolutionFailed = [
+    "not_found_or_ambiguous",
+    "missing",
+    "unverified",
+  ].includes(norm(item.destinationWarehouseResolutionStatus));
+
+  // A delivery district is not a warehouse name. Do not label the district
+  // itself as a warehouse when the database has no unique physical warehouse.
+  if (resolutionFailed || !item.destinationWarehouseId) {
+    return district ? `No warehouse configured for ${district}` : "Destination warehouse not assigned";
+  }
+  return "Destination warehouse not verified";
 }
 
 function readableOrderNumber(item: any, source: Source) {
