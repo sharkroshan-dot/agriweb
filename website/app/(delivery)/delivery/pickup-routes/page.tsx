@@ -505,6 +505,22 @@ export default function DeliveryPickupRoutesPage() {
         return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
       })
     : rawOperationDestinationStops;
+  // Visit one destination at a time. The next stop opens only after every
+  // transfer assigned to the current destination has recorded physical arrival.
+  const operationStopRows = operationDestinationStops.map((stop:any) => {
+    const stopId=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
+    const transfers=operationWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===stopId);
+    const assigned=transfers.filter((x:any)=>x.status==="assigned");
+    const inTransit=transfers.filter((x:any)=>x.status==="in_transit");
+    const arrived=transfers.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status)));
+    return {stop,stopId,transfers,assigned,inTransit,arrived,complete:transfers.length>0&&arrived.length===transfers.length};
+  });
+  const activeOperationStop=operationStopRows.find((x:any)=>!x.complete&&x.transfers.length>0)||null;
+  const activeOperationTransfers=activeOperationStop?.transfers||[];
+  const activeOperationAssigned=activeOperationStop?.assigned||[];
+  const activeOperationInTransit=activeOperationStop?.inTransit||[];
+  const completedOperationStops=operationStopRows.filter((x:any)=>x.complete).length;
+  const operationRouteComplete=operationStopRows.length>0&&completedOperationStops===operationStopRows.length;
   useEffect(() => {
     if (!warehouseRouteGroups.length) {
       setSelectedWarehouseRouteKey("");
@@ -1024,34 +1040,32 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="space-y-2 rounded-xl border p-3">
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto text-right">{partnerLiveLocation?"GPS active":"Waiting for permission"}</strong></div>
-                  <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationInTransitCount>0?"In Transit":operationAssignedCount>0?"Partner Assigned":operationArrivedCount===operationWarehouseTransfers.length&&operationWarehouseTransfers.length?"Awaiting destination warehouse receipt":operationArrivedCount>0?"Partially arrived":"Awaiting transfer"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationRouteComplete?"All destinations completed":activeOperationInTransit.length?"In Transit · "+(activeOperationStop?.stop?.destinationWarehouseName||"Current destination"):activeOperationAssigned.length?"Ready for "+(activeOperationStop?.stop?.destinationWarehouseName||"next destination"):operationArrivedCount?"Arrival recorded":"Awaiting transfer"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{(()=>{const ds=operationDestinationStops.map((x:any)=>Number(x.distanceKm)).filter((x:number)=>Number.isFinite(x)&&x>0);return ds.length===operationDestinationStops.length&&ds.length?ds.reduce((a:number,b:number)=>a+b,0).toFixed(1)+" km":"Not recorded";})()}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{operationDestinationStops.map((x:any)=>x.estimatedDuration||x.estimatedTime).filter(Boolean).join(" + ")||"Not recorded"}</strong></div>
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
-                  {operationDestinationStops.length?operationDestinationStops.map((stop:any,i:number)=>{
-                    const rows=operationWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));
+                  {operationStopRows.length?operationStopRows.map((entry:any,i:number)=>{
+                    const {stop,transfers:rows,assigned,inTransit,arrived,complete}=entry;
                     const qty=rows.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0);
-                    const moving=rows.filter((x:any)=>x.status==="in_transit").length;
-                    const assigned=rows.filter((x:any)=>x.status==="assigned").length;
-                    const arrived=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status))).length;
-                    const latestArrival=rows.map((x:any)=>x.arrivedAtDestination||x.transferArrivedAtDestination||x.transferPartnerArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];
-                    return <div key={String(stop.destinationWarehouseId||stop.id||i)} className="flex items-center gap-2 rounded-lg border bg-white p-2.5">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-red-600 text-xs font-bold text-white">{i+1}</span>
-                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{stop.destinationWarehouseName||"Destination warehouse"}</p><p className="text-[11px] text-slate-500">{rows.length} orders · Qty {qty}{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p>{latestArrival&&<p className="mt-1 text-[10px] text-emerald-700">Arrival recorded: {new Date(latestArrival).toLocaleString()}</p>}</div>
-                      <Badge variant="outline" className="shrink-0">{arrived===rows.length&&rows.length?"Arrived · Receipt Pending":moving?"In Transit":assigned?"Partner Assigned":"Review"}</Badge>
+                    const latestArrival=rows.map((x:any)=>x.transferPartnerArrivedAtDestination||x.arrivedAtDestination||x.transferArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];
+                    const active=activeOperationStop?.stopId===entry.stopId;
+                    return <div key={entry.stopId} className={"flex items-center gap-2 rounded-lg border p-2.5 "+(active?"border-blue-300 bg-blue-50":"bg-white")}>
+                      <span className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white "+(complete?"bg-emerald-600":"bg-red-600")}>{complete?"✓":i+1}</span>
+                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{stop.destinationWarehouseName||"Destination warehouse"} {active?"· Current stop":""}</p><p className="text-[11px] text-slate-500">{rows.length} orders · Qty {qty}{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p>{latestArrival&&<p className="mt-1 text-[10px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</div>
+                      <Badge variant="outline" className="shrink-0">{complete?"Stop Completed":inTransit.length?"In Transit":assigned.length?"Waiting to Start":"Review"}</Badge>
                     </div>;
                   }):<p className="rounded-lg border border-dashed p-3 text-xs text-slate-500">No destination warehouses are attached to this route.</p>}
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                   <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Navigation className="h-4 w-4"/>Next Operation</p>
-                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationAssignedCount>0?"Step 1: Start the transfer. This updates every assigned order on this route to In Transit.":operationInTransitCount>0?"Step 2: When the partner physically reaches the destination warehouses, record arrival for all remaining in-transit orders.":operationArrivedCount>0?"Partner step completed: arrival is recorded. Each destination warehouse must now confirm physical receipt in its Warehouse workspace.":"No transfer action is currently available."}</p>
+                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination warehouses have been visited. The multi-warehouse transfer route is complete.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record arrival there. Only this destination's orders will be completed; the next stop opens afterwards.":activeOperationAssigned.length?"Start the next leg to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next destination")+". Only this destination's orders will move to In Transit.":"Waiting for the next eligible destination transfer."}</p>
                 </div>
                 <div className="space-y-2 border-t pt-3">
-                  {operationAssignedCount>0&&<Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(operationWarehouseTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer · All ${operationAssignedCount} Assigned Orders`}</Button>}
-                  {operationInTransitCount>0&&<Button variant="outline" className="w-full border-emerald-300 text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(operationWarehouseTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-4 w-4"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Arrived at Destination · All ${operationInTransitCount} In-Transit Orders`}</Button>}
-                  {operationArrivedCount>0&&operationInTransitCount===0&&operationAssignedCount===0&&<div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900">Arrival recorded for {operationArrivedCount} order(s). Waiting for destination warehouse receipt confirmation.</div>}
+                  {activeOperationAssigned.length>0&&<Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer → ${activeOperationStop?.stop?.destinationWarehouseName||"Next Destination"} (${activeOperationAssigned.length} orders)`}</Button>}
+                  {activeOperationInTransit.length>0&&<Button variant="outline" className="w-full border-emerald-300 text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-4 w-4"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Arrived at ${activeOperationStop?.stop?.destinationWarehouseName||"Destination"} (${activeOperationInTransit.length} orders)`}</Button>}
+                  {operationRouteComplete&&<div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm font-semibold text-emerald-900">All {operationStopRows.length} destination warehouses completed. The transfer route is finished.</div>}
                 </div>
               </>:<p className="py-6 text-center text-sm text-slate-500">Select a source warehouse marker or route to view its details.</p>}
             </CardContent>
