@@ -12334,21 +12334,26 @@ async def assign_warehouse_transfer_partners(
         if not destination_district:
             raise HTTPException(status_code=409, detail=f"Delivery district is missing for {order.get('orderNumber') or order_id}")
 
-        destination_id = str(selection.destinationWarehouseId or order.get("destinationWarehouseId") or "")
-        destination = None
-        if ObjectId.is_valid(destination_id):
-            destination = await warehouses.find_one({
-                "_id": ObjectId(destination_id),
-                "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}],
-            })
-        if not destination:
-            destination = await warehouse_for_district(
-                destination_district,
-                exclude_warehouse_id=source_id,
-            )
-            destination_id = str((destination or {}).get("_id") or "")
+        requested_destination_id = str(selection.destinationWarehouseId or order.get("destinationWarehouseId") or "")
+        # Always resolve by the warehouse's registered physical district. A
+        # stale but valid warehouse ID must not override the delivery district.
+        destination = await warehouse_for_district(
+            destination_district,
+            exclude_warehouse_id=source_id,
+            allow_regional_fallback=False,
+            physical_district_only=True,
+        )
+        destination_id = str((destination or {}).get("_id") or "")
         if not destination or not ObjectId.is_valid(destination_id) or destination_id == source_id:
-            raise HTTPException(status_code=409, detail=f"No active destination warehouse is configured for {destination_district}")
+            raise HTTPException(
+                status_code=409,
+                detail=f"No unique active physical warehouse is registered in {destination_district}. Correct Warehouse Settings before assigning this transfer.",
+            )
+        if requested_destination_id and requested_destination_id != destination_id:
+            logger.warning(
+                "Ignoring stale destination warehouse %s for order %s; district %s resolves to %s",
+                requested_destination_id, order_id, destination_district, destination_id,
+            )
         resolved_destination_district = str(
             destination.get("district") or destination.get("districtName")
             or ((destination.get("address") or {}).get("district") if isinstance(destination.get("address"), dict) else "")
