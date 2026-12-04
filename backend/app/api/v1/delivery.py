@@ -5477,6 +5477,22 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                     "transferArrivedAtDestination": now,
                     "updatedAt": now,
                 })
+                outgoing_collection = MongoDB.get_collection("outgoing_stock")
+                await outgoing_collection.update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "dispatched", "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                              "transferArrivedAtDestination": now, "updatedAt": now}},
+                )
+                # Create destination-side Incoming Stock records as soon as the
+                # partner confirms physical arrival. This is idempotent and does
+                # not mark the shipment received or stored.
+                try:
+                    await WarehouseService.create_warehouse_transfer_incoming(transfer_id)
+                except Exception:
+                    logger.exception("Failed to materialize destination Incoming Stock for transfer %s", transfer_id)
+                    raise
                 order = await order_repository.get_by_id(order_id)
                 if order:
                     try:
