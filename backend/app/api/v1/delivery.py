@@ -3,10 +3,13 @@ from typing import List, Optional
 from typing import Dict, Any
 from datetime import datetime, timedelta
 from uuid import uuid4
+from difflib import SequenceMatcher
 import os
+import re
 from bson import ObjectId
 from pydantic import BaseModel
 from app.core.config import settings
+from app.core.constants import INDIAN_DISTRICTS, INDIAN_STATES
 from app.database.mongodb import MongoDB
 from app.api.v1.auth import get_current_user
 from app.schemas.delivery import (
@@ -110,6 +113,58 @@ def _normalize_location(value) -> Optional[dict]:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def _canonicalize_warehouse_place(district: Any, state: Any) -> tuple[str, str]:
+    def canonical_name(value: Any, choices: List[str]) -> str:
+        original = str(value or "").strip()
+        if not original:
+            return ""
+        key = "".join(char.casefold() for char in original if char.isalnum())
+        normalized_choices = {
+            "".join(char.casefold() for char in choice if char.isalnum()): choice
+            for choice in choices
+        }
+        if key in normalized_choices:
+            return normalized_choices[key]
+        closest = max(
+            choices,
+            key=lambda choice: SequenceMatcher(
+                None,
+                key,
+                "".join(char.casefold() for char in choice if char.isalnum()),
+            ).ratio(),
+            default=original,
+        )
+        closest_key = "".join(char.casefold() for char in closest if char.isalnum())
+        return closest if SequenceMatcher(None, key, closest_key).ratio() >= 0.82 else original
+
+    raw_district = str(district or "").strip()
+    raw_district = re.sub(r"\s+district$", "", raw_district, flags=re.IGNORECASE).strip()
+    raw_state = str(state or "").strip()
+    canonical_state = canonical_name(raw_state, INDIAN_STATES)
+    if canonical_state not in INDIAN_DISTRICTS:
+        canonical_state = ""
+
+    district_options = (
+        INDIAN_DISTRICTS[canonical_state]
+        if canonical_state
+        else list(dict.fromkeys(
+            district_name
+            for district_names in INDIAN_DISTRICTS.values()
+            for district_name in district_names
+        ))
+    )
+    canonical_district = canonical_name(raw_district, district_options)
+    matched_states = [
+        state_name
+        for state_name, district_names in INDIAN_DISTRICTS.items()
+        if any(district_name.casefold() == canonical_district.casefold() for district_name in district_names)
+    ]
+    if canonical_state not in matched_states and len(matched_states) == 1:
+        canonical_state = matched_states[0]
+
+    return canonical_district, canonical_state or raw_state
 
 
 async def _get_partner_profile(partner_id: str) -> dict:
@@ -5151,9 +5206,8 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 item["purpose"] = event_request.get("purpose") or event_request.get("eventName")
         output.append(item)
 
-    # Enrich transfer rows with the canonical warehouse locations so the
-    # delivery-partner route map uses saved warehouse coordinates/addresses,
-    # not guessed district-centre pins.
+    # Enrich transfer rows with canonical warehouse settings and normalized
+    # district/state values for consistent map markers and labels.
     warehouses_collection = MongoDB.get_collection("warehouses")
     warehouse_ids = set()
     for item in output:
@@ -5213,6 +5267,23 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             longitude = warehouse.get("longitude", warehouse.get("lng", warehouse.get("lon")))
 
         address = warehouse.get("address") or warehouse.get("fullAddress") or warehouse.get("warehouseAddress") or {}
+        address_fields = address if isinstance(address, dict) else {}
+        location_fields = location if isinstance(location, dict) else {}
+        district = next((str(value).strip() for value in (
+            warehouse.get("district"), warehouse.get("districtName"), warehouse.get("district_name"),
+            address_fields.get("district"), address_fields.get("districtName"), address_fields.get("district_name"),
+            location_fields.get("district"), location_fields.get("districtName"), location_fields.get("district_name"),
+            address_fields.get("city"), warehouse.get("city"),
+        ) if value and str(value).strip()), "")
+        if not district:
+            district_only_value = location if isinstance(location, str) else address if isinstance(address, str) else ""
+            if district_only_value and "," not in district_only_value:
+                district = district_only_value.strip()
+        state = next((str(value).strip() for value in (
+            warehouse.get("state"), warehouse.get("stateName"),
+            address_fields.get("state"), address_fields.get("stateName"),
+        ) if value and str(value).strip()), "")
+        district, state = _canonicalize_warehouse_place(district, state)
         if isinstance(address, dict):
             address_parts = (
                 "line1", "line2", "addressLine1", "addressLine2", "street", "area",
@@ -5227,14 +5298,15 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             address_text = str(address or "").strip()
         if not address_text:
             address_text = ", ".join(str(warehouse.get(key) or "").strip() for key in (
-                "addressLine1", "locality", "city", "district", "state", "pincode", "country"
+                "addressLine1", "locality", "city", "district", "districtName",
+                "state", "stateName", "pincode", "country"
             ) if str(warehouse.get(key) or "").strip())
 
         lat_value = float(latitude) if latitude is not None else None
         lng_value = float(longitude) if longitude is not None else None
         # Never publish missing/default (0,0), swapped, or out-of-India
         # coordinates as a real warehouse location. The client can geocode
-        # the complete saved address instead of drawing a false route.
+        # the canonical district instead of drawing a false route.
         if not (lat_value is not None and lng_value is not None
                 and 6 <= lat_value <= 38.5 and 68 <= lng_value <= 98.5):
             lat_value = None
@@ -5244,6 +5316,8 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "id": warehouse_id,
             "name": warehouse.get("name") or "Warehouse",
             "address": address_text,
+            "district": district,
+            "state": state,
             "location": {"lat": lat_value, "lng": lng_value},
         }
     for item in output:
@@ -5261,20 +5335,28 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         if source:
             item["sourceWarehouseName"] = source["name"]
             item["sourceWarehouseAddress"] = source["address"]
+            item["sourceWarehouseDistrict"] = source["district"]
+            item["sourceWarehouseState"] = source["state"]
             item["sourceWarehouseLocation"] = source["location"]
         else:
             # Do not leave stale snapshot/order-address fields looking like a
             # warehouse location when the canonical warehouse record is missing.
             item["sourceWarehouseName"] = None
             item["sourceWarehouseAddress"] = None
+            item["sourceWarehouseDistrict"] = None
+            item["sourceWarehouseState"] = None
             item["sourceWarehouseLocation"] = None
         if destination:
             item["destinationWarehouseName"] = destination["name"]
             item["destinationWarehouseAddress"] = destination["address"]
+            item["destinationWarehouseDistrict"] = destination["district"]
+            item["destinationWarehouseState"] = destination["state"]
             item["destinationWarehouseLocation"] = destination["location"]
         else:
             item["destinationWarehouseName"] = None
             item["destinationWarehouseAddress"] = None
+            item["destinationWarehouseDistrict"] = None
+            item["destinationWarehouseState"] = None
             item["destinationWarehouseLocation"] = None
     live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one(
         {"partnerUserId": str(current_user["_id"])},

@@ -39,11 +39,48 @@ const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | nul
 const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
   normalizeWarehousePoint(value) !== null;
 
-// Warehouse Settings address is the location source of truth for route pins.
-// Legacy warehouse GPS fields can be stale or copied from another warehouse;
-// prefer the address-resolved point whenever one is available.
-const getWarehouseMapPoint = (stored: any, geocoded?: any) =>
-  normalizeWarehousePoint(geocoded) || normalizeWarehousePoint(stored);
+const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) =>
+  district
+    ? normalizeWarehousePoint(districtPoint)
+    : normalizeWarehousePoint(stored) || normalizeWarehousePoint(districtPoint);
+
+const getWarehouseDistrict = (item: any, kind: "source" | "destination") => {
+  const prefix = kind === "source" ? "sourceWarehouse" : "destinationWarehouse";
+  const warehouse = item?.[kind === "source" ? "sourceWarehouse" : "destinationWarehouse"];
+  const address = warehouse?.address || item?.[`${prefix}Address`];
+  return String(
+    item?.[`${prefix}District`] ||
+    warehouse?.district ||
+    warehouse?.districtName ||
+    (typeof address === "object" ? address?.district || address?.districtName || address?.city : "") ||
+    ""
+  ).trim();
+};
+
+const getWarehouseDisplayName = (item: any, kind: "source" | "destination") => {
+  const prefix = kind === "source" ? "sourceWarehouse" : "destinationWarehouse";
+  const name = item?.[`${prefix}Name`] || (kind === "source" ? "Source warehouse" : "Destination warehouse");
+  const district = getWarehouseDistrict(item, kind).replace(/\s+district$/i, "").trim();
+  const districtLabel = district.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  return districtLabel ? `${name} · ${districtLabel} District` : name;
+};
+
+const getDistrictGeocodeQuery = (district: string, state: string) => {
+  const districtName = `${district.replace(/\s+district$/i, "").trim()} District`;
+  return [districtName, state, "India"].filter(Boolean).join(", ");
+};
+
+const getWarehouseMapCoordinateKey = (id: string, district: string) =>
+  district ? `${id}::${district.trim().toLowerCase()}` : id;
+
+const distanceBetweenWarehousePointsKm = (a: {lat:number;lng:number}, b: {lat:number;lng:number}) => {
+  const radians = (degrees:number) => degrees * Math.PI / 180;
+  const dLat = radians(b.lat - a.lat);
+  const dLng = radians(b.lng - a.lng);
+  const value = Math.sin(dLat / 2) ** 2 +
+    Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+};
 
 const routeStatusLabel = (value: string) => ({
   offered: "Waiting for partner",
@@ -432,21 +469,42 @@ export default function DeliveryPickupRoutesPage() {
         return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
       })
     : rawSelectedDestinationStops;
-  // Ask OSRM for one optimized open journey: source warehouse first, then
-  // every assigned destination in the recommended driving order. The live
-  // partner GPS remains a separate map marker and is not treated as a stop.
+  // Keep the source first, then visit destinations in the nearest driving
+  // order. OSRM may improve the destination order; straight-line distance is
+  // the deterministic fallback when its route optimizer is unavailable.
   useEffect(() => {
     let cancelled = false;
     setOptimizedWarehouseStopIds([]);
     const first = selectedWarehouseTransfers[0] || {};
     const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
-    const sourcePoint = warehouseMapCoordinates[sourceId] || normalizeWarehousePoint(first.sourceWarehouseLocation) || normalizeWarehousePoint(first.sourceWarehouse?.location);
+    const sourceDistrict = getWarehouseDistrict(first,"source");
+    const sourceCoordinateKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
+    const sourcePoint = getWarehouseMapPoint(first.sourceWarehouseLocation,warehouseMapCoordinates[sourceCoordinateKey],sourceDistrict) || getWarehouseMapPoint(first.sourceWarehouse?.location,warehouseMapCoordinates[sourceCoordinateKey],sourceDistrict);
     const stops = rawSelectedDestinationStops;
     const stopPoints = stops.map((stop:any) => {
       const id=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
-      return {id,point:warehouseMapCoordinates[id]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location)};
+      const district=getWarehouseDistrict(stop,"destination");
+      const coordinateKey=getWarehouseMapCoordinateKey(id,district);
+      return {id,point:getWarehouseMapPoint(stop.destinationWarehouseLocation,warehouseMapCoordinates[coordinateKey],district)||getWarehouseMapPoint(stop.destinationWarehouse?.location,warehouseMapCoordinates[coordinateKey],district)};
     });
-    if (!sourcePoint || stopPoints.length < 2 || stopPoints.some((item:any)=>!item.point)) return () => { cancelled=true; };
+    if (!sourcePoint || !stopPoints.length || stopPoints.some((item:any)=>!item.point)) return () => { cancelled=true; };
+    const remaining = [...stopPoints];
+    const nearestFirst: typeof stopPoints = [];
+    let currentPoint = sourcePoint;
+    while (remaining.length) {
+      let nearestIndex = 0;
+      for (let index = 1; index < remaining.length; index += 1) {
+        if (distanceBetweenWarehousePointsKm(currentPoint,remaining[index].point) <
+            distanceBetweenWarehousePointsKm(currentPoint,remaining[nearestIndex].point)) {
+          nearestIndex = index;
+        }
+      }
+      const [nearest] = remaining.splice(nearestIndex,1);
+      nearestFirst.push(nearest);
+      currentPoint = nearest.point;
+    }
+    setOptimizedWarehouseStopIds(nearestFirst.map((item:any)=>item.id));
+    if (stopPoints.length < 2) return () => { cancelled=true; };
     const coordinates = [sourcePoint,...stopPoints.map((item:any)=>item.point)]
       .map((point:any)=>point.lng+","+point.lat).join(";");
     fetch("https://router.project-osrm.org/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false")
@@ -471,12 +529,16 @@ export default function DeliveryPickupRoutesPage() {
     const add=(item:any,kind:"source"|"destination",count:number) => {
       const id=kind==="source"?String(item.sourceWarehouseId||item.warehouseId||item.sourceWarehouseName||"source"):String(item.destinationWarehouseId||item.destinationWarehouseName||item.id);
       const stored=kind==="source"?item.sourceWarehouseLocation:item.destinationWarehouseLocation;
-      const point=getWarehouseMapPoint(stored,warehouseMapCoordinates[id])||{};
-      const name=kind==="source"?item.sourceWarehouseName:item.destinationWarehouseName;
+      const district=getWarehouseDistrict(item,kind);
+      const coordinateKey=getWarehouseMapCoordinateKey(id,district);
+      const point=getWarehouseMapPoint(stored,warehouseMapCoordinates[coordinateKey],district);
+      const name=getWarehouseDisplayName(item,kind);
       const address=kind==="source"?item.sourceWarehouseAddress:item.destinationWarehouseAddress;
+      const state=kind==="source"?item.sourceWarehouseState:item.destinationWarehouseState;
+      const markerAddress=!point&&district?getDistrictGeocodeQuery(district,state):!point?address||undefined:undefined;
       const old=markers.get(id);
       if(old){old.orderCount+=count;old.routeKeys=Array.from(new Set([...old.routeKeys,group.key]));if(!old.roles.includes(kind))old.roles.push(kind);old.markerType=old.roles.length>1?"both":old.roles[0];old.color=old.markerType==="both"?"#7c3aed":kind==="source"?"#15803d":"#dc2626";old.label=String(old.orderCount);}
-      else markers.set(id,{id:"warehouse-"+id,lat:point.lat!=null?Number(point.lat):undefined,lng:point.lng!=null?Number(point.lng):undefined,address:address||undefined,title:name||"Warehouse",markerType:kind,roles:[kind],color:kind==="source"?"#15803d":"#dc2626",label:String(count),info:(kind==="source"?"Source · Collect":"Destination · Transfer")+" · "+count+" order(s)",routeKey:group.key,routeKeys:[group.key],orderCount:count});
+      else markers.set(id,{id:"warehouse-"+id,lat:point?.lat!=null?Number(point.lat):undefined,lng:point?.lng!=null?Number(point.lng):undefined,address:markerAddress,title:name||"Warehouse",markerType:kind,roles:[kind],color:kind==="source"?"#15803d":"#dc2626",label:String(count),info:(kind==="source"?"Source · Collect":"Destination · Transfer")+" · "+count+" order(s)",routeKey:group.key,routeKeys:[group.key],orderCount:count});
     };
     const first=group.transfers[0]||{};
     add(first,"source",group.transfers.length);
@@ -488,8 +550,25 @@ export default function DeliveryPickupRoutesPage() {
   const selectedWarehouseMarker = warehouseMapMarkers.find((marker:any) =>
     marker.id === selectedWarehouseMarkerId && marker.routeKeys.includes(selectedWarehouseRoute?.key || "")
   ) || null;
-  // Actions in this panel apply to the entire selected source route. A selected
-  // destination pin is for map focus only and must not narrow bulk processing.
+  const selectedWarehouseRoutePoints = (() => {
+    const first = selectedWarehouseTransfers[0] || {};
+    if (!selectedWarehouseRoute || !first) return [];
+    const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
+    const sourceDistrict = getWarehouseDistrict(first,"source");
+    const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
+    const source = getWarehouseMapPoint(first.sourceWarehouseLocation,warehouseMapCoordinates[sourceKey],sourceDistrict) ||
+      getWarehouseMapPoint(first.sourceWarehouse?.location,warehouseMapCoordinates[sourceKey],sourceDistrict);
+    const destinations = selectedDestinationStops.map((stop:any) => {
+      const id = String(stop.destinationWarehouseId || stop.destinationWarehouseName || stop.id);
+      const district = getWarehouseDistrict(stop,"destination");
+      const key = getWarehouseMapCoordinateKey(id,district);
+      return getWarehouseMapPoint(stop.destinationWarehouseLocation,warehouseMapCoordinates[key],district) ||
+        getWarehouseMapPoint(stop.destinationWarehouse?.location,warehouseMapCoordinates[key],district);
+    });
+    if (!isPlausibleWarehousePoint(source) || destinations.some((point:any)=>!isPlausibleWarehousePoint(point))) return [];
+    return [source,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
+  })();
+  // Bulk actions apply to the entire selected source route, not one map pin.
   const operationWarehouseTransfers = selectedWarehouseTransfers;
   const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
@@ -541,11 +620,8 @@ export default function DeliveryPickupRoutesPage() {
     }
   }, [selectedWarehouseRoute?.key, warehouseMapMarkers.map((marker:any)=>marker.id).join("|"), selectedWarehouseMarkerId]);
 
-  // Resolve every warehouse pin from the full address in its canonical
-  // Warehouse Settings record. Do this even when a transfer snapshot contains
-  // plausible GPS: older transfer snapshots may carry another warehouse's
-  // coordinates (for example, Chennai/Coimbatore) and must not win over the
-  // registered address. Never geocode the warehouse display name alone.
+  // Use canonical warehouse GPS when present. Without GPS, geocode the district
+  // rather than the full address so the fallback lands in the district center.
   useEffect(() => {
     let cancelled = false;
     const resolveWarehouseLocations = async () => {
@@ -554,6 +630,7 @@ export default function DeliveryPickupRoutesPage() {
       warehouseRouteGroups.forEach(({transfers}) => {
         transfers.forEach((transfer:any) => {
           const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
+          const sourcePoint = normalizeWarehousePoint(transfer.sourceWarehouseLocation) || normalizeWarehousePoint(transfer.sourceWarehouse?.location);
           const sourceAddress = String(
             transfer.sourceWarehouseAddress ||
             transfer.sourceWarehouse?.address ||
@@ -561,24 +638,33 @@ export default function DeliveryPickupRoutesPage() {
             transfer.warehouseAddress ||
             ""
           ).trim();
-          const sourceQuery = sourceAddress ? [sourceAddress, "Tamil Nadu", "India"].join(", ") : "";
-          const sourceKey = "source:"+sourceId;
-          if (sourceQuery && !seen.has(sourceKey)) {
-            pending.push({key:sourceId,address:sourceQuery});
+          const sourceDistrict = getWarehouseDistrict(transfer,"source");
+          const sourceState = transfer.sourceWarehouseState || transfer.sourceWarehouse?.state || "";
+          const sourceQuery = sourceDistrict
+            ? getDistrictGeocodeQuery(sourceDistrict,sourceState)
+            : sourceAddress ? [sourceAddress, sourceState, "India"].filter(Boolean).join(", ") : "";
+          const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
+          if ((sourceDistrict || !sourcePoint) && sourceQuery && !seen.has(sourceKey)) {
+            pending.push({key:sourceKey,address:sourceQuery});
             seen.add(sourceKey);
           }
 
           const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
+          const destinationPoint = normalizeWarehousePoint(transfer.destinationWarehouseLocation) || normalizeWarehousePoint(transfer.destinationWarehouse?.location);
           const destinationAddress = String(
             transfer.destinationWarehouseAddress ||
             transfer.destinationWarehouse?.address ||
             transfer.destinationWarehouseLocation?.address ||
             ""
           ).trim();
-          const destinationQuery = destinationAddress ? [destinationAddress, "Tamil Nadu", "India"].join(", ") : "";
-          const destinationKey = "destination:"+destinationId;
-          if (destinationQuery && !seen.has(destinationKey)) {
-            pending.push({key:destinationId,address:destinationQuery});
+          const destinationDistrict = getWarehouseDistrict(transfer,"destination");
+          const destinationState = transfer.destinationWarehouseState || transfer.destinationWarehouse?.state || "";
+          const destinationQuery = destinationDistrict
+            ? getDistrictGeocodeQuery(destinationDistrict,destinationState)
+            : destinationAddress ? [destinationAddress, destinationState, "India"].filter(Boolean).join(", ") : "";
+          const destinationKey = getWarehouseMapCoordinateKey(destinationId,destinationDistrict);
+          if ((destinationDistrict || !destinationPoint) && destinationQuery && !seen.has(destinationKey)) {
+            pending.push({key:destinationKey,address:destinationQuery});
             seen.add(destinationKey);
           }
         });
@@ -996,8 +1082,10 @@ export default function DeliveryPickupRoutesPage() {
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap height="100%" zoom={7} center={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7}}
                 markers={warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||""))}
+                route={selectedWarehouseRoutePoints}
+                drawRoute={selectedWarehouseRoutePoints.length===selectedDestinationStops.length+1&&selectedWarehouseRoutePoints.length>1}
+                trackUserLocation
                 userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:null}
-                routeSegments={selectedWarehouseRoute?(()=>{const first=selectedWarehouseTransfers[0]||{};const sid=String(first.sourceWarehouseId||first.warehouseId||first.sourceWarehouseName||"source");const src=warehouseMapCoordinates[sid]||normalizeWarehousePoint(first.sourceWarehouseLocation)||normalizeWarehousePoint(first.sourceWarehouse?.location);const points=[src,...selectedDestinationStops.map((stop:any)=>{const did=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);return warehouseMapCoordinates[did]||normalizeWarehousePoint(stop.destinationWarehouseLocation)||normalizeWarehousePoint(stop.destinationWarehouse?.location);})].filter(isPlausibleWarehousePoint).map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));return [{id:selectedWarehouseRoute.key+"-optimized-full-route",points:points.length===selectedDestinationStops.length+1?points:[],color:"#2563eb",title:"Optimized warehouse transfer route",info:"One continuous driving route: source warehouse followed by "+selectedDestinationStops.length+" destination stop(s)"}];})():[]}
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
             </div></CardContent></Card>
@@ -1016,18 +1104,18 @@ export default function DeliveryPickupRoutesPage() {
                   <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                     <Warehouse className="mb-1 h-5 w-5 text-emerald-700"/>
                     <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">Source · Collect</p>
-                    <p className="break-words text-sm font-bold text-slate-900">{selectedSourceWarehouse.sourceWarehouseName||"Source warehouse"}</p>
+                    <p className="break-words text-sm font-bold text-slate-900">{getWarehouseDisplayName(selectedSourceWarehouse,"source")}</p>
                   </div>
                   <span className="text-xl font-bold text-slate-400">→</span>
                   <div className="min-w-0 rounded-xl border border-red-200 bg-red-50 p-3">
                     <Warehouse className="mb-1 h-5 w-5 text-red-600"/>
                     <p className="text-[10px] font-bold uppercase tracking-wide text-red-700">Destination</p>
-                    <p className="break-words text-sm font-bold text-slate-900">{operationDestinationStops.length===1?(operationDestinationStops[0].destinationWarehouseName||"Destination warehouse"):operationDestinationStops.length+" destination warehouses"}</p>
+                    <p className="break-words text-sm font-bold text-slate-900">{operationDestinationStops.length===1?getWarehouseDisplayName(operationDestinationStops[0],"destination"):operationDestinationStops.length+" destination warehouses"}</p>
                   </div>
                 </div>
                 <div className="rounded-lg border bg-slate-50 px-3 py-2">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Route summary</p>
-                  <p className="mt-1 text-sm font-semibold text-slate-800">{selectedSourceWarehouse.sourceWarehouseName||"Source"} <span className="text-emerald-700">→</span> {operationDestinationStops.map((stop:any)=>stop.destinationWarehouseName||"Destination").join(" → ")||"No destination assigned"}</p>
+                  <p className="mt-1 text-sm font-semibold text-slate-800">{getWarehouseDisplayName(selectedSourceWarehouse,"source")} <span className="text-emerald-700">→</span> {operationDestinationStops.map((stop:any)=>getWarehouseDisplayName(stop,"destination")).join(" → ")||"No destination assigned"}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                   {[
@@ -1053,7 +1141,7 @@ export default function DeliveryPickupRoutesPage() {
                     const active=activeOperationStop?.stopId===entry.stopId;
                     return <div key={entry.stopId} className={"flex items-center gap-2 rounded-lg border p-2.5 "+(active?"border-blue-300 bg-blue-50":"bg-white")}>
                       <span className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white "+(complete?"bg-emerald-600":"bg-red-600")}>{complete?"✓":i+1}</span>
-                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{stop.destinationWarehouseName||"Destination warehouse"} {active?"· Current stop":""}</p><p className="text-[11px] text-slate-500">{rows.length} orders · Qty {qty}{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p>{latestArrival&&<p className="mt-1 text-[10px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</div>
+                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{getWarehouseDisplayName(stop,"destination")} {active?"· Current stop":""}</p><p className="text-[11px] text-slate-500">{rows.length} orders · Qty {qty}{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p>{latestArrival&&<p className="mt-1 text-[10px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</div>
                       <Badge variant="outline" className="shrink-0">{complete?"Stop Completed":inTransit.length?"In Transit":assigned.length?"Waiting to Start":"Review"}</Badge>
                     </div>;
                   }):<p className="rounded-lg border border-dashed p-3 text-xs text-slate-500">No destination warehouses are attached to this route.</p>}
@@ -1073,7 +1161,7 @@ export default function DeliveryPickupRoutesPage() {
           </div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.9fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b py-3"><CardTitle className="text-base">Route & Orders</CardTitle><p className="text-xs text-slate-500">Source collection followed by numbered destination stops.</p></CardHeader><CardContent className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-              {selectedWarehouseRoute?<><div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><Badge className="bg-emerald-700">S · Source</Badge><p className="font-bold">{selectedSourceWarehouse?.sourceWarehouseName||"Source warehouse"}</p><p className="text-xs text-slate-600">Collect {selectedWarehouseTransfers.length} assigned orders</p></div>
+              {selectedWarehouseRoute?<><div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><Badge className="bg-emerald-700">S · Source</Badge><p className="font-bold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-600">Collect {selectedWarehouseTransfers.length} assigned orders</p></div>
                 <div className="space-y-3">
                   {selectedDestinationStops.map((stop:any,i:number)=>{
                     const stopKey=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
@@ -1084,7 +1172,7 @@ export default function DeliveryPickupRoutesPage() {
                     const quantity=rows.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0);
                     return <section key={stopKey} className="overflow-hidden rounded-xl border border-rose-200 bg-white">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-100 bg-rose-50/70 px-3 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2"><Badge className="shrink-0 bg-rose-600 text-white">Stop {i+1}</Badge><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{stop.destinationWarehouseName||"Destination warehouse"}</p><p className="text-xs text-slate-500">{rows.length} {rows.length===1?"order":"orders"} · {quantity} units{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p></div></div>
+                        <div className="flex min-w-0 items-center gap-2"><Badge className="shrink-0 bg-rose-600 text-white">Stop {i+1}</Badge><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{getWarehouseDisplayName(stop,"destination")}</p><p className="text-xs text-slate-500">{rows.length} {rows.length===1?"order":"orders"} · {quantity} units{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p></div></div>
                         <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{assigned} assigned</Badge><Badge variant="outline">{moving} in transit</Badge><Badge variant="outline">{arrived} arrived</Badge></div>
                       </div>
                       <div className="px-3 py-2.5">
@@ -1127,8 +1215,8 @@ export default function DeliveryPickupRoutesPage() {
             </CardContent></Card>
             <Card className="flex h-full min-h-0 flex-col overflow-hidden border-emerald-200"><CardHeader className="shrink-0 border-b bg-emerald-50/60 py-3"><div className="flex items-center justify-between gap-2"><CardTitle className="text-base">Route Review · Live Timeline</CardTitle><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live":"GPS unavailable"}</Badge></div><p className="text-xs text-slate-600">Partner position and warehouse transfer progress.</p></CardHeader><CardContent className="min-h-0 flex-1 overflow-y-auto p-4">{selectedWarehouseRoute?<ol className="relative ml-2 space-y-4 border-l-2 border-emerald-200 pl-5">
               <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-blue-600"/><p className="text-sm font-semibold">Your live location</p><p className="text-xs text-slate-500">{partnerLiveLocation?partnerLiveLocation.lat.toFixed(5)+", "+partnerLiveLocation.lng.toFixed(5):"Allow browser location access to enable live tracking."}</p></li>
-              <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-emerald-700"/><p className="text-sm font-semibold">Collect at {selectedSourceWarehouse?.sourceWarehouseName||"Source warehouse"}</p><p className="text-xs text-slate-500">{selectedWarehouseTransfers.length} assigned orders · Source pickup</p><Badge variant="outline">{selectedAssignedCount===selectedWarehouseTransfers.length?"Waiting to start":selectedAssignedCount?"Partially started":"Transfer started"}</Badge>{(()=>{const started=selectedWarehouseTransfers.map((x:any)=>x.transferPartnerStartedAt||x.startedAt||x.transferStartedAt).filter(Boolean).sort((a:any,b:any)=>new Date(a).getTime()-new Date(b).getTime())[0];return started?<p className="mt-1 text-[11px] text-slate-500">Started: {new Date(started).toLocaleString()}</p>:null;})()}</li>
-              {selectedDestinationStops.map((stop:any,i:number)=>{const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));const arrived=rows.length>0&&rows.every((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(x.status));const moving=rows.some((x:any)=>x.status==="in_transit");const latestArrival=rows.map((x:any)=>x.arrivedAtDestination||x.transferArrivedAtDestination||x.transferPartnerArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(a).getTime()-new Date(b).getTime())[0];return <li key={String(stop.destinationWarehouseId||stop.id)} className="relative"><span className={"absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white "+(arrived?"bg-emerald-600":moving?"bg-blue-600":"bg-slate-300")}/><p className="text-sm font-semibold">{i+1}. {stop.destinationWarehouseName||"Destination warehouse"}</p><p className="text-xs text-slate-500">{rows.length} orders · {stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"}</p><Badge variant="outline">{arrived?"Arrived · Receipt Pending":moving?"In Transit":"Partner Assigned"}</Badge>{latestArrival&&<p className="mt-1 text-[11px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</li>;})}
+              <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-emerald-700"/><p className="text-sm font-semibold">Collect at {selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-500">{selectedWarehouseTransfers.length} assigned orders · Source pickup</p><Badge variant="outline">{selectedAssignedCount===selectedWarehouseTransfers.length?"Waiting to start":selectedAssignedCount?"Partially started":"Transfer started"}</Badge>{(()=>{const started=selectedWarehouseTransfers.map((x:any)=>x.transferPartnerStartedAt||x.startedAt||x.transferStartedAt).filter(Boolean).sort((a:any,b:any)=>new Date(a).getTime()-new Date(b).getTime())[0];return started?<p className="mt-1 text-[11px] text-slate-500">Started: {new Date(started).toLocaleString()}</p>:null;})()}</li>
+              {selectedDestinationStops.map((stop:any,i:number)=>{const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));const arrived=rows.length>0&&rows.every((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(x.status));const moving=rows.some((x:any)=>x.status==="in_transit");const latestArrival=rows.map((x:any)=>x.transferPartnerArrivedAtDestination||x.arrivedAtDestination||x.transferArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];return <li key={String(stop.destinationWarehouseId||stop.id)} className="relative"><span className={"absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white "+(arrived?"bg-emerald-600":moving?"bg-blue-600":"bg-slate-300")}/><p className="text-sm font-semibold">{i+1}. {getWarehouseDisplayName(stop,"destination")}</p><p className="text-xs text-slate-500">{rows.length} orders · {stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"}</p><Badge variant="outline">{arrived?"Arrived · Receipt Pending":moving?"In Transit":"Partner Assigned"}</Badge>{latestArrival&&<p className="mt-1 text-[11px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</li>;})}
             </ol>:<p className="text-sm text-slate-500">Select a route to review the timeline.</p>}</CardContent></Card>
           </div>
         </section>
