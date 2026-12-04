@@ -243,6 +243,122 @@ class WarehouseService:
         return await incoming_stock_repository.get_by_id(incoming_id)
 
     @staticmethod
+    async def create_warehouse_transfer_incoming(transfer_id: str) -> List[Dict[str, Any]]:
+        """Materialize an arrived warehouse-to-warehouse transfer as destination Incoming Stock.
+
+        One incoming row is created per source outgoing product row. The operation
+        is idempotent and never marks stock received/stored; destination staff must
+        complete their normal physical receipt, quality check and storage workflow.
+        """
+        if not ObjectId.is_valid(str(transfer_id)):
+            return []
+        transfers = MongoDB.get_collection("warehouse_order_transfers")
+        transfer = await transfers.find_one({
+            "_id": ObjectId(str(transfer_id)),
+            "deletedAt": {"$in": [None, False, ""]},
+            "status": "arrived_at_destination",
+        })
+        if not transfer:
+            return []
+
+        destination_id = str(transfer.get("destinationWarehouseId") or "")
+        source_id = str(transfer.get("sourceWarehouseId") or "")
+        order_id = str(transfer.get("orderId") or "")
+        if not ObjectId.is_valid(destination_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(order_id):
+            logger.warning("Cannot create destination incoming stock for transfer %s: invalid warehouse/order reference", transfer_id)
+            return []
+
+        order = await MongoDB.get_collection("orders").find_one({"_id": ObjectId(order_id), "deletedAt": {"$in": [None, False, ""]}})
+        if not order:
+            return []
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        if not outgoing_rows:
+            logger.warning("No source outgoing-stock rows found for arrived warehouse transfer %s", transfer_id)
+            return []
+
+        source = await warehouse_repository.get_by_id(source_id)
+        destination = await warehouse_repository.get_by_id(destination_id)
+        now = transfer.get("arrivedAtDestination") or datetime.utcnow()
+        created_rows: List[Dict[str, Any]] = []
+        incoming_ids = []
+        for outgoing in outgoing_rows:
+            product_id = str(outgoing.get("productId") or "")
+            if not ObjectId.is_valid(product_id):
+                continue
+            variant_id = str(outgoing.get("variantId") or "")
+            quantity = float(outgoing.get("quantity") or outgoing.get("packedQuantity") or 0)
+            if quantity <= 0:
+                continue
+            identity = {
+                "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "productId": {"$in": [ObjectId(product_id), product_id]},
+                "sourceOutgoingStockId": {"$in": [outgoing["_id"], str(outgoing["_id"])]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }
+            incoming = await incoming_stock_repository.find_one(identity)
+            # Backward-compatible duplicate guard for records created before the
+            # sourceOutgoingStockId link was added.
+            if not incoming:
+                incoming = await incoming_stock_repository.find_one({
+                    "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
+                    "orderId": {"$in": [ObjectId(order_id), order_id]},
+                    "productId": {"$in": [ObjectId(product_id), product_id]},
+                    "warehouseTransferId": {"$in": [transfer["_id"], str(transfer["_id"])]},
+                    "deletedAt": {"$in": [None, False, ""]},
+                })
+            fields = {
+                "warehouseId": ObjectId(destination_id),
+                "sourceWarehouseId": ObjectId(source_id),
+                "sourceWarehouseName": (source or {}).get("name") or (source or {}).get("warehouseName") or transfer.get("sourceWarehouseName") or "Source Warehouse",
+                "destinationWarehouseId": ObjectId(destination_id),
+                "destinationWarehouseName": (destination or {}).get("name") or (destination or {}).get("warehouseName") or transfer.get("destinationWarehouseName") or "Destination Warehouse",
+                "warehouseTransferId": transfer["_id"],
+                "sourceOutgoingStockId": outgoing["_id"],
+                "orderId": ObjectId(order_id),
+                "orderNumber": order.get("orderNumber") or transfer.get("orderNumber"),
+                "productId": ObjectId(product_id),
+                "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else None,
+                "quantity": quantity,
+                "expectedDate": now,
+                "arrivedWarehouseAt": now,
+                "warehouseArrivalConfirmed": True,
+                "sourceMode": "warehouse_to_warehouse_transfer",
+                "fulfillmentMethod": "warehouse",
+                "packingRequired": True,
+                "deliveryPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
+                "assignedPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
+                "transferStatus": "arrived_at_destination",
+                "updatedAt": datetime.utcnow(),
+            }
+            if incoming:
+                # Do not reset a receipt, quality decision, or stored inventory.
+                preserve = str(incoming.get("status") or "").lower() in {"received", "quality_check", "quality_passed", "ready_to_store", "stored", "rejected", "cancelled"} or bool(incoming.get("receivedAt") or incoming.get("receipt"))
+                if not preserve:
+                    fields["status"] = "in_transit"
+                await incoming_stock_repository.update({"_id": incoming["_id"]}, fields)
+                incoming = await incoming_stock_repository.get_by_id(str(incoming["_id"]))
+            else:
+                payload = {**fields, "status": "in_transit", "createdAt": datetime.utcnow(), "deletedAt": None}
+                incoming_id = await incoming_stock_repository.create(payload)
+                incoming = await incoming_stock_repository.get_by_id(str(incoming_id)) if incoming_id else None
+            if incoming:
+                created_rows.append(incoming)
+                incoming_ids.append(incoming["_id"])
+
+        if incoming_ids:
+            await transfers.update_one({"_id": transfer["_id"]}, {"$set": {
+                "destinationIncomingStockIds": incoming_ids,
+                "destinationIncomingCreatedAt": datetime.utcnow(),
+                "updatedAt": datetime.utcnow(),
+            }})
+        return created_rows
+
+    @staticmethod
     async def create_pickup_route_incoming(route_id: str) -> List[Dict[str, Any]]:
         route = await warehouse_pickup_route_repository.get_by_id(route_id)
         if not route or str(route.get("status") or "").strip().lower() not in ("departed_farm", "completed", "returned_to_warehouse"):
