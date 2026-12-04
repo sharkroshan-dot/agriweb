@@ -11293,6 +11293,43 @@ async def get_my_outgoing_stock(
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
         })
+
+        # Resolve the inter-district destination from the registered physical
+        # warehouse district, not the customer address text or a service-area
+        # fallback. The dispatch UI must show the same warehouse that assignment
+        # will use; never silently select an unrelated regional warehouse.
+        if category == "inter_district" and destination_district:
+            resolved_destination = await warehouse_for_district(
+                destination_district,
+                exclude_warehouse_id=str(warehouse["_id"]),
+                allow_regional_fallback=False,
+                physical_district_only=True,
+            )
+            if resolved_destination:
+                resolved_id = str(resolved_destination.get("_id") or "")
+                resolved_name = resolved_destination.get("name") or resolved_destination.get("warehouseName") or "Destination Warehouse"
+                item.update({
+                    "destinationWarehouseId": resolved_id,
+                    "destinationWarehouseName": resolved_name,
+                    "assignedDestinationWarehouseId": resolved_id,
+                    "assignedDestinationWarehouseName": resolved_name,
+                    "destinationWarehouseDistrict": destination_district,
+                    "destinationWarehouseResolutionStatus": "verified",
+                    "destinationWarehouseResolutionSource": "warehouse_physical_district",
+                })
+            else:
+                item.update({
+                    "destinationWarehouseId": "",
+                    "destinationWarehouseName": "",
+                    "assignedDestinationWarehouseId": "",
+                    "assignedDestinationWarehouseName": "",
+                    "destinationWarehouseResolutionStatus": "not_found_or_ambiguous",
+                    "routeDataComplete": False,
+                    "routeDecisionReason": (
+                        f"No unique active warehouse is registered in {destination_district}. "
+                        "Verify Warehouse Settings before assigning this transfer."
+                    ),
+                })
     for item in outgoing:
         item["id"] = str(item["_id"])
     # MongoDB documents contain ObjectId values in _id/orderId/productId and
