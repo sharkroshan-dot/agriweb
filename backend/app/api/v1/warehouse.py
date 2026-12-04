@@ -11036,6 +11036,43 @@ async def get_my_outgoing_stock(
     skip = (page - 1) * limit
     outgoing = eligible_outgoing[skip:skip + limit]
 
+    # Reconcile source outgoing rows with their warehouse-to-warehouse transfer
+    # state. This repairs older shipments whose transfer advanced but whose
+    # outgoing-stock row retained a stale Ready for Dispatch status.
+    transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+    for item in outgoing:
+        order_id = str(item.get("orderId") or "")
+        if not ObjectId.is_valid(order_id):
+            continue
+        transfer = await transfer_collection.find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+            "deletedAt": {"$in": [None, False, ""]},
+            "status": {"$in": ["in_transit", "arrived_at_destination"]},
+        }, sort=[("updatedAt", -1)])
+        if not transfer:
+            continue
+        transfer_status = str(transfer.get("status") or "")
+        display_status = "in_transit" if transfer_status == "in_transit" else "arrived_at_destination"
+        item.update({
+            "status": display_status,
+            "transferStatus": "destination_warehouse_transfer_in_transit" if transfer_status == "in_transit" else "destination_warehouse_arrived_pending_receipt",
+            "destinationWarehouseId": str(transfer.get("destinationWarehouseId") or ""),
+            "destinationWarehouseName": transfer.get("destinationWarehouseName") or item.get("destinationWarehouseName"),
+            "dispatchDate": transfer.get("startedAt") or transfer.get("transferStartedAt") or transfer.get("assignedAt"),
+            "transferArrivedAtDestination": transfer.get("arrivedAtDestination"),
+        })
+        outgoing_id = item.get("id") or item.get("_id")
+        if outgoing_id and ObjectId.is_valid(str(outgoing_id)):
+            await outgoing_stock_repository.update({"_id": ObjectId(str(outgoing_id))}, {
+                "status": display_status,
+                "transferStatus": item["transferStatus"],
+                "destinationWarehouseId": transfer.get("destinationWarehouseId"),
+                "destinationWarehouseName": item.get("destinationWarehouseName"),
+                "transferArrivedAtDestination": transfer.get("arrivedAtDestination"),
+                "updatedAt": datetime.utcnow(),
+            })
+
     # Reconcile legacy outgoing rows against existing local-hub transfer records.
     # Older dispatches may have a transfer marked dispatched while their outgoing
     # stock row still says ready_for_pickup/ready_for_dispatch.
