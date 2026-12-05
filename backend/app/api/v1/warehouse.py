@@ -12729,32 +12729,53 @@ async def correct_order_route_details(
         or bool(order.get("farmerId"))
         or bool(order.get("farmerName"))
     )
-    incoming_assignment = []
-    collection_assignment = []
-    transfer_leg_assignment = None
-    if is_farmer_fulfillment:
-        # Use the same warehouse-scoped receipt resolver as the Farmer
-        # Fulfillment Transfers queue. Legacy orders may be identified by
-        # farm_direct / farmerId and receipts may link by orderNo or collection.
-        incoming_assignment = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
-        try:
-            related_collections = await warehouse_collection_repository.get_by_order(order_id)
-        except Exception:
-            related_collections = []
-        collection_assignment = [
-            row for row in related_collections
-            if str(row.get("warehouseId") or row.get("currentWarehouseId") or "") == warehouse_id
-            and row.get("deletedAt") in (None, False, "")
+    # Resolve warehouse-scoped physical records independently of the
+    # fulfillmentMethod marker. Legacy queue entries can be admitted because
+    # of a packed receipt or transfer leg even when the parent order lacks
+    # farmerId / fulfillmentMethod / logisticsMode fields.
+    incoming_assignment = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+    order_numbers = [
+        str(value).strip()
+        for value in (order.get("orderNumber"), order.get("orderNo"))
+        if value is not None and str(value).strip()
+    ]
+    incoming_refs_query = {
+        "$and": [
+            {"warehouseId": {"$in": outgoing_warehouse_ids}},
+            {"deletedAt": None},
+            {"$or": [
+                {"orderId": {"$in": outgoing_order_ids}},
+                {"orderNumber": {"$in": order_numbers}} if order_numbers else {"_id": None},
+                {"orderNo": {"$in": order_numbers}} if order_numbers else {"_id": None},
+            ]},
         ]
-        transfer_leg_assignment = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
-            "orderId": {"$in": outgoing_order_ids},
-            "$or": [
-                {"sourceWarehouseId": {"$in": outgoing_warehouse_ids}},
-                {"destinationWarehouseId": {"$in": outgoing_warehouse_ids}},
-                {"consolidationWarehouseId": {"$in": outgoing_warehouse_ids}},
-            ],
-            "deletedAt": {"$in": [None, False, ""]},
-        })
+    }
+    linked_incoming = await incoming_stock_repository.find_many(
+        incoming_refs_query, skip=0, limit=1000
+    )
+    incoming_assignment = list({
+        str(row.get("_id")): row
+        for row in [*incoming_assignment, *linked_incoming]
+        if row.get("_id")
+    }.values())
+    try:
+        related_collections = await warehouse_collection_repository.get_by_order(order_id)
+    except Exception:
+        related_collections = []
+    collection_assignment = [
+        row for row in related_collections
+        if str(row.get("warehouseId") or row.get("currentWarehouseId") or "") == warehouse_id
+        and row.get("deletedAt") in (None, False, "")
+    ]
+    transfer_leg_assignment = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+        "orderId": {"$in": outgoing_order_ids},
+        "$or": [
+            {"sourceWarehouseId": {"$in": outgoing_warehouse_ids}},
+            {"destinationWarehouseId": {"$in": outgoing_warehouse_ids}},
+            {"consolidationWarehouseId": {"$in": outgoing_warehouse_ids}},
+        ],
+        "deletedAt": {"$in": [None, False, ""]},
+    })
 
     has_persisted_assignment = (
         warehouse_id in assigned_warehouse_ids
