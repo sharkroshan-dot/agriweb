@@ -166,6 +166,7 @@ function warehouseStage(item: any): Stage {
   ].includes(transferStatus)) return "in_transfer";
   if ([
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
+    "hub_arrived_pending_receipt",
   ].includes(transferStatus)) return "to_receive";
   if (["destination_warehouse_received", "received_at_destination", "received", "hub_received", "received_at_local_hub"].includes(transferStatus)) return "to_dispatch";
   if (["dispatched_to_local_hub", "local_hub_transfer_in_transit", "hub_transfer_in_transit"].includes(transferStatus)) return "in_transfer";
@@ -520,7 +521,7 @@ export default function FulfillmentDispatchPage() {
     : "See individual orders";
   const selectedStages = [...new Set(selectedRows.map((row: any) => row.stage))] as Stage[];
   const selectedStatus = selectedStages.length === 1 ? stageMeta[selectedStages[0]].label : selectedStages.length ? "Mixed statuses" : "No selection";
-  const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical warehouse receipt" : selectedStages[0] === "partner_assigned" ? "Partner is assigned; wait for departure and track the transfer" : selectedStages[0] === "in_transfer" ? "Track transfer and confirm destination receipt" : selectedStages[0] === "to_dispatch" ? "Assign delivery partner and dispatch" : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Continue same-district delivery" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
+  const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical receipt at the destination" : selectedStages[0] === "partner_assigned" ? "Partner is assigned; wait for departure and track the transfer" : selectedStages[0] === "in_transfer" ? (selectedRouteKey === "same_district" ? "Waiting for the Local Hub to confirm physical receipt" : "Track transfer and confirm destination receipt") : selectedStages[0] === "to_dispatch" ? (selectedRouteKey === "same_district" ? "Local Hub has received the order; publish final delivery from the hub" : "Assign delivery partner and dispatch") : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Confirm destination Local Hub and dispatch" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
   const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
   const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
   const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection;
@@ -840,13 +841,15 @@ export default function FulfillmentDispatchPage() {
                             ["1", "Verify same-district route and packed-order readiness"],
                             ["2", "Dispatch orders from this warehouse to the selected Local Hub"],
                             ["3", "Local Hub manager confirms physical receipt; final delivery is then published from the hub"],
-                          ].map(([number, label]) => <div key={number} className="flex items-start gap-2.5 text-xs leading-5 text-slate-700"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 font-bold text-emerald-800">{number}</span><span>{label}</span></div>)}
+                          ].map(([number, label], index) => <div key={number} className="flex items-start gap-2.5 text-xs leading-5 text-slate-700"><span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-bold ${(selectedStages[0] === "in_transfer" && index < 2) || selectedStages[0] === "to_dispatch" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-500"}`}>{number}</span><span>{label}</span></div>)}
                         </div>
+                        {selectedStages[0] === "in_transfer" && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900"><p className="font-semibold">Awaiting Local Hub receipt</p><p className="mt-1">Warehouse dispatch has been recorded. The Local Hub manager must confirm the physical quantity received. Final delivery cannot be published before that confirmation.</p></div>}
+                        {selectedStages[0] === "to_dispatch" && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs leading-5 text-emerald-900"><p className="font-semibold">Local Hub receipt recorded</p><p className="mt-1">The next action is to publish the order from the Local Hub dashboard so an eligible final-mile delivery partner can accept it.</p></div>}
                         {sameDistrictError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs leading-5 text-rose-800">{sameDistrictError}</p>}
                         {sameDistrictSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs leading-5 text-emerald-800">{sameDistrictSuccess}</p>}
-                        <Button type="button" className="h-11 w-full bg-emerald-700 font-semibold hover:bg-emerald-800" disabled={sameDistrictSubmitting || sameDistrictHubsQuery.isLoading || !sameDistrictHubId || sameDistrictHubs.length === 0} onClick={dispatchSameDistrictOrders}>
+                        {(selectedStages[0] === "to_route" || selectedStages[0] === "review") && <Button type="button" className="h-11 w-full bg-emerald-700 font-semibold hover:bg-emerald-800" disabled={sameDistrictSubmitting || sameDistrictHubsQuery.isLoading || !sameDistrictHubId || sameDistrictHubs.length === 0} onClick={dispatchSameDistrictOrders}>
                           {sameDistrictSubmitting ? "Dispatching selected orders…" : "Confirm Hub & Dispatch Selected Orders"} <ArrowRight className="ml-2 h-4 w-4"/>
-                        </Button>
+                        </Button>}
                         <p className="text-[11px] leading-4 text-slate-500">Dispatch is recorded only after the backend confirms packing, warehouse assignment and Local Hub eligibility. Partner publication remains blocked until hub receipt is confirmed.</p>
                       </div>
                     </section>
