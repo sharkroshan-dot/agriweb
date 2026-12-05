@@ -659,16 +659,34 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
                   {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
-                  {correctionTarget && correctionTarget.source === "warehouse" && <section className="space-y-3 rounded-xl border border-amber-200 bg-white p-4">
-                    <div className="flex items-start gap-3"><div className="rounded-lg bg-amber-50 p-2 text-amber-700"><MapPin className="h-5 w-5"/></div><div><h3 className="text-sm font-bold text-slate-900">Correct delivery location</h3><p className="mt-1 text-xs leading-5 text-slate-600">Enter only the customer's delivery details. Source warehouse district is resolved from Warehouse Settings and is never entered here.</p></div></div>
-                    <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-700">Customer delivery address <span className="text-rose-600">*</span></label><Input value={correctionAddress} onChange={(event) => setCorrectionAddress(event.target.value)} placeholder="Door no., street and address" className="h-10"/></div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-700">Delivery locality / city <span className="text-rose-600">*</span></label><Input value={correctionLocality} onChange={(event) => setCorrectionLocality(event.target.value)} placeholder="Locality or city" className="h-10"/></div>
-                      <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-700">Delivery district <span className="text-rose-600">*</span></label><Input value={correctionDistrict} onChange={(event) => setCorrectionDistrict(event.target.value)} placeholder="District name" className="h-10"/></div>
+                  {correctionTarget && correctionTarget.source === "warehouse" && <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
+                    <div className="flex items-center gap-3 border-b border-emerald-100 bg-emerald-50/70 px-4 py-3">
+                      <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700"><Truck className="h-5 w-5"/></div>
+                      <div className="min-w-0"><h3 className="text-base font-bold text-slate-900">Route Review &amp; Correction</h3><p className="mt-0.5 text-xs leading-5 text-slate-600">Review and correct the delivery details to make this order ready for dispatch.</p></div>
                     </div>
-                    {correctionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">{correctionError}</p>}
-                    {correctionSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{correctionSuccess}</p>}
-                    <Button type="button" className="h-10 w-full bg-emerald-700 hover:bg-emerald-800" disabled={correctionSaving} onClick={saveRouteCorrection}>{correctionSaving ? "Saving and checking route…" : "Save delivery details & recheck route"} <ArrowRight className="ml-2 h-4 w-4"/></Button>
+                    <div className="space-y-3 p-4">
+                      <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3">
+                        <div className="mt-0.5 rounded-lg bg-amber-100 p-1.5 text-amber-700"><AlertTriangle className="h-4 w-4"/></div>
+                        <div><p className="text-sm font-bold text-amber-900">Route review required</p><p className="mt-0.5 text-xs leading-5 text-amber-800">Dispatch is blocked until the delivery details are updated and the route is checked again.</p></div>
+                      </div>
+                      <div className="overflow-hidden rounded-xl border border-emerald-200">
+                        <div className="border-b border-emerald-100 bg-emerald-50/50 px-4 py-3"><h4 className="text-sm font-bold text-emerald-900">Update Delivery Details</h4><p className="mt-0.5 text-xs text-slate-500">Fields marked * are required</p></div>
+                        <div className="space-y-3 p-4">
+                          <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Customer Delivery Address <span className="text-rose-600">*</span></label><Input value={correctionAddress} onChange={(event) => setCorrectionAddress(event.target.value)} placeholder="House no., street, area, village" className="h-10 rounded-lg"/></div>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Delivery Locality / City <span className="text-rose-600">*</span></label><Input value={correctionLocality} onChange={(event) => setCorrectionLocality(event.target.value)} placeholder="e.g., Lalgudi" className="h-10 rounded-lg"/></div>
+                            <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Delivery District <span className="text-rose-600">*</span></label><Input value={correctionDistrict} onChange={(event) => setCorrectionDistrict(event.target.value)} placeholder="e.g., Tiruchirappalli" className="h-10 rounded-lg"/></div>
+                          </div>
+                          <div className="flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-3">
+                            <div className="mt-0.5 text-blue-600"><Info className="h-4 w-4"/></div>
+                            <div><p className="text-xs font-bold text-slate-900">Source Warehouse District</p><p className="mt-0.5 text-xs leading-5 text-slate-600">Automatically taken from your warehouse address in Warehouse Settings. No manual entry is required.</p></div>
+                          </div>
+                          {correctionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">{correctionError}</p>}
+                          {correctionSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800">{correctionSuccess}</p>}
+                          <Button type="button" className="h-11 w-full rounded-lg bg-emerald-700 font-semibold hover:bg-emerald-800" disabled={correctionSaving} onClick={saveRouteCorrection}>{correctionSaving ? "Saving and rechecking route…" : "Save Delivery Details & Recheck Route"} <ArrowRight className="ml-2 h-4 w-4"/></Button>
+                        </div>
+                      </div>
+                    </div>
                   </section>}
                   {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
                   <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>Process Selected Orders ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
