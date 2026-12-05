@@ -12664,20 +12664,28 @@ async def correct_order_route_details(
     # and incoming receipts, while ordinary Warehouse Fulfillment orders use
     # outgoing_stock. A queue entry alone is not sufficient authorization;
     # at least one persisted warehouse link must match this manager's warehouse.
+    # Match the same ownership fields used by GET /me/farmer-fulfillment-transfers.
+    # That queue includes source, destination and consolidation warehouses. The
+    # old save check only recognized source-side fields, so a destination
+    # warehouse could see the order but was rejected when saving its address.
     assigned_warehouse_ids = {
         str(order.get(key) or "")
         for key in (
             "warehouseId", "sourceWarehouseId", "fulfillmentWarehouseId",
-            "currentWarehouseId", "assignedWarehouseId",
+            "currentWarehouseId", "assignedWarehouseId", "destinationWarehouseId",
+            "consolidationWarehouseId",
         )
         if order.get(key)
     }
-    for key in ("warehouseIds", "assignedWarehouseIds"):
+    for key in ("warehouseIds", "assignedWarehouseIds", "destinationWarehouseIds"):
         values = order.get(key) or []
         if isinstance(values, (list, tuple, set)):
             for value in values:
                 if isinstance(value, dict):
-                    value = value.get("warehouseId") or value.get("sourceWarehouseId") or value.get("id") or value.get("_id")
+                    value = (
+                        value.get("warehouseId") or value.get("sourceWarehouseId")
+                        or value.get("destinationWarehouseId") or value.get("id") or value.get("_id")
+                    )
                 if value:
                     assigned_warehouse_ids.add(str(value))
     for key in ("warehouseAllocations", "sourceWarehouseAllocations", "fulfillmentAllocations"):
@@ -12685,9 +12693,10 @@ async def correct_order_route_details(
         if isinstance(values, (list, tuple)):
             for allocation in values:
                 if isinstance(allocation, dict):
-                    value = allocation.get("warehouseId") or allocation.get("sourceWarehouseId") or allocation.get("assignedWarehouseId")
-                    if value:
-                        assigned_warehouse_ids.add(str(value))
+                    for field in ("warehouseId", "sourceWarehouseId", "destinationWarehouseId", "consolidationWarehouseId"):
+                        value = allocation.get(field)
+                        if value:
+                            assigned_warehouse_ids.add(str(value))
 
     delivery_pricing = order.get("deliveryPricing") if isinstance(order.get("deliveryPricing"), dict) else {}
     route_snapshot = delivery_pricing.get("route") if isinstance(delivery_pricing.get("route"), dict) else {}
