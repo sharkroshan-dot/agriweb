@@ -24,12 +24,52 @@ const ROUTES: { key: RouteKey; label: string; description: string }[] = [
 
 const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
 const routeOf = (item: any): RouteKey => {
-  const value = norm(item.routeCategory || item.farmerFulfillmentRouteType || item.warehouseRouteCategory);
+  const value = norm(
+    item.routeCategory ||
+    item.farmerFulfillmentRouteType ||
+    item.warehouseRouteCategory ||
+    item.deliveryPartnerRoute ||
+    item.deliveryRoute
+  );
   if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
   if (["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
-  if (["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
+  if (["inter_district", "destination_warehouse", "warehouse_transfer", "farmer_fulfillment_transfer"].includes(value)) {
+    // Farmer transfer rows can carry a generic workflow marker instead of
+    // their actual geographic route. Resolve that marker from verified district
+    // and distance data below before falling back to review.
+    if (value !== "farmer_fulfillment_transfer") return "inter_district";
+  }
   if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
-  if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) return "needs_location";
+
+  const sourceDistrict = norm(
+    item.sourceDistrict || item.sourceWarehouseDistrict ||
+    item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district
+  );
+  const destinationDistrict = norm(
+    item.destinationDistrict || item.deliveryDistrict || item.customerDistrict ||
+    item.destinationWarehouseDistrict || item.deliveryAddress?.district ||
+    item.deliveryAddress?.districtName || item.deliveryAddress?.city
+  );
+  const distanceValue = Number(
+    item.routeDistanceKm ?? item.warehouseToCustomerDistanceKm ??
+    item.calculatedDistanceKm ?? item.distanceKm
+  );
+  const distance = Number.isFinite(distanceValue) && distanceValue >= 0 ? distanceValue : null;
+  const thresholdValue = Number(item.nearbyThresholdKm || item.nearbyDeliveryThresholdKm || 15);
+  const threshold = Number.isFinite(thresholdValue) && thresholdValue > 0 ? thresholdValue : 15;
+
+  // Prefer actual geographic facts over stale generic "route_review" or
+  // "farmer_fulfillment_transfer" markers. An address being present does not
+  // by itself prove GPS coordinates; district and measured distance are used
+  // only when they are explicitly available.
+  if (sourceDistrict && destinationDistrict) {
+    if (sourceDistrict !== destinationDistrict) return "inter_district";
+    if (distance !== null) return distance <= threshold ? "nearby" : "same_district";
+  }
+
+  if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) {
+    return "needs_location";
+  }
   if (value === "route_review" || !value) return "route_review";
   return "route_review";
 };
