@@ -1,10 +1,27 @@
+from unittest.mock import AsyncMock
+
+import pytest
 from bson import ObjectId
 
+from app.repositories.warehouse_collection_repository import WarehouseCollectionRepository
 from app.services.warehouse_collection_service import (
     _serialize_mongo_values,
     farmer_collection_district,
     warehouse_collection_districts,
 )
+
+
+@pytest.mark.asyncio
+async def test_collection_lookup_matches_object_id_and_string_order_references(monkeypatch):
+    repository = WarehouseCollectionRepository()
+    order_id = str(ObjectId())
+    find_many = AsyncMock(return_value=[])
+    monkeypatch.setattr(repository, "find_many", find_many)
+
+    await repository.get_by_order(order_id)
+
+    query = find_many.await_args.args[0]
+    assert query["orderId"]["$in"] == [ObjectId(order_id), order_id]
 
 
 def test_serialize_mongo_values_converts_nested_object_ids():

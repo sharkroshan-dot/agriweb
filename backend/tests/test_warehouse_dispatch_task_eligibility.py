@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi import HTTPException
 
 from app.api.v1 import warehouse as warehouse_api
 from app.api.v1.warehouse import (
+    WarehouseRouteCorrectionRequest,
     _is_warehouse_dispatch_task,
     _packing_task_fully_dispatched,
     _reconcile_dispatched_packing_tasks,
@@ -62,6 +64,74 @@ def test_warehouse_dispatch_task_requires_matching_order_and_warehouse():
         {"orderId": order_id, "warehouseId": other_warehouse_id},
         str(warehouse_id),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection_matches_warehouse", [True, False])
+async def test_route_correction_checks_string_linked_collection_assignment(
+    monkeypatch, collection_matches_warehouse,
+):
+    order_id = str(ObjectId())
+    warehouse_id = str(ObjectId())
+    collection_warehouse_id = warehouse_id if collection_matches_warehouse else str(ObjectId())
+    order = {
+        "_id": ObjectId(order_id),
+        "fulfillmentMethod": "farmer",
+        "deliveryAddress": {"addressLine1": "Old address"},
+    }
+    collection = {
+        "_id": ObjectId(),
+        "orderId": order_id,
+        "warehouseId": collection_warehouse_id,
+        "deletedAt": None,
+    }
+    update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+    monkeypatch.setattr(
+        warehouse_api.WarehouseService,
+        "get_warehouse_by_manager",
+        AsyncMock(return_value={"_id": ObjectId(warehouse_id), "district": "Tiruchirappalli"}),
+    )
+    monkeypatch.setattr(warehouse_api.order_repository, "get_by_id", AsyncMock(return_value=order))
+    monkeypatch.setattr(
+        warehouse_api.order_repository,
+        "_collection",
+        SimpleNamespace(update_one=update_one),
+    )
+    monkeypatch.setattr(
+        warehouse_api.warehouse_collection_repository,
+        "find_many",
+        AsyncMock(return_value=[collection]),
+    )
+    monkeypatch.setattr(warehouse_api.incoming_stock_repository, "find_many", AsyncMock(return_value=[]))
+
+    class EmptyCollection:
+        async def find_one(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(warehouse_api.MongoDB, "get_collection", lambda _name: EmptyCollection())
+
+    request = WarehouseRouteCorrectionRequest(
+        deliveryAddress="12 Market Street",
+        deliveryLocality="Lalgudi",
+        deliveryDistrict="Tiruchirappalli",
+    )
+    if collection_matches_warehouse:
+        response = await warehouse_api.correct_order_route_details(
+            order_id,
+            request,
+            current_user={"_id": str(ObjectId()), "role": "warehouse"},
+        )
+        assert response["success"] is True
+        assert update_one.await_args.args[1]["$set"]["deliveryAddress"]["locality"] == "Lalgudi"
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            await warehouse_api.correct_order_route_details(
+                order_id,
+                request,
+                current_user={"_id": str(ObjectId()), "role": "warehouse"},
+            )
+        assert exc_info.value.status_code == 403
+        update_one.assert_not_awaited()
 
 
 @pytest.mark.asyncio

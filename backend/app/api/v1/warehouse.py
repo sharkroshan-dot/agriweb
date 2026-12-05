@@ -68,27 +68,24 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     fulfillment_method = str(
         order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
     ).strip().lower().replace("-", "_").replace(" ", "_")
-    # A completed task in warehouse_packing_tasks is the authoritative
-    # evidence that this warehouse performed the warehouse packing workflow.
-    # Accept legacy warehouse fulfillment aliases, but never pull an explicitly
-    # farmer-fulfilled order into this queue.
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower()
+    # Farmer-to-warehouse shipments are already packed by the farmer and must
+    # continue through the transfer workflow, even when legacy orders lack a
+    # fulfillmentMethod marker or have an unrelated packing-task record.
     if fulfillment_method in {
         "farmer", "farmer_fulfillment", "farmer_fulfilled",
         "farmer_fulfillment_transfer", "farmer_to_warehouse",
         "farmer_to_warehouse_fulfillment",
-    }:
+    } or logistics_mode.startswith("farmer_to_"):
         return False
+    # A completed task in warehouse_packing_tasks is the authoritative
+    # evidence that this warehouse performed the warehouse packing workflow.
+    # Accept legacy warehouse fulfillment aliases after excluding farmer transfers.
     # Do not require a particular fulfillmentMethod label here. Older
     # customer orders use several legacy values (and some have no value at all),
     # while the warehouse-owned packing task is the authoritative record that
     # this order entered and completed this warehouse's packing workflow.
-    # Explicit farmer-fulfillment orders remain excluded above. This avoids
-    # hiding correctly packed customer orders because a legacy enum differs.
-    #
-    # Also do not reject a real warehouse packing task solely because an old
-    # order snapshot still contains a farmer-to-warehouse logisticsMode. That
-    # field describes an earlier routing plan; task warehouseId + orderId
-    # establish which warehouse actually packed this order.
+    # This avoids hiding correctly packed customer orders because a legacy enum differs.
     order_id = str(order.get("_id") or order.get("id") or "")
     task_order_id = str(task.get("orderId") or "")
     task_warehouse_id = str(task.get("warehouseId") or "")
@@ -12758,10 +12755,7 @@ async def correct_order_route_details(
         for row in [*incoming_assignment, *linked_incoming]
         if row.get("_id")
     }.values())
-    try:
-        related_collections = await warehouse_collection_repository.get_by_order(order_id)
-    except Exception:
-        related_collections = []
+    related_collections = await warehouse_collection_repository.get_by_order(order_id)
     collection_assignment = [
         row for row in related_collections
         if str(row.get("warehouseId") or row.get("currentWarehouseId") or "") == warehouse_id
@@ -12837,5 +12831,9 @@ async def correct_order_route_details(
     return {
         "success": True,
         "data": _make_json_safe(refreshed),
-        "message": "Order details saved. Route classification recalculated; review the resulting route before dispatch.",
+        "message": (
+            "Delivery details saved successfully. Customer delivery details have been "
+            "updated and the route has been recalculated. The order is now ready for "
+            "route processing."
+        ),
     }

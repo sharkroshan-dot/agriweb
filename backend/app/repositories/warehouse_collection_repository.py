@@ -38,7 +38,8 @@ class WarehouseCollectionRepository(BaseRepository):
             return None
 
     async def get_by_order(self, order_id: str, collection_type: Optional[str] = None) -> List[Dict[str, Any]]:
-        query = {"orderId": ObjectId(order_id), "deletedAt": None}
+        order_ids = [ObjectId(order_id), order_id] if ObjectId.is_valid(order_id) else [order_id]
+        query = {"orderId": {"$in": order_ids}, "deletedAt": None}
         if collection_type:
             query["collectionType"] = collection_type
         return await self.find_many(query, skip=0, limit=100, sort=[("createdAt", 1)])
