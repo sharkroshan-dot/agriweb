@@ -284,7 +284,7 @@ const stopStatusLabel = (value: string) => ({
 } as Record<string, string>)[value] || value.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 export default function DeliveryPickupRoutesPage() {
-  const [routeView, setRouteView] = useState<"pickup" | "transfers" | "b2b">("pickup");
+  const [routeView, setRouteView] = useState<"pickup" | "transfers" | "hub" | "b2b">("pickup");
   const [selectedRouteId, setSelectedRouteId] = useState<string>("");
   const [datePeriod, setDatePeriod] = useState<"today" | "yesterday">("today");
   const offersQ = useQuery({
@@ -712,7 +712,7 @@ export default function DeliveryPickupRoutesPage() {
 
   // Count each transfer once across the two route categories and use the
   // driver's arrival state, not a downstream warehouse/hub receipt state.
-  const summaryTransfers = uniqueById([...warehouseTransfers, ...hubTransfers]);
+  const summaryTransfers = uniqueById(warehouseTransfers);
   const isTransferInProgress = (item: any) =>
     ["started", "picked_up", "collected", "departed_source", "in_transit", "transfer_in_progress", "out_for_delivery"].includes(normalizeRouteKey(item?.status));
   const transferInProgressCount = summaryTransfers.filter(isTransferInProgress).length;
@@ -878,9 +878,9 @@ export default function DeliveryPickupRoutesPage() {
             <div className="hidden h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-md sm:flex"><Route className="h-9 w-9" /></div>
             <div className="max-w-2xl min-w-0">
               <p className="mb-1 text-xs font-bold uppercase tracking-[0.13em] text-emerald-800 sm:text-sm">Delivery Partner Operations</p>
-              <h1 className="text-2xl font-extrabold leading-tight tracking-tight text-slate-950 sm:text-4xl">{routeView === "pickup" ? "Farm Pickup Routes" : routeView === "transfers" ? "Warehouse Transfer Routes" : "B2B Business Deliveries"}</h1>
+              <h1 className="text-2xl font-extrabold leading-tight tracking-tight text-slate-950 sm:text-4xl">{routeView === "pickup" ? "Farm Pickup Routes" : routeView === "transfers" ? "Warehouse Transfer Routes" : routeView === "hub" ? "Local Hub Transfers" : "B2B Business Deliveries"}</h1>
               <p className="mt-2 max-w-xl text-sm leading-5 text-slate-700 sm:text-base sm:leading-6">
-                {routeView === "pickup" ? "Collect packed orders from farms and deliver sealed shipments to the assigned warehouse." : routeView === "transfers" ? "Move sealed shipments between warehouses or from a warehouse to the assigned local hub." : "Deliver assigned business orders and record the recipient handover."}
+                {routeView === "pickup" ? "Collect packed orders from farms and deliver sealed shipments to the assigned warehouse." : routeView === "transfers" ? "Move sealed shipments between source and destination warehouses." : routeView === "hub" ? "Transport assigned warehouse orders from the source warehouse to the destination Local Hub." : "Deliver assigned business orders and record the recipient handover."}
               </p>
             </div>
           </div>
@@ -936,7 +936,7 @@ export default function DeliveryPickupRoutesPage() {
             <div className="flex items-center justify-between gap-3 bg-blue-50/80 px-4 py-3">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-blue-700 shadow-sm"><Truck className="h-5 w-5" /></div>
-                <div><h3 className="text-sm font-bold text-blue-950">Warehouse Transfer Routes</h3><p className="text-xs text-blue-800">Warehouse to warehouse / local hub</p></div>
+                <div><h3 className="text-sm font-bold text-blue-950">Warehouse Transfer Routes</h3><p className="text-xs text-blue-800">Warehouse to destination warehouse only</p></div>
               </div>
               <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-blue-800 ring-1 ring-blue-200">Transfer</span>
             </div>
@@ -982,7 +982,7 @@ export default function DeliveryPickupRoutesPage() {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-3">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4 sm:gap-3">
         <Button
           type="button"
           variant={routeView === "pickup" ? "default" : "outline"}
@@ -1001,7 +1001,17 @@ export default function DeliveryPickupRoutesPage() {
           aria-pressed={routeView === "transfers"}
         >
           <Truck className="mr-2 h-5 w-5" /> Warehouse Transfer Routes
-          <Badge className="ml-2" variant={routeView === "transfers" ? "secondary" : "outline"}>{warehouseTransfers.length + hubTransfers.length}</Badge>
+          <Badge className="ml-2" variant={routeView === "transfers" ? "secondary" : "outline"}>{warehouseTransfers.length}</Badge>
+        </Button>
+        <Button
+          type="button"
+          variant={routeView === "hub" ? "default" : "outline"}
+          className={routeView === "hub" ? "h-12 rounded-xl bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800 sm:text-base" : "h-12 rounded-xl border-slate-200 bg-white text-sm font-semibold text-slate-700 shadow-sm hover:bg-emerald-50 sm:text-base"}
+          onClick={() => setRouteView("hub")}
+          aria-pressed={routeView === "hub"}
+        >
+          <Warehouse className="mr-2 h-5 w-5" /> Local Hub Transfers
+          <Badge className="ml-2" variant={routeView === "hub" ? "secondary" : "outline"}>{hubTransfers.length}</Badge>
         </Button>
         <Button
           type="button"
@@ -1064,13 +1074,13 @@ export default function DeliveryPickupRoutesPage() {
 
       {routeView === "transfers" && (
         <>
-      {warehouseTransfers.length === 0 && hubTransfers.length === 0 && (
+      {warehouseTransfers.length === 0 && (
         <Card>
           <CardContent className="p-8 text-center">
             <Truck className="mx-auto h-10 w-10 text-slate-400" />
             <h3 className="mt-3 font-semibold text-slate-900">No transfers for {datePeriod}</h3>
             <p className="mt-1 text-sm text-muted-foreground">Transfers assigned to your delivery-partner account appear here. Check Today/Yesterday or confirm that the warehouse assigned the transfer to your account.</p>
-            <Button className="mt-4" variant="outline" onClick={() => { void Promise.all([warehouseTransfersQ.refetch(), hubTransfersQ.refetch()]); }}>Refresh transfers</Button>
+            <Button className="mt-4" variant="outline" onClick={() => void warehouseTransfersQ.refetch()}>Refresh warehouse transfers</Button>
           </CardContent>
         </Card>
       )}
@@ -1222,34 +1232,51 @@ export default function DeliveryPickupRoutesPage() {
         </section>
       )}
 
-      {hubTransfers.length > 0 && (
-        <Card className="border-indigo-200">
-          <CardHeader className="border-b bg-indigo-50/70">
-            <CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-5 w-5"/>Warehouse → Local Hub Transfers</CardTitle>
-            <p className="text-sm text-muted-foreground">Transport the sealed order to its assigned local hub. Record departure and physical arrival; the hub must separately confirm receipt.</p>
-          </CardHeader>
-          <CardContent className="space-y-3 p-5">
-            {hubTransfers.map((transfer:any)=>(
-              <div key={transfer.id} className="rounded-xl border p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="space-y-1">
-                    <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
-                    <p className="text-sm text-muted-foreground">Destination: {transfer.localHubName || "Assigned local hub"}</p>
-                    <p className="text-sm text-muted-foreground">Quantity: {transfer.quantity ?? "See sealed manifest"} · Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {transfer.status==="assigned"&&<Button onClick={()=>actOnHubTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>}
-                    {["in_transit","started"].includes(String(transfer.status))&&<Button onClick={()=>actOnHubTransfer(transfer,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>Arrived at Local Hub</Button>}
-                    {transfer.status==="arrived_at_hub"&&<Badge variant="outline">Waiting for hub receipt</Badge>}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
+        </>
       )}
 
-        </>
+      {routeView === "hub" && (
+        <section className="space-y-4">
+          {hubTransfers.length === 0 ? (
+            <Card className="border-indigo-200">
+              <CardContent className="p-8 text-center">
+                <Warehouse className="mx-auto h-10 w-10 text-slate-400"/>
+                <h3 className="mt-3 font-semibold text-slate-900">No Local Hub transfers assigned</h3>
+                <p className="mt-1 text-sm text-muted-foreground">Warehouse-to-Local-Hub assignments appear here after a warehouse assigns you as the pickup partner. Warehouse-to-warehouse transfers are kept in the separate Warehouse Transfer Routes section.</p>
+                <Button className="mt-4" variant="outline" onClick={() => void hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh Local Hub Transfers</Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="border-indigo-200">
+              <CardHeader className="border-b bg-indigo-50/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-5 w-5"/>Warehouse → Local Hub Transfers</CardTitle>
+                  <Button variant="outline" size="sm" onClick={() => void hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+                </div>
+                <p className="text-sm text-muted-foreground">Only orders assigned to your delivery-partner account for transport from a source warehouse to a Local Hub appear here. Record departure and physical arrival; the hub must separately confirm receipt.</p>
+              </CardHeader>
+              <CardContent className="space-y-3 p-5">
+                {hubTransfers.map((transfer:any)=>(
+                  <div key={transfer.id} className="rounded-xl border p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="space-y-1">
+                        <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
+                        <p className="text-sm text-muted-foreground">Source warehouse: {transfer.sourceWarehouseName || "Source warehouse"}</p>
+                        <p className="text-sm text-muted-foreground">Destination Local Hub: {transfer.localHubName || "Assigned local hub"}</p>
+                        <p className="text-sm text-muted-foreground">Quantity: {transfer.quantity ?? "See sealed manifest"} · Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {transfer.status==="assigned"&&<Button onClick={()=>actOnHubTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>}
+                        {["in_transit","started"].includes(String(transfer.status))&&<Button onClick={()=>actOnHubTransfer(transfer,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>Arrived at Local Hub</Button>}
+                        {transfer.status==="arrived_at_hub"&&<Badge variant="outline">Waiting for hub receipt</Badge>}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+        </section>
       )}
 
       {routeView === "pickup" && (
