@@ -141,6 +141,8 @@ function warehouseStage(item: any): Stage {
     item.transferStatus ||
     item.warehouseFulfillmentStage
   );
+  // Partner assignment requires a persisted partner identity. A timestamp or
+  // display name left by an old/failed request is not proof of assignment.
   const hasTransferPartner = Boolean(
     item.assignedTransferPartnerId ||
     item.assignedTransferPartnerUserId ||
@@ -148,9 +150,14 @@ function warehouseStage(item: any): Stage {
     item.assignedPartnerUserId ||
     item.transferLeg?.assignedDeliveryPartnerId ||
     item.transferLeg?.assignedPartnerUserId ||
-    item.transferAssignedAt ||
-    item.assignedPartnerName ||
-    item.transferPartnerName
+    item.transferTeamId ||
+    item.transferTeamUserId
+  );
+  const hasTransferStarted = Boolean(
+    item.transferStartedAt ||
+    item.startedAt ||
+    item.transferLeg?.transferStartedAt ||
+    item.transferLeg?.startedAt
   );
   const hasDestinationTransfer = Boolean(
     routeOf(item) === "inter_district" ||
@@ -159,14 +166,14 @@ function warehouseStage(item: any): Stage {
     item.transferLeg?.legType === "warehouse_to_destination_warehouse"
   );
 
-  // Do not let the assignment's partner IDs mask a later transfer-leg status.
-  // Do not show an order as in transit unless a real transfer partner is attached.
-  // Legacy records can retain an in_transit status after an incomplete assignment.
+  // "Dispatched" is not the same as "partner started the trip". Only a
+  // persisted start timestamp plus a real partner identity means in transit.
   if ([
     "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
-    "in_transit", "started",
+    "in_transit", "started", "local_hub_transfer_in_transit", "hub_transfer_in_transit",
   ].includes(transferStatus)) {
-    if (hasTransferPartner) return "in_transfer";
+    if (hasTransferPartner && hasTransferStarted) return "in_transfer";
+    if (hasTransferPartner) return "partner_assigned";
     return "to_route";
   }
   if ([
@@ -174,9 +181,8 @@ function warehouseStage(item: any): Stage {
     "hub_arrived_pending_receipt",
   ].includes(transferStatus)) return "to_receive";
   if (["destination_warehouse_received", "received_at_destination", "received", "hub_received", "received_at_local_hub"].includes(transferStatus)) return "to_dispatch";
-  if (["dispatched_to_local_hub", "local_hub_transfer_in_transit", "hub_transfer_in_transit"].includes(transferStatus)) {
-    if (hasTransferPartner) return "in_transfer";
-    return "to_route";
+  if (["dispatched_to_local_hub"].includes(transferStatus)) {
+    return hasTransferPartner ? "partner_assigned" : "to_route";
   }
   if ([
     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
