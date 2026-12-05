@@ -12708,29 +12708,22 @@ async def correct_order_route_details(
     ).strip().lower() in {"farmer", "farmer_fulfillment", "farmer-fulfillment"} or (
         "farmer" in str(order.get("logisticsMode") or "").strip().lower()
     )
-    incoming_assignment = None
-    collection_assignment = None
+    incoming_assignment = []
+    collection_assignment = []
     if is_farmer_fulfillment:
-        incoming_assignment = await MongoDB.get_collection("incoming_stock").find_one({
-            "$and": [
-                {"orderId": {"$in": outgoing_order_ids}},
-                {"$or": [
-                    {"warehouseId": {"$in": outgoing_warehouse_ids}},
-                    {"currentWarehouseId": {"$in": outgoing_warehouse_ids}},
-                ]},
-                {"deletedAt": None},
-            ]
-        })
-        collection_assignment = await MongoDB.get_collection("warehouse_collections").find_one({
-            "$and": [
-                {"orderId": {"$in": outgoing_order_ids}},
-                {"$or": [
-                    {"warehouseId": {"$in": outgoing_warehouse_ids}},
-                    {"currentWarehouseId": {"$in": outgoing_warehouse_ids}},
-                ]},
-                {"deletedAt": None},
-            ]
-        })
+        # Reuse the shared legacy-aware receipt resolver: some Farmer
+        # Fulfillment receipts are linked through order number / collectionId
+        # instead of a direct orderId field.
+        incoming_assignment = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+        try:
+            related_collections = await warehouse_collection_repository.get_by_order(order_id)
+        except Exception:
+            related_collections = []
+        collection_assignment = [
+            row for row in related_collections
+            if str(row.get("warehouseId") or row.get("currentWarehouseId") or "") == warehouse_id
+            and row.get("deletedAt") in (None, False, "")
+        ]
 
     has_persisted_assignment = (
         warehouse_id in assigned_warehouse_ids
