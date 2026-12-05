@@ -651,7 +651,7 @@ export default function FulfillmentDispatchPage() {
                   <section className="overflow-hidden rounded-xl border border-sky-200 bg-white">
                     <div className="flex items-center gap-2 border-b border-sky-100 bg-sky-50 px-3.5 py-3">
                       <MapPin className="h-4 w-4 text-sky-700"/>
-                      <h3 className="text-sm font-bold text-slate-900">Customer Delivery Details</h3>
+                      <h3 className="text-sm font-bold text-slate-900">Customer Delivery Address</h3>
                     </div>
                     <div className="grid gap-3 p-3.5 sm:grid-cols-2">
                       <div className="min-w-0">
@@ -693,7 +693,7 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
                   {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
-                  {correctionTarget && correctionTarget.source === "warehouse" && <>
+                  {correctionTarget && <>
                     <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-sm">
                       <div className="flex items-center justify-between gap-3 border-b border-sky-100 bg-sky-50 px-4 py-3">
                         <div className="flex min-w-0 items-center gap-2.5">
@@ -704,17 +704,36 @@ export default function FulfillmentDispatchPage() {
                       </div>
                       <div className="space-y-3 p-4">
                         {(() => {
-                          const currentAddress = correctionTarget.deliveryAddress || correctionTarget.shippingAddress || correctionTarget.customerAddress;
+                          const currentAddress =
+                            correctionTarget.deliveryAddress ||
+                            correctionTarget.shippingAddress ||
+                            correctionTarget.customerAddress ||
+                            correctionTarget.deliveryDetails?.address ||
+                            correctionTarget.shippingDetails?.address ||
+                            correctionTarget.customer?.deliveryAddress ||
+                            correctionTarget.customer?.address ||
+                            correctionTarget.address;
                           const addressText = typeof currentAddress === "string" ? currentAddress.trim() : currentAddress && typeof currentAddress === "object" ? [
                             currentAddress.addressLine1, currentAddress.addressLine2, currentAddress.street,
-                            currentAddress.address, currentAddress.locality, currentAddress.village,
-                            currentAddress.town, currentAddress.city, currentAddress.postalCode
+                            currentAddress.address, currentAddress.landmark, currentAddress.locality,
+                            currentAddress.village, currentAddress.town, currentAddress.city,
+                            currentAddress.state, currentAddress.postalCode || currentAddress.pincode
                           ].filter(Boolean).join(", ") : "";
-                          const districtText = correctionTarget.deliveryDistrict || correctionTarget.destinationDistrict || correctionTarget.customerDistrict ||
-                            (currentAddress && typeof currentAddress === "object" ? currentAddress.district || currentAddress.districtName : "");
+                          const districtText = correctionTarget.deliveryDistrict ||
+                            correctionTarget.destinationDistrict ||
+                            correctionTarget.customerDistrict ||
+                            correctionTarget.customer?.district ||
+                            (currentAddress && typeof currentAddress === "object" ? currentAddress.district || currentAddress.districtName : "") ||
+                            correctionTarget.district;
+                          const localityText = correctionTarget.deliveryLocality ||
+                            correctionTarget.locality ||
+                            (currentAddress && typeof currentAddress === "object" ? currentAddress.locality || currentAddress.village || currentAddress.town || currentAddress.city : "") ||
+                            correctionTarget.customer?.locality ||
+                            correctionTarget.customer?.city;
                           const hasAddress = Boolean(addressText);
                           return <>
                             <p className="break-words text-sm font-semibold leading-6 text-slate-800">{hasAddress ? addressText : "Delivery address not provided"}</p>
+                            <p className="text-xs text-slate-600"><span className="font-semibold text-slate-700">Locality:</span> {localityText || "Location unavailable"}</p>
                             <p className="text-xs text-slate-600"><span className="font-semibold text-slate-700">District:</span> {districtText || "Location unavailable"}</p>
                             {!hasAddress && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-800">This order has no saved delivery address. Dispatch remains blocked until the address is corrected in the order record.</div>}
                           </>;
