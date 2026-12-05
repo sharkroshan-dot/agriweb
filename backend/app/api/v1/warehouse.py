@@ -12630,30 +12630,35 @@ async def correct_order_route_details(
         for key in ("warehouseId", "sourceWarehouseId", "fulfillmentWarehouseId")
         if order.get(key)
     }
-    if warehouse_id not in assigned_warehouse_ids:
+
+    # Warehouse Fulfillment orders are listed from outgoing_stock. In legacy
+    # records the parent order may not carry warehouseId/sourceWarehouseId,
+    # even though its packed outgoing rows are correctly scoped to this
+    # warehouse. Treat that persisted outgoing row as authoritative proof of
+    # assignment; do not weaken the check to address/district matching alone.
+    outgoing_order_ids = [ObjectId(order_id), order_id]
+    outgoing_warehouse_ids = [ObjectId(warehouse_id), warehouse_id]
+    outgoing_assignment = await MongoDB.get_collection("outgoing_stock").find_one({
+        "orderId": {"$in": outgoing_order_ids},
+        "warehouseId": {"$in": outgoing_warehouse_ids},
+        "deletedAt": None,
+    })
+    if warehouse_id not in assigned_warehouse_ids and not outgoing_assignment:
         raise HTTPException(status_code=403, detail="This order is not assigned to your warehouse")
-    address = order.get("deliveryAddress") if isinstance(order.get("deliveryAddress"), dict) else {}
+
+    raw_address = order.get("deliveryAddress")
+    address = dict(raw_address) if isinstance(raw_address, dict) else (
+        {"addressLine1": raw_address} if isinstance(raw_address, str) and raw_address.strip() else {}
+    )
     address.update({
         "addressLine1": data.deliveryAddress.strip(),
         "locality": data.deliveryLocality.strip(),
         "district": data.deliveryDistrict.strip(),
     })
-    # The source district belongs to the assigned warehouse, not to the
-    # customer/order form. Resolve it from the same warehouse settings record
-    # used by warehouse operations and never trust a manually typed value.
-    warehouse_address_value = warehouse.get("address")
-    warehouse_address = warehouse_address_value if isinstance(warehouse_address_value, dict) else {}
-    source_district = str(
-        warehouse.get("district")
-        or warehouse.get("districtName")
-        or warehouse.get("city")
-        or warehouse_address.get("district")
-        or warehouse_address.get("districtName")
-        or warehouse_address.get("city")
-        or warehouse_address.get("town")
-        or warehouse_address.get("municipality")
-        or ""
-    ).strip()
+
+    # Resolve the source district through the shared warehouse-location
+    # helper so current and legacy Warehouse Settings field shapes are handled.
+    source_district = warehouse_district(warehouse)
     if not source_district:
         raise HTTPException(
             status_code=409,
@@ -12672,6 +12677,7 @@ async def correct_order_route_details(
         "sourceWarehouseDistrict": source_district,
         "sourceDistrict": source_district,
         "routeCategory": route_category,
+        "warehouseRouteCategory": route_category,
         "routeDataComplete": True,
         "routeReviewReason": None,
         "routeReviewDetails": None,
