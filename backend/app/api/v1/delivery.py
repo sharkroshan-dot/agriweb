@@ -5656,13 +5656,53 @@ async def get_my_farmer_fulfillment_hub_transfers(current_user: dict = Depends(g
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can view assigned hub transfers")
     transfers_collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+    user_oid = ObjectId(str(current_user["_id"]))
+    partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    assignment_values = [user_oid, str(current_user["_id"])]
+    if ObjectId.is_valid(profile_id):
+        assignment_values.extend([ObjectId(profile_id), profile_id])
     rows = await transfers_collection.find({
-        "assignedPartnerUserId": ObjectId(str(current_user["_id"])),
+        "assignedPartnerUserId": user_oid,
         "deletedAt": None,
         "status": {"$in": ["assigned", "accepted", "pickup_started", "picked_up", "in_transit", "arrived_at_hub"]},
     }).sort("assignedAt", -1).to_list(length=200)
+
+    # Same-district warehouse fulfillment assignments are saved in
+    # warehouse_order_transfers, not farmer_fulfillment_hub_transfers.
+    # Include those canonical Local Hub records in this same Delivery Partner
+    # section so the assignment made by the warehouse is actually visible.
+    warehouse_transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+    canonical_rows = await warehouse_transfer_collection.find({
+        "destinationFacilityType": "local_hub",
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
+        "$or": [
+            {"transferTeamUserId": {"$in": assignment_values}},
+            {"transferTeamId": {"$in": assignment_values}},
+            {"assignedPartnerUserId": {"$in": assignment_values}},
+            {"assignedDeliveryPartnerId": {"$in": assignment_values}},
+        ],
+    }).sort("assignedAt", -1).to_list(length=200)
+    existing_ids = {str(row.get("_id")) for row in rows}
+    for transfer in canonical_rows:
+        if str(transfer.get("_id")) in existing_ids:
+            continue
+        normalized_status = {
+            "arrived_at_destination": "arrived_at_hub",
+        }.get(str(transfer.get("status") or "").lower(), str(transfer.get("status") or "assigned").lower())
+        rows.append({
+            **transfer,
+            "localHubId": transfer.get("destinationWarehouseId"),
+            "localHubName": transfer.get("localHubName") or transfer.get("destinationWarehouseName") or "Local Hub",
+            "assignedPartnerUserId": transfer.get("transferTeamUserId") or transfer.get("assignedPartnerUserId"),
+            "assignedDeliveryPartnerId": transfer.get("transferTeamId") or transfer.get("assignedDeliveryPartnerId"),
+            "status": normalized_status,
+            "isWarehouseFulfillmentOrder": True,
+        })
+        existing_ids.add(str(transfer.get("_id")))
     output = []
-    hubs_collection = MongoDB.get_collection("fulfillment_hubs")
+    hubs_collection = MongoDB.get_collection("warehouses")
     warehouses_collection = MongoDB.get_collection("warehouses")
     for row in rows:
         order_id = str(row.get("orderId") or "")
@@ -5705,10 +5745,100 @@ async def update_my_farmer_fulfillment_hub_transfer_status(
         raise HTTPException(status_code=403, detail="Only delivery partners can update hub transfers")
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer ID")
+    user_oid = ObjectId(str(current_user["_id"]))
+    partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    assignment_values = [user_oid, str(current_user["_id"])]
+    if ObjectId.is_valid(profile_id):
+        assignment_values.extend([ObjectId(profile_id), profile_id])
+
+    # Handle the canonical same-district warehouse Local Hub transfer record.
+    # This is the collection written by the warehouse Assign Pickup Partner action.
+    warehouse_transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_transfer = await warehouse_transfer_collection.find_one({
+        "_id": ObjectId(transfer_id),
+        "destinationFacilityType": "local_hub",
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"transferTeamUserId": {"$in": assignment_values}},
+            {"transferTeamId": {"$in": assignment_values}},
+            {"assignedPartnerUserId": {"$in": assignment_values}},
+            {"assignedDeliveryPartnerId": {"$in": assignment_values}},
+        ],
+    })
+    if warehouse_transfer:
+        current = str(warehouse_transfer.get("status") or "").strip().lower()
+        if transfer_status == "started":
+            if current != "assigned":
+                raise HTTPException(status_code=409, detail=f"Local Hub transfer cannot start from status {current}")
+            next_status, time_field = "in_transit", "startedAt"
+        elif transfer_status == "arrived_at_hub":
+            if current != "in_transit":
+                raise HTTPException(status_code=409, detail="The transfer must be in transit before Local Hub arrival can be confirmed")
+            next_status, time_field = "arrived_at_destination", "arrivedAtDestination"
+        else:
+            raise HTTPException(status_code=422, detail="Use Start Transfer or Arrived at Local Hub for this warehouse transfer")
+        now = datetime.utcnow()
+        result = await warehouse_transfer_collection.update_one(
+            {"_id": warehouse_transfer["_id"], "status": current},
+            {"$set": { "status": next_status, time_field: now, "updatedAt": now },
+             "$push": {"routeTimeline": {
+                 "status": next_status,
+                 "label": "Transfer started" if transfer_status == "started" else "Arrived at Local Hub",
+                 "recordedAt": now,
+                 "recordedBy": str(current_user["_id"]),
+             }}},
+        )
+        if not result.modified_count:
+            raise HTTPException(status_code=409, detail="Local Hub transfer status changed. Refresh and try again.")
+        order_id = str(warehouse_transfer.get("orderId") or "")
+        if ObjectId.is_valid(order_id):
+            if transfer_status == "started":
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "local_hub_transfer_in_transit",
+                    "warehouseFulfillmentStage": "local_hub_transfer_in_transit",
+                    "transferStartedAt": now,
+                    "updatedAt": now,
+                })
+                await MongoDB.get_collection("outgoing_stock").update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "in_transit", "transferStatus": "local_hub_transfer_in_transit",
+                              "transferStartedAt": now, "updatedAt": now}},
+                )
+            else:
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "hub_arrived_pending_receipt",
+                    "warehouseFulfillmentStage": "hub_arrived_pending_receipt",
+                    "transferArrivedAtDestination": now,
+                    "updatedAt": now,
+                })
+                await MongoDB.get_collection("outgoing_stock").update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "arrived_at_destination", "transferStatus": "hub_arrived_pending_receipt",
+                              "transferArrivedAtDestination": now, "updatedAt": now}},
+                )
+                order = await order_repository.get_by_id(order_id)
+                if order:
+                    try:
+                        await NotificationService.send_order_workflow_update(
+                            order, stage="hub_arrived_pending_receipt",
+                            title=f"Order #{order.get('orderNumber') or order_id}: arrived at local hub",
+                            message="The transfer partner recorded arrival at the Local Hub. Hub staff must confirm physical receipt before final delivery can begin.",
+                            actor_role="delivery",
+                        )
+                    except Exception:
+                        logger.exception("Unable to notify Local Hub about warehouse transfer arrival")
+        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isWarehouseFulfillmentOrder": True},
+                "message": "Transfer started" if transfer_status == "started" else "Arrival at Local Hub recorded. Hub staff must confirm receipt."}
+
     collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
     transfer = await collection.find_one({
         "_id": ObjectId(transfer_id),
-        "assignedPartnerUserId": ObjectId(str(current_user["_id"])),
+        "assignedPartnerUserId": user_oid,
         "deletedAt": None,
     })
     if not transfer:
