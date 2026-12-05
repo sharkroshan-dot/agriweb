@@ -409,8 +409,16 @@ export default function FulfillmentDispatchPage() {
       setCorrectionError("The selected order is missing its database order ID. Refresh and try again.");
       return;
     }
-    if (correctionAddress.trim().length < 5 || correctionLocality.trim().length < 2 || correctionDistrict.trim().length < 2) {
-      setCorrectionError("Enter the complete delivery address, locality / city and delivery district.");
+    if (correctionAddress.trim().length < 5) {
+      setCorrectionError("Customer Delivery Address must contain at least 5 characters. Enter the house number, street / area and a nearby landmark; a single character or house number alone is not a complete delivery address.");
+      return;
+    }
+    if (correctionLocality.trim().length < 2) {
+      setCorrectionError("Delivery Locality / City must contain at least 2 characters.");
+      return;
+    }
+    if (correctionDistrict.trim().length < 2) {
+      setCorrectionError("Delivery District must contain at least 2 characters.");
       return;
     }
     setCorrectionSaving(true);
@@ -426,7 +434,19 @@ export default function FulfillmentDispatchPage() {
       setCorrectionSuccess("Delivery details saved. Route classification has been refreshed.");
     } catch (error: any) {
       const detail = error?.response?.data?.detail;
-      setCorrectionError(typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Could not save route details.");
+      if (Array.isArray(detail)) {
+        const messages = detail.map((item: any) => {
+          const field = Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "";
+          const label = field === "deliveryAddress" ? "Customer Delivery Address" : field === "deliveryLocality" ? "Delivery Locality / City" : field === "deliveryDistrict" ? "Delivery District" : "Delivery details";
+          if (item?.type === "string_too_short" || String(item?.msg || "").toLowerCase().includes("at least")) {
+            return field === "deliveryAddress" ? "Customer Delivery Address must contain at least 5 characters. Enter the complete house number, street / area and landmark." : `${label} is too short. Please enter the complete value.`;
+          }
+          return `${label}: ${item?.msg || "is invalid"}`;
+        });
+        setCorrectionError(messages.join(" "));
+      } else {
+        setCorrectionError(typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Could not save route details.");
+      }
     } finally {
       setCorrectionSaving(false);
     }
@@ -753,7 +773,7 @@ export default function FulfillmentDispatchPage() {
                       <div className="overflow-hidden rounded-xl border border-emerald-200">
                         <div className="border-b border-emerald-100 bg-emerald-50/50 px-4 py-3"><h4 className="text-sm font-bold text-emerald-900">Update Delivery Details</h4><p className="mt-0.5 text-xs text-slate-500">Fields marked * are required</p></div>
                         <div className="space-y-3 p-4">
-                          <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Customer Delivery Address <span className="text-rose-600">*</span></label><Input value={correctionAddress} onChange={(event) => setCorrectionAddress(event.target.value)} placeholder="House no., street, area, village" className="h-10 rounded-lg"/></div>
+                          <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Customer Delivery Address <span className="text-rose-600">*</span></label><Input value={correctionAddress} onChange={(event) => setCorrectionAddress(event.target.value)} placeholder="House no., street, area, landmark" minLength={5} maxLength={500} required className="h-10 rounded-lg"/></div>
                           <div className="grid gap-3 sm:grid-cols-2">
                             <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Delivery Locality / City <span className="text-rose-600">*</span></label><Input value={correctionLocality} onChange={(event) => setCorrectionLocality(event.target.value)} placeholder="e.g., Lalgudi" className="h-10 rounded-lg"/></div>
                             <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Delivery District <span className="text-rose-600">*</span></label><Input value={correctionDistrict} onChange={(event) => setCorrectionDistrict(event.target.value)} placeholder="e.g., Tiruchirappalli" className="h-10 rounded-lg"/></div>
