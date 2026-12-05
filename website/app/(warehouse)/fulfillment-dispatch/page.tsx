@@ -143,21 +143,21 @@ function warehouseStage(item: any): Stage {
   );
   // Partner assignment requires a persisted partner identity. A timestamp or
   // display name left by an old/failed request is not proof of assignment.
-  const hasTransferPartner = Boolean(
+  const partnerIdentity = String(
     item.assignedTransferPartnerId ||
-    item.assignedTransferPartnerUserId ||
     item.assignedDeliveryPartnerId ||
-    item.assignedPartnerUserId ||
     item.transferLeg?.assignedDeliveryPartnerId ||
-    item.transferLeg?.assignedPartnerUserId ||
     item.transferTeamId ||
-    item.transferTeamUserId
-  );
+    ""
+  ).trim();
+  const hasTransferPartner = /^[a-f0-9]{24}$/i.test(partnerIdentity);
   const hasTransferStarted = Boolean(
     item.transferStartedAt ||
     item.startedAt ||
+    item.partnerStartedAt ||
     item.transferLeg?.transferStartedAt ||
-    item.transferLeg?.startedAt
+    item.transferLeg?.startedAt ||
+    item.transferLeg?.partnerStartedAt
   );
   const hasDestinationTransfer = Boolean(
     routeOf(item) === "inter_district" ||
