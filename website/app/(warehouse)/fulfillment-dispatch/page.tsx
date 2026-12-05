@@ -693,7 +693,35 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
                   {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
-                  {correctionTarget && correctionTarget.source === "warehouse" && <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
+                  {correctionTarget && correctionTarget.source === "warehouse" && <>
+                    <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-sm">
+                      <div className="flex items-center justify-between gap-3 border-b border-sky-100 bg-sky-50 px-4 py-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="rounded-lg bg-sky-100 p-2 text-sky-700"><MapPin className="h-4 w-4"/></div>
+                          <h3 className="text-sm font-bold text-slate-900">Customer Delivery Address</h3>
+                        </div>
+                        <Badge className="shrink-0 border-sky-200 bg-sky-100 text-sky-800">Current</Badge>
+                      </div>
+                      <div className="space-y-3 p-4">
+                        {(() => {
+                          const currentAddress = correctionTarget.deliveryAddress || correctionTarget.shippingAddress || correctionTarget.customerAddress;
+                          const addressText = typeof currentAddress === "string" ? currentAddress.trim() : currentAddress && typeof currentAddress === "object" ? [
+                            currentAddress.addressLine1, currentAddress.addressLine2, currentAddress.street,
+                            currentAddress.address, currentAddress.locality, currentAddress.village,
+                            currentAddress.town, currentAddress.city, currentAddress.postalCode
+                          ].filter(Boolean).join(", ") : "";
+                          const districtText = correctionTarget.deliveryDistrict || correctionTarget.destinationDistrict || correctionTarget.customerDistrict ||
+                            (currentAddress && typeof currentAddress === "object" ? currentAddress.district || currentAddress.districtName : "");
+                          const hasAddress = Boolean(addressText);
+                          return <>
+                            <p className="break-words text-sm font-semibold leading-6 text-slate-800">{hasAddress ? addressText : "Delivery address not provided"}</p>
+                            <p className="text-xs text-slate-600"><span className="font-semibold text-slate-700">District:</span> {districtText || "Location unavailable"}</p>
+                            {!hasAddress && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-800">This order has no saved delivery address. Dispatch remains blocked until the address is corrected in the order record.</div>}
+                          </>;
+                        })()}
+                      </div>
+                    </section>
+                    <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
                     <div className="flex items-center gap-3 border-b border-emerald-100 bg-emerald-50/70 px-4 py-3">
                       <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700"><Truck className="h-5 w-5"/></div>
                       <div className="min-w-0"><h3 className="text-base font-bold text-slate-900">Route Review &amp; Correction</h3><p className="mt-0.5 text-xs leading-5 text-slate-600">Review and correct the delivery details to make this order ready for dispatch.</p></div>
@@ -721,7 +749,8 @@ export default function FulfillmentDispatchPage() {
                         </div>
                       </div>
                     </div>
-                  </section>}
+                  </section>
+                  </>}
                   {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
                   <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>Process Selected Orders ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
                   <p className="text-center text-[11px] leading-4 text-slate-500">Opens the existing route-specific workflow with its backend validations.</p>
