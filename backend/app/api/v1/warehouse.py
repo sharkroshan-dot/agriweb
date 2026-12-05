@@ -12775,6 +12775,8 @@ async def correct_order_route_details(
         "sourceDistrict": source_district,
         "routeCategory": route_category,
         "warehouseRouteCategory": route_category,
+        "farmerFulfillmentRouteType": route_category,
+        "farmerFulfillmentRouteCategory": route_category,
         "routeDataComplete": True,
         "routeReviewReason": None,
         "routeReviewDetails": None,
