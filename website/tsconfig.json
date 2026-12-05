@@ -28,10 +28,11 @@
     "**/*.tsx",
     ".next-codex-fresh/types/**/*.ts",
     ".next-codex/types/**/*.ts",
+    ".next-dev/types/**/*.ts",
+    ".next-persist-test/types/**/*.ts",
     ".next-temp/types/**/*.ts",
     ".next/types/**/*.ts",
-    "next-env.d.ts",
-    ".next-persist-test/types/**/*.ts"
+    "next-env.d.ts"
   ],
   "exclude": [
     "node_modules",

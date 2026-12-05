@@ -1,0 +1,1061 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, ArrowDownToLine, ArrowLeftRight, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, ClipboardCheck, Clock3, Filter, Info, Leaf, MapPin, MousePointer2, Package, RefreshCw, Route, Search, Truck, Warehouse } from "lucide-react";
+import { Card, CardContent } from "../../components/ui/card";
+import { Button } from "../../components/ui/button";
+import { Badge } from "../../components/ui/badge";
+import { Input } from "../../components/ui/input";
+import { api } from "../../lib/api/client";
+
+type Source = "farmer" | "warehouse";
+type Stage = "to_receive" | "to_route" | "partner_assigned" | "in_transfer" | "to_dispatch" | "delivered" | "review";
+type RouteKey = "nearby" | "same_district" | "inter_district" | "multi_warehouse" | "needs_location" | "route_review";
+
+const ROUTES: { key: RouteKey; label: string; description: string }[] = [
+  { key: "nearby", label: "Nearby Direct Delivery", description: "Within the configured nearby threshold; no warehouse transfer." },
+  { key: "same_district", label: "Same-District Route", description: "Same-district route through the designated local hub or warehouse, as required." },
+  { key: "inter_district", label: "Inter-District Transfer", description: "Transfer to the destination district warehouse before final delivery." },
+  { key: "multi_warehouse", label: "Multi-Warehouse Consolidation", description: "Order portions from multiple source warehouses must be consolidated." },
+  { key: "route_review", label: "Route Review Required", description: "Route or operational prerequisites need staff review." },
+  { key: "needs_location", label: "Needs Location Data", description: "Customer or warehouse location data is missing or incomplete." },
+];
+
+const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
+const routeOf = (item: any): RouteKey => {
+  // Prefer workflow-specific route decisions over the generic persisted
+  // routeCategory. Older orders can retain routeCategory="route_review" even
+  // after their farmer transfer or warehouse route has been resolved.
+  const specificValue = norm(
+    item.farmerFulfillmentRouteType ||
+    item.warehouseRouteCategory ||
+    item.deliveryPartnerRoute ||
+    item.deliveryRoute
+  );
+  const value = specificValue || norm(item.routeCategory);
+  if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
+  if (["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
+  if (["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
+  if (value === "farmer_fulfillment_transfer") {
+    // This marker confirms the warehouse-transfer workflow, not the geographic
+    // route itself. Resolve the destination from districts below.
+  }
+  if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
+
+  const sourceDistrict = norm(
+    item.sourceDistrict || item.sourceWarehouseDistrict ||
+    item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district
+  );
+  const destinationDistrict = norm(
+    item.destinationDistrict || item.deliveryDistrict || item.customerDistrict ||
+    item.destinationWarehouseDistrict || item.deliveryAddress?.district ||
+    item.deliveryAddress?.districtName || item.deliveryAddress?.city
+  );
+  const distanceValue = Number(
+    item.routeDistanceKm ?? item.warehouseToCustomerDistanceKm ??
+    item.calculatedDistanceKm ?? item.distanceKm
+  );
+  const distance = Number.isFinite(distanceValue) && distanceValue >= 0 ? distanceValue : null;
+  const thresholdValue = Number(item.nearbyThresholdKm || item.nearbyDeliveryThresholdKm || 15);
+  const threshold = Number.isFinite(thresholdValue) && thresholdValue > 0 ? thresholdValue : 15;
+
+  // Prefer actual geographic facts over stale generic "route_review" or
+  // "farmer_fulfillment_transfer" markers. An address being present does not
+  // by itself prove GPS coordinates; district and measured distance are used
+  // only when they are explicitly available.
+  if (sourceDistrict && destinationDistrict) {
+    if (sourceDistrict !== destinationDistrict) return "inter_district";
+    if (distance !== null) return distance <= threshold ? "nearby" : "same_district";
+  }
+
+  if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) {
+    return "needs_location";
+  }
+  // A stale generic route_review must not override a specific route hint or
+  // verified district pair. Keep review only when no reliable route facts exist.
+  if (norm(item.routeCategory) === "route_review" || value === "route_review" || !value) return "route_review";
+  return "route_review";
+};
+
+function farmerStage(item: any): Stage {
+  const status = norm(
+    item.transferLegStatus ||
+    item.transferLeg?.status ||
+    item.destinationTransferStatus ||
+    item.transferStatus ||
+    item.status ||
+    item.fulfillmentStatus ||
+    item.currentStage ||
+    item.stage
+  );
+  const hasTransferPartner = Boolean(
+    item.assignedTransferPartnerId ||
+    item.assignedTransferPartnerUserId ||
+    item.assignedDeliveryPartnerId ||
+    item.assignedPartnerUserId ||
+    item.transferLeg?.assignedDeliveryPartnerId ||
+    item.transferLeg?.assignedPartnerUserId ||
+    item.transferAssignedAt ||
+    item.assignedPartnerName ||
+    item.transferPartnerName
+  );
+  const hasDestinationTransfer = Boolean(
+    routeOf(item) === "inter_district" ||
+    item.destinationWarehouseId ||
+    item.destinationTransferStatus ||
+    item.transferLeg?.legType === "warehouse_to_destination_warehouse"
+  );
+
+  // A transfer leg's lifecycle always wins over generic order/outgoing status.
+  if ([
+    "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
+    "in_transit", "started", "source_portion_in_transit", "consolidation_in_transit",
+  ].includes(status)) return "in_transfer";
+  if ([
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
+  ].includes(status)) return "to_receive";
+  if ([
+    "destination_warehouse_received", "received_at_destination", "received",
+  ].includes(status)) return "to_route";
+  if ([
+    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+    "destination_warehouse_transfer_pending", "assigned", "partner_assigned",
+  ].includes(status) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
+  if (["delivered", "completed"].includes(status)) return "delivered";
+  if ([
+    "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
+    "ready_to_dispatch", "consolidated", "consolidation_portions_received",
+    "hub_handoff_pending", "local_hub_ready",
+  ].includes(status) || (item.physicalReceiptConfirmed && item.routeDataComplete && item.currentWarehouseRole !== "assigned")) return "to_route";
+  if (["dispatched", "local_hub_ready", "ready_for_dispatch", "ready_to_dispatch"].includes(status)) return "to_dispatch";
+  if (item.routeCategory === "needs_location") return "review";
+  return "to_receive";
+}
+
+function warehouseStage(item: any): Stage {
+  const transferStatus = norm(
+    item.transferLegStatus ||
+    item.transferLeg?.status ||
+    item.destinationTransferStatus ||
+    item.transferStatus ||
+    item.warehouseFulfillmentStage
+  );
+  const hasTransferPartner = Boolean(
+    item.assignedTransferPartnerId ||
+    item.assignedTransferPartnerUserId ||
+    item.assignedDeliveryPartnerId ||
+    item.assignedPartnerUserId ||
+    item.transferLeg?.assignedDeliveryPartnerId ||
+    item.transferLeg?.assignedPartnerUserId ||
+    item.transferAssignedAt ||
+    item.assignedPartnerName ||
+    item.transferPartnerName
+  );
+  const hasDestinationTransfer = Boolean(
+    routeOf(item) === "inter_district" ||
+    item.destinationWarehouseId ||
+    item.destinationTransferStatus ||
+    item.transferLeg?.legType === "warehouse_to_destination_warehouse"
+  );
+
+  // Do not let the assignment's partner IDs mask a later transfer-leg status.
+  if ([
+    "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
+    "in_transit", "started",
+  ].includes(transferStatus)) return "in_transfer";
+  if ([
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
+    "hub_arrived_pending_receipt",
+  ].includes(transferStatus)) return "to_receive";
+  if (["destination_warehouse_received", "received_at_destination", "received", "hub_received", "received_at_local_hub"].includes(transferStatus)) return "to_dispatch";
+  if (["dispatched_to_local_hub", "local_hub_transfer_in_transit", "hub_transfer_in_transit"].includes(transferStatus)) return "in_transfer";
+  if ([
+    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+    "destination_warehouse_transfer_pending", "local_hub_partner_assigned", "partner_assigned", "assigned",
+  ].includes(transferStatus) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
+
+  const status = norm(item.status);
+  if (["delivered", "completed"].includes(status)) return "delivered";
+  if (status === "dispatched") return "to_dispatch";
+  if (item.routeDataComplete === false || !item.routeCategory || ["needs_location", "route_review"].includes(norm(item.routeCategory))) return "review";
+  if (["pending", "packed", "ready_for_dispatch"].includes(status)) return "to_route";
+  return "to_dispatch";
+}
+
+const stageMeta: Record<Stage, { label: string; short: string }> = {
+  to_receive: { label: "To Receive", short: "Awaiting physical receipt" },
+  to_route: { label: "To Route", short: "Ready for route classification" },
+  partner_assigned: { label: "Partner Assigned", short: "Transfer partner assigned; awaiting departure" },
+  in_transfer: { label: "Dispatched / In Transit", short: "Partner has started the transfer journey" },
+  to_dispatch: { label: "To Dispatch", short: "Ready for dispatch action" },
+  delivered: { label: "Delivered", short: "Delivery completed" },
+  review: { label: "Needs Review", short: "Resolve route or location issue" },
+};
+
+function warehouseName(item: any) {
+  const configuredName =
+    item.destinationWarehouseName ||
+    item.destinationWarehouse?.name ||
+    item.assignedDestinationWarehouseName ||
+    item.consolidationWarehouseName;
+  if (configuredName && String(configuredName).trim()) return String(configuredName).trim();
+
+  const district = item.destinationWarehouseDistrict || item.destinationDistrict || item.deliveryDistrict || item.customerDistrict;
+  const resolutionFailed = [
+    "not_found_or_ambiguous",
+    "missing",
+    "unverified",
+  ].includes(norm(item.destinationWarehouseResolutionStatus));
+
+  // A delivery district is not a warehouse name. Do not label the district
+  // itself as a warehouse when the database has no unique physical warehouse.
+  if (resolutionFailed || !item.destinationWarehouseId) {
+    return district ? `No warehouse configured for ${district}` : "Destination warehouse not assigned";
+  }
+  return "Destination warehouse not verified";
+}
+
+function readableOrderNumber(item: any, source: Source) {
+  const candidates = [
+    item.orderNumber,
+    item.order?.orderNumber,
+    item.sourceOrder?.orderNumber,
+    item.source_order?.order_number,
+    item.orderDetails?.orderNumber,
+    item.order_number,
+    item.referenceNumber,
+    item.order?.order_number,
+    item.sourceOrder?.order_number,
+  ];
+  const value = candidates.find((candidate) =>
+    typeof candidate === "string" &&
+    candidate.trim() &&
+    !/^[a-f0-9]{24}$/i.test(candidate.trim()) &&
+    !/^[a-f0-9-]{24,}$/i.test(candidate.trim())
+  );
+  if (value) return String(value).trim();
+
+  // Keep database IDs for API operations, but never expose them as customer-
+  // facing order references. Create a short, stable operational reference.
+  const rawId = String(item.orderId || item.id || item._id || item.order?._id || item.order?.id || "");
+  const suffix = rawId.replace(/[^a-z0-9]/gi, "").slice(-6).toUpperCase();
+  return suffix ? `${source === "farmer" ? "FARM" : "WH"}-${suffix}` : source === "farmer" ? "Farmer fulfillment order" : "Warehouse fulfillment order";
+}
+
+function dispatchProductSummary(item: any) {
+  const lines = Array.isArray(item.items) ? item.items : [];
+  const names = lines
+    .map((line: any) => String(line.productName || line.name || "").trim())
+    .filter((name: string) => name && !["product", "order items"].includes(name.toLowerCase()));
+  if (names.length) return [...new Set(names)].join(", ");
+  const singleName = String(item.productName || "").trim();
+  return singleName && singleName.toLowerCase() !== "product"
+    ? singleName
+    : "Product details unavailable";
+}
+
+function dispatchQuantitySummary(item: any) {
+  const lines = Array.isArray(item.items) ? item.items : [];
+  if (lines.length) {
+    const totals = new Map<string, number>();
+    for (const line of lines) {
+      const quantity = Number(line.quantity ?? line.packedQuantity ?? line.allocatedQuantityKg);
+      if (!Number.isFinite(quantity)) continue;
+      const unit = String(line.unit || "").trim();
+      totals.set(unit, (totals.get(unit) || 0) + quantity);
+    }
+    if (totals.size) {
+      return [...totals.entries()]
+        .map(([unit, quantity]) => `${Number(quantity.toFixed(3))} ${unit}`.trim())
+        .join(" + ");
+    }
+  }
+  if (item.totalQuantity != null) return String(item.totalQuantity);
+  if (item.quantity != null) return String(item.quantity);
+  return "—";
+}
+
+function normalizeFarmer(item: any) {
+  const stage = farmerStage(item);
+  return {
+    ...item,
+    id: String(item.id || item.orderId || item.orderNumber),
+    orderId: String(item.orderId || item.id || ""),
+    orderNumber: readableOrderNumber(item, "farmer"),
+    source: "farmer" as Source,
+    stage,
+    route: routeOf(item),
+    destinationGroup: warehouseName(item),
+    customerName: item.customerName || item.buyerName || item.customer?.name || item.businessName || "Customer details unavailable",
+    assignedPartnerName: item.assignedPartnerName || item.transferPartnerName || item.deliveryPartnerName || "",
+    assignedPartnerVehicle: [item.transferVehicleNumber, item.transferVehicleType].filter(Boolean).join(" · "),
+    buyerType: item.buyerType || item.customerType || "Buyer type unavailable",
+    district: item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || item.customer?.district || "Location unavailable",
+    itemSummary: dispatchProductSummary(item),
+    quantitySummary: dispatchQuantitySummary(item),
+    currentStatus: item.status || item.fulfillmentStatus || item.currentStage || "Awaiting receipt",
+  };
+}
+
+function normalizeWarehouse(item: any) {
+  const stage = warehouseStage(item);
+  return {
+    ...item,
+    // Fulfillment & Dispatch is order-centric. Outgoing stock may contain
+    // one row per product, but those rows must render as one customer order.
+    id: String(item.orderId || item.id || item.orderNumber),
+    orderId: String(item.orderId || ""),
+    orderNumber: readableOrderNumber(item, "warehouse"),
+    source: "warehouse" as Source,
+    stage,
+    route: routeOf(item),
+    destinationGroup: warehouseName(item),
+    customerName: item.customerName || item.buyerName || item.customer?.name || "Customer details unavailable",
+    assignedPartnerName: item.assignedPartnerName || item.transferPartnerName || item.deliveryPartnerName || "",
+    assignedPartnerVehicle: [item.transferVehicleNumber, item.transferVehicleType].filter(Boolean).join(" · "),
+    buyerType: item.buyerType || item.customerType || "Buyer type unavailable",
+    district: item.destinationDistrict || item.deliveryDistrict || item.customerDistrict || "Location unavailable",
+    itemSummary: dispatchProductSummary(item),
+    quantitySummary: dispatchQuantitySummary(item),
+    currentStatus: item.status || "Ready for route review",
+  };
+}
+
+export default function FulfillmentDispatchPage() {
+  const [search, setSearch] = useState("");
+  const [activeStage, setActiveStage] = useState<Stage | "all">("all");
+  const [activeRoute, setActiveRoute] = useState<RouteKey | "all">("all");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
+  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  const [transferPartnerByDistrict, setTransferPartnerByDistrict] = useState<Record<string, string>>({});
+  const [transferAssignmentSubmitting, setTransferAssignmentSubmitting] = useState(false);
+  const [transferAssignmentError, setTransferAssignmentError] = useState("");
+  const [sameDistrictWorkflowOpen, setSameDistrictWorkflowOpen] = useState(false);
+  const [sameDistrictHubId, setSameDistrictHubId] = useState("");
+  const [sameDistrictStep, setSameDistrictStep] = useState(1);
+  const [sameDistrictRouteConfirmed, setSameDistrictRouteConfirmed] = useState(false);
+  const [sameDistrictPartnerId, setSameDistrictPartnerId] = useState("");
+  const [sameDistrictSubmitting, setSameDistrictSubmitting] = useState(false);
+  const [sameDistrictError, setSameDistrictError] = useState("");
+  const [sameDistrictSuccess, setSameDistrictSuccess] = useState("");
+  const [activeSource, setActiveSource] = useState<Source | "all">("all");
+  const [correctionAddress, setCorrectionAddress] = useState("");
+  const [correctionLocality, setCorrectionLocality] = useState("");
+  const [correctionDistrict, setCorrectionDistrict] = useState("");
+  const [correctionSaving, setCorrectionSaving] = useState(false);
+  const [correctionError, setCorrectionError] = useState("");
+  const [correctionSuccess, setCorrectionSuccess] = useState("");
+  const transferPartnersQuery = useQuery({
+    queryKey: ["availableTransferPartners"],
+    queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
+    enabled: transferDialogOpen,
+    staleTime: 30000,
+  });
+  const transferPartners = transferPartnersQuery.data?.data?.data || transferPartnersQuery.data?.data || [];
+  const farmerQuery = useQuery({
+    queryKey: ["unifiedFarmerFulfillmentTransfers"],
+    queryFn: () => api.get("/warehouse/me/farmer-fulfillment-transfers"),
+    refetchInterval: 20000,
+  });
+  const outgoingQuery = useQuery({
+    queryKey: ["unifiedWarehouseOutgoing"],
+    queryFn: () => api.get("/warehouse/me/outgoing", { params: { limit: 100 } }),
+    refetchInterval: 20000,
+  });
+  const consolidationQuery = useQuery({
+    queryKey: ["unifiedFarmerConsolidations"],
+    queryFn: () => api.get("/warehouse/me/farmer-fulfillment-consolidations"),
+    refetchInterval: 30000,
+  });
+
+  const farmerRows = farmerQuery.data?.data?.transfers || farmerQuery.data?.transfers || [];
+  const warehouseRows = outgoingQuery.data?.data?.outgoing || outgoingQuery.data?.outgoing || [];
+  const orders = useMemo(() => {
+    const farmer = farmerRows.map(normalizeFarmer);
+    const warehouse = warehouseRows.map(normalizeWarehouse);
+    const seen = new Set<string>();
+    return [...farmer, ...warehouse].filter((row: any) => {
+      const key = row.source + ":" + (row.id || row.orderNumber);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [farmerRows, warehouseRows]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orders.filter((row: any) => {
+      if (activeSource !== "all" && row.source !== activeSource) return false;
+      if (activeStage !== "all" && row.stage !== activeStage) return false;
+      if (activeRoute !== "all" && row.route !== activeRoute) return false;
+      if (!q) return true;
+      return [row.orderNumber, row.orderId, row.customerName, row.district, row.destinationGroup, row.itemSummary, row.currentStatus].some((v) => String(v || "").toLowerCase().includes(q));
+    });
+  }, [orders, search, activeStage, activeRoute, activeSource]);
+
+  const selectedRows = filtered.filter((row: any) => selectedIds.includes(row.source + ":" + row.id));
+  const correctionTarget = selectedRows.length === 1 && selectedRows[0].route === "route_review" ? selectedRows[0] : null;
+  useEffect(() => {
+    if (!correctionTarget) {
+      setCorrectionError("");
+      setCorrectionSuccess("");
+      return;
+    }
+    const address = correctionTarget.deliveryAddress || correctionTarget.shippingAddress || correctionTarget.customerAddress || {};
+    setCorrectionAddress(typeof address === "string" ? address : [
+      address.addressLine1, address.addressLine2, address.street, address.address
+    ].filter(Boolean).join(", "));
+    setCorrectionLocality(String(address.locality || address.village || address.town || address.city || correctionTarget.deliveryLocality || ""));
+    setCorrectionDistrict(String(address.district || address.districtName || correctionTarget.deliveryDistrict || correctionTarget.destinationDistrict || correctionTarget.customerDistrict || ""));
+    setCorrectionError("");
+    setCorrectionSuccess("");
+  }, [correctionTarget?.id]);
+  const saveRouteCorrection = async () => {
+    if (!correctionTarget?.orderId) {
+      setCorrectionError("The selected order is missing its database order ID. Refresh and try again.");
+      return;
+    }
+    if (correctionAddress.trim().length < 5) {
+      setCorrectionError("Customer Delivery Address must contain at least 5 characters. Enter the house number, street / area and a nearby landmark; a single character or house number alone is not a complete delivery address.");
+      return;
+    }
+    if (correctionLocality.trim().length < 2) {
+      setCorrectionError("Delivery Locality / City must contain at least 2 characters.");
+      return;
+    }
+    if (correctionDistrict.trim().length < 2) {
+      setCorrectionError("Delivery District must contain at least 2 characters.");
+      return;
+    }
+    setCorrectionSaving(true);
+    setCorrectionError("");
+    setCorrectionSuccess("");
+    try {
+      await api.put(`/warehouse/me/orders/${encodeURIComponent(correctionTarget.orderId)}/route-correction`, {
+        deliveryAddress: correctionAddress.trim(),
+        deliveryLocality: correctionLocality.trim(),
+        deliveryDistrict: correctionDistrict.trim(),
+      });
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
+      setCorrectionSuccess("Delivery details saved. Route classification has been refreshed.");
+    } catch (error: any) {
+      // The API's global validation handler wraps Pydantic errors as:
+      // { error: { message: "Validation failed", details: [{ field, message, type }] } }.
+      // Read that envelope first; response.data.detail is not populated for this shape.
+      const responseData = error?.response?.data || {};
+      const apiError = responseData.error && typeof responseData.error === "object" ? responseData.error : {};
+      const validationDetails = Array.isArray(apiError.details)
+        ? apiError.details
+        : Array.isArray(responseData.details)
+          ? responseData.details
+          : Array.isArray(responseData.detail)
+            ? responseData.detail
+            : [];
+      const humanizeValidation = (item: any) => {
+        const rawField = String(item?.field || (Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "") || "");
+        const field = rawField.split(".").pop();
+        const rawType = String(item?.type || "");
+        const rawMessage = String(item?.message || item?.msg || "").toLowerCase();
+        if (field === "deliveryAddress" && (rawType.includes("too_short") || rawMessage.includes("at least 5") || rawMessage.includes("too short"))) {
+          return "Please enter the complete customer delivery address, including the house number and street or area. A single digit or short name is not enough.";
+        }
+        if (field === "deliveryLocality") {
+          return "Please enter the customer's full locality or city name.";
+        }
+        if (field === "deliveryDistrict") {
+          return "Please enter the full delivery district name.";
+        }
+        if (field === "deliveryAddress") {
+          return "Please check the customer delivery address and enter a complete address.";
+        }
+        return "Some delivery details are missing or incorrect. Please check the address, locality and district.";
+      };
+      if (validationDetails.length) {
+        setCorrectionError([...new Set(validationDetails.map(humanizeValidation))].join(" "));
+      } else {
+        const detail = responseData.detail;
+        const rawMessage =
+          (typeof apiError.message === "string" ? apiError.message : "") ||
+          (typeof responseData.message === "string" ? responseData.message : "") ||
+          (typeof detail === "string" ? detail : "") ||
+          (typeof detail?.message === "string" ? detail.message : "") ||
+          (typeof error?.message === "string" ? error.message : "");
+        const normalized = rawMessage.toLowerCase();
+        if (normalized.includes("string should have at least 5 characters") || normalized.includes("at least 5 characters") || normalized.includes("string_too_short")) {
+          setCorrectionError("Please enter the complete customer delivery address, including the house number and street or area. A single digit or short name is not enough.");
+        } else if (normalized.includes("validation failed")) {
+          setCorrectionError("Some delivery details are missing or incorrect. Please check the customer address, locality and district.");
+        } else {
+          setCorrectionError("We could not save the delivery details. Please check the information and try again.");
+        }
+      }
+    } finally {
+      setCorrectionSaving(false);
+    }
+  };
+  const stageCounts = useMemo(() => Object.fromEntries((Object.keys(stageMeta) as Stage[]).map((stage) => [stage, orders.filter((row: any) => row.stage === stage).length])) as Record<Stage, number>, [orders]);
+  const farmerOrderCount = orders.filter((row: any) => row.source === "farmer").length;
+  const warehouseOrderCount = orders.filter((row: any) => row.source === "warehouse").length;
+  const farmerShare = orders.length ? Math.round((farmerOrderCount / orders.length) * 100) : 0;
+  const warehouseShare = orders.length ? Math.round((warehouseOrderCount / orders.length) * 100) : 0;
+  const routeCounts = useMemo(() => Object.fromEntries(ROUTES.map((route) => [route.key, orders.filter((row: any) => row.route === route.key).length])) as Record<RouteKey, number>, [orders]);
+  const toggleOrder = (key: string, checked: boolean) => setSelectedIds((current) => checked ? [...new Set([...current, key])] : current.filter((id) => id !== key));
+  const toggleAllVisible = (checked: boolean) => setSelectedIds((current) => checked ? [...new Set([...current, ...filtered.map((row: any) => row.source + ":" + row.id)])] : current.filter((id) => !filtered.some((row: any) => row.source + ":" + row.id === id)));
+  const routeOperations: Record<RouteKey, { title: string; intro: string; steps: string[]; farmerHref: string; warehouseHref: string; farmerAction: string; warehouseAction: string; actionHint: string; extraHref?: string; extraLabel?: string }> = {
+    nearby: { title: "Nearby Direct Delivery", intro: "Direct customer delivery. No inter-warehouse transfer or local-hub handoff is required.", steps: ["Confirm the verified warehouse-to-customer distance is within the nearby limit", "Choose an eligible delivery partner and vehicle", "Assign the delivery job and start the trip", "Track the delivery and confirm customer handover"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Continue Farmer Direct Delivery", warehouseAction: "Assign Delivery Partner", actionHint: "Use the direct-delivery workflow. Do not create a warehouse transfer." },
+    same_district: { title: "Same-District Delivery", intro: "Deliver within the same district using the configured local hub when the route requires it.", steps: ["Verify the destination district and assigned local hub", "Plan the source warehouse to local-hub route", "Assign a pickup / transfer team and confirm hub handover", "Assign the final-mile delivery partner and confirm delivery"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Continue Same-District Farmer Process", warehouseAction: "Plan Local-Hub Transfer", actionHint: "Complete the local-hub handoff before final-mile delivery whenever this route requires a hub." },
+    inter_district: { title: "Inter-District Warehouse Transfer", intro: "Transfer the order to the destination-district warehouse before arranging final delivery.", steps: ["Verify the destination district and its assigned warehouse", "Assign a transfer team and dispatch from the source warehouse", "Track the transfer and confirm receipt at the destination warehouse", "Assign the final delivery partner after destination receipt"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Continue Farmer Warehouse Transfer", warehouseAction: "Assign Inter-District Transfer", actionHint: "Final delivery must remain unavailable until the destination warehouse confirms receipt." },
+    multi_warehouse: { title: "Multi-Warehouse Consolidation", intro: "Collect all portions from their source warehouses and reconcile them at the consolidation warehouse.", steps: ["Review each source warehouse portion and quantity", "Assign / track transfers for every portion", "Confirm all portions are received and reconcile quantities", "Complete consolidation, then continue to hub or final delivery"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Continue Farmer Consolidation Process", warehouseAction: "Open Consolidation Workspace", actionHint: "Do not dispatch the complete customer order until every required portion is received and consolidated.", extraHref: "/warehouse/consolidation", extraLabel: "Open Consolidation Workspace" },
+    needs_location: { title: "Needs Location Data", intro: "This route cannot be processed until the customer or warehouse location is corrected.", steps: ["Review the customer delivery address", "Verify source and destination warehouse locations", "Correct missing district / address / GPS information", "Refresh route classification before assigning transfer or delivery"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Review Farmer Order Location", warehouseAction: "Review Warehouse Order Location", actionHint: "Transfer and delivery actions are blocked until the required location data is complete." },
+    route_review: { title: "Route Review Required", intro: "Operational route prerequisites need review before this order can be transferred or delivered.", steps: ["Review the route classification and verified distance", "Confirm the correct destination warehouse or local hub", "Resolve route configuration or assignment issues", "Refresh the order and continue with its newly approved route"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Review Farmer Fulfillment Route", warehouseAction: "Review Warehouse Delivery Route", actionHint: "Do not dispatch an order while route review is pending." },
+  };
+  const selectedRouteKeys = [...new Set(selectedRows.map((row: any) => row.route))] as RouteKey[];
+  const selectedSources = [...new Set(selectedRows.map((row: any) => row.source))] as Source[];
+  const selectedRouteKey = selectedRouteKeys.length === 1 ? selectedRouteKeys[0] : null;
+  const selectedSource = selectedSources.length === 1 ? selectedSources[0] : null;
+  const selectedRouteConfig = selectedRouteKey ? routeOperations[selectedRouteKey] : null;
+  const selectedDestinations = [...new Set(selectedRows.map((row: any) => row.destinationGroup).filter((value: string) => value && value !== "Destination not assigned"))];
+  const quantityParts = selectedRows.map((row: any) => String(row.quantitySummary || "").trim().match(/^([\d,.]+)\s*(.*)$/));
+  const quantityUnits = [...new Set(quantityParts.filter(Boolean).map((part: any) => String(part[2] || "").trim()).filter(Boolean))];
+  const totalQuantity = quantityParts.length && quantityParts.every(Boolean) && quantityUnits.length <= 1
+    ? `${quantityParts.reduce((sum: number, part: any) => sum + Number(String(part[1]).replace(/,/g, "")), 0).toLocaleString()} ${quantityUnits[0] || ""}`.trim()
+    : "See individual orders";
+  const selectedStages = [...new Set(selectedRows.map((row: any) => row.stage))] as Stage[];
+  const selectedStatus = selectedStages.length === 1 ? stageMeta[selectedStages[0]].label : selectedStages.length ? "Mixed statuses" : "No selection";
+  const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical receipt at the destination" : selectedStages[0] === "partner_assigned" ? "Partner is assigned; wait for departure and track the transfer" : selectedStages[0] === "in_transfer" ? (selectedRouteKey === "same_district" ? "Waiting for the Local Hub to confirm physical receipt" : "Track transfer and confirm destination receipt") : selectedStages[0] === "to_dispatch" ? (selectedRouteKey === "same_district" ? "Local Hub has received the order; publish final delivery from the hub" : "Assign delivery partner and dispatch") : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Confirm destination Local Hub and dispatch" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
+  const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
+  const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
+  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection;
+  const processSelectedOrders = () => {
+    if (!canProcessSelection || !selectedRouteKey || !selectedSource || !selectedRouteConfig) return;
+    if (selectedRouteKey === "inter_district") {
+      setTransferDialogOpen(true);
+      return;
+    }
+    if (selectedRouteKey === "same_district" && selectedSource === "warehouse") {
+      setSameDistrictWorkflowOpen(true);
+      setSameDistrictError("");
+      setSameDistrictSuccess("");
+      return;
+    }
+    const href = selectedSource === "farmer" ? selectedRouteConfig.farmerHref : selectedRouteConfig.warehouseHref;
+    setWorkflowFrame({ href, title: (selectedSource === "farmer" ? "Farmer Fulfillment" : "Warehouse Outgoing / Dispatch") + " · " + selectedRouteConfig.title });
+  };
+  const transferGroups = selectedRows.reduce((groups: Record<string, any[]>, row: any) => {
+    const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
+    (groups[district] ||= []).push(row);
+    return groups;
+  }, {});
+  const confirmTransferPartnerAssignment = async () => {
+    const districts = Object.keys(transferGroups);
+    if (!selectedRows.length || districts.some((district) => !transferPartnerByDistrict[district])) {
+      setTransferAssignmentError("Select an approved transfer partner for every destination warehouse.");
+      return;
+    }
+    setTransferAssignmentSubmitting(true);
+    setTransferAssignmentError("");
+    try {
+      const orders = selectedRows.map((row: any) => {
+        const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
+        const partnerId = transferPartnerByDistrict[district];
+        const destinationWarehouseId = row.destinationWarehouseId || row.destinationWarehouse?._id || row.destinationWarehouse?.id || row.assignedDestinationWarehouseId || undefined;
+        if (!row.orderId || !partnerId) {
+          throw new Error("A selected order is missing its database order ID or partner selection. Refresh the page and try again.");
+        }
+        return { orderId: String(row.orderId), deliveryPartnerId: String(partnerId), ...(destinationWarehouseId ? { destinationWarehouseId: String(destinationWarehouseId) } : {}) };
+      });
+      const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/assign-partner", { orders });
+      if (response?.data?.success === false) {
+        throw new Error(response?.data?.message || "Transfer partner assignment failed.");
+      }
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
+      setTransferDialogOpen(false);
+      setSelectedIds([]);
+      setTransferPartnerByDistrict({});
+      setWorkflowFrame(null);
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail;
+      const message = typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Unable to assign transfer partner. No success was recorded.";
+      setTransferAssignmentError(message);
+    } finally {
+      setTransferAssignmentSubmitting(false);
+    }
+  };
+  const refresh = async () => {
+    await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
+  };
+  const sameDistrictHubsQuery = useQuery({
+    queryKey: ["sameDistrictLocalHubsForDispatch"],
+    queryFn: () => api.get("/warehouse/me/local-hubs"),
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
+    staleTime: 15000,
+  });
+  const sameDistrictHubs = (sameDistrictHubsQuery.data?.data?.hubs || sameDistrictHubsQuery.data?.hubs || [])
+    .filter((hub: any) => String(hub.status || "").toLowerCase() === "active" && hub.deletedAt == null);
+  const sameDistrictPartnersQuery = useQuery({
+    queryKey: ["sameDistrictTransferPartners"],
+    queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
+    staleTime: 15000,
+  });
+  const sameDistrictPartners = sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [];
+  const assignSameDistrictPartner = async () => {
+    if (!sameDistrictHubId || !sameDistrictPartnerId || !selectedRows.length) {
+      setSameDistrictError("Select an active Local Hub and an approved pickup partner before assigning.");
+      return;
+    }
+    setSameDistrictSubmitting(true);
+    setSameDistrictError("");
+    setSameDistrictSuccess("");
+    try {
+      const response = await api.post(`/warehouse/me/local-hubs/${encodeURIComponent(sameDistrictHubId)}/assign-partner`, {
+        orderIds: selectedRows.map((row: any) => String(row.orderId)),
+        deliveryPartnerId: sameDistrictPartnerId,
+      });
+      if (response?.data?.success === false) throw new Error(response?.data?.message || "Partner assignment failed.");
+      setSameDistrictStep(5);
+      setSameDistrictSuccess(response?.data?.message || response?.data?.data?.message || "Pickup partner assigned. The transfer is now visible in the partner's Warehouse Transfer page.");
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
+    } catch (error: any) {
+      const body = error?.response?.data || {};
+      const detail = body.detail;
+      setSameDistrictError(typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Could not assign the pickup partner.");
+    } finally {
+      setSameDistrictSubmitting(false);
+    }
+  };
+  const dispatchSameDistrictOrders = async () => {
+    if (!sameDistrictHubId || !sameDistrictPartnerId) {
+      setSameDistrictError("Confirm the Local Hub and assign a pickup partner before dispatch.");
+      return;
+    }
+    if (!sameDistrictRouteConfirmed) {
+      setSameDistrictError("Calculate and confirm the transfer route before dispatch.");
+      return;
+    }
+    if (!selectedRows.length || selectedRows.some((row: any) => !/^[a-f0-9]{24}$/i.test(String(row.orderId || "")))) {
+      setSameDistrictError("One or more selected rows do not contain a valid customer order reference. Refresh the orders and try again.");
+      return;
+    }
+    setSameDistrictSubmitting(true);
+    setSameDistrictError("");
+    setSameDistrictSuccess("");
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (const row of selectedRows) {
+      try {
+        await api.post(
+          `/warehouse/me/local-hubs/${encodeURIComponent(sameDistrictHubId)}/orders/${encodeURIComponent(row.orderId)}/dispatch`,
+          {}
+        );
+        succeeded += 1;
+      } catch (error: any) {
+        const body = error?.response?.data || {};
+        const detail = body.detail;
+        const message = typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Dispatch failed";
+        failures.push(`${row.orderNumber}: ${message}`);
+      }
+    }
+    await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
+    if (succeeded) {
+      setSameDistrictSuccess(`${succeeded} order(s) have dispatch authorization recorded. Their status remains Partner Assigned until the pickup partner presses Start Transfer. The Local Hub manager must confirm physical receipt after arrival.`);
+    }
+    if (failures.length) setSameDistrictError(failures.slice(0, 3).join(" "));
+    setSameDistrictSubmitting(false);
+  };
+  const isLoading = farmerQuery.isLoading || outgoingQuery.isLoading;
+  const hasError = farmerQuery.isError && outgoingQuery.isError;
+
+  return (
+    <div className="mx-auto w-full max-w-[1800px] space-y-4 pb-8">
+      <div className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="rounded-xl bg-emerald-50 p-3 text-emerald-700"><Truck className="h-7 w-7"/></div>
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-950">Fulfillment &amp; Dispatch</h1>
+              <p className="mt-1 text-sm text-slate-600">Manage farmer fulfillment, warehouse transfers and customer deliveries.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={refresh} disabled={farmerQuery.isFetching || outgoingQuery.isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${farmerQuery.isFetching || outgoingQuery.isFetching ? "animate-spin" : ""}`}/>Refresh</Button>
+            <Button onClick={() => setWorkflowFrame({href:"/warehouse/consolidation",title:"Consolidation Workspace"})}>Consolidation workspace <ArrowRight className="ml-2 h-4 w-4"/></Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={() => setActiveSource("farmer")} variant={activeSource === "farmer" ? "default" : "outline"} className="min-w-[230px]"><Leaf className="mr-2 h-4 w-4"/>Farmer Fulfillment Workflow</Button>
+          <Button onClick={() => setActiveSource("warehouse")} variant={activeSource === "warehouse" ? "default" : "outline"} className="min-w-[260px]"><Warehouse className="mr-2 h-4 w-4"/>Warehouse Outgoing / Dispatch Workflow</Button>
+          <Button variant="outline" className="sm:ml-auto" onClick={() => setWorkflowFrame({href:"/warehouse/farmer-fulfillment",title:"Workflow Guide"})}><CheckCircle2 className="mr-2 h-4 w-4"/>Workflow Guide</Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-9">
+        <Card className="border-slate-200 bg-white shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-emerald-50 p-2.5 text-emerald-700"><Package className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">All Orders</p><p className="mt-1 text-2xl font-bold leading-none text-slate-950">{orders.length}</p><p className="mt-1 text-[11px] text-slate-500">Both sources</p></div></CardContent></Card>
+        <Card className="border-emerald-200 bg-emerald-50/70 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-emerald-100 p-2.5 text-emerald-700"><Leaf className="h-5 w-5"/></div><div><p className="text-xs font-medium text-emerald-900">Farmer Orders</p><p className="mt-1 text-2xl font-bold leading-none text-slate-950">{farmerOrderCount}</p><p className="mt-1 text-[11px] text-emerald-800">Farmer-packed · {farmerShare}%</p></div></CardContent></Card>
+        <Card className="border-blue-200 bg-blue-50/70 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><Warehouse className="h-5 w-5"/></div><div><p className="text-xs font-medium text-blue-900">Warehouse Orders</p><p className="mt-1 text-2xl font-bold leading-none text-slate-950">{warehouseOrderCount}</p><p className="mt-1 text-[11px] text-blue-800">Warehouse-packed · {warehouseShare}%</p></div></CardContent></Card>
+        <Card className="border-emerald-200 bg-emerald-50/40 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-emerald-100 p-2.5 text-emerald-700"><Package className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Ready for Transfer / Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.to_route}</p></div></CardContent></Card>
+        <Card className="border-blue-200 bg-blue-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-blue-100 p-2.5 text-blue-700"><ArrowLeftRight className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Partner Assigned</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.partner_assigned}</p><p className="mt-1 text-[11px] text-blue-800">Awaiting transfer departure</p></div></CardContent></Card>
+        <Card className="border-sky-200 bg-sky-50/50 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-sky-100 p-2.5 text-sky-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Dispatched / In Transit</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.in_transfer}</p></div></CardContent></Card>
+        <Card className="border-amber-200 bg-amber-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-amber-100 p-2.5 text-amber-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Ready for Final Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.to_dispatch}</p></div></CardContent></Card>
+        <Card className="border-violet-200 bg-violet-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-violet-100 p-2.5 text-violet-700"><Truck className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Out for Delivery</p><p className="mt-1 text-2xl font-bold leading-none">{orders.filter((row:any)=>["out_for_delivery","dispatched_to_customer","delivery_in_progress"].includes(norm(row.status || row.fulfillmentStatus))).length}</p></div></CardContent></Card>
+        <Card className="border-green-200 bg-green-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-green-100 p-2.5 text-green-700"><CheckCircle2 className="h-5 w-5"/></div><div><p className="text-xs font-medium text-slate-600">Delivered</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.delivered}</p></div></CardContent></Card>
+        <Card className="border-red-200 bg-red-50/60 shadow-sm"><CardContent className="flex min-h-[104px] items-center gap-3 p-3"><div className="rounded-full bg-red-100 p-2.5 text-red-700"><AlertTriangle className="h-5 w-5"/></div><div><p className="text-xs font-medium text-red-800">Needs Attention</p><p className="mt-1 text-2xl font-bold leading-none">{stageCounts.review}</p></div></CardContent></Card>
+      </div>
+
+      {hasError && <Card className="border-red-200 bg-red-50"><CardContent className="p-4 text-sm text-red-800">Could not load fulfillment orders. Refresh the page or check warehouse access.</CardContent></Card>}
+      {isLoading ? <Card><CardContent className="p-10 text-center text-sm text-slate-500">Loading fulfillment orders…</CardContent></Card> : (
+        <div className="grid w-full min-w-0 grid-cols-[minmax(220px,0.82fr)_minmax(0,1.85fr)_minmax(280px,0.98fr)] items-stretch gap-3 2xl:gap-4 max-[767px]:grid-cols-1">
+          <Card className="min-w-0 w-full overflow-hidden min-h-[650px]">
+            <CardContent className="h-full space-y-3 overflow-y-auto p-4">
+              <div><div className="flex items-center justify-between gap-2"><h2 className="text-lg font-bold text-slate-900">Route Groups</h2><Badge variant="outline">{orders.length} orders</Badge></div><p className="mt-1 text-xs text-slate-500">Choose a route to see its orders and process.</p></div>
+              <button type="button" onClick={() => {setActiveRoute("all");setActiveStage("all");setActiveSource("all");setSelectedIds([]);}} className={`w-full rounded-xl border p-3 text-left transition-colors ${activeRoute === "all" ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100" : "border-slate-200 hover:border-emerald-200"}`}>
+                <div className="flex items-center justify-between gap-2"><span className="font-semibold text-slate-800">All Route Groups</span><Badge variant="secondary">{orders.length}</Badge></div><p className="mt-1 text-xs text-slate-500">View every transfer and delivery order.</p>
+              </button>
+              {ROUTES.map((route) => <button key={route.key} type="button" onClick={() => {setActiveRoute(route.key);setActiveStage("all");setActiveSource("all");setSelectedIds([]);}} className={`w-full rounded-xl border p-3 text-left transition-colors ${activeRoute === route.key ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100" : "border-slate-200 bg-white hover:border-emerald-200"}`}>
+                <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold text-slate-800">{route.label}</span><Badge variant="secondary">{routeCounts[route.key]}</Badge></div><p className="mt-1 text-xs text-slate-500">{route.description}</p>
+              </button>)}
+            </CardContent>
+          </Card>
+
+          <Card className="min-w-0 overflow-hidden">
+            <CardContent className="space-y-3 p-4">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div><div className="flex items-center gap-2"><h2 className="text-lg font-bold text-slate-900">Orders ({filtered.length})</h2>{activeRoute !== "all" && <Badge variant="outline">{ROUTES.find((x) => x.key === activeRoute)?.label}</Badge>}</div><p className="mt-1 text-xs text-slate-500">Select one or more orders to load the matching route operations.</p></div>
+                <div className="flex min-w-0 items-center gap-2"><div className="relative min-w-0 flex-1 sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order, customer, product..." className="pl-9"/></div><Button variant="outline" size="sm" onClick={() => {setSearch("");setSelectedIds([]);}}>Clear</Button></div>
+              </div>
+              {filtered.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><Package className="mx-auto h-9 w-9 text-slate-300"/><p className="mt-2 font-semibold text-slate-700">No orders in this route group</p><p className="mt-1 text-xs text-slate-500">Choose another route group or clear the search.</p></div> : (
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full min-w-[760px] text-left text-sm">
+                    <thead className="bg-slate-50 text-xs text-slate-600"><tr>
+                      <th className="w-10 px-3 py-3"><input aria-label="Select all visible orders" type="checkbox" checked={filtered.length > 0 && filtered.every((row: any) => selectedIds.includes(row.source + ":" + row.id))} onChange={(e) => toggleAllVisible(e.target.checked)} className="h-4 w-4 accent-emerald-600"/></th>
+                      <th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Order Type</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Route Type</th><th className="px-3 py-3">Assigned Partner</th><th className="px-3 py-3">Status</th>
+                    </tr></thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filtered.map((row: any) => {
+                        const key = row.source + ":" + row.id;
+                        const checked = selectedIds.includes(key);
+                        return <tr key={key} className={checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}>
+                          <td className="px-3 py-3"><input aria-label={`Select order ${row.orderNumber}`} type="checkbox" checked={checked} onChange={(e) => toggleOrder(key, e.target.checked)} className="h-4 w-4 accent-emerald-600"/></td>
+                          <td className="whitespace-nowrap px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td>
+                          <td className="px-3 py-3"><Badge className={row.source === "farmer" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{row.source === "farmer" ? "Farmer" : "Warehouse"}</Badge></td>
+                          <td className="px-3 py-3"><div className="min-w-[125px]"><p className="font-semibold text-slate-800">{row.customerName}</p><p className="mt-0.5 text-[11px] capitalize text-slate-500">{row.buyerType}</p></div></td><td className="px-3 py-3"><div className="min-w-[120px] max-w-[220px]"><p className="whitespace-normal font-medium leading-5 text-slate-800">{row.itemSummary}</p>{Array.isArray(row.items) && row.items.length > 1 && <p className="mt-0.5 text-[11px] text-slate-500">{row.items.length} products in this order</p>}</div></td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
+                          <td className="px-3 py-3 align-middle">
+                            <span className={`inline-flex max-w-[132px] items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold leading-4 whitespace-normal ${row.route === "nearby" || row.route === "same_district" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : row.route === "inter_district" || row.route === "multi_warehouse" ? "border-violet-200 bg-violet-50 text-violet-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
+                              {({ nearby: "Nearby Delivery", same_district: "Same-District", inter_district: "Inter-District Transfer", multi_warehouse: "Multi-Warehouse", needs_location: "Location Needed", route_review: "Route Review" } as Record<RouteKey, string>)[row.route]}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 align-middle">
+                            {row.assignedPartnerName ? <div className="min-w-[130px]"><p className="font-semibold text-slate-800">{row.assignedPartnerName}</p>{row.assignedPartnerVehicle && <p className="mt-0.5 text-[11px] text-slate-500">{row.assignedPartnerVehicle}</p>}</div> : <span className="text-xs text-slate-400">{row.stage === "partner_assigned" || row.stage === "in_transfer" ? "Partner details unavailable" : "Not assigned"}</span>}
+                          </td>
+                          <td className="px-3 py-3 align-middle">
+                            <span className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold leading-4 whitespace-nowrap ${row.stage === "in_transfer" ? "border-blue-200 bg-blue-50 text-blue-800" : row.stage === "delivered" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : row.stage === "review" ? "border-amber-200 bg-amber-50 text-amber-800" : row.stage === "to_dispatch" ? "border-indigo-200 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+                              {stageMeta[row.stage as Stage].label}
+                            </span>
+                          </td>
+                        </tr>;
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-slate-500"><span>{selectedRows.length} order(s) selected</span><span>Showing {filtered.length} order(s)</span></div>
+            </CardContent>
+          </Card>
+
+          <Card className="min-w-0 w-full overflow-hidden self-start border-emerald-200 shadow-sm">
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-emerald-800 to-emerald-700 px-4 py-5 text-white">
+              <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-white/15 p-2.5"><Truck className="h-6 w-6"/></div><div className="min-w-0"><h2 className="text-xl font-bold leading-tight">Operations</h2><p className="mt-1 text-xs text-emerald-50">{selectedRows.length ? "Review and process selected orders" : "Process selected orders for dispatch"}</p></div></div>
+              {selectedRows.length ? <div className="flex items-center gap-2"><Badge className="border-white/20 bg-white text-emerald-900">{selectedRows.length} Selected</Badge><Button type="button" size="sm" variant="outline" onClick={() => setSelectedIds([])} className="shrink-0 border-white/50 bg-white text-emerald-900 hover:bg-emerald-50"><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Clear</Button></div> : <Badge className="shrink-0 border-white/20 bg-white px-3 py-1.5 text-sm font-semibold text-emerald-900">0 Selected</Badge>}
+            </div>
+            <CardContent className="space-y-4 p-4">
+              {selectedRows.length > 0 && <div className="flex items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50/80 p-3.5"><div className="rounded-lg bg-white p-2 text-emerald-700"><Truck className="h-5 w-5"/></div><div><p className="text-sm font-bold text-slate-900">Next Operation</p><p className="mt-1 text-sm leading-5 text-slate-700">{nextOperation}</p>{selectedRouteConfig && <p className="mt-1 text-xs leading-5 text-slate-500">{selectedRouteConfig.intro}</p>}</div></div>}
+              {!selectedRows.length ? (
+                <div className="flex min-h-[590px] flex-col justify-center gap-8 px-1 py-7">
+                  <div className="mx-auto w-full max-w-sm text-center">
+                    <div className="relative mx-auto mb-5 flex h-40 w-40 items-center justify-center rounded-full bg-emerald-50">
+                      <div className="flex h-28 w-24 items-center justify-center rounded-2xl border-[3px] border-emerald-700 bg-white shadow-sm">
+                        <ClipboardCheck className="h-16 w-16 text-emerald-700" strokeWidth={1.6}/>
+                      </div>
+                      <div className="absolute bottom-7 right-5 flex h-12 w-12 items-center justify-center rounded-full border-4 border-emerald-50 bg-emerald-600 text-white shadow-md"><MousePointer2 className="h-6 w-6" fill="currentColor"/></div>
+                    </div>
+                    <h3 className="text-2xl font-bold tracking-tight text-slate-900">No Orders Selected</h3>
+                    <p className="mx-auto mt-3 max-w-xs text-sm leading-6 text-slate-600">Select one or more orders from the list to view available operations and process dispatch.</p>
+                  </div>
+                  <section className="mx-auto w-full max-w-lg overflow-hidden rounded-xl border border-emerald-200 bg-white">
+                    <div className="flex items-center gap-2 border-b border-emerald-100 bg-emerald-50 px-4 py-3.5"><Info className="h-5 w-5 text-emerald-700"/><h3 className="text-sm font-bold text-emerald-900">Available Operations (after selection)</h3></div>
+                    <div className="space-y-3.5 px-4 py-4">
+                      {["Assign delivery partner","Plan and confirm route","Dispatch selected orders","Transfer to destination warehouse (if required)"].map((item) => <div key={item} className="flex items-center gap-3 text-sm text-slate-700"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"><CheckCircle2 className="h-4 w-4"/></span><span>{item}</span></div>)}
+                    </div>
+                  </section>
+                </div>
+              ) : (
+                <>
+                  <section className="space-y-2.5"><div className="flex items-center justify-between"><h3 className="text-sm font-bold text-slate-900">Selected Orders</h3><Badge variant="secondary">{selectedRows.length}</Badge></div>
+                    <div className="max-h-[260px] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+                      {selectedRows.map((row: any) => <div key={row.source + ":" + row.id} className="flex items-start gap-3 p-3"><div className="mt-0.5 rounded-lg bg-slate-100 p-2 text-slate-600"><Package className="h-4 w-4"/></div><div className="min-w-0 flex-1"><p className="break-all text-sm font-semibold text-slate-900">{row.orderNumber}</p><p className="mt-0.5 text-xs text-slate-600">{row.source === "farmer" ? "Farmer" : "Warehouse"} · {row.itemSummary} · {row.quantitySummary}</p><p className="mt-1 text-[11px] text-slate-500">{row.customerName}</p></div><Badge className="shrink-0 border-emerald-200 bg-emerald-50 text-[10px] text-emerald-800">{stageMeta[row.stage as Stage].label}</Badge></div>)}
+                    </div>
+                  </section>
+                  <section className="overflow-hidden rounded-xl border border-sky-200 bg-white">
+                    <div className="flex items-center gap-2 border-b border-sky-100 bg-sky-50 px-3.5 py-3">
+                      <MapPin className="h-4 w-4 text-sky-700"/>
+                      <h3 className="text-sm font-bold text-slate-900">Customer Delivery Address</h3>
+                    </div>
+                    <div className="grid gap-3 p-3.5 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Customer / Buyer</p>
+                        <p className="mt-1 break-words text-sm font-semibold text-slate-900">{selectedRows.length === 1 ? selectedRows[0].customerName : "Multiple customers"}</p>
+                        {selectedRows.length === 1 && <p className="mt-0.5 text-xs text-slate-500">{selectedRows[0].buyerType || "Buyer type unavailable"}</p>}
+                      </div>
+                      <div className="min-w-0 sm:col-span-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Delivery Address</p>
+                        <p className="mt-1 break-words text-sm leading-6 text-slate-800">{selectedRows.length === 1 ? (typeof (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress) === "string" ? (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress) : [
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).addressLine1,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).addressLine2,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).street,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).address,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).locality,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).city,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).district,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).postalCode
+                        ].filter(Boolean).join(", ")) || "Delivery address not available" : "Select one order to view its complete delivery address."}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Locality / City</p>
+                        <p className="mt-1 text-sm font-medium text-slate-800">{selectedRows.length === 1 ? selectedRows[0].deliveryLocality || (typeof selectedRows[0].deliveryAddress === "object" ? selectedRows[0].deliveryAddress?.locality || selectedRows[0].deliveryAddress?.city : "") || "Not provided" : "—"}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Delivery District</p>
+                        <p className="mt-1 text-sm font-medium text-slate-800">{selectedRows.length === 1 ? selectedRows[0].deliveryDistrict || selectedRows[0].destinationDistrict || selectedRows[0].district || "Not provided" : "—"}</p>
+                      </div>
+                    </div>
+                  </section>
+                  <section className="overflow-hidden rounded-xl border border-slate-200"><div className="flex items-center gap-2 bg-slate-50 px-3.5 py-3"><Route className="h-4 w-4 text-slate-600"/><h3 className="text-sm font-bold text-slate-900">Route &amp; Dispatch Details</h3></div>
+                    <dl className="divide-y divide-slate-100 px-3.5">
+                      <div className="grid grid-cols-[105px_minmax(0,1fr)] gap-3 py-3 text-xs"><dt className="text-slate-500">Route Type</dt><dd className="font-semibold text-slate-800">{selectedRouteKey ? selectedRouteConfig?.title : "Multiple route types"}</dd></div>
+                      <div className="grid grid-cols-[105px_minmax(0,1fr)] gap-3 py-3 text-xs"><dt className="text-slate-500">Destination</dt><dd className="break-words font-semibold text-slate-800">{selectedDestinations.length === 1 ? selectedDestinations[0] : selectedDestinations.length ? "Multiple destinations" : "Not assigned"}</dd></div>
+                      <div className="grid grid-cols-[105px_minmax(0,1fr)] gap-3 py-3 text-xs"><dt className="text-slate-500">Total Quantity</dt><dd className="font-semibold text-slate-800">{totalQuantity} <span className="font-normal text-slate-500">({selectedRows.length} orders)</span></dd></div>
+                      <div className="grid grid-cols-[105px_minmax(0,1fr)] gap-3 py-3 text-xs"><dt className="text-slate-500">Current Status</dt><dd className="font-semibold text-slate-800">{selectedStatus}</dd></div>
+                      <div className="grid grid-cols-[105px_minmax(0,1fr)] gap-3 py-3 text-xs"><dt className="text-slate-500">Next Stage</dt><dd className="font-semibold text-slate-800">{nextOperation}</dd></div>
+                    </dl>
+                  </section>
+                  {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
+                  {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
+                  {sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse" && <>
+                    <section className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
+                      <div className="border-b border-emerald-100 bg-emerald-50 px-3.5 py-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-emerald-950">Same-District Warehouse Route</h3>
+                          <Badge className="border-emerald-200 bg-white text-emerald-800">Step {sameDistrictStep} of 7</Badge>
+                        </div>
+                        <p className="mt-1 text-xs leading-5 text-slate-600">Complete each step in order. Dispatch stays blocked until order verification, hub selection, route confirmation and partner assignment succeed.</p>
+                      </div>
+                      <div className="space-y-3 p-3.5">
+                        <div className="rounded-lg border border-slate-200 p-3">
+                          <p className="text-xs font-semibold text-slate-500">Selected orders</p>
+                          <p className="mt-1 text-sm font-bold text-slate-900">{selectedRows.length} order(s) · {totalQuantity}</p>
+                          {selectedRows.map((row: any) => <div key={row.id} className="mt-2 border-t border-slate-100 pt-2 text-xs text-slate-700"><b>{row.orderNumber}</b> · {row.customerName} · {row.itemSummary} · {row.quantitySummary}<p className="mt-1">Deliver to: {row.deliveryAddress?.address || row.deliveryAddress || row.shippingAddress?.address || row.customerAddress || "Address must be verified in the order details"}</p><p>Locality / District: {row.deliveryLocality || row.locality || "—"} / {row.deliveryDistrict || row.destinationDistrict || row.district || "—"}</p><p>Source warehouse: {row.sourceWarehouseName || row.warehouseName || "Assigned source warehouse"}</p><p>Packing: {row.packingComplete === true || row.packingVerified === true ? "Verified" : row.currentStatus || "Backend verification required"}</p></div>)}
+                        </div>
+
+                        <div className={`rounded-lg border p-3 ${sameDistrictStep >= 1 ? "border-emerald-200" : "border-slate-200"}`}>
+                          <p className="text-xs font-bold text-slate-900">1. Verify Order Details</p>
+                          <p className="mt-1 text-xs leading-5 text-slate-600">Review customer address, locality, district, source warehouse, products, quantities, packing and quality status. Backend checks are repeated when the transfer is assigned and dispatched.</p>
+                          <Button type="button" className="mt-2 w-full" variant="outline" disabled={!selectedRows.length || selectedRows.some((row: any) => !row.orderId)} onClick={() => { setSameDistrictStep(2); setSameDistrictError(""); }}>Verify Order Details & Continue</Button>
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 p-3">
+                          <p className="text-xs font-bold text-slate-900">2. Select Destination Local Hub</p>
+                          {sameDistrictHubsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading active Local Hubs…</p> : sameDistrictHubs.length === 0 ? <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">No active Local Hub is configured under this warehouse.</p> : <select value={sameDistrictHubId} onChange={(event) => { setSameDistrictHubId(event.target.value); setSameDistrictRouteConfirmed(false); setSameDistrictStep(2); }} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select destination Local Hub</option>{sameDistrictHubs.map((hub: any) => <option key={String(hub._id || hub.id)} value={String(hub._id || hub.id)}>{hub.name || hub.warehouseName || "Local Hub"}{hub.district ? ` · ${hub.district}` : ""}</option>)}</select>}
+                          {sameDistrictHubId && (() => { const hub = sameDistrictHubs.find((item: any) => String(item._id || item.id) === sameDistrictHubId); const address = typeof hub?.address === "string" ? hub.address : [hub?.address?.address, hub?.address?.addressLine1, hub?.address?.locality, hub?.address?.city, hub?.district, hub?.state].filter(Boolean).join(", "); return <div className="mt-2 rounded-lg bg-sky-50 p-2 text-xs"><b>{hub?.name || "Local Hub"}</b><p className="mt-1 text-slate-600">{address || "Hub address not configured"}</p><p className="mt-1 text-slate-600">Status: {hub?.status || "Unknown"} · District: {hub?.district || "Not configured"}</p></div>; })()}
+                          <Button type="button" className="mt-2 w-full" disabled={!sameDistrictHubId || sameDistrictHubsQuery.isLoading} onClick={() => { setSameDistrictStep(3); setSameDistrictError(""); }}>Confirm Destination Hub</Button>
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 p-3">
+                          <p className="text-xs font-bold text-slate-900">3. Plan Transfer Route</p>
+                          <p className="mt-1 text-xs leading-5 text-slate-600">Confirm the source warehouse and selected Local Hub locations. Road-route geometry and travel-time estimates are not currently returned by the connected backend, so this step must not display invented distance or ETA.</p>
+                          <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-700"><p>From: {selectedRows[0]?.sourceWarehouseName || selectedRows[0]?.warehouseName || "Assigned source warehouse"}</p><p className="mt-1">To: {sameDistrictHubs.find((hub: any) => String(hub._id || hub.id) === sameDistrictHubId)?.name || "Select a Local Hub"}</p></div>
+                          <Button type="button" variant="outline" className="mt-2 w-full" disabled={!sameDistrictHubId} onClick={() => { setSameDistrictRouteConfirmed(true); setSameDistrictStep(4); setSameDistrictError(""); }}>Confirm Transfer Route</Button>
+                          {sameDistrictRouteConfirmed && <p className="mt-2 text-xs font-medium text-emerald-700">Route endpoints confirmed. Road directions / optimized route are not available from the current backend.</p>}
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 p-3">
+                          <p className="text-xs font-bold text-slate-900">4. Assign Pickup Partner</p>
+                          {sameDistrictPartnersQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading approved pickup partners…</p> : <select value={sameDistrictPartnerId} onChange={(event) => setSameDistrictPartnerId(event.target.value)} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select approved partner</option>{sameDistrictPartners.map((partner: any) => <option key={String(partner.id || partner._id || partner.deliveryPartnerId)} value={String(partner.id || partner._id || partner.deliveryPartnerId)}>{partner.name || "Delivery Partner"}{partner.vehicleNumber ? ` · ${partner.vehicleNumber}` : ""}</option>)}</select>}
+                          {sameDistrictPartnerId && (() => { const partner = sameDistrictPartners.find((item: any) => String(item.id || item._id || item.deliveryPartnerId) === sameDistrictPartnerId); return <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-700"><p>Vehicle: {[partner?.vehicleNumber, partner?.vehicleType].filter(Boolean).join(" · ") || "Not provided"}</p><p>Capacity: {partner?.vehicleCapacity || partner?.capacity || "Validated by backend during assignment"}</p></div>; })()}
+                          <Button type="button" className="mt-2 w-full" disabled={!sameDistrictRouteConfirmed || !sameDistrictPartnerId || sameDistrictSubmitting || sameDistrictPartnersQuery.isLoading} onClick={assignSameDistrictPartner}>{sameDistrictSubmitting ? "Assigning partner…" : "Confirm Assignment"}</Button>
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 p-3">
+                          <p className="text-xs font-bold text-slate-900">5–6. Confirm & Dispatch Orders</p>
+                          <p className="mt-1 text-xs leading-5 text-slate-600">The partner assignment is saved first. Confirming dispatch authorizes the transfer; the order remains Partner Assigned until the partner starts the trip in Delivery Partner → Warehouse Transfers.</p>
+                          <Button type="button" className="mt-2 w-full bg-emerald-700 hover:bg-emerald-800" disabled={sameDistrictStep < 5 || !sameDistrictPartnerId || sameDistrictSubmitting} onClick={dispatchSameDistrictOrders}>{sameDistrictSubmitting ? "Confirming dispatch…" : "Confirm & Dispatch Selected Orders"}</Button>
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 p-3">
+                          <p className="text-xs font-bold text-slate-900">7. Track Transfer</p>
+                          <p className="mt-1 text-xs leading-5 text-slate-600">Track partner assignment and trip status here. The Delivery Partner starts the transfer and records arrival. The Local Hub manager alone confirms physical receipt.</p>
+                          <p className="mt-1 text-xs text-slate-700">Current order stage: <b>{selectedStatus}</b></p>
+                        </div>
+                        {sameDistrictError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs leading-5 text-rose-800">{sameDistrictError}</p>}
+                        {sameDistrictSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs leading-5 text-emerald-800">{sameDistrictSuccess}</p>}
+                        <p className="text-[11px] leading-4 text-slate-500">The backend validates warehouse ownership, active Local Hub, approved partner, packing records and vehicle capacity. A successful assignment does not mark the transfer in transit.</p>
+                      </div>
+                    </section>
+                  </>}
+                  {correctionTarget && <>
+                    <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-sm">
+                      <div className="flex items-center justify-between gap-3 border-b border-sky-100 bg-sky-50 px-4 py-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="rounded-lg bg-sky-100 p-2 text-sky-700"><MapPin className="h-4 w-4"/></div>
+                          <h3 className="text-sm font-bold text-slate-900">Customer Delivery Address</h3>
+                        </div>
+                        <Badge className="shrink-0 border-sky-200 bg-sky-100 text-sky-800">Current</Badge>
+                      </div>
+                      <div className="space-y-3 p-4">
+                        {(() => {
+                          const currentAddress =
+                            correctionTarget.deliveryAddress ||
+                            correctionTarget.shippingAddress ||
+                            correctionTarget.customerAddress ||
+                            correctionTarget.deliveryDetails?.address ||
+                            correctionTarget.shippingDetails?.address ||
+                            correctionTarget.customer?.deliveryAddress ||
+                            correctionTarget.customer?.address ||
+                            correctionTarget.address;
+                          const addressText = typeof currentAddress === "string" ? currentAddress.trim() : currentAddress && typeof currentAddress === "object" ? [
+                            currentAddress.addressLine1, currentAddress.addressLine2, currentAddress.street,
+                            currentAddress.address, currentAddress.landmark, currentAddress.locality,
+                            currentAddress.village, currentAddress.town, currentAddress.city,
+                            currentAddress.state, currentAddress.postalCode || currentAddress.pincode
+                          ].filter(Boolean).join(", ") : "";
+                          const districtText = correctionTarget.deliveryDistrict ||
+                            correctionTarget.destinationDistrict ||
+                            correctionTarget.customerDistrict ||
+                            correctionTarget.customer?.district ||
+                            (currentAddress && typeof currentAddress === "object" ? currentAddress.district || currentAddress.districtName : "") ||
+                            correctionTarget.district;
+                          const localityText = correctionTarget.deliveryLocality ||
+                            correctionTarget.locality ||
+                            (currentAddress && typeof currentAddress === "object" ? currentAddress.locality || currentAddress.village || currentAddress.town || currentAddress.city : "") ||
+                            correctionTarget.customer?.locality ||
+                            correctionTarget.customer?.city;
+                          const hasAddress = Boolean(addressText);
+                          return <>
+                            <p className="break-words text-sm font-semibold leading-6 text-slate-800">{hasAddress ? addressText : "Delivery address not provided"}</p>
+                            <p className="text-xs text-slate-600"><span className="font-semibold text-slate-700">Locality:</span> {localityText || "Location unavailable"}</p>
+                            <p className="text-xs text-slate-600"><span className="font-semibold text-slate-700">District:</span> {districtText || "Location unavailable"}</p>
+                            {!hasAddress && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-800">This order has no saved delivery address. Dispatch remains blocked until the address is corrected in the order record.</div>}
+                          </>;
+                        })()}
+                      </div>
+                    </section>
+                    <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
+                    <div className="flex items-center gap-3 border-b border-emerald-100 bg-emerald-50/70 px-4 py-3">
+                      <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700"><Truck className="h-5 w-5"/></div>
+                      <div className="min-w-0"><h3 className="text-base font-bold text-slate-900">Route Review &amp; Correction</h3><p className="mt-0.5 text-xs leading-5 text-slate-600">Review and correct the delivery details to make this order ready for dispatch.</p></div>
+                    </div>
+                    <div className="space-y-3 p-4">
+                      <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3">
+                        <div className="mt-0.5 rounded-lg bg-amber-100 p-1.5 text-amber-700"><AlertTriangle className="h-4 w-4"/></div>
+                        <div><p className="text-sm font-bold text-amber-900">Route review required</p><p className="mt-0.5 text-xs leading-5 text-amber-800">Dispatch is blocked until the delivery details are updated and the route is checked again.</p></div>
+                      </div>
+                      <div className="overflow-hidden rounded-xl border border-emerald-200">
+                        <div className="border-b border-emerald-100 bg-emerald-50/50 px-4 py-3"><h4 className="text-sm font-bold text-emerald-900">Update Delivery Details</h4><p className="mt-0.5 text-xs text-slate-500">Fields marked * are required</p></div>
+                        <div className="space-y-3 p-4">
+                          <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Customer Delivery Address <span className="text-rose-600">*</span></label><Input value={correctionAddress} onChange={(event) => setCorrectionAddress(event.target.value)} placeholder="House no., street, area, landmark" minLength={5} maxLength={500} required className="h-10 rounded-lg"/></div>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Delivery Locality / City <span className="text-rose-600">*</span></label><Input value={correctionLocality} onChange={(event) => setCorrectionLocality(event.target.value)} placeholder="e.g., Lalgudi" className="h-10 rounded-lg"/></div>
+                            <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-800">Delivery District <span className="text-rose-600">*</span></label><Input value={correctionDistrict} onChange={(event) => setCorrectionDistrict(event.target.value)} placeholder="e.g., Tiruchirappalli" className="h-10 rounded-lg"/></div>
+                          </div>
+                          <div className="flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-3">
+                            <div className="mt-0.5 text-blue-600"><Info className="h-4 w-4"/></div>
+                            <div><p className="text-xs font-bold text-slate-900">Source Warehouse District</p><p className="mt-0.5 text-xs leading-5 text-slate-600">Automatically taken from your warehouse address in Warehouse Settings. No manual entry is required.</p></div>
+                          </div>
+                          {correctionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">{correctionError}</p>}
+                          {correctionSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800">{correctionSuccess}</p>}
+                          <Button type="button" className="h-11 w-full rounded-lg bg-emerald-700 font-semibold hover:bg-emerald-800" disabled={correctionSaving} onClick={saveRouteCorrection}>{correctionSaving ? "Saving and rechecking route…" : "Save Delivery Details & Recheck Route"} <ArrowRight className="ml-2 h-4 w-4"/></Button>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                  </>}
+                  {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
+                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>Process Selected Orders ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
+                  <p className="text-center text-[11px] leading-4 text-slate-500">Opens the existing route-specific workflow with its backend validations.</p>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+      {transferDialogOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-[2px] sm:p-6" role="dialog" aria-modal="true" aria-labelledby="transfer-dialog-title">
+          <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-emerald-300 bg-white shadow-2xl">
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-sky-50 px-5 py-4 sm:px-6">
+              <div className="flex min-w-0 items-center gap-4">
+                <div className="rounded-xl bg-emerald-700 p-3 text-white shadow-sm"><Truck className="h-7 w-7"/></div>
+                <div><h2 id="transfer-dialog-title" className="text-xl font-bold text-slate-950 sm:text-2xl">Assign Transfer Partner</h2><p className="mt-1 text-sm text-slate-600">Group the selected orders by destination warehouse and choose a transfer partner.</p></div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 sm:gap-4"><Badge className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">Selected Orders: {selectedRows.length}</Badge><button type="button" aria-label="Close dialog" onClick={() => setTransferDialogOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><span className="text-2xl leading-none">×</span></button></div>
+            </div>
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+              {Object.entries(transferGroups).map(([district, rows]: [string, any[]]) => {
+                const selectedPartnerId = transferPartnerByDistrict[district] || "";
+                const selectedPartner = transferPartners.find((partner: any) => String(partner.id || partner._id) === selectedPartnerId);
+                const groupQuantityParts = rows.map((row: any) => String(row.quantitySummary || "").match(/([\d,.]+)\s*(.*)/));
+                const groupUnits = [...new Set(groupQuantityParts.filter(Boolean).map((part: any) => String(part[2] || "").trim()).filter(Boolean))];
+                const groupQuantity = groupQuantityParts.length && groupQuantityParts.every(Boolean) && groupUnits.length <= 1
+                  ? groupQuantityParts.reduce((sum: number, part: any) => sum + Number(String(part[1]).replace(/,/g, "")), 0).toLocaleString() + " " + (groupUnits[0] || "")
+                  : "See individual orders";
+                const warehouseTitle = rows[0]?.destinationWarehouseName || rows[0]?.destinationWarehouse?.name || district + " District Warehouse";
+                return (
+                  <section key={district} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50 to-green-50 px-4 py-3">
+                      <div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700 shadow-sm"><Warehouse className="h-6 w-6"/></div><h3 className="font-bold text-slate-950">{warehouseTitle}<span className="ml-2 font-semibold text-emerald-800">— {district} District</span></h3></div>
+                      <Badge className="bg-emerald-700 px-3 py-1.5 text-white">{rows.length} {rows.length === 1 ? "Order" : "Orders"}</Badge>
+                    </div>
+                    <div className="overflow-x-auto px-2 pt-1">
+                      <table className="w-full min-w-[760px] text-left text-sm">
+                        <thead className="text-slate-700"><tr className="border-b border-slate-200"><th className="px-3 py-3">#</th><th className="px-3 py-3">Order Number</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Delivery District</th></tr></thead>
+                        <tbody className="divide-y divide-slate-100">{rows.map((row: any, index: number) => <tr key={row.source + ":" + row.id}><td className="px-3 py-3 text-slate-500">{index + 1}</td><td className="px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td><td className="px-3 py-3">{row.customerName}</td><td className="px-3 py-3">{row.itemSummary}</td><td className="px-3 py-3 font-medium">{row.quantitySummary}</td><td className="px-3 py-3">{row.district}</td></tr>)}</tbody>
+                      </table>
+                    </div>
+                    <div className="grid gap-3 border-t border-slate-200 bg-slate-50/70 p-4 lg:grid-cols-[1.2fr_1.1fr_.65fr_.65fr] lg:items-end">
+                      <label className="block text-xs font-semibold text-slate-700">Transfer Partner <span className="text-rose-600">*</span>
+                        <select value={selectedPartnerId} onChange={(event) => setTransferPartnerByDistrict((current) => ({ ...current, [district]: event.target.value }))} disabled={transferPartnersQuery.isLoading || !transferPartners.length} className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
+                          <option value="">{transferPartnersQuery.isLoading ? "Loading approved partners…" : transferPartners.length ? "Select approved transfer partner" : "No available partners"}</option>
+                          {transferPartners.map((partner: any) => <option key={partner.id || partner._id} value={String(partner.id || partner._id)}>{partner.name || "Delivery Partner"}{partner.isAvailable === false ? " (Unavailable)" : " (Available)"}</option>)}
+                        </select>
+                      </label>
+                      <div className="block text-xs font-semibold text-slate-700">Vehicle
+                        <div className="mt-1.5 flex h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800"><Truck className="h-4 w-4 shrink-0 text-slate-500"/><span className="truncate">{selectedPartner ? [selectedPartner.vehicleNumber, selectedPartner.vehicleType].filter(Boolean).join(" · ") : "Select a partner to view registered vehicle"}</span></div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2.5"><p className="text-[11px] font-medium text-emerald-800">Transfer Qty</p><p className="mt-1 text-lg font-bold text-emerald-950">{groupQuantity}</p></div>
+                      <div className="rounded-xl border border-sky-100 bg-sky-50 px-3 py-2.5"><p className="text-[11px] font-medium text-sky-800">Vehicle Capacity</p><p className="mt-1 text-sm font-bold text-sky-950">{selectedPartner ? "Checked during assignment" : "Select partner"}</p></div>
+                    </div>
+                  </section>
+                );
+              })}
+              {transferAssignmentError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{transferAssignmentError}</div>}
+              <div className="flex flex-col gap-4 rounded-xl border border-emerald-200 bg-emerald-50/90 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700"><Package className="h-5 w-5"/></div><div><h3 className="font-bold text-emerald-950">Transfer Summary</h3><p className="mt-1 text-sm text-emerald-900">Warehouses: {Object.keys(transferGroups).length}<span className="mx-2">|</span>Orders: {selectedRows.length}<span className="mx-2">|</span>Total Quantity: {totalQuantity}</p><p className="mt-1 text-xs text-emerald-800">Choose an available approved partner for each destination warehouse. Final vehicle capacity and transfer assignment are validated by the transfer workflow.</p></div></div>
+                <div className="flex shrink-0 justify-end gap-2"><Button type="button" variant="outline" disabled={transferAssignmentSubmitting} onClick={() => { setTransferDialogOpen(false); setTransferAssignmentError(""); }}>Cancel</Button><Button type="button" disabled={transferPartnersQuery.isLoading || transferAssignmentSubmitting || Object.keys(transferGroups).some((district) => !transferPartnerByDistrict[district])} className="bg-emerald-700 hover:bg-emerald-800" onClick={confirmTransferPartnerAssignment}>{transferAssignmentSubmitting ? "Assigning Partner…" : "Assign Pickup Partner"} <ArrowRight className="ml-2 h-4 w-4"/></Button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {workflowFrame && <Card className="overflow-hidden border-emerald-200 shadow-sm">
+        <CardContent className="space-y-3 p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 className="font-semibold text-slate-900">{workflowFrame.title}</h2><p className="text-xs text-slate-500">Complete the existing workflow here without leaving Fulfillment &amp; Dispatch. Original validations and API actions are retained.</p></div>
+            <Button size="sm" variant="outline" onClick={() => setWorkflowFrame(null)}>Close workflow</Button>
+          </div>
+          <iframe key={workflowFrame.href} src={workflowFrame.href} title={workflowFrame.title} className="h-[900px] w-full rounded-lg border border-slate-200 bg-white" />
+        </CardContent>
+      </Card>}
+      <p className="text-xs text-slate-500">Farmer Fulfillment and Warehouse Outgoing / Dispatch processes can be completed within this workspace using their existing operational screens and backend validations.</p>
+    </div>
+  );
+}

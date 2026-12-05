@@ -1,6 +1,7 @@
 import pytest
 from bson import ObjectId
 
+from app.api.v1.delivery import _canonicalize_warehouse_place
 from app.schemas.delivery import (
     DeliveryPartnerCreate,
     DeliveryStatus,
@@ -9,6 +10,18 @@ from app.schemas.delivery import (
 )
 from app.services import delivery_service as delivery_module
 from app.services.delivery_service import DeliveryService
+
+
+@pytest.mark.parametrize(
+    ("district", "state", "expected"),
+    [
+        ("trichirapalli", "tmailnadu", ("Tiruchirappalli", "Tamil Nadu")),
+        ("perambalur", "tmailnadu", ("Perambalur", "Tamil Nadu")),
+        ("krishnagiri", "tamilnadu", ("Krishnagiri", "Tamil Nadu")),
+    ],
+)
+def test_canonicalize_warehouse_place(district, state, expected):
+    assert _canonicalize_warehouse_place(district, state) == expected
 
 
 class DummyDeliveryRepository:

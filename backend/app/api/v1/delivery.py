@@ -3,10 +3,13 @@ from typing import List, Optional
 from typing import Dict, Any
 from datetime import datetime, timedelta
 from uuid import uuid4
+from difflib import SequenceMatcher
 import os
+import re
 from bson import ObjectId
 from pydantic import BaseModel
 from app.core.config import settings
+from app.core.constants import INDIAN_DISTRICTS, INDIAN_STATES
 from app.database.mongodb import MongoDB
 from app.api.v1.auth import get_current_user
 from app.schemas.delivery import (
@@ -110,6 +113,58 @@ def _normalize_location(value) -> Optional[dict]:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def _canonicalize_warehouse_place(district: Any, state: Any) -> tuple[str, str]:
+    def canonical_name(value: Any, choices: List[str]) -> str:
+        original = str(value or "").strip()
+        if not original:
+            return ""
+        key = "".join(char.casefold() for char in original if char.isalnum())
+        normalized_choices = {
+            "".join(char.casefold() for char in choice if char.isalnum()): choice
+            for choice in choices
+        }
+        if key in normalized_choices:
+            return normalized_choices[key]
+        closest = max(
+            choices,
+            key=lambda choice: SequenceMatcher(
+                None,
+                key,
+                "".join(char.casefold() for char in choice if char.isalnum()),
+            ).ratio(),
+            default=original,
+        )
+        closest_key = "".join(char.casefold() for char in closest if char.isalnum())
+        return closest if SequenceMatcher(None, key, closest_key).ratio() >= 0.82 else original
+
+    raw_district = str(district or "").strip()
+    raw_district = re.sub(r"\s+district$", "", raw_district, flags=re.IGNORECASE).strip()
+    raw_state = str(state or "").strip()
+    canonical_state = canonical_name(raw_state, INDIAN_STATES)
+    if canonical_state not in INDIAN_DISTRICTS:
+        canonical_state = ""
+
+    district_options = (
+        INDIAN_DISTRICTS[canonical_state]
+        if canonical_state
+        else list(dict.fromkeys(
+            district_name
+            for district_names in INDIAN_DISTRICTS.values()
+            for district_name in district_names
+        ))
+    )
+    canonical_district = canonical_name(raw_district, district_options)
+    matched_states = [
+        state_name
+        for state_name, district_names in INDIAN_DISTRICTS.items()
+        if any(district_name.casefold() == canonical_district.casefold() for district_name in district_names)
+    ]
+    if canonical_state not in matched_states and len(matched_states) == 1:
+        canonical_state = matched_states[0]
+
+    return canonical_district, canonical_state or raw_state
 
 
 async def _get_partner_profile(partner_id: str) -> dict:
@@ -253,7 +308,10 @@ async def _enrich_assignment(assignment: dict) -> dict:
         customer = await UserService.get_user_by_id(str(order["customerId"]))
     if customer:
         assignment["customerName"] = f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip()
-        assignment["customerPhone"] = customer.get("phone")
+        address_contact = (order.get("deliveryAddress") or {}).get("phoneNumber")
+        address_alternative_contact = (order.get("deliveryAddress") or {}).get("alternativePhoneNumber")
+        assignment["customerPhone"] = address_contact or customer.get("phone")
+        assignment["customerAlternativePhone"] = address_alternative_contact or ""
     return assignment
 
 
@@ -725,19 +783,7 @@ async def get_my_today_deliveries(current_user: dict = Depends(get_current_user)
     if not enriched:
         enriched = await _fetch_and_enrich(user_id)
 
-    seen_ids = {item.get("id") or str(item.get("_id")) for item in enriched if item.get("id") or item.get("_id")}
-    unassigned = await order_repository.find_many({
-        "deliveryPartnerId": None,
-        "orderStatus": "ready_for_delivery",
-        "deletedAt": None
-    })
-    for o in unassigned:
-        oid = str(o["_id"])
-        if oid in seen_ids:
-            continue
-        seen_ids.add(oid)
-        o["orderId"] = oid
-        enriched.append(await _enrich_assignment(o))
+
 
     return _serialize_delivery_data({
         "success": True,
@@ -751,74 +797,128 @@ async def get_my_today_deliveries(current_user: dict = Depends(get_current_user)
 async def get_my_delivery_history(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
+    status_filter: str = Query("all", alias="status"),
     current_user: dict = Depends(get_current_user)
 ):
+    """Return terminal delivery records for the authenticated partner."""
     if current_user.get("role") != "delivery":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only delivery partners can access this endpoint"
-        )
+        raise HTTPException(status_code=403, detail="Only delivery partners can access this endpoint")
+
+    allowed_filters = {"all", "delivered", "failed", "returned", "cancelled"}
+    requested_status = (status_filter or "all").lower()
+    if requested_status not in allowed_filters:
+        raise HTTPException(status_code=400, detail="Invalid delivery history status")
 
     profile = await _get_or_create_partner(str(current_user["_id"]))
-    partner_id = str(profile["_id"])
-    user_id = str(current_user["_id"])
+    partner_ids = [str(profile["_id"]), str(current_user["_id"])]
 
-    skip = (page - 1) * limit
+    async def _fetch_history(partner_id: str) -> list:
+        # Keep the original delivered query path intact; it is the established
+        # path that populated the previous history screen.
+        status_map = {
+            "delivered": DeliveryStatus.DELIVERED,
+            "failed": DeliveryStatus.FAILED,
+            "cancelled": DeliveryStatus.CANCELLED,
+        }
+        records_by_order = {}
+        for label, enum_status in status_map.items():
+            assignments = await DeliveryService.get_partner_deliveries(
+                partner_id, status=enum_status, skip=0, limit=1000
+            )
+            for assignment in assignments:
+                oid = str(assignment.get("orderId") or "")
+                if oid:
+                    records_by_order[oid] = (assignment, label)
 
-    async def _fetch_history(key: str) -> list:
-        seen = set()
-        result = []
+        # Also include matching order documents for legacy records where the
+        # assignment row is missing or status was only written to the order.
+        for label in ("delivered", "failed", "cancelled", "returned"):
+            try:
+                orders = await order_repository.get_by_delivery_partner(
+                    partner_id, skip=0, limit=1000, status=label
+                )
+            except Exception:
+                orders = []
+            for order in orders:
+                oid = str(order.get("_id") or "")
+                if oid and oid not in records_by_order:
+                    records_by_order[oid] = (None, label)
 
-        assignments = await DeliveryService.get_partner_deliveries(key, status=DeliveryStatus.DELIVERED, skip=skip, limit=limit)
-        for a in assignments:
-            a["id"] = str(a["_id"])
-            oid = str(a["orderId"])
-            seen.add(oid)
+        # Return records are stored under differing workflow labels in older
+        # orders; include only explicitly return-labelled order statuses.
+        for label in ("return_requested", "returning", "returned"):
+            try:
+                orders = await order_repository.get_by_delivery_partner(
+                    partner_id, skip=0, limit=1000, status=label
+                )
+            except Exception:
+                orders = []
+            for order in orders:
+                oid = str(order.get("_id") or "")
+                if oid:
+                    records_by_order[oid] = (None, "returned")
+
+        enriched = []
+        for oid, (assignment, label) in records_by_order.items():
             order = await order_repository.get_by_id(oid)
+            item = dict(assignment or order or {})
+            item["id"] = str((assignment or {}).get("_id") or oid)
+            item["orderId"] = oid
+            item["historyStatus"] = label
             if order:
-                a["orderNumber"] = order.get("orderNumber")
-                a["totalAmount"] = order.get("totalAmount")
-                a["deliveryAddress"] = order.get("deliveryAddress")
-                a["items"] = order.get("items", [])
-                customer = await UserService.get_user_by_id(str(order["customerId"]))
-                if customer:
-                    a["customerName"] = f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip()
-                    a["customerPhone"] = customer.get("phone")
-            result.append(a)
+                item["orderNumber"] = order.get("orderNumber")
+                item["totalAmount"] = order.get("totalAmount")
+                item["deliveryAddress"] = order.get("deliveryAddress")
+                item["items"] = order.get("items", [])
+                item["paymentMethod"] = order.get("paymentMethod")
+                item["deliveredAt"] = order.get("deliveredAt") or (assignment or {}).get("completedAt")
+                customer_id = order.get("customerId")
+                if customer_id:
+                    customer = await UserService.get_user_by_id(str(customer_id))
+                    if customer:
+                        item["customerName"] = f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip()
+                        item["customerPhone"] = customer.get("phone")
+            enriched.append(item)
+        return enriched
 
-        orders = await order_repository.get_by_delivery_partner(key, status="delivered")
-        for o in orders:
-            oid = str(o["_id"])
-            if oid in seen:
-                continue
-            seen.add(oid)
-            o["id"] = oid
-            o["orderId"] = oid
-            o["orderNumber"] = o.get("orderNumber")
-            o["totalAmount"] = o.get("totalAmount")
-            o["deliveryAddress"] = o.get("deliveryAddress")
-            o["items"] = o.get("items", [])
-            customer = await UserService.get_user_by_id(str(o["customerId"]))
-            if customer:
-                o["customerName"] = f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip()
-                o["customerPhone"] = customer.get("phone")
-            result.append(o)
+    records = await _fetch_history(partner_ids[0])
+    if not records:
+        records = await _fetch_history(partner_ids[1])
 
-        return result
+    counts = {
+        "all": len(records),
+        "delivered": sum(1 for item in records if item.get("historyStatus") == "delivered"),
+        "failed": sum(1 for item in records if item.get("historyStatus") == "failed"),
+        "returned": sum(1 for item in records if item.get("historyStatus") == "returned"),
+        "cancelled": sum(1 for item in records if item.get("historyStatus") == "cancelled"),
+    }
+    filtered = records if requested_status == "all" else [
+        item for item in records if item.get("historyStatus") == requested_status
+    ]
 
-    enriched = await _fetch_history(partner_id)
-    if not enriched:
-        enriched = await _fetch_history(user_id)
+    def _history_sort_value(item):
+        value = item.get("deliveredAt") or item.get("completedAt") or item.get("updatedAt") or item.get("createdAt")
+        if isinstance(value, datetime):
+            return value.timestamp()
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except (ValueError, TypeError):
+                return 0
+        return 0
 
-    return {
+    filtered.sort(key=_history_sort_value, reverse=True)
+    skip = (page - 1) * limit
+    return _serialize_delivery_data({
         "success": True,
         "data": {
-            "deliveries": enriched,
-            "count": len(enriched),
+            "deliveries": filtered[skip:skip + limit],
+            "count": len(filtered),
+            "counts": counts,
             "page": page,
             "limit": limit
         }
-    }
+    })
 
 @router.get("/me/profile")
 async def get_my_profile(current_user: dict = Depends(get_current_user)):
@@ -1110,80 +1210,37 @@ async def get_nearby_orders(
     limit: int = Query(100, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
-    """List this driver's assigned orders and available ready orders nearby.
-
-    Pass radius=0 to disable the distance filter and return every active
-    order (the "All" view on the delivery order map).
-    """
+    """Return only unassigned ready orders; assigned jobs are private to their partner."""
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can access this endpoint")
     if radius != 0 and radius not in (5, 10, 20, 25, 50):
         raise HTTPException(status_code=400, detail="Radius must be 0 (all), 5, 10, 20, 25, or 50 km")
 
-    profile = await _get_or_create_partner(str(current_user["_id"]))
-    partner_id = str(profile["_id"])
-    user_id = str(current_user["_id"])
-    candidates = []
-    seen_order_ids = set()
-
-    # Include assignment documents, including legacy records keyed by either
-    # the delivery profile id or the login user id.
-    for key in dict.fromkeys((partner_id, user_id)):
-        for assignment in await delivery_assignment_repository.get_by_delivery_partner(key, limit=limit):
-            order_id = str(assignment.get("orderId"))
-            if order_id and order_id not in seen_order_ids:
-                seen_order_ids.add(order_id)
-                candidates.append(assignment)
-
-    # Include orders assigned directly without a delivery_assignments record.
-    for key in dict.fromkeys((partner_id, user_id)):
-        for order in await order_repository.get_by_delivery_partner(key, limit=limit):
-            order_id = str(order["_id"])
-            if order_id not in seen_order_ids:
-                seen_order_ids.add(order_id)
-                candidates.append(order)
-
-    # Also include farmer-available orders that have not been assigned yet.
-    for order in await order_repository.get_ready_for_delivery(limit=limit):
-        order_id = str(order["_id"])
-        if order_id not in seen_order_ids:
-            seen_order_ids.add(order_id)
-            candidates.append(order)
-
     origin = {"type": "Point", "coordinates": [lng, lat]}
     results = []
-    for candidate in candidates:
-        candidate["id"] = str(candidate["_id"])
-        candidate["orderId"] = str(candidate.get("orderId") or candidate["_id"])
-        candidate["status"] = candidate.get("status") or candidate.get("orderStatus") or "ready_for_delivery"
-        if str(candidate["status"]).lower() in ("delivered", "completed", "cancelled", "failed"):
-            continue
-        enriched = await _enrich_assignment(candidate)
-        pickup_loc = (enriched.get("pickup") or {}).get("location")
+    # This query is deliberately limited to unassigned ready orders. Never
+    # merge other partners assignments into the nearby marketplace.
+    for order in await order_repository.get_ready_for_delivery(limit=limit):
+        order_id = str(order["_id"])
+        order["id"] = order_id
+        order["orderId"] = order_id
+        order["status"] = order.get("orderStatus") or "ready_for_delivery"
+        enriched = await _enrich_assignment(order)
         delivery_loc = (enriched.get("address") or {}).get("location")
-        # pickupDistance = current location (partner's home) -> farm.
-        # deliveryDistance = farm -> customer delivery address.
-        if pickup_loc:
-            enriched["pickupDistance"] = round(
-                await delivery_repository.calculate_distance(origin, pickup_loc), 1
-            )
-            if delivery_loc:
-                enriched["deliveryDistance"] = round(
-                    await delivery_repository.calculate_distance(pickup_loc, delivery_loc), 1
-                )
         if radius == 0:
+            if delivery_loc:
+                enriched["distance"] = round(await delivery_repository.calculate_distance(origin, delivery_loc), 1)
             results.append(enriched)
             continue
-        if delivery_loc:
-            distance = await delivery_repository.calculate_distance(origin, delivery_loc)
-            if distance <= radius:
-                enriched["distance"] = round(distance, 1)
-                results.append(enriched)
+        if not delivery_loc:
+            continue
+        distance = await delivery_repository.calculate_distance(origin, delivery_loc)
+        if distance <= radius:
+            enriched["distance"] = round(distance, 1)
+            results.append(enriched)
 
     results.sort(key=lambda item: item.get("distance", float("inf")))
-
     return _serialize_delivery_data({"success": True, "data": results[:limit], "radius": radius})
-
 
 @router.put("/assignments/{assignment_id}/complete")
 async def complete_assignment(
@@ -2061,12 +2118,8 @@ async def accept_available_order(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    existing_partner = order.get("deliveryPartnerId")
-    if existing_partner and str(existing_partner) != partner_id:
-        raise HTTPException(status_code=400, detail="Order is already assigned to another partner")
-
-    if order.get("orderStatus") not in ("ready_for_delivery", "dispatched", "assigned", "accepted"):
-        raise HTTPException(status_code=400, detail="Order is not ready for delivery")
+    if order.get("orderStatus") != "ready_for_delivery":
+        raise HTTPException(status_code=409, detail="This order is no longer available. Another delivery partner may have accepted it.")
 
     is_cod = (
         str(order.get("paymentMethod", "")).lower() == "cash"
@@ -2076,14 +2129,17 @@ async def accept_available_order(
     if is_cod:
         eligibility = await _cod_eligibility(str(current_user["_id"]))
         if eligibility["codBlocked"]:
-            raise HTTPException(
-                status_code=400,
-                detail=eligibility["reason"] or "COD deliveries currently blocked",
-            )
+            raise HTTPException(status_code=400, detail=eligibility["reason"] or "COD deliveries currently blocked")
+
+    # Atomic compare-and-set: only one partner can claim a ready order.
+    claimed = await order_repository.claim_for_delivery_partner(order_id, partner_id)
+    if not claimed:
+        raise HTTPException(status_code=409, detail="This order has already been claimed by another delivery partner. Refresh nearby orders.")
 
     assignment = await delivery_assignment_repository.get_by_order_id(order_id)
     if assignment and str(assignment.get("deliveryPartnerId")) != partner_id:
-        raise HTTPException(status_code=400, detail="Order is already assigned to another partner")
+        await order_repository.release_delivery_partner_claim(order_id, partner_id)
+        raise HTTPException(status_code=409, detail="This order is already assigned to another delivery partner.")
 
     if not assignment:
         assignment_id = await delivery_assignment_repository.create_assignment({
@@ -2092,24 +2148,23 @@ async def accept_available_order(
             "status": DeliveryStatus.ASSIGNED,
         })
         if not assignment_id:
-            raise HTTPException(status_code=400, detail="Failed to create delivery assignment")
+            await order_repository.release_delivery_partner_claim(order_id, partner_id)
+            raise HTTPException(status_code=500, detail="Could not create the delivery assignment. The order has been released.")
     else:
         assignment_id = str(assignment["_id"])
 
     success = await delivery_assignment_repository.update_status(assignment_id, DeliveryStatus.ACCEPTED)
     if not success:
-        raise HTTPException(status_code=400, detail="Failed to accept order")
+        await order_repository.release_delivery_partner_claim(order_id, partner_id)
+        raise HTTPException(status_code=500, detail="Could not accept the delivery assignment.")
 
-    await order_repository.update(
-        {"_id": ObjectId(order_id)},
-        {
-            "deliveryPartnerId": ObjectId(partner_id),
-            "orderStatus": "accepted",
-            "assignedAt": order.get("assignedAt") or datetime.utcnow(),
-            "acceptedAt": datetime.utcnow(),
-            "updatedAt": datetime.utcnow(),
-        }
+    accepted_update = await order_repository.update(
+        {"_id": ObjectId(order_id), "deliveryPartnerId": ObjectId(partner_id)},
+        {"orderStatus": "accepted", "acceptedAt": datetime.utcnow(), "updatedAt": datetime.utcnow()},
     )
+    if not accepted_update:
+        raise HTTPException(status_code=500, detail="The order was claimed but its status could not be finalized. Contact support.")
+
     await delivery_repository.update_status(partner_id, DeliveryPartnerStatus.BUSY, is_available=False)
     accepted = await delivery_assignment_repository.get_by_id(assignment_id)
 
@@ -3106,11 +3161,30 @@ async def update_my_pickup_route_status(
                 "deliveryDispatchStatus": "in_transit_to_warehouse",
                 "deliveryDispatchAt": datetime.utcnow(),
             })
+        ignore_terminal_b2b_update = False
         if is_b2b_collection and ObjectId.is_valid(b2b_order_id):
-            # This is the exact collection read by /b2b/warehouse/fulfillment.
-            updated_b2b = await b2b_order_repository.update({"_id": ObjectId(b2b_order_id)}, order_update)
-            if not updated_b2b:
-                logger.warning("Pickup route %s: B2B order %s was not updated for stage %s", route_id, b2b_order_id, collection_status)
+            # Pickup routes can be replayed or updated late. Never let an old
+            # collection message reopen a delivered/completed/cancelled B2B order.
+            current_b2b = await b2b_order_repository.get_by_id(b2b_order_id)
+            ignore_terminal_b2b_update = bool(
+                current_b2b
+                and (
+                    str(current_b2b.get("status") or "").lower() in {"delivered", "completed", "cancelled"}
+                    or current_b2b.get("deliveredAt")
+                    or current_b2b.get("completedAt")
+                    or current_b2b.get("cancelledAt")
+                )
+            )
+            if ignore_terminal_b2b_update:
+                logger.warning(
+                    "Ignoring stale pickup progress for terminal B2B order %s (status=%s, route=%s, collection=%s)",
+                    b2b_order_id, current_b2b.get("status"), route_id, collection_status,
+                )
+            else:
+                # This is the exact collection read by /b2b/warehouse/fulfillment.
+                updated_b2b = await b2b_order_repository.update({"_id": ObjectId(b2b_order_id)}, order_update)
+                if not updated_b2b:
+                    logger.warning("Pickup route %s: B2B order %s was not updated for stage %s", route_id, b2b_order_id, collection_status)
             # A separate customer order may be linked; keep it synchronized only
             # when it is a distinct, valid ID.
             if ObjectId.is_valid(linked_order_id) and linked_order_id != b2b_order_id:
@@ -3118,6 +3192,8 @@ async def update_my_pickup_route_status(
         else:
             for candidate_order_id in order_ids:
                 await order_repository.update({"_id": ObjectId(candidate_order_id)}, order_update)
+        if ignore_terminal_b2b_update:
+            return
         titles = {
             "en_route": ("Collection partner en route", "The assigned pickup partner has started travelling to collect the shipment."),
             "arrived_at_farm": ("Pickup partner arrived at farm", "The pickup partner has arrived at the farm and is checking the shipment."),
@@ -4692,32 +4768,258 @@ async def update_my_b2b_delivery_order_status(
     return {"success": True, "data": {"id": order_id, "status": update.get("status", current)}, "message": message}
 
 
+@router.get("/me/warehouse-fulfillment-transfers")
 @router.get("/me/farmer-fulfillment-warehouse-transfers")
 async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Depends(get_current_user)):
     """List assigned destination-warehouse transfer legs, including Bulk/Event requests."""
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can view warehouse transfers")
     user_oid = ObjectId(str(current_user["_id"]))
-    # Resolve this login to its delivery-partner profile too. Older assignments
-    # sometimes persisted the profile ID in assignedPartnerUserId.
-    partner_profile = await MongoDB.get_collection("delivery_partners").find_one({
-        "$or": [{"userId": user_oid}, {"userId": str(current_user["_id"])}, {"user_id": user_oid}, {"user_id": str(current_user["_id"])}],
-        "deletedAt": {"$in": [None, False, ""]},
-    })
-    profile_ids = [ObjectId(str(partner_profile["_id"]))] if partner_profile and ObjectId.is_valid(str(partner_profile.get("_id"))) else []
+    # Resolve through the same profile service used by the rest of the
+    # Delivery Partner workspace. This guarantees the profile ID and login ID
+    # used by assignment and by this list endpoint are identical.
+    partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    profile_ids = [ObjectId(profile_id_text)] if ObjectId.is_valid(profile_id_text) else []
     assigned_user_values = [user_oid, str(current_user["_id"])]
     assigned_profile_values = profile_ids + [str(x) for x in profile_ids]
+    # Be tolerant of historical records that stored the login ID in a profile
+    # field or the partner profile ID in a user field.
+    all_partner_values = list(dict.fromkeys(assigned_user_values + assigned_profile_values))
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     query = {
         "legType": "warehouse_to_destination_warehouse",
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
+        "status": {"$in": [
+            "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+            "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+            "in_transit", "started", "destination_warehouse_in_transit",
+            "destination_warehouse_transfer_in_transit", "arrived_at_destination",
+            "destination_warehouse_arrived_pending_receipt",
+        ]},
         "$or": [
-            {"assignedPartnerUserId": {"$in": assigned_user_values}},
-            {"assignedDeliveryPartnerId": {"$in": assigned_profile_values}},
+            {"assignedPartnerUserId": {"$in": all_partner_values}},
+            {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+            {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+            {"assignedTransferPartnerId": {"$in": all_partner_values}},
         ],
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=200)
+    # Warehouse Fulfillment retail orders use warehouse_order_transfers, not
+    # farmer_fulfillment_transfer_legs. Read the canonical warehouse transfer
+    # records directly so warehouse-packed orders appear for their assigned partner.
+    warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_rows = await warehouse_transfers.find({
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
+        "$or": [
+            {"transferTeamUserId": {"$in": assigned_user_values}},
+            {"transferTeamId": {"$in": assigned_profile_values}},
+            {"assignedPartnerUserId": {"$in": all_partner_values}},
+            {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+        ],
+    }).sort("assignedAt", -1).to_list(length=200)
+    canonical_warehouse_order_ids = set()
+    for transfer in warehouse_rows:
+        transfer_order_id = str(transfer.get("orderId") or "")
+        if transfer_order_id:
+            canonical_warehouse_order_ids.add(transfer_order_id)
+        # A legacy assignment path marked a transfer in_transit at assignment
+        # time. A real partner departure always writes startedAt. Repair those
+        # stale records so the partner sees the Start Transfer action.
+        transfer_status = str(transfer.get("status") or "assigned").strip().lower()
+        if transfer_status == "in_transit" and not (transfer.get("startedAt") or transfer.get("transferStartedAt")):
+            transfer_status = "assigned"
+            await warehouse_transfers.update_one(
+                {"_id": transfer["_id"], "status": "in_transit"},
+                {"$set": {"status": "assigned", "updatedAt": datetime.utcnow()}},
+            )
+        rows.append({
+            **transfer,
+            "legType": "warehouse_to_destination_warehouse",
+            "assignedPartnerUserId": transfer.get("transferTeamUserId") or transfer.get("assignedPartnerUserId"),
+            "assignedDeliveryPartnerId": transfer.get("transferTeamId") or transfer.get("assignedDeliveryPartnerId"),
+            "assignedPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
+            "status": transfer_status,
+            "isWarehouseFulfillmentOrder": True,
+        })
+    known_order_ids = {str(row.get("orderId") or "") for row in rows if row.get("orderId") is not None}
+
+    outgoing_collection = MongoDB.get_collection("outgoing_stock")
+    # Recover transfer assignments from outgoing_stock as well. The warehouse
+    # dispatch workflow writes the assigned partner and transferLegId onto these
+    # shipment rows. Some older records have a missing/stale partner reference on
+    # the transfer-leg document, so relying on the leg collection alone hides a
+    # shipment that was successfully assigned by the warehouse.
+    outgoing_assignments = await outgoing_collection.find({
+        "$and": [
+            {"deletedAt": {"$in": [None, False, ""]}},
+            {"$or": [
+                {"assignedPartnerUserId": {"$in": all_partner_values}},
+                {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+                {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+                {"assignedTransferPartnerId": {"$in": all_partner_values}},
+            ]},
+            {"$or": [
+                {"transferStatus": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                ]}},
+                {"status": {"$in": ["dispatched", "in_transit", "transfer_in_transit"]}},
+            ]},
+        ]
+    }).sort("assignedAt", -1).to_list(length=500)
+    for shipment in outgoing_assignments:
+        order_value = shipment.get("orderId")
+        order_id = str(order_value or "")
+        source_id = str(shipment.get("warehouseId") or shipment.get("sourceWarehouseId") or "")
+        destination_id = str(shipment.get("destinationWarehouseId") or "")
+        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(destination_id) or source_id == destination_id:
+            continue
+        existing_leg = None
+        transfer_leg_id = str(shipment.get("transferLegId") or "")
+        if ObjectId.is_valid(transfer_leg_id):
+            existing_leg = await legs.find_one({"_id": ObjectId(transfer_leg_id), "legType": "warehouse_to_destination_warehouse"})
+        if not existing_leg:
+            existing_leg = await legs.find_one({
+                "orderId": ObjectId(order_id),
+                "legType": "warehouse_to_destination_warehouse",
+                "sourceWarehouseId": ObjectId(source_id),
+                "destinationWarehouseId": ObjectId(destination_id),
+                "deletedAt": {"$in": [None, False, ""]},
+            })
+        parent_order = await order_repository.get_by_id(order_id)
+        raw_status = str(shipment.get("transferStatus") or "").strip().lower()
+        shipment_status = str(shipment.get("status") or "").strip().lower()
+        if raw_status in {"destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit", "in_transit"} or shipment_status in {"in_transit", "transfer_in_transit"}:
+            canonical_status = "in_transit"
+        else:
+            canonical_status = "assigned"
+        recovery_fields = {
+            "orderId": ObjectId(order_id),
+            "orderNumber": (parent_order or {}).get("orderNumber") or shipment.get("orderNumber") or order_id,
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "sourceWarehouseName": shipment.get("sourceWarehouseName") or (parent_order or {}).get("sourceWarehouseName") or "Source Warehouse",
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationWarehouseName": shipment.get("destinationWarehouseName") or (parent_order or {}).get("destinationWarehouseName") or "Destination Warehouse",
+            "destinationDistrict": shipment.get("destinationDistrict") or (parent_order or {}).get("destinationDistrict") or (parent_order or {}).get("deliveryDistrict") or "",
+            "quantity": shipment.get("quantity") or shipment.get("packedQuantity") or 0,
+            "status": canonical_status,
+            "assignedDeliveryPartnerId": shipment.get("assignedDeliveryPartnerId") or shipment.get("assignedTransferPartnerId") or (profile_ids[0] if profile_ids else None),
+            "assignedPartnerUserId": shipment.get("assignedPartnerUserId") or shipment.get("assignedTransferPartnerUserId") or user_oid,
+            "assignedPartnerName": shipment.get("assignedPartnerName") or shipment.get("deliveryPartnerName") or partner_profile.get("name") or "Delivery Partner",
+            "assignedAt": shipment.get("assignedAt") or shipment.get("dispatchedAt") or datetime.utcnow(),
+            "updatedAt": datetime.utcnow(),
+            "deletedAt": None,
+        }
+        if existing_leg:
+            await legs.update_one({"_id": existing_leg["_id"]}, {"$set": recovery_fields})
+            recovered_leg = await legs.find_one({"_id": existing_leg["_id"]})
+        else:
+            recovery_fields["createdAt"] = datetime.utcnow()
+            inserted_leg = await legs.insert_one(recovery_fields)
+            recovery_fields["_id"] = inserted_leg.inserted_id
+            recovered_leg = recovery_fields
+        recovered_id = str(recovered_leg.get("orderId") or "")
+        if recovered_leg and recovered_id not in known_order_ids:
+            rows.append(recovered_leg)
+            known_order_ids.add(recovered_id)
+
+    # Recover retail transfer assignments from the parent order as well. This
+    # covers older writes where the order assignment was saved but the transfer
+    # leg's partner fields were incomplete, which otherwise hides the job from
+    # the correct partner's route list.
+    orders_collection = MongoDB.get_collection("orders")
+    assigned_orders = await orders_collection.find({
+        "$and": [
+            {"deletedAt": {"$in": [None, False, ""]}},
+            {"$or": [
+                {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+                {"assignedTransferPartnerId": {"$in": all_partner_values}},
+                {"assignedPartnerUserId": {"$in": all_partner_values}},
+                {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+            ]},
+            {"$or": [
+                {"transferStatus": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                    "destination_warehouse_transfer_pending",
+                ]}},
+                {"warehouseFulfillmentStage": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                    "destination_warehouse_transfer_pending",
+                ]}},
+            ]},
+        ]
+    }).sort("transferAssignedAt", -1).to_list(length=200)
+    known_order_ids.update(str(row.get("orderId") or "") for row in rows if not row.get("isEventOrder"))
+    outgoing_collection = MongoDB.get_collection("outgoing_stock")
+    for order in assigned_orders:
+        order_id = str(order.get("_id") or "")
+        source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or order.get("fulfillmentWarehouseId") or "")
+        destination_id = str(order.get("destinationWarehouseId") or "")
+        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(destination_id) or source_id == destination_id:
+            continue
+        if order_id in known_order_ids:
+            continue
+        existing = await legs.find_one({
+            "orderId": ObjectId(order_id),
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "destinationWarehouseId": ObjectId(destination_id),
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        now = datetime.utcnow()
+        if existing:
+            existing_status = str(existing.get("status") or "")
+            next_leg_status = existing_status if existing_status in ("in_transit", "arrived_at_destination", "received_at_destination") else "assigned"
+            await legs.update_one({"_id": existing["_id"]}, {"$set": {
+                "status": next_leg_status,
+                "assignedDeliveryPartnerId": profile_ids[0] if profile_ids else existing.get("assignedDeliveryPartnerId"),
+                "assignedPartnerUserId": user_oid,
+                "assignedAt": existing.get("assignedAt") or order.get("transferAssignedAt") or now,
+                "updatedAt": now,
+            }})
+            recovered = await legs.find_one({"_id": existing["_id"]})
+        else:
+            outgoing_rows = await outgoing_collection.find({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }).to_list(length=1000)
+            quantity = sum(float(item.get("quantity") or item.get("packedQuantity") or 0) for item in outgoing_rows)
+            if quantity <= 0:
+                quantity = sum(float(item.get("packedQuantity") or item.get("quantity") or 0) for item in (order.get("items") or []) if isinstance(item, dict))
+            leg_doc = {
+                "orderId": ObjectId(order_id),
+                "orderNumber": order.get("orderNumber") or order_id,
+                "legType": "warehouse_to_destination_warehouse",
+                "sourceWarehouseId": ObjectId(source_id),
+                "sourceWarehouseName": order.get("sourceWarehouseName") or order.get("warehouseName") or "Source Warehouse",
+                "destinationWarehouseId": ObjectId(destination_id),
+                "destinationWarehouseName": order.get("destinationWarehouseName") or "Destination Warehouse",
+                "destinationDistrict": order.get("destinationDistrict") or order.get("deliveryDistrict") or "",
+                "quantity": quantity,
+                "status": "assigned",
+                "assignedDeliveryPartnerId": profile_ids[0] if profile_ids else None,
+                "assignedPartnerUserId": user_oid,
+                "assignedAt": order.get("transferAssignedAt") or now,
+                "assignedBy": order.get("transferAssignedBy"),
+                "createdAt": now,
+                "updatedAt": now,
+                "deletedAt": None,
+            }
+            inserted = await legs.insert_one(leg_doc)
+            leg_doc["_id"] = inserted.inserted_id
+            recovered = leg_doc
+        if recovered and str(recovered.get("status") or "") in ("assigned", "in_transit", "arrived_at_destination"):
+            rows.append(recovered)
+            known_order_ids.add(order_id)
 
     # Repair legacy Bulk/Event assignments saved on the parent request when the
     # corresponding transfer leg was never persisted. Create a real leg so the
@@ -4848,16 +5150,49 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
 
     output = []
     seen = set()
+    seen_business_orders = set()
+    # The same retail order may exist in the canonical warehouse transfer
+    # collection and in a legacy farmer-fulfillment transfer-leg record.
+    # The warehouse transfer is authoritative for Warehouse Fulfillment;
+    # never return the stale legacy leg as a second card or let its old
+    # in_transit status override the real partner-start status.
+    canonical_order_ids = {
+        str(row.get("orderId") or "")
+        for row in rows
+        if row.get("isWarehouseFulfillmentOrder") and row.get("orderId") is not None
+    }
     for row in rows:
+        order_key = str(row.get("orderId") or row.get("eventRequestId") or "")
+        is_canonical_warehouse = bool(row.get("isWarehouseFulfillmentOrder"))
+        if order_key and order_key in canonical_order_ids and not is_canonical_warehouse:
+            continue
+        if order_key and order_key in seen_business_orders:
+            continue
         leg_id = str(row.get("_id") or "")
         if leg_id in seen:
             continue
         seen.add(leg_id)
+        if order_key:
+            seen_business_orders.add(order_key)
         item = dict(row)
         for key in ("_id", "orderId", "sourceWarehouseId", "destinationWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId", "eventRequestId"):
             if item.get(key) is not None:
                 item[key] = str(item[key])
         item["id"] = item.pop("_id", leg_id)
+        # Normalize legacy parent-order status aliases for the partner UI.
+        raw_transfer_status = str(item.get("status") or "").strip().lower()
+        if raw_transfer_status in {
+            "partner_assigned", "destination_warehouse_transfer_assigned",
+            "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+        }:
+            item["status"] = "assigned"
+        elif raw_transfer_status in {
+            "started", "destination_warehouse_in_transit",
+            "destination_warehouse_transfer_in_transit",
+        }:
+            item["status"] = "in_transit"
+        elif raw_transfer_status == "destination_warehouse_arrived_pending_receipt":
+            item["status"] = "arrived_at_destination"
         item["isEventOrder"] = bool(item.get("isEventOrder") or item.get("eventRequestId"))
         order_id = str(row.get("orderId") or row.get("eventRequestId") or "")
         order = await order_repository.get_by_id(order_id) if order_id else None
@@ -4870,8 +5205,197 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 item["items"] = event_request.get("items") or event_request.get("products") or event_request.get("fulfillmentItems") or []
                 item["purpose"] = event_request.get("purpose") or event_request.get("eventName")
         output.append(item)
-    return {"success": True, "data": {"transfers": output}}
 
+    # Enrich transfer rows with canonical warehouse settings and normalized
+    # district/state values for consistent map markers and labels.
+    warehouses_collection = MongoDB.get_collection("warehouses")
+    warehouse_ids = set()
+    for item in output:
+        # Warehouse Order Transfer records historically store the source under
+        # warehouseId, while newer transfer-leg records use sourceWarehouseId.
+        # Normalize that alias before resolving either map marker so both
+        # endpoints always use the canonical Warehouse Settings document.
+        # Warehouse Order Transfer documents are created with sourceWarehouseId.
+        # Prefer that explicit transfer endpoint; warehouseId is only a legacy
+        # fallback and can refer to a different order/fulfillment context.
+        source_value = item.get("sourceWarehouseId") or item.get("warehouseId")
+        source_id = str(source_value or "")
+        if ObjectId.is_valid(source_id):
+            item["sourceWarehouseId"] = ObjectId(source_id)
+            warehouse_ids.add(source_id)
+        elif isinstance(item.get("sourceWarehouse"), dict):
+            nested_source_id = str(item["sourceWarehouse"].get("_id") or item["sourceWarehouse"].get("id") or "")
+            if ObjectId.is_valid(nested_source_id):
+                item["sourceWarehouseId"] = ObjectId(nested_source_id)
+                warehouse_ids.add(nested_source_id)
+
+        destination_value = (
+            item.get("destinationWarehouseId")
+            or item.get("targetWarehouseId")
+            or item.get("toWarehouseId")
+            or (item.get("destinationWarehouse") or {}).get("_id")
+            or (item.get("destinationWarehouse") or {}).get("id")
+        )
+        destination_id = str(destination_value or "")
+        if ObjectId.is_valid(destination_id):
+            item["destinationWarehouseId"] = ObjectId(destination_id)
+            warehouse_ids.add(destination_id)
+    warehouse_details = {}
+    for warehouse_id in warehouse_ids:
+        warehouse = await warehouses_collection.find_one({"_id": ObjectId(warehouse_id)})
+        if not warehouse:
+            continue
+        location = warehouse.get("location") or warehouse.get("coordinates") or {}
+        # Canonical MongoDB GeoJSON is [longitude, latitude]. Prefer that
+        # canonical pair over legacy lat/lng fields, which may be stale or
+        # belong to a previous manual location edit.
+        coordinates = location.get("coordinates") if isinstance(location, dict) else location if isinstance(location, (list, tuple)) else None
+        latitude = None
+        longitude = None
+        if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
+            try:
+                longitude = float(coordinates[0])
+                latitude = float(coordinates[1])
+            except (TypeError, ValueError):
+                latitude = None
+                longitude = None
+        if latitude is None or longitude is None:
+            latitude = location.get("lat", location.get("latitude")) if isinstance(location, dict) else None
+            longitude = location.get("lng", location.get("lon", location.get("longitude"))) if isinstance(location, dict) else None
+        if latitude is None or longitude is None:
+            latitude = warehouse.get("latitude", warehouse.get("lat"))
+            longitude = warehouse.get("longitude", warehouse.get("lng", warehouse.get("lon")))
+
+        address = warehouse.get("address") or warehouse.get("fullAddress") or warehouse.get("warehouseAddress") or {}
+        address_fields = address if isinstance(address, dict) else {}
+        location_fields = location if isinstance(location, dict) else {}
+        district = next((str(value).strip() for value in (
+            warehouse.get("district"), warehouse.get("districtName"), warehouse.get("district_name"),
+            address_fields.get("district"), address_fields.get("districtName"), address_fields.get("district_name"),
+            location_fields.get("district"), location_fields.get("districtName"), location_fields.get("district_name"),
+            address_fields.get("city"), warehouse.get("city"),
+        ) if value and str(value).strip()), "")
+        if not district:
+            district_only_value = location if isinstance(location, str) else address if isinstance(address, str) else ""
+            if district_only_value and "," not in district_only_value:
+                district = district_only_value.strip()
+        state = next((str(value).strip() for value in (
+            warehouse.get("state"), warehouse.get("stateName"),
+            address_fields.get("state"), address_fields.get("stateName"),
+        ) if value and str(value).strip()), "")
+        district, state = _canonicalize_warehouse_place(district, state)
+        if isinstance(address, dict):
+            address_parts = (
+                "line1", "line2", "addressLine1", "addressLine2", "street", "area",
+                "locality", "village", "town", "city", "district", "districtName",
+                "state", "stateName", "postalCode", "pincode", "zipCode", "country",
+            )
+            address_text = ", ".join(dict.fromkeys(
+                str(address.get(key) or "").strip() for key in address_parts
+                if str(address.get(key) or "").strip()
+            ))
+        else:
+            address_text = str(address or "").strip()
+        if not address_text:
+            address_text = ", ".join(str(warehouse.get(key) or "").strip() for key in (
+                "addressLine1", "locality", "city", "district", "districtName",
+                "state", "stateName", "pincode", "country"
+            ) if str(warehouse.get(key) or "").strip())
+
+        lat_value = float(latitude) if latitude is not None else None
+        lng_value = float(longitude) if longitude is not None else None
+        # Never publish missing/default (0,0), swapped, or out-of-India
+        # coordinates as a real warehouse location. The client can geocode
+        # the canonical district instead of drawing a false route.
+        if not (lat_value is not None and lng_value is not None
+                and 6 <= lat_value <= 38.5 and 68 <= lng_value <= 98.5):
+            lat_value = None
+            lng_value = None
+
+        warehouse_details[warehouse_id] = {
+            "id": warehouse_id,
+            "name": warehouse.get("name") or "Warehouse",
+            "address": address_text,
+            "district": district,
+            "state": state,
+            "location": {"lat": lat_value, "lng": lng_value},
+        }
+    for item in output:
+        source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
+        destination_id = str(
+            item.get("destinationWarehouseId")
+            or item.get("targetWarehouseId")
+            or item.get("toWarehouseId")
+            or (item.get("destinationWarehouse") or {}).get("_id")
+            or (item.get("destinationWarehouse") or {}).get("id")
+            or ""
+        )
+        source = warehouse_details.get(source_id)
+        destination = warehouse_details.get(destination_id)
+        if source:
+            item["sourceWarehouseName"] = source["name"]
+            item["sourceWarehouseAddress"] = source["address"]
+            item["sourceWarehouseDistrict"] = source["district"]
+            item["sourceWarehouseState"] = source["state"]
+            item["sourceWarehouseLocation"] = source["location"]
+        else:
+            # Do not leave stale snapshot/order-address fields looking like a
+            # warehouse location when the canonical warehouse record is missing.
+            item["sourceWarehouseName"] = None
+            item["sourceWarehouseAddress"] = None
+            item["sourceWarehouseDistrict"] = None
+            item["sourceWarehouseState"] = None
+            item["sourceWarehouseLocation"] = None
+        if destination:
+            item["destinationWarehouseName"] = destination["name"]
+            item["destinationWarehouseAddress"] = destination["address"]
+            item["destinationWarehouseDistrict"] = destination["district"]
+            item["destinationWarehouseState"] = destination["state"]
+            item["destinationWarehouseLocation"] = destination["location"]
+        else:
+            item["destinationWarehouseName"] = None
+            item["destinationWarehouseAddress"] = None
+            item["destinationWarehouseDistrict"] = None
+            item["destinationWarehouseState"] = None
+            item["destinationWarehouseLocation"] = None
+    live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one(
+        {"partnerUserId": str(current_user["_id"])},
+        {"_id": 0},
+    )
+    if live_location:
+        live_location["updatedAt"] = live_location.get("updatedAt").isoformat() if live_location.get("updatedAt") else None
+    for item in output:
+        item["partnerLiveLocation"] = live_location
+    return {"success": True, "data": {"transfers": output, "partnerLiveLocation": live_location}}
+
+
+@router.post("/me/warehouse-fulfillment-transfers/location")
+async def update_my_warehouse_transfer_live_location(
+    latitude: float = Query(..., ge=6, le=38.5),
+    longitude: float = Query(..., ge=68, le=98.5),
+    accuracy: Optional[float] = Query(None, ge=0),
+    current_user: dict = Depends(get_current_user),
+):
+    """Persist the authenticated delivery partner's latest GPS position for transfer tracking."""
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can share transfer location")
+    now = datetime.utcnow()
+    payload = {
+        "partnerUserId": str(current_user["_id"]),
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "accuracy": float(accuracy) if accuracy is not None else None,
+        "updatedAt": now,
+    }
+    await MongoDB.get_collection("delivery_partner_live_locations").update_one(
+        {"partnerUserId": str(current_user["_id"])},
+        {"$set": payload, "$setOnInsert": {"createdAt": now}},
+        upsert=True,
+    )
+    return {"success": True, "data": {"location": {**payload, "updatedAt": now.isoformat()}}, "message": "Live location updated"}
+
+
+@router.put("/me/warehouse-fulfillment-transfers/{transfer_id}/status")
 @router.put("/me/farmer-fulfillment-warehouse-transfers/{transfer_id}/status")
 async def update_my_farmer_fulfillment_warehouse_transfer_status(
     transfer_id: str,
@@ -4883,31 +5407,149 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         raise HTTPException(status_code=403, detail="Only delivery partners can update warehouse transfers")
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer ID")
+    partner_profile = await _get_or_create_partner(str(current_user["_id"]))
+    profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    partner_assignment_values = [ObjectId(str(current_user["_id"])), str(current_user["_id"])]
+    if ObjectId.is_valid(profile_id_text):
+        partner_assignment_values.extend([ObjectId(profile_id_text), profile_id_text])
+
+    # Warehouse Fulfillment transfers are stored in warehouse_order_transfers.
+    # Process them here before checking the separate farmer-fulfillment leg store.
+    warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_transfer = await warehouse_transfers.find_one({
+        "_id": ObjectId(transfer_id),
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"transferTeamUserId": {"$in": partner_assignment_values}},
+            {"transferTeamId": {"$in": partner_assignment_values}},
+            {"assignedPartnerUserId": {"$in": partner_assignment_values}},
+            {"assignedDeliveryPartnerId": {"$in": partner_assignment_values}},
+        ],
+    })
+    if warehouse_transfer:
+        current_status = str(warehouse_transfer.get("status") or "").strip().lower()
+        if transfer_status == "started":
+            if current_status != "assigned":
+                raise HTTPException(status_code=409, detail=f"Cannot start warehouse transfer from status {current_status}")
+            next_status, time_field = "in_transit", "startedAt"
+        else:
+            if current_status != "in_transit":
+                raise HTTPException(status_code=409, detail=f"Cannot confirm warehouse arrival from status {current_status}")
+            next_status, time_field = "arrived_at_destination", "arrivedAtDestination"
+        now = datetime.utcnow()
+        updated = await warehouse_transfers.update_one(
+            {"_id": warehouse_transfer["_id"], "status": current_status},
+            {
+                "$set": {"status": next_status, time_field: now, "updatedAt": now},
+                "$push": {"routeTimeline": {
+                    "status": next_status,
+                    "label": "Transfer started" if transfer_status == "started" else "Arrived at destination warehouse",
+                    "recordedAt": now,
+                    "recordedBy": str(current_user["_id"]),
+                }},
+            },
+        )
+        if not updated.modified_count:
+            latest = await warehouse_transfers.find_one({"_id": warehouse_transfer["_id"]})
+            if str((latest or {}).get("status") or "") != next_status:
+                raise HTTPException(status_code=409, detail="Warehouse transfer status changed. Refresh and try again.")
+        order_id = str(warehouse_transfer.get("orderId") or "")
+        if ObjectId.is_valid(order_id):
+            if transfer_status == "started":
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "destination_warehouse_transfer_in_transit",
+                    "warehouseFulfillmentStage": "destination_warehouse_transfer_in_transit",
+                    "transferStartedAt": now,
+                    "updatedAt": now,
+                })
+                outgoing_collection = MongoDB.get_collection("outgoing_stock")
+                await outgoing_collection.update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "in_transit", "transferStatus": "destination_warehouse_transfer_in_transit",
+                              "dispatchedAt": now, "transferStartedAt": now, "updatedAt": now}},
+                )
+            else:
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                    "warehouseFulfillmentStage": "destination_warehouse_arrived_pending_receipt",
+                    "transferArrivedAtDestination": now,
+                    "updatedAt": now,
+                })
+                outgoing_collection = MongoDB.get_collection("outgoing_stock")
+                await outgoing_collection.update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "arrived_at_destination", "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                              "transferArrivedAtDestination": now, "updatedAt": now}},
+                )
+                # Create destination-side Incoming Stock records as soon as the
+                # partner confirms physical arrival. This is idempotent and does
+                # not mark the shipment received or stored.
+                try:
+                    await WarehouseService.create_warehouse_transfer_incoming(transfer_id)
+                except Exception:
+                    logger.exception("Failed to materialize destination Incoming Stock for transfer %s", transfer_id)
+                    raise
+                order = await order_repository.get_by_id(order_id)
+                if order:
+                    try:
+                        await NotificationService.send_order_workflow_update(
+                            order, stage="destination_warehouse_arrived_pending_receipt",
+                            title=f"Order #{order.get('orderNumber') or order_id}: arrived at destination warehouse",
+                            message="The transfer partner recorded arrival. Destination warehouse staff must confirm physical receipt before continuing.",
+                            actor_role="delivery",
+                        )
+                    except Exception:
+                        logger.exception("Unable to notify destination warehouse about warehouse transfer arrival")
+        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isWarehouseFulfillmentOrder": True},
+                "message": "Warehouse transfer started" if transfer_status == "started" else "Arrival at destination recorded. Destination warehouse receipt is required."}
+
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    profile_id_text = str(partner_profile.get("_id") or partner_profile.get("id") or "")
+    partner_assignment_values = [ObjectId(str(current_user["_id"])), str(current_user["_id"])]
+    if ObjectId.is_valid(profile_id_text):
+        partner_assignment_values.extend([ObjectId(profile_id_text), profile_id_text])
     leg = await legs.find_one({
         "_id": ObjectId(transfer_id),
         "legType": "warehouse_to_destination_warehouse",
-        "assignedPartnerUserId": ObjectId(str(current_user["_id"])),
-        "deletedAt": None,
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"assignedPartnerUserId": {"$in": partner_assignment_values}},
+            {"assignedDeliveryPartnerId": {"$in": partner_assignment_values}},
+            {"assignedTransferPartnerUserId": {"$in": partner_assignment_values}},
+            {"assignedTransferPartnerId": {"$in": partner_assignment_values}},
+        ],
     })
     # B2B transfers are stored on the original b2b_orders record. Support the
     # same existing Pickup Routes actions without requiring a separate transfer
     # leg to exist for this order.
     if not leg:
-        b2b_orders = MongoDB.get_collection("orders")
+        # B2B logistics orders are persisted in b2b_orders, not the retail
+        # orders collection. Match the same assignment fields as the transfer
+        # list endpoint so Start Transfer works for both user and partner IDs.
+        b2b_orders = MongoDB.get_collection("b2b_orders")
         user_id = str(current_user["_id"])
+        user_oid = ObjectId(user_id)
         profile = await MongoDB.get_collection("delivery_partners").find_one({
-            "$or": [{"userId": ObjectId(user_id)}, {"userId": user_id}, {"user_id": ObjectId(user_id)}, {"user_id": user_id}],
+            "$or": [{"userId": user_oid}, {"userId": user_id}, {"user_id": user_oid}, {"user_id": user_id}],
             "deletedAt": {"$in": [None, False, ""]},
         })
-        assigned_values = [user_id, ObjectId(user_id)]
+        assigned_values = [user_id, user_oid]
         if profile and ObjectId.is_valid(str(profile.get("_id") or "")):
-            assigned_values.extend([str(profile["_id"]), profile["_id"]])
+            profile_id = ObjectId(str(profile["_id"]))
+            assigned_values.extend([str(profile_id), profile_id])
         b2b = await b2b_orders.find_one({
             "_id": ObjectId(transfer_id),
             "status": "transfer_in_transit",
-            "transferTeam": {"$in": assigned_values},
-            "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}],
+            "$or": [
+                {"transferTeam": {"$in": assigned_values}},
+                {"transferPartnerUserId": {"$in": assigned_values}},
+                {"assignedTransferPartnerId": {"$in": assigned_values}},
+            ],
+            "$and": [{"$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}]}],
         })
         if not b2b:
             raise HTTPException(status_code=404, detail="Assigned warehouse transfer not found")
@@ -4935,7 +5577,12 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         )
         result = await b2b_orders.update_one(
             {"$and": [
-                {"_id": b2b["_id"], "status": "transfer_in_transit", "transferTeam": {"$in": assigned_values}},
+                {"_id": b2b["_id"], "status": "transfer_in_transit"},
+                {"$or": [
+                    {"transferTeam": {"$in": assigned_values}},
+                    {"transferPartnerUserId": {"$in": assigned_values}},
+                    {"assignedTransferPartnerId": {"$in": assigned_values}},
+                ]},
                 status_guard,
             ]},
             {"$set": {"transferPartnerStatus": next_status, time_field: now, "updatedAt": now}},
@@ -4949,18 +5596,35 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 raise HTTPException(status_code=409, detail=f"B2B transfer status could not be updated (current transfer status: {latest_status or 'assigned'}). Refresh and try again.")
         return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
         return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
-    current = str(leg.get("status") or "")
+    current = str(leg.get("status") or "").strip().lower()
+    assigned_aliases = {
+        "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+        "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+    }
+    in_transit_aliases = {
+        "in_transit", "started", "destination_warehouse_in_transit",
+        "destination_warehouse_transfer_in_transit",
+    }
     if transfer_status == "started":
-        if current != "assigned":
+        if current not in assigned_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
-        next_status, time_field = "in_transit", "startedAt"
+        next_status, time_field, allowed_current = "in_transit", "startedAt", assigned_aliases
     else:
-        if current != "in_transit":
+        if current not in in_transit_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot confirm destination arrival from status {current}")
-        next_status, time_field = "arrived_at_destination", "arrivedAtDestination"
+        next_status, time_field, allowed_current = "arrived_at_destination", "arrivedAtDestination", in_transit_aliases
     now = datetime.utcnow()
     result = await legs.update_one(
-        {"_id": leg["_id"], "status": current, "assignedPartnerUserId": ObjectId(str(current_user["_id"]))},
+        {
+            "_id": leg["_id"],
+            "status": {"$in": list(allowed_current)},
+            "$or": [
+                {"assignedPartnerUserId": {"$in": partner_assignment_values}},
+                {"assignedDeliveryPartnerId": {"$in": partner_assignment_values}},
+                {"assignedTransferPartnerUserId": {"$in": partner_assignment_values}},
+                {"assignedTransferPartnerId": {"$in": partner_assignment_values}},
+            ],
+        },
         {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
     )
     if not result.modified_count:
@@ -4995,11 +5659,33 @@ async def get_my_farmer_fulfillment_hub_transfers(current_user: dict = Depends(g
     rows = await transfers_collection.find({
         "assignedPartnerUserId": ObjectId(str(current_user["_id"])),
         "deletedAt": None,
-        "status": {"$in": ["assigned", "in_transit", "arrived_at_hub"]},
+        "status": {"$in": ["assigned", "accepted", "pickup_started", "picked_up", "in_transit", "arrived_at_hub"]},
     }).sort("assignedAt", -1).to_list(length=200)
     output = []
+    hubs_collection = MongoDB.get_collection("fulfillment_hubs")
+    warehouses_collection = MongoDB.get_collection("warehouses")
     for row in rows:
-        for key in ("_id", "orderId", "localHubId", "sourceWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId"):
+        order_id = str(row.get("orderId") or "")
+        order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
+        hub_id = str(row.get("localHubId") or "")
+        hub = await hubs_collection.find_one({"_id": ObjectId(hub_id), "deletedAt": None}) if ObjectId.is_valid(hub_id) else None
+        warehouse_id = str(row.get("sourceWarehouseId") or "")
+        source_warehouse = await warehouses_collection.find_one({"_id": ObjectId(warehouse_id), "deletedAt": None}) if ObjectId.is_valid(warehouse_id) else None
+        row["orderNumber"] = (order or {}).get("orderNumber") or row.get("orderNumber") or order_id
+        row["items"] = [
+            {
+                "productName": item.get("productName") or item.get("name") or item.get("title") or (item.get("product") or {}).get("name") or "Product",
+                "quantity": item.get("quantity") or 0,
+                "unit": item.get("unit") or item.get("unitName") or "kg",
+            }
+            for item in ((order or {}).get("items") or [])
+        ]
+        row["customerName"] = (order or {}).get("customerName") or (order or {}).get("buyerName") or ""
+        row["sourceWarehouseName"] = row.get("sourceWarehouseName") or (source_warehouse or {}).get("name") or (source_warehouse or {}).get("warehouseName") or "Destination warehouse"
+        row["sourceWarehouseAddress"] = (source_warehouse or {}).get("address") or (source_warehouse or {}).get("fullAddress") or ""
+        row["localHubName"] = row.get("localHubName") or (hub or {}).get("name") or (hub or {}).get("hubName") or "Local Hub"
+        row["localHubAddress"] = (hub or {}).get("address") or (hub or {}).get("fullAddress") or ""
+        for key in ("_id", "orderId", "localHubId", "sourceWarehouseId", "destinationWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId"):
             if row.get(key) is not None:
                 row[key] = str(row[key])
                 if key == "_id":
@@ -5011,7 +5697,7 @@ async def get_my_farmer_fulfillment_hub_transfers(current_user: dict = Depends(g
 @router.put("/me/farmer-fulfillment-hub-transfers/{transfer_id}/status")
 async def update_my_farmer_fulfillment_hub_transfer_status(
     transfer_id: str,
-    transfer_status: str = Query(..., alias="status", pattern="^(started|arrived_at_hub)$"),
+    transfer_status: str = Query(..., alias="status", pattern="^(accepted|pickup_started|picked_up|started|in_transit|arrived_at_hub)$"),
     current_user: dict = Depends(get_current_user),
 ):
     """Pickup partner starts the warehouse-to-hub journey and confirms physical hub arrival."""
@@ -5028,18 +5714,29 @@ async def update_my_farmer_fulfillment_hub_transfer_status(
     if not transfer:
         raise HTTPException(status_code=404, detail="Assigned local-hub transfer not found")
     current = str(transfer.get("status") or "")
-    transitions = {"assigned": "started", "started": "in_transit", "in_transit": "arrived_at_hub"}
+    transitions = {
+        "assigned": ("accepted", "acceptedAt"),
+        "accepted": ("pickup_started", "pickupStartedAt"),
+        "pickup_started": ("picked_up", "pickedUpAt"),
+        "picked_up": ("in_transit", "startedAt"),
+        # Backward compatibility for assignments created before the detailed
+        # pickup lifecycle was introduced.
+        "started": ("in_transit", "startedAt"),
+        "in_transit": ("arrived_at_hub", "arrivedAtHubAt"),
+    }
     now = datetime.utcnow()
-    if transfer_status == "started":
-        if current != "assigned":
-            raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
+    if current not in transitions:
+        raise HTTPException(status_code=409, detail=f"Transfer cannot advance from status {current}")
+    expected_status, time_field = transitions[current]
+    if transfer_status not in (expected_status, "started" if current == "assigned" else expected_status):
+        raise HTTPException(status_code=409, detail=f"Invalid transfer transition: {current} cannot become {transfer_status}")
+    next_status = expected_status
+    if transfer_status == "arrived_at_hub" and current != "in_transit":
+        raise HTTPException(status_code=409, detail="The transfer must be in transit before hub arrival can be confirmed")
+    if transfer_status == "started" and current == "assigned":
+        # Preserve compatibility with older clients using the original start action.
         next_status = "in_transit"
         time_field = "startedAt"
-    else:
-        if current not in ("in_transit", "started"):
-            raise HTTPException(status_code=409, detail=f"Cannot confirm hub arrival from status {current}")
-        next_status = "arrived_at_hub"
-        time_field = "arrivedAtHubAt"
     result = await collection.update_one(
         {"_id": transfer["_id"], "status": current, "assignedPartnerUserId": ObjectId(str(current_user["_id"]))},
         {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
@@ -5065,5 +5762,12 @@ async def update_my_farmer_fulfillment_hub_transfer_status(
                     )
                 except Exception:
                     logger.exception("Unable to notify warehouse about local-hub arrival")
-    return {"success": True, "data": {"id": transfer_id, "status": next_status}, "message": "Transfer started" if transfer_status == "started" else "Arrival at local hub recorded. The hub must confirm receipt."}
+    return {"success": True, "data": {"id": transfer_id, "status": next_status}, "message": {
+        "accepted": "Transfer assignment accepted",
+        "pickup_started": "Pickup started at the destination warehouse",
+        "picked_up": "Order collection confirmed",
+        "started": "Transfer started",
+        "in_transit": "Transfer is in transit to the local hub",
+        "arrived_at_hub": "Arrival at local hub recorded. The hub must confirm receipt.",
+    }.get(transfer_status, "Transfer status updated")}
 

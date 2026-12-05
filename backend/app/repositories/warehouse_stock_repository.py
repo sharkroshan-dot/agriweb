@@ -91,22 +91,37 @@ class WarehouseStockRepository(BaseRepository):
         quantity: int,
         warehouse_id: Optional[str] = None,
         variant_id: Optional[str] = None,
+        stock_id: Optional[str] = None,
     ) -> bool:
         try:
+            product_ref = ObjectId(product_id)
             filter = {
-                "productId": ObjectId(product_id),
+                "productId": {"$in": [product_ref, product_id]},
                 "deletedAt": None,
             }
             if warehouse_id:
-                filter["warehouseId"] = ObjectId(warehouse_id)
-            filter["variantId"] = ObjectId(variant_id) if variant_id else None
+                warehouse_ref = ObjectId(warehouse_id)
+                filter["warehouseId"] = {"$in": [warehouse_ref, warehouse_id]}
+            variant_ref = ObjectId(variant_id) if variant_id else None
+            filter["variantId"] = {"$in": [variant_ref, str(variant_ref)]} if variant_ref else {"$in": [None, ""]}
+            # Reserve the exact stock row that was validated by the caller.
+            # Without this, find_one() and update_one() can select different
+            # duplicate rows for the same warehouse/product/variant.
+            if stock_id:
+                filter["_id"] = ObjectId(stock_id)
 
+            # Older warehouse_stock documents may predate reservedQuantity.
+            # Mongo arithmetic with a missing field returns null, so the old
+            # $subtract check rejected valid stock during reservation.
             result = await self.collection.update_one(
                 {
                     **filter,
                     "$expr": {
                         "$gte": [
-                            {"$subtract": ["$quantity", "$reservedQuantity"]},
+                            {"$subtract": [
+                                {"$ifNull": ["$quantity", 0]},
+                                {"$ifNull": ["$reservedQuantity", 0]},
+                            ]},
                             quantity,
                         ]
                     },
@@ -119,6 +134,32 @@ class WarehouseStockRepository(BaseRepository):
             return result.modified_count > 0
         except Exception as e:
             logger.error(f"Error reserving stock: {str(e)}")
+            return False
+
+    async def release_reservation(
+        self,
+        product_id: str,
+        quantity: int,
+        warehouse_id: Optional[str] = None,
+        variant_id: Optional[str] = None,
+    ) -> bool:
+        """Undo a reservation without decrementing physical warehouse quantity."""
+        try:
+            query = {
+                "productId": ObjectId(product_id),
+                "deletedAt": None,
+                "reservedQuantity": {"$gte": quantity},
+            }
+            if warehouse_id:
+                query["warehouseId"] = ObjectId(warehouse_id)
+            query["variantId"] = ObjectId(variant_id) if variant_id else None
+            result = await self.collection.update_one(
+                query,
+                {"$inc": {"reservedQuantity": -quantity}, "$set": {"updatedAt": datetime.utcnow()}},
+            )
+            return result.modified_count > 0
+        except Exception as e:
+            logger.error("Error releasing stock reservation: %s", str(e))
             return False
 
     async def release_stock(

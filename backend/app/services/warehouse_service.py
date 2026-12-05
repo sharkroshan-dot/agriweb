@@ -243,9 +243,125 @@ class WarehouseService:
         return await incoming_stock_repository.get_by_id(incoming_id)
 
     @staticmethod
+    async def create_warehouse_transfer_incoming(transfer_id: str) -> List[Dict[str, Any]]:
+        """Materialize an arrived warehouse-to-warehouse transfer as destination Incoming Stock.
+
+        One incoming row is created per source outgoing product row. The operation
+        is idempotent and never marks stock received/stored; destination staff must
+        complete their normal physical receipt, quality check and storage workflow.
+        """
+        if not ObjectId.is_valid(str(transfer_id)):
+            return []
+        transfers = MongoDB.get_collection("warehouse_order_transfers")
+        transfer = await transfers.find_one({
+            "_id": ObjectId(str(transfer_id)),
+            "deletedAt": {"$in": [None, False, ""]},
+            "status": "arrived_at_destination",
+        })
+        if not transfer:
+            return []
+
+        destination_id = str(transfer.get("destinationWarehouseId") or "")
+        source_id = str(transfer.get("sourceWarehouseId") or "")
+        order_id = str(transfer.get("orderId") or "")
+        if not ObjectId.is_valid(destination_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(order_id):
+            logger.warning("Cannot create destination incoming stock for transfer %s: invalid warehouse/order reference", transfer_id)
+            return []
+
+        order = await MongoDB.get_collection("orders").find_one({"_id": ObjectId(order_id), "deletedAt": {"$in": [None, False, ""]}})
+        if not order:
+            return []
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        if not outgoing_rows:
+            logger.warning("No source outgoing-stock rows found for arrived warehouse transfer %s", transfer_id)
+            return []
+
+        source = await warehouse_repository.get_by_id(source_id)
+        destination = await warehouse_repository.get_by_id(destination_id)
+        now = transfer.get("arrivedAtDestination") or datetime.utcnow()
+        created_rows: List[Dict[str, Any]] = []
+        incoming_ids = []
+        for outgoing in outgoing_rows:
+            product_id = str(outgoing.get("productId") or "")
+            if not ObjectId.is_valid(product_id):
+                continue
+            variant_id = str(outgoing.get("variantId") or "")
+            quantity = float(outgoing.get("quantity") or outgoing.get("packedQuantity") or 0)
+            if quantity <= 0:
+                continue
+            identity = {
+                "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "productId": {"$in": [ObjectId(product_id), product_id]},
+                "sourceOutgoingStockId": {"$in": [outgoing["_id"], str(outgoing["_id"])]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }
+            incoming = await incoming_stock_repository.find_one(identity)
+            # Backward-compatible duplicate guard for records created before the
+            # sourceOutgoingStockId link was added.
+            if not incoming:
+                incoming = await incoming_stock_repository.find_one({
+                    "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
+                    "orderId": {"$in": [ObjectId(order_id), order_id]},
+                    "productId": {"$in": [ObjectId(product_id), product_id]},
+                    "warehouseTransferId": {"$in": [transfer["_id"], str(transfer["_id"])]},
+                    "deletedAt": {"$in": [None, False, ""]},
+                })
+            fields = {
+                "warehouseId": ObjectId(destination_id),
+                "sourceWarehouseId": ObjectId(source_id),
+                "sourceWarehouseName": (source or {}).get("name") or (source or {}).get("warehouseName") or transfer.get("sourceWarehouseName") or "Source Warehouse",
+                "destinationWarehouseId": ObjectId(destination_id),
+                "destinationWarehouseName": (destination or {}).get("name") or (destination or {}).get("warehouseName") or transfer.get("destinationWarehouseName") or "Destination Warehouse",
+                "warehouseTransferId": transfer["_id"],
+                "sourceOutgoingStockId": outgoing["_id"],
+                "orderId": ObjectId(order_id),
+                "orderNumber": order.get("orderNumber") or transfer.get("orderNumber"),
+                "productId": ObjectId(product_id),
+                "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else None,
+                "quantity": quantity,
+                "expectedDate": now,
+                "arrivedWarehouseAt": now,
+                "warehouseArrivalConfirmed": True,
+                "sourceMode": "warehouse_to_warehouse_transfer",
+                "fulfillmentMethod": "warehouse",
+                "packingRequired": True,
+                "deliveryPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
+                "assignedPartnerName": transfer.get("transferTeamName") or "Delivery Partner",
+                "transferStatus": "arrived_at_destination",
+                "updatedAt": datetime.utcnow(),
+            }
+            if incoming:
+                # Do not reset a receipt, quality decision, or stored inventory.
+                preserve = str(incoming.get("status") or "").lower() in {"received", "quality_check", "quality_passed", "ready_to_store", "stored", "rejected", "cancelled"} or bool(incoming.get("receivedAt") or incoming.get("receipt"))
+                if not preserve:
+                    fields["status"] = "in_transit"
+                await incoming_stock_repository.update({"_id": incoming["_id"]}, fields)
+                incoming = await incoming_stock_repository.get_by_id(str(incoming["_id"]))
+            else:
+                payload = {**fields, "status": "in_transit", "createdAt": datetime.utcnow(), "deletedAt": None}
+                incoming_id = await incoming_stock_repository.create(payload)
+                incoming = await incoming_stock_repository.get_by_id(str(incoming_id)) if incoming_id else None
+            if incoming:
+                created_rows.append(incoming)
+                incoming_ids.append(incoming["_id"])
+
+        if incoming_ids:
+            await transfers.update_one({"_id": transfer["_id"]}, {"$set": {
+                "destinationIncomingStockIds": incoming_ids,
+                "destinationIncomingCreatedAt": datetime.utcnow(),
+                "updatedAt": datetime.utcnow(),
+            }})
+        return created_rows
+
+    @staticmethod
     async def create_pickup_route_incoming(route_id: str) -> List[Dict[str, Any]]:
         route = await warehouse_pickup_route_repository.get_by_id(route_id)
-        if not route or str(route.get("status")) not in ("completed", "returned_to_warehouse"):
+        if not route or str(route.get("status") or "").strip().lower() not in ("departed_farm", "completed", "returned_to_warehouse"):
             return []
         created = []
 
@@ -253,7 +369,13 @@ class WarehouseService:
         # order-level, so fan each farm group back into one incoming record per
         # order/collection to preserve product, quantity, batch and order links.
         from app.repositories.order_repository import order_repository
+        from app.repositories.base_repository import BaseRepository
         from app.repositories.warehouse_collection_repository import warehouse_collection_repository
+
+        b2b_order_repository = BaseRepository("b2b_orders")
+        route_status = str(route.get("status") or "").strip().lower()
+        route_has_returned = route_status == "returned_to_warehouse"
+        route_returned_at = route.get("returnedAt") or datetime.utcnow()
 
         route_orders: List[Dict[str, Any]] = []
         for farm_stop in route.get("stops") or []:
@@ -296,14 +418,21 @@ class WarehouseService:
             # fulfillment types can travel through Farm Collection, but they
             # must enter different Incoming Stock workflows after arrival.
             linked_order = None
-            order_id = str(
+            b2b_order_id = str(
                 order.get("b2bOrderId")
-                or order.get("orderId")
                 or (collection_job or {}).get("b2bOrderId")
+                or (existing or {}).get("b2bOrderId")
+                or ""
+            )
+            order_id = str(
+                order.get("orderId")
+                or (collection_job or {}).get("orderId")
                 or (existing or {}).get("orderId")
                 or ""
             )
-            if ObjectId.is_valid(order_id):
+            if ObjectId.is_valid(b2b_order_id):
+                linked_order = await b2b_order_repository.get_by_id(b2b_order_id)
+            elif ObjectId.is_valid(order_id):
                 linked_order = await order_repository.get_by_id(order_id)
             fulfillment_method = str(
                 (linked_order or {}).get("fulfillmentMethod")
@@ -336,22 +465,33 @@ class WarehouseService:
                 )
 
             if existing:
+                # This function is also called by the Incoming Stock GET endpoint
+                # as a recovery/reconciliation pass. It MUST be idempotent: never
+                # reset a receipt, quality decision, usable quantity or stored
+                # inventory state just because the page refreshed.
                 qty = float(quantity_value if quantity_value is not None else existing.get("quantity") or 0)
-                await incoming_stock_repository.update({"_id": existing["_id"]}, {
-                    "quantity": int(qty),
-                    "quantityReceived": 0,
-                    "usableQuantity": 0,
-                    "quantityRejected": 0,
+                preserve_completed_receipt = str(existing.get("status") or "").lower() in {
+                    "received", "quality_check", "quality_passed", "ready_to_store",
+                    "stored", "rejected", "cancelled",
+                } or bool(existing.get("receivedAt") or existing.get("receipt"))
+                update_fields = {
                     "pickupRouteId": ObjectId(route_id),
                     "collectionId": ObjectId(collection_id) if ObjectId.is_valid(collection_id) else collection_id,
                     "sourceMode": source_mode,
                     "fulfillmentMethod": fulfillment_method or ("farmer" if not packing_required else "warehouse"),
                     "packingRequired": packing_required,
-                    "status": "in_transit",
-                    # This is an expected incoming shipment until warehouse staff
-                    # physically receive it; do not stamp warehouse arrival here.
                     "updatedAt": datetime.utcnow(),
-                })
+                }
+                if not preserve_completed_receipt:
+                    update_fields["quantity"] = int(qty)
+                    update_fields.setdefault("status", existing.get("status") or "in_transit")
+                if b2b_order_id and ObjectId.is_valid(b2b_order_id):
+                    update_fields["b2bOrderId"] = ObjectId(b2b_order_id)
+                    update_fields["b2bOrderNumber"] = order.get("b2bOrderNumber") or (collection_job or {}).get("b2bOrderNumber") or (existing or {}).get("b2bOrderNumber")
+                if route_has_returned:
+                    update_fields["arrivedWarehouseAt"] = existing.get("arrivedWarehouseAt") or (collection_job or {}).get("arrivedWarehouseAt") or route_returned_at
+                    update_fields["warehouseArrivalConfirmed"] = True
+                await incoming_stock_repository.update({"_id": existing["_id"]}, update_fields)
                 existing = await incoming_stock_repository.get_by_id(str(existing["_id"]))
                 if existing:
                     created.append(existing)
@@ -364,7 +504,25 @@ class WarehouseService:
                 "deletedAt": None,
             }) if collection_id else None
             if existing:
-                created.append(existing)
+                # A second idempotency lookup catches older rows whose
+                # incomingStockId was not copied back to the collection job.
+                repair_fields = {
+                    "pickupRouteId": ObjectId(route_id),
+                    "collectionId": ObjectId(collection_id) if ObjectId.is_valid(collection_id) else collection_id,
+                    "sourceMode": source_mode,
+                    "fulfillmentMethod": fulfillment_method or ("farmer" if not packing_required else "warehouse"),
+                    "packingRequired": packing_required,
+                    "updatedAt": datetime.utcnow(),
+                }
+                if b2b_order_id and ObjectId.is_valid(b2b_order_id):
+                    repair_fields["b2bOrderId"] = ObjectId(b2b_order_id)
+                    repair_fields["b2bOrderNumber"] = order.get("b2bOrderNumber") or (collection_job or {}).get("b2bOrderNumber") or existing.get("b2bOrderNumber")
+                if route_has_returned:
+                    repair_fields["arrivedWarehouseAt"] = existing.get("arrivedWarehouseAt") or (collection_job or {}).get("arrivedWarehouseAt") or route_returned_at
+                    repair_fields["warehouseArrivalConfirmed"] = True
+                await incoming_stock_repository.update({"_id": existing["_id"]}, repair_fields)
+                refreshed_existing = await incoming_stock_repository.get_by_id(str(existing["_id"]))
+                created.append(refreshed_existing or existing)
                 continue
 
             product_id = str(order.get("productId") or "")
@@ -379,7 +537,9 @@ class WarehouseService:
                 "productId": ObjectId(product_id),
                 "variantId": ObjectId(str(order["variantId"])) if ObjectId.is_valid(str(order.get("variantId") or "")) else None,
                 "farmerId": ObjectId(farmer_id),
-                "orderId": ObjectId(str(order["orderId"])) if ObjectId.is_valid(str(order.get("orderId") or "")) else None,
+                "orderId": ObjectId(order_id) if ObjectId.is_valid(order_id) else None,
+                **({"b2bOrderId": ObjectId(b2b_order_id)} if ObjectId.is_valid(b2b_order_id) else {}),
+                **({"b2bOrderNumber": order.get("b2bOrderNumber") or (collection_job or {}).get("b2bOrderNumber")} if (order.get("b2bOrderNumber") or (collection_job or {}).get("b2bOrderNumber")) else {}),
                 "quantity": int(qty),
                 "expectedDate": datetime.utcnow(),
                 "batchNumber": order.get("batchNumber"),
@@ -390,7 +550,9 @@ class WarehouseService:
                 "sourceMode": source_mode,
                 "fulfillmentMethod": fulfillment_method or ("farmer" if not packing_required else "warehouse"),
                 "packingRequired": packing_required,
-                # Physical arrival is recorded by the warehouse receiving action.
+                **({"arrivedWarehouseAt": route_returned_at, "warehouseArrivalConfirmed": True} if route_has_returned else {}),
+                # Arrival is only stamped after the delivery partner confirms the
+                # physical handover at the assigned warehouse.
             })
             if incoming_id:
                 row = await incoming_stock_repository.get_by_id(incoming_id)
@@ -408,11 +570,24 @@ class WarehouseService:
         if not route_id: return
         try:
             rows = await incoming_stock_repository.get_by_route(str(route_id))
-            statuses = {str(x.get("status")) for x in rows}
+            statuses = {str(x.get("status") or "").strip().lower() for x in rows}
+            # Reflect warehouse progress on the parent pickup route as each
+            # shipment advances. Rejected stock is still physically received;
+            # it must not make the whole route look as if it never arrived.
+            physically_received = {
+                "received", "quality_check", "quality_passed",
+                "ready_to_store", "stored", "rejected",
+            }
             if rows and statuses.issubset({"stored"}):
-                await warehouse_pickup_route_repository.update_route(str(route_id), {"status": "stored", "storedAt": datetime.utcnow()})
-            elif rows and statuses.issubset({"received", "stored"}):
-                await warehouse_pickup_route_repository.update_route(str(route_id), {"status": "received", "receivedAt": datetime.utcnow()})
+                await warehouse_pickup_route_repository.update_route(str(route_id), {
+                    "status": "stored",
+                    "storedAt": datetime.utcnow(),
+                })
+            elif rows and statuses.issubset(physically_received):
+                await warehouse_pickup_route_repository.update_route(str(route_id), {
+                    "status": "received",
+                    "receivedAt": datetime.utcnow(),
+                })
         except Exception:
             logger.exception("Failed to synchronize pickup route warehouse handoff")
 
@@ -462,43 +637,59 @@ class WarehouseService:
                     await event_fulfillment_repo.update({"_id": ObjectId(str(fulfillment_id))}, {"status": "warehouse_received", "warehouseStatus": "received", "warehouseReceivedAt": datetime.utcnow(), "updatedAt": datetime.utcnow()})
             except Exception:
                 logger.exception("Failed to synchronize event fulfillment after warehouse receipt")
-        if incoming.get("orderId") and str(incoming.get("sourceMode") or "") == "farmer_fulfillment_transfer" and str(incoming.get("status")) == "received":
-            try:
-                # Physical receipt advances the transfer stage. Farmer-packed
-                # orders do not pass through bulk-stock quality inspection.
-                from app.repositories.order_repository import order_repository
-                await order_repository.update(
-                    {"_id": ObjectId(str(incoming["orderId"]))},
-                    {
-                        "warehouseFulfillmentStage": "received_transfer",
-                        "warehouseCollectionStatus": "arrived_warehouse",
-                        "warehouseReceivedAt": incoming.get("receivedAt") or datetime.utcnow(),
-                        "updatedAt": datetime.utcnow(),
-                    },
-                )
-                await order_repository.append_tracking_event(
-                    str(incoming["orderId"]),
-                    "farmer_fulfillment_warehouse_received",
-                    "Farmer-packed order received at warehouse",
-                    "The warehouse confirmed physical receipt. Continue to the transfer or consolidation workflow; do not repack this order.",
-                    actor_role="warehouse",
-                    metadata={"incomingStockId": str(incoming["_id"]), "nextAction": "farmer_fulfillment_transfer_or_consolidation"},
-                )
-            except Exception:
-                logger.exception("Failed to update farmer transfer order after receipt")
+        # Use the refreshed record: the original `incoming` object still has
+        # its pre-receipt status (usually in_transit). Checking it here silently
+        # skipped every linked-order update after a successful warehouse receipt.
+        if received:
+            source_mode = str(received.get("sourceMode") or "")
+            b2b_order_id = str(received.get("b2bOrderId") or "")
+            order_id = str(received.get("orderId") or "")
+            is_farmer_transfer = source_mode == "farmer_fulfillment_transfer"
+            should_sync_order = (
+                received.get("status") == "received"
+                and (is_farmer_transfer or quality_check == "passed")
+            )
+            if should_sync_order and (b2b_order_id or order_id):
+                try:
+                    from app.repositories.order_repository import order_repository
+                    from app.repositories.base_repository import BaseRepository
 
-        if incoming.get("orderId") and str(incoming.get("sourceMode") or "") != "farmer_fulfillment_transfer" and quality_check == "passed" and str(incoming.get("status")) == "received":
-            try:
-                from app.repositories.order_repository import order_repository
-                await order_repository.update(
-                    {"_id": ObjectId(str(incoming["orderId"]))},
-                    {"warehouseFulfillmentStage": "received", "updatedAt": datetime.utcnow()},
-                )
-                await order_repository.append_tracking_event(str(incoming["orderId"]), "warehouse_received", "Warehouse received the shipment", "Warehouse staff received the shipment after collection. Quality and storage remain separate steps.", actor_role="warehouse", metadata={"incomingStockId": str(incoming["_id"]), "nextAction": "quality_inspection_then_store"})
-            except Exception:
-                logger.exception("Failed to update warehouse order stage after receipt")
+                    target_repository = order_repository
+                    target_id = order_id
+                    if b2b_order_id and ObjectId.is_valid(b2b_order_id):
+                        target_repository = BaseRepository("b2b_orders")
+                        target_id = b2b_order_id
+                    if target_id and ObjectId.is_valid(target_id):
+                        stage = "received_transfer" if is_farmer_transfer else "received"
+                        order_update = {
+                            "warehouseFulfillmentStage": stage,
+                            "warehouseCollectionStatus": "arrived_warehouse",
+                            "warehouseReceivedAt": received.get("receivedAt") or datetime.utcnow(),
+                            "updatedAt": datetime.utcnow(),
+                        }
+                        await target_repository.update({"_id": ObjectId(target_id)}, order_update)
+                        event_type = "farmer_fulfillment_warehouse_received" if is_farmer_transfer else "warehouse_received"
+                        event_title = "Farmer-packed order received at warehouse" if is_farmer_transfer else "Warehouse received the shipment"
+                        event_message = (
+                            "The warehouse confirmed physical receipt. Continue to the transfer or consolidation workflow; do not repack this order."
+                            if is_farmer_transfer
+                            else "Warehouse staff received the shipment after collection. Quality and storage remain separate steps."
+                        )
+                        await target_repository.append_tracking_event(
+                            target_id,
+                            event_type,
+                            event_title,
+                            event_message,
+                            actor_role="warehouse",
+                            metadata={
+                                "incomingStockId": str(received.get("_id")),
+                                "nextAction": "farmer_fulfillment_transfer_or_consolidation" if is_farmer_transfer else "quality_inspection_then_store",
+                            },
+                        )
+                except Exception:
+                    logger.exception("Failed to synchronize linked order after warehouse receipt")
 
-        await WarehouseService._sync_pickup_route_handoff(incoming)
+        await WarehouseService._sync_pickup_route_handoff(received or incoming)
 
         # Outgoing work is intentionally created after the explicit Store step.
         return await incoming_stock_repository.get_by_id(incoming_id)
@@ -683,27 +874,65 @@ class WarehouseService:
         # Farmer Fulfillment transfers are already packed and sealed. They are
         # held as reserved physical stock only; they never enter warehouse
         # packing or the normal outgoing/dispatch queue.
-        if incoming.get("orderId") and str(incoming.get("sourceMode") or "") == "farmer_fulfillment_transfer" and incoming.get("packingRequired") is False:
+        b2b_order_id = str(incoming.get("b2bOrderId") or "")
+        linked_order_id = str(incoming.get("orderId") or "")
+
+        if incoming.get("sourceMode") == "farmer_fulfillment_transfer" and incoming.get("packingRequired") is False:
             try:
                 from app.repositories.order_repository import order_repository
-                await order_repository.update(
-                    {"_id": ObjectId(str(incoming["orderId"]))},
+                from app.repositories.base_repository import BaseRepository
+                target_repository = order_repository
+                target_id = linked_order_id
+                if b2b_order_id and ObjectId.is_valid(b2b_order_id):
+                    target_repository = BaseRepository("b2b_orders")
+                    target_id = b2b_order_id
+                if target_id and ObjectId.is_valid(target_id):
+                    await target_repository.update(
+                        {"_id": ObjectId(target_id)},
+                        {
+                            "warehouseFulfillmentStage": "stored_transfer",
+                            "transferStatus": "warehouse_received_stored",
+                            "warehouseStoredAt": datetime.utcnow(),
+                            "updatedAt": datetime.utcnow(),
+                        },
+                    )
+                    await target_repository.append_tracking_event(
+                        target_id,
+                        "farmer_fulfillment_transfer_stored",
+                        "Packed farmer order held at warehouse",
+                        "The warehouse verified and stored the sealed farmer-packed shipment. No warehouse repacking is required.",
+                        actor_role="warehouse",
+                        metadata={"incomingStockId": str(incoming["_id"]), "warehouseId": warehouse_id},
+                    )
+            except Exception:
+                logger.exception("Failed to update farmer transfer after storage")
+            return await incoming_stock_repository.get_by_id(incoming_id)
+
+        # B2B business orders are stored in b2b_orders, not customer orders.
+        # Synchronize their warehouse stage here and keep them out of the
+        # customer order-packing task pipeline.
+        if b2b_order_id and ObjectId.is_valid(b2b_order_id):
+            try:
+                from app.repositories.base_repository import BaseRepository
+                b2b_repository = BaseRepository("b2b_orders")
+                await b2b_repository.update(
+                    {"_id": ObjectId(b2b_order_id)},
                     {
-                        "warehouseFulfillmentStage": "stored_transfer",
-                        "transferStatus": "warehouse_received_stored",
+                        "warehouseFulfillmentStage": "stored",
+                        "warehouseStoredAt": datetime.utcnow(),
                         "updatedAt": datetime.utcnow(),
                     },
                 )
-                await order_repository.append_tracking_event(
-                    str(incoming["orderId"]),
-                    "farmer_fulfillment_transfer_stored",
-                    "Packed farmer order held at warehouse",
-                    "The warehouse verified and stored the sealed farmer-packed shipment. No warehouse repacking is required.",
+                await b2b_repository.append_tracking_event(
+                    b2b_order_id,
+                    "warehouse_stock_stored",
+                    "B2B stock stored at warehouse",
+                    "The warehouse has completed receipt, quality approval and storage for this business order.",
                     actor_role="warehouse",
                     metadata={"incomingStockId": str(incoming["_id"]), "warehouseId": warehouse_id},
                 )
             except Exception:
-                logger.exception("Failed to update farmer transfer after storage")
+                logger.exception("Failed to synchronize B2B order after warehouse storage")
             return await incoming_stock_repository.get_by_id(incoming_id)
 
         # Warehouse fulfillment creates exactly one order-level packing task.
@@ -750,7 +979,6 @@ class WarehouseService:
             and str(row.get("qualityCheck") or row.get("quality_check") or "").lower() == "passed"
             and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
             and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
-            and row.get("packingRequired") is not False
         ]
         # A linked, quality-passed warehouse incoming row is authoritative when
         # legacy order metadata is absent. Explicit non-warehouse methods remain
@@ -918,42 +1146,162 @@ class WarehouseService:
             warehouse_id, status, skip, limit
         )
         total = await incoming_stock_repository.count({
-            "warehouseId": ObjectId(warehouse_id),
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
             "deletedAt": None
         })
         return incoming, total
 
     @staticmethod
-    async def create_outgoing(data: OutgoingStockCreate) -> Optional[Dict[str, Any]]:
+    async def create_outgoing(data: OutgoingStockCreate, packing_task_id: Optional[str] = None, failure_reason: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
         from app.repositories.order_repository import order_repository
         order = await order_repository.get_by_id(data.orderId)
         if not order:
+            if failure_reason is not None: failure_reason.append("The customer order record could not be found.")
             return None
-        fulfillment_method = str(order.get("fulfillmentMethod") or "farmer")
+        # A warehouse-owned packing task is direct evidence that this order
+        # entered this warehouse's packing workflow. Older orders may not have
+        # fulfillmentMethod or a linked incoming receipt, so validate the task
+        # as an alternative workflow authorization; inventory quantity checks
+        # below remain mandatory.
+        valid_packing_task = False
+        if packing_task_id:
+            from app.repositories.warehouse_packing_repository import warehouse_packing_repository
+            packing_task = await warehouse_packing_repository.get_by_id(packing_task_id)
+            valid_packing_task = bool(
+                packing_task
+                and str(packing_task.get("orderId")) == str(data.orderId)
+                and str(packing_task.get("warehouseId")) == str(data.warehouseId)
+                and str(packing_task.get("status") or "") in ("packing", "partially_packed", "assigned", "ready_for_packing", "packed")
+                and any(
+                    str(line.get("productId")) == str(data.productId)
+                    and str(line.get("variantId") or "") == str(data.variantId or "")
+                    for line in (packing_task.get("packingItems") or [])
+                )
+            )
+            if not valid_packing_task and failure_reason is not None:
+                failure_reason.append("The packing task does not authorize this order, product and warehouse combination.")
+        fulfillment_method = str(order.get("fulfillmentMethod") or "").strip().lower()
         transfer_only = str(order.get("logisticsMode") or "") == "farmer_to_warehouse_to_local_hub_to_delivery_partner"
-        if fulfillment_method != "warehouse" and not transfer_only:
+
+        # Some older customer orders do not carry fulfillmentMethod/warehouseId
+        # even though Incoming Stock was physically received and stored against
+        # this exact order. Treat a verified receipt as authoritative evidence of
+        # warehouse fulfillment; never infer it from stock alone.
+        incoming_rows = await incoming_stock_repository.find_many({
+            "$and": [
+                {"orderId": {"$in": [ObjectId(data.orderId), data.orderId]}},
+                {"warehouseId": {"$in": [ObjectId(data.warehouseId), data.warehouseId]}},
+                {"productId": {"$in": [ObjectId(data.productId), data.productId]}},
+                {"variantId": {"$in": [ObjectId(data.variantId), data.variantId]} if data.variantId else {"$in": [None, ""]}},
+                {"status": "stored"},
+                {"$or": [{"qualityCheck": "passed"}, {"quality_check": "passed"}]},
+                {"inventoryPostedAt": {"$exists": True, "$ne": None}},
+                {"deletedAt": None},
+            ]
+        }, skip=0, limit=1000)
+        valid_receipts = [
+            row for row in incoming_rows
+            if str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
+            and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
+        ]
+        has_verified_warehouse_receipt = bool(valid_receipts)
+        if fulfillment_method != "warehouse" and not transfer_only and not has_verified_warehouse_receipt and not valid_packing_task:
+            if failure_reason is not None: failure_reason.append("The order is not marked for warehouse fulfillment and has no verified stored incoming-stock receipt or valid warehouse packing task.")
             return None
-        if str(order.get("warehouseId")) != str(data.warehouseId):
+        assigned_warehouse_id = str(order.get("warehouseId") or "")
+        if assigned_warehouse_id and assigned_warehouse_id != str(data.warehouseId):
+            if failure_reason is not None: failure_reason.append(f"The order is assigned to warehouse {assigned_warehouse_id}, not the active packing warehouse {data.warehouseId}.")
             return None
+
+        warehouse_ref = ObjectId(data.warehouseId)
+        product_ref = ObjectId(data.productId)
+        variant_ref = ObjectId(data.variantId) if data.variantId else None
         stock = await warehouse_stock_repository.find_one({
-            "warehouseId": ObjectId(data.warehouseId),
-            "productId": ObjectId(data.productId),
-            "variantId": ObjectId(data.variantId) if data.variantId else None,
-            "deletedAt": None
+            "warehouseId": {"$in": [warehouse_ref, data.warehouseId]},
+            "productId": {"$in": [product_ref, data.productId]},
+            "variantId": {"$in": [variant_ref, str(variant_ref)]} if variant_ref else {"$in": [None, ""]},
+            "deletedAt": None,
         })
-        if not stock or stock.get("quantity", 0) < data.quantity:
+        physical_quantity = float(stock.get("quantity", 0) or 0) if stock else 0.0
+        reserved_quantity = float(stock.get("reservedQuantity", 0) or 0) if stock else 0.0
+        available_quantity = max(0.0, physical_quantity - reserved_quantity)
+        if not stock:
+            if failure_reason is not None:
+                failure_reason.append("No matching warehouse stock record exists for this warehouse/product/variant.")
             return None
+
+        # Farmer-fulfillment transfers arrive already reserved for this exact
+        # customer order. Requiring free stock here double-reserves the same
+        # physical quantity (e.g. physical=1, reserved=1, available=0) and
+        # incorrectly blocks packing. Only recognize the reservation when a
+        # stored, inventory-posted incoming transfer is linked to this order,
+        # warehouse, product and variant.
+        # Any verified, stored receipt tied to this exact order + warehouse +
+        # product + variant is order-scoped inventory evidence. The receipt may
+        # already have reserved the quantity (including ordinary warehouse
+        # receipts, not only farmer-fulfillment transfers). Do not require free
+        # stock a second time when that same order's quantity is already held.
+        order_scoped_receipt_quantity = sum(
+            float(row.get("usableQuantity") or row.get("quantityReceived") or row.get("quantity") or 0)
+            for row in valid_receipts
+            if str(row.get("status") or "").strip().lower() == "stored"
+            and row.get("inventoryPostedAt")
+        )
+        order_transfer_reserved = sum(
+            float(row.get("usableQuantity") or row.get("quantityReceived") or row.get("quantity") or 0)
+            for row in incoming_rows
+            if str(row.get("sourceMode") or "").strip().lower() == "farmer_fulfillment_transfer"
+            and str(row.get("status") or "").strip().lower() == "stored"
+            and row.get("inventoryPostedAt")
+        )
+        order_scoped_reserved_quantity = max(order_scoped_receipt_quantity, order_transfer_reserved)
+        quantity_to_dispatch = float(data.quantity)
+        consumes_existing_order_reservation = (
+            order_scoped_reserved_quantity + 1e-9 >= quantity_to_dispatch
+            and reserved_quantity + 1e-9 >= quantity_to_dispatch
+        )
+        if not consumes_existing_order_reservation and available_quantity + 1e-9 < quantity_to_dispatch:
+            reason = f"Insufficient available stock: requested {data.quantity}, physical {physical_quantity}, reserved {reserved_quantity}, available {available_quantity}. No matching order-specific stored receipt reservation was found."
+            if failure_reason is not None:
+                failure_reason.append(reason)
+            logger.warning(
+                "Cannot create outgoing stock: available inventory insufficient order=%s warehouse=%s product=%s variant=%s requested=%s physical=%s reserved=%s available=%s order_scoped_receipt_quantity=%s stock_id=%s",
+                data.orderId, data.warehouseId, data.productId, data.variantId, data.quantity,
+                physical_quantity, reserved_quantity, available_quantity, order_scoped_reserved_quantity,
+                str(stock.get("_id")),
+            )
+            return None
+
+        # A farmer-fulfillment transfer already reserved its quantity when it
+        # was stored at the destination warehouse. Consume that reservation
+        # later at physical dispatch; do not reserve it a second time here.
+        # Ordinary warehouse stock still receives a fresh atomic reservation.
+        reservation_created_here = False
+        if not consumes_existing_order_reservation:
+            reserved = await warehouse_stock_repository.reserve_stock(
+                data.productId,
+                data.quantity,
+                data.warehouseId,
+                data.variantId,
+                stock_id=str(stock["_id"]),
+            )
+            if not reserved:
+                if failure_reason is not None:
+                    failure_reason.append("The stock record was found, but its atomic reservation failed. Refresh inventory and check concurrent reservations.")
+                return None
+            reservation_created_here = True
+
         outgoing_id = await outgoing_stock_repository.create_outgoing(data.dict())
         if not outgoing_id:
-            return None
-        reserved = await warehouse_stock_repository.reserve_stock(
-            data.productId,
-            data.quantity,
-            data.warehouseId,
-            data.variantId,
-        )
-        if not reserved:
-            await outgoing_stock_repository.update_status(outgoing_id, "pending", {"notes": "Stock reservation failed; outgoing record was not dispatched."})
+            if failure_reason is not None:
+                failure_reason.append("Warehouse stock was reserved, but the outgoing dispatch record could not be created.")
+            if reservation_created_here:
+                await warehouse_stock_repository.release_reservation(
+                    data.productId,
+                    data.quantity,
+                    data.warehouseId,
+                    data.variantId,
+                )
             return None
         return await outgoing_stock_repository.get_by_id(outgoing_id)
 
@@ -1001,7 +1349,10 @@ class WarehouseService:
             ):
                 return None
 
-        success = await outgoing_stock_repository.update_status(outgoing_id, status, data)
+        status_data = dict(data or {})
+        if status == "dispatched":
+            status_data.setdefault("dispatchedAt", datetime.utcnow())
+        success = await outgoing_stock_repository.update_status(outgoing_id, status, status_data)
         if not success:
             return None
         try:
@@ -1033,13 +1384,17 @@ class WarehouseService:
                     )
             except Exception:
                 logger.exception("Failed to send warehouse dispatch workflow notification")
-            await warehouse_stock_repository.release_stock(
-                str(outgoing["productId"]),
-                outgoing.get("quantity", 0),
-                str(outgoing["warehouseId"]) if outgoing.get("warehouseId") else None,
-                str(outgoing["variantId"]) if outgoing.get("variantId") else None,
-            )
-            await warehouse_repository.sync_capacity_usage(str(outgoing["warehouseId"]))
+            # Recovered dispatch rows created from an already completed packing
+            # task may not have reserved stock through this service. Do not release
+            # an unrelated reservation when that explicit marker is false.
+            if outgoing.get("stockReservationCreated") is not False:
+                await warehouse_stock_repository.release_stock(
+                    str(outgoing["productId"]),
+                    outgoing.get("quantity", 0),
+                    str(outgoing["warehouseId"]) if outgoing.get("warehouseId") else None,
+                    str(outgoing["variantId"]) if outgoing.get("variantId") else None,
+                )
+                await warehouse_repository.sync_capacity_usage(str(outgoing["warehouseId"]))
             # Complete the warehouse -> delivery handoff. An outgoing record
             # always carries orderId, so dispatching it must move the order
             # into the delivery-ready state instead of leaving the order stuck

@@ -9,6 +9,32 @@ from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
 
 
+def warehouse_district(warehouse: Dict[str, Any]) -> str:
+    """Resolve the registered district across supported warehouse field shapes."""
+    address = warehouse.get("address") or warehouse.get("warehouseAddress") or {}
+    location = warehouse.get("location") or warehouse.get("coordinates") or {}
+    address = address if isinstance(address, dict) else {}
+    location = location if isinstance(location, dict) else {}
+    for value in (
+        warehouse.get("district"),
+        warehouse.get("districtName"),
+        warehouse.get("district_name"),
+        address.get("district"),
+        address.get("districtName"),
+        address.get("district_name"),
+        address.get("city"),
+        address.get("town"),
+        location.get("district"),
+        location.get("districtName"),
+        location.get("district_name"),
+        warehouse.get("city"),
+        warehouse.get("town"),
+    ):
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
 def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
     """Use one packing rule across the delivery map and routing service.
 
@@ -64,7 +90,7 @@ def classify_farmer_fulfillment_route(
     direct_delivery_configured: bool,
     is_multi_warehouse: bool = False,
 ) -> str:
-    """Classify a packed farmer order using distance, district, and delivery mode."""
+    """Classify a packed farmer order by district first, then the nearby-distance threshold."""
     if is_multi_warehouse:
         return "multi_warehouse"
 
@@ -74,11 +100,47 @@ def classify_farmer_fulfillment_route(
 
     if source and destination and source != destination:
         return "inter_district"
-    if is_nearby and direct_delivery_configured:
-        return "nearby"
+    # Route classification is determined by verified distance and district.
+    # Whether direct delivery is configured controls the available action, not
+    # the route bucket: a nearby order must remain in Nearby Delivery so staff
+    # can resolve partner/configuration issues there instead of misclassifying it.
     if source and destination and source == destination and route_distance_km is not None:
-        return "same_district" if route_distance_km > threshold_km else "route_review"
+        return "nearby" if is_nearby else "same_district"
     return "needs_location"
+
+
+def farmer_receipts_quality_approved(receipts: list[Dict[str, Any]]) -> bool:
+    """Require a complete physical receipt and an explicit passing QC result per line."""
+    if not receipts:
+        return False
+
+    approved_values = {"passed", "pass", "approved", "accepted", "good", "ok"}
+    for row in receipts:
+        status = str(row.get("status") or "").strip().lower()
+        quality = str(row.get("qualityCheck") or row.get("quality_check") or row.get("qualityStatus") or "").strip().lower()
+        if status not in {"received", "stored"} or quality not in approved_values:
+            return False
+
+        expected_value = next(
+            (row.get(key) for key in ("quantity", "expectedQuantity", "plannedQuantity", "declaredQuantity") if row.get(key) is not None),
+            0,
+        )
+        received_value = next(
+            (row.get(key) for key in (
+                "quantityReceived", "receivedQuantity", "actualQuantityReceived",
+                "actualReceivedQuantity", "receivedQty", "usableQuantity",
+            ) if row.get(key) is not None),
+            expected_value,
+        )
+        try:
+            expected = float(expected_value or 0)
+            received = float(received_value or 0)
+        except (TypeError, ValueError):
+            return False
+        if expected < 0 or received + 1e-9 < expected:
+            return False
+
+    return True
 
 
 async def nearest_warehouse(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -563,6 +625,29 @@ def _warehouse_serves_district(warehouse: Dict[str, Any], district: str) -> bool
     return False
 
 
+def _warehouse_physically_in_district(warehouse: Dict[str, Any], district: str) -> bool:
+    """Match the warehouse's registered physical district, never service-area coverage."""
+    normalized = _normalized_district(district)
+    if not normalized:
+        return False
+    address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+    location = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    fields = (
+        warehouse.get("district"), warehouse.get("districtName"), warehouse.get("district_name"),
+        warehouse.get("city"), warehouse.get("cityName"), warehouse.get("city_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        address.get("city"), address.get("cityName"), address.get("city_name"),
+        location.get("district"), location.get("districtName"), location.get("district_name"),
+        location.get("city"), location.get("cityName"), location.get("city_name"),
+        nested_address.get("district"), nested_address.get("districtName"), nested_address.get("district_name"),
+        nested_address.get("city"), nested_location.get("district"), nested_location.get("districtName"),
+        nested_location.get("district_name"), nested_location.get("city"),
+    )
+    return any(_normalized_district(value) == normalized for value in fields if value)
+
+
 def _warehouse_available_capacity(warehouse: Dict[str, Any]) -> Optional[float]:
     def _number(*values):
         for value in values:
@@ -600,6 +685,8 @@ async def warehouse_for_district(
     required_capacity: float = 0,
     exclude_warehouse_id: Optional[str] = None,
     allow_capacity_override: bool = False,
+    allow_regional_fallback: bool = True,
+    physical_district_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Find an active warehouse serving a district with enough available capacity.
 
@@ -640,7 +727,7 @@ async def warehouse_for_district(
         doc_id = str(doc.get("_id") or "")
         if exclude_warehouse_id and doc_id == str(exclude_warehouse_id):
             continue
-        if not _is_active(doc) or not _warehouse_serves_district(doc, normalized):
+        if not _is_active(doc) or not (_warehouse_physically_in_district(doc, normalized) if physical_district_only else _warehouse_serves_district(doc, normalized)):
             continue
 
         try:
@@ -669,6 +756,10 @@ async def warehouse_for_district(
 
     matches.sort(key=lambda item: str(item.get("name") or item.get("warehouseName") or item.get("_id") or ""))
     if matches:
+        # A strict district must map to one physical warehouse. Never silently
+        # choose between duplicate active records for the same district.
+        if physical_district_only and len(matches) > 1:
+            return None
         return matches[0]
 
     # Do not dead-end an already received, sealed customer order merely because
@@ -676,6 +767,12 @@ async def warehouse_for_district(
     # settings. Fall back to another active warehouse with sufficient capacity;
     # annotate the selected record so the caller/UI can disclose that it is a
     # regional fallback and staff can confirm the destination before dispatch.
+    # Strict routing is used by inter-district transfers: never silently send
+    # an order to a warehouse outside the customer's delivery district.
+    if not allow_regional_fallback:
+        return None
+
+    # Optional regional fallback for legacy workflows that explicitly permit it.
     fallback_matches = []
     over_capacity_fallback_matches = []
     for doc in docs:

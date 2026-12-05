@@ -1,6 +1,6 @@
 import { getSession } from "next-auth/react";
 
-type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
+type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 let sessionPromise: Promise<any> | null = null;
 let sessionCache: { value: any; expiresAt: number } | null = null;
@@ -50,31 +50,67 @@ export interface ApiRequestOptions {
   body?: unknown;
 }
 
+function humanizeApiValidationError(fieldValue: unknown, messageValue: unknown): string {
+  const field = String(fieldValue || "").split(".").pop()?.replace(/^\\w+\\[\\d+\\]$/, "") || "";
+  const message = String(messageValue || "").toLowerCase();
+
+  if (field === "deliveryAddress") {
+    if (message.includes("at least") || message.includes("too short") || message.includes("string_too_short")) {
+      return "Please enter the full customer delivery address, including the house number and street or area. A single digit or short name is not enough.";
+    }
+    return "Please check the customer delivery address and enter the complete address.";
+  }
+  if (field === "deliveryLocality") {
+    return "Please enter a complete locality or city name.";
+  }
+  if (field === "deliveryDistrict") {
+    return "Please enter a complete delivery district.";
+  }
+  return "Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.";
+}
+
 function extractErrorMessage(text: string, fallback: string): string {
   if (!text) return fallback;
   try {
     const parsed = JSON.parse(text);
     const err = parsed?.error;
-    if (err?.message) {
-      let msg = String(err.message);
-      if (Array.isArray(err.details) && err.details.length) {
-        const parts = err.details
-          .map((d: any) => (typeof d === "string" ? d : d?.message))
-          .filter(Boolean);
-        if (parts.length) msg = `${msg}: ${parts.join("; ")}`;
+    const details = Array.isArray(err?.details)
+      ? err.details
+      : Array.isArray(parsed?.details)
+        ? parsed.details
+        : Array.isArray(parsed?.detail)
+          ? parsed.detail
+          : [];
+
+    // Our FastAPI validation handler returns { error: { message, details } }.
+    // Do not concatenate raw Pydantic messages into a toast: translate them
+    // into clear instructions suitable for warehouse users.
+    if (String(err?.code || "").toUpperCase() === "VALIDATION_ERROR" ||
+        String(err?.message || "").toLowerCase() === "validation failed") {
+      if (details.length) {
+        const messages = details.map((item: any) =>
+          humanizeApiValidationError(item?.field || item?.loc?.[item.loc.length - 1], item?.message || item?.msg)
+        );
+        return [...new Set(messages)].join(" ");
       }
-      return msg;
+      return "Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.";
     }
+
+    if (err?.message) return String(err.message);
     if (typeof parsed?.detail === "string") return parsed.detail;
-    if (Array.isArray(parsed?.detail) && parsed.detail.length) {
-      const parts = parsed.detail
-        .map((d: any) => (typeof d === "string" ? d : d?.msg))
-        .filter(Boolean);
-      if (parts.length) return parts.join("; ");
+    if (details.length) {
+      const messages = details.map((item: any) =>
+        humanizeApiValidationError(item?.field || item?.loc?.[item.loc.length - 1], item?.message || item?.msg)
+      );
+      return [...new Set(messages)].join(" ");
     }
     if (parsed?.message) return String(parsed.message);
   } catch {
     // not JSON — fall through to raw text
+  }
+  const normalizedText = text.toLowerCase();
+  if (normalizedText.includes("validation failed") || normalizedText.includes("string should have at least 5 characters")) {
+    return "Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.";
   }
   return text || fallback;
 }
@@ -331,6 +367,8 @@ export const api = {
     request<T>("POST", path, { ...options, body }),
   put: <T = any>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "body">) =>
     request<T>("PUT", path, { ...options, body }),
+  patch: <T = any>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "body">) =>
+    request<T>("PATCH", path, { ...options, body }),
   delete: <T = any>(path: string, options?: ApiRequestOptions) => request<T>("DELETE", path, options),
   blob: (path: string, options?: ApiRequestOptions) => requestBlob(path, options),
   upload: (path: string, file: File) => uploadFile(path, file),
