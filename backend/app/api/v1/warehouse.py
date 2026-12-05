@@ -11171,10 +11171,18 @@ async def get_my_outgoing_stock(
             item.update({
                 "status": "pending",
                 "transferStatus": "ready_for_dispatch",
+                "transferLegStatus": "ready_for_dispatch",
                 "destinationWarehouseId": destination_id_text,
                 "destinationFacilityType": "local_hub",
                 "localHubId": destination_id_text,
                 "localHubName": destination_hub.get("name") or destination_hub.get("warehouseName") or destination_hub.get("hubName") or "Local hub",
+                "transferStartedAt": None,
+                "startedAt": None,
+                "partnerStartedAt": None,
+            })
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "transferStatus": "ready_for_dispatch",
+                "warehouseFulfillmentStage": "ready_for_dispatch",
                 "transferStartedAt": None,
             })
             outgoing_id = item.get("id") or item.get("_id")
@@ -11199,12 +11207,15 @@ async def get_my_outgoing_stock(
             item.update({
                 "status": "in_transit",
                 "transferStatus": "local_hub_transfer_in_transit",
+                "transferLegStatus": "local_hub_transfer_in_transit",
                 "transferStartedAt": started_at,
             })
         elif transfer_state == "assigned" and has_valid_partner:
             item.update({
                 "status": "pending",
                 "transferStatus": "local_hub_partner_assigned",
+                "transferLegStatus": "local_hub_partner_assigned",
+                "transferStartedAt": None,
             })
         elif transfer_state in {"arrived_at_destination"} and has_valid_partner and arrived_at:
             item.update({
