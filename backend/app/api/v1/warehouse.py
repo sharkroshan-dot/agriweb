@@ -11112,12 +11112,14 @@ async def get_my_outgoing_stock(
                 "updatedAt": datetime.utcnow(),
             })
 
-    # Reconcile legacy outgoing rows against existing local-hub transfer records.
-    # Older dispatches may have a transfer marked dispatched while their outgoing
-    # stock row still says ready_for_pickup/ready_for_dispatch.
+    # Reconcile local-hub transfers only when the transfer lifecycle proves
+    # that a pickup partner has actually started or completed the journey.
+    # Legacy "dispatched" rows can mean warehouse-side preparation/assignment;
+    # they must never be promoted to In Transit without a partner and start time.
     transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
-    dispatched_transfer_states = {
-        "dispatched", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"
+    local_hub_transfer_states = {
+        "assigned", "dispatched", "in_transit", "arrived_at_destination",
+        "received", "ready_for_delivery",
     }
     for item in outgoing:
         order_id = str(item.get("orderId") or "")
@@ -11127,10 +11129,28 @@ async def get_my_outgoing_stock(
             "orderId": {"$in": [ObjectId(order_id), order_id]},
             "sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
             "deletedAt": None,
-            "status": {"$in": list(dispatched_transfer_states)},
+            "status": {"$in": list(local_hub_transfer_states)},
         }, sort=[("updatedAt", -1)])
         if not transfer:
             continue
+
+        transfer_state = str(transfer.get("status") or "").strip().lower()
+        partner_id = str(
+            transfer.get("assignedDeliveryPartnerId")
+            or transfer.get("transferTeamId")
+            or transfer.get("deliveryPartnerId")
+            or ""
+        ).strip()
+        started_at = (
+            transfer.get("startedAt")
+            or transfer.get("transferStartedAt")
+            or transfer.get("partnerStartedAt")
+        )
+        arrived_at = (
+            transfer.get("arrivedAtDestination")
+            or transfer.get("arrivedAt")
+            or transfer.get("receivedAt")
+        )
         destination_id = transfer.get("destinationWarehouseId")
         destination_id_text = str(destination_id or "")
         destination_hub = await MongoDB.get_collection("warehouses").find_one({
@@ -11140,31 +11160,89 @@ async def get_my_outgoing_stock(
         })
         if not destination_hub:
             continue
-        dispatched_at = transfer.get("dispatchedAt") or transfer.get("updatedAt") or transfer.get("createdAt")
+
+        # An assignment is not departure. A bare legacy "dispatched" state
+        # without a partner and explicit start timestamp is reset to the
+        # warehouse's initial Ready for Dispatch stage.
+        if transfer_state in {"dispatched", "in_transit"} and (not partner_id or not started_at):
+            item.update({
+                "status": "pending",
+                "transferStatus": "ready_for_dispatch",
+                "destinationWarehouseId": destination_id_text,
+                "destinationFacilityType": "local_hub",
+                "localHubId": destination_id_text,
+                "localHubName": destination_hub.get("name") or destination_hub.get("warehouseName") or destination_hub.get("hubName") or "Local hub",
+                "transferStartedAt": None,
+            })
+            outgoing_id = item.get("id") or item.get("_id")
+            if outgoing_id and ObjectId.is_valid(str(outgoing_id)):
+                await outgoing_stock_repository.collection.update_one(
+                    {"_id": ObjectId(str(outgoing_id))},
+                    {"$set": {
+                        "status": "pending",
+                        "transferStatus": "ready_for_dispatch",
+                        "destinationWarehouseId": destination_hub["_id"],
+                        "destinationFacilityType": "local_hub",
+                        "localHubId": destination_hub["_id"],
+                        "localHubName": item["localHubName"],
+                        "updatedAt": datetime.utcnow(),
+                    }, "$unset": {"dispatchedAt": "", "transferStartedAt": ""}},
+                )
+            continue
+
+        # Only an assigned partner with an explicit start event can be shown
+        # as travelling. Arrival and receipt require their own persisted events.
+        if transfer_state in {"dispatched", "in_transit"} and partner_id and started_at:
+            item.update({
+                "status": "in_transit",
+                "transferStatus": "local_hub_transfer_in_transit",
+                "transferStartedAt": started_at,
+            })
+        elif transfer_state == "assigned" and partner_id:
+            item.update({
+                "status": "pending",
+                "transferStatus": "local_hub_partner_assigned",
+            })
+        elif transfer_state in {"arrived_at_destination"} and partner_id and arrived_at:
+            item.update({
+                "status": "arrived_at_destination",
+                "transferStatus": "hub_arrived_pending_receipt",
+                "transferArrivedAtDestination": arrived_at,
+            })
+        elif transfer_state in {"received", "ready_for_delivery"} and partner_id and arrived_at:
+            item.update({
+                "status": "received",
+                "transferStatus": "received_at_local_hub",
+                "transferArrivedAtDestination": arrived_at,
+            })
+        else:
+            continue
+
         item.update({
-            "status": "dispatched",
-            "transferStatus": "dispatched_to_local_hub",
             "destinationWarehouseId": destination_id_text,
+            "destinationFacilityType": "local_hub",
             "localHubId": destination_id_text,
             "localHubName": destination_hub.get("name") or destination_hub.get("warehouseName") or destination_hub.get("hubName") or "Local hub",
-            "dispatchDate": dispatched_at.isoformat() if hasattr(dispatched_at, "isoformat") else dispatched_at,
         })
         outgoing_id = item.get("id") or item.get("_id")
-        if outgoing_id:
-            try:
-                await outgoing_stock_repository.update({"_id": ObjectId(str(outgoing_id))}, {
-                    "status": "dispatched",
-                    "transferStatus": "dispatched_to_local_hub",
-                    "destinationWarehouseId": destination_hub["_id"],
-                    "destinationFacilityType": "local_hub",
-                    "localHubId": destination_hub["_id"],
-                    "localHubName": item["localHubName"],
-                    "localHubTransferId": transfer.get("_id"),
-                    "dispatchedAt": dispatched_at or datetime.utcnow(),
-                    "updatedAt": datetime.utcnow(),
-                })
-            except Exception as exc:
-                logger.warning("Could not reconcile outgoing status for order %s: %s", order_id, exc)
+        if outgoing_id and ObjectId.is_valid(str(outgoing_id)):
+            update_fields = {
+                "status": item["status"],
+                "transferStatus": item["transferStatus"],
+                "destinationWarehouseId": destination_hub["_id"],
+                "destinationFacilityType": "local_hub",
+                "localHubId": destination_hub["_id"],
+                "localHubName": item["localHubName"],
+                "updatedAt": datetime.utcnow(),
+            }
+            if item.get("transferStartedAt"):
+                update_fields["transferStartedAt"] = item["transferStartedAt"]
+            if item.get("transferArrivedAtDestination"):
+                update_fields["transferArrivedAtDestination"] = item["transferArrivedAtDestination"]
+            await outgoing_stock_repository.collection.update_one(
+                {"_id": ObjectId(str(outgoing_id))},
+                {"$set": update_fields},
+            )
 
     await _reconcile_dispatched_packing_tasks(
         str(warehouse["_id"]),
