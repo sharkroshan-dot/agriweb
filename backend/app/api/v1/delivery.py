@@ -5688,9 +5688,21 @@ async def get_my_farmer_fulfillment_hub_transfers(current_user: dict = Depends(g
     for transfer in canonical_rows:
         if str(transfer.get("_id")) in existing_ids:
             continue
+        raw_transfer_status = str(transfer.get("status") or "assigned").strip().lower()
+        # Repair legacy rows incorrectly marked in transit by warehouse dispatch.
+        # A partner must explicitly press Start Transfer, which persists startedAt.
+        if raw_transfer_status == "in_transit" and not (
+            transfer.get("startedAt") or transfer.get("transferStartedAt")
+        ):
+            await warehouse_transfer_collection.update_one(
+                {"_id": transfer["_id"], "status": "in_transit"},
+                {"$set": {"status": "assigned", "updatedAt": datetime.utcnow()}},
+            )
+            transfer["status"] = "assigned"
+            raw_transfer_status = "assigned"
         normalized_status = {
             "arrived_at_destination": "arrived_at_hub",
-        }.get(str(transfer.get("status") or "").lower(), str(transfer.get("status") or "assigned").lower())
+        }.get(raw_transfer_status, raw_transfer_status)
         rows.append({
             **transfer,
             "localHubId": transfer.get("destinationWarehouseId"),
