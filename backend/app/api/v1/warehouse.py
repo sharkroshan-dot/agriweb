@@ -12659,17 +12659,42 @@ async def correct_order_route_details(
     order = await order_repository.get_by_id(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+    # Resolve ownership from every supported assignment shape. Farmer
+    # Fulfillment orders may be assigned through warehouseIds / allocations
+    # and incoming receipts, while ordinary Warehouse Fulfillment orders use
+    # outgoing_stock. A queue entry alone is not sufficient authorization;
+    # at least one persisted warehouse link must match this manager's warehouse.
     assigned_warehouse_ids = {
         str(order.get(key) or "")
-        for key in ("warehouseId", "sourceWarehouseId", "fulfillmentWarehouseId")
+        for key in (
+            "warehouseId", "sourceWarehouseId", "fulfillmentWarehouseId",
+            "currentWarehouseId", "assignedWarehouseId",
+        )
         if order.get(key)
     }
+    for key in ("warehouseIds", "assignedWarehouseIds"):
+        values = order.get(key) or []
+        if isinstance(values, (list, tuple, set)):
+            for value in values:
+                if isinstance(value, dict):
+                    value = value.get("warehouseId") or value.get("sourceWarehouseId") or value.get("id") or value.get("_id")
+                if value:
+                    assigned_warehouse_ids.add(str(value))
+    for key in ("warehouseAllocations", "sourceWarehouseAllocations", "fulfillmentAllocations"):
+        values = order.get(key) or []
+        if isinstance(values, (list, tuple)):
+            for allocation in values:
+                if isinstance(allocation, dict):
+                    value = allocation.get("warehouseId") or allocation.get("sourceWarehouseId") or allocation.get("assignedWarehouseId")
+                    if value:
+                        assigned_warehouse_ids.add(str(value))
 
-    # Warehouse Fulfillment orders are listed from outgoing_stock. In legacy
-    # records the parent order may not carry warehouseId/sourceWarehouseId,
-    # even though its packed outgoing rows are correctly scoped to this
-    # warehouse. Treat that persisted outgoing row as authoritative proof of
-    # assignment; do not weaken the check to address/district matching alone.
+    delivery_pricing = order.get("deliveryPricing") if isinstance(order.get("deliveryPricing"), dict) else {}
+    route_snapshot = delivery_pricing.get("route") if isinstance(delivery_pricing.get("route"), dict) else {}
+    route_source_id = route_snapshot.get("sourceWarehouseId") or route_snapshot.get("warehouseId")
+    if route_source_id:
+        assigned_warehouse_ids.add(str(route_source_id))
+
     outgoing_order_ids = [ObjectId(order_id), order_id]
     outgoing_warehouse_ids = [ObjectId(warehouse_id), warehouse_id]
     outgoing_assignment = await MongoDB.get_collection("outgoing_stock").find_one({
@@ -12677,7 +12702,43 @@ async def correct_order_route_details(
         "warehouseId": {"$in": outgoing_warehouse_ids},
         "deletedAt": None,
     })
-    if warehouse_id not in assigned_warehouse_ids and not outgoing_assignment:
+
+    is_farmer_fulfillment = str(
+        order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
+    ).strip().lower() in {"farmer", "farmer_fulfillment", "farmer-fulfillment"} or (
+        "farmer" in str(order.get("logisticsMode") or "").strip().lower()
+    )
+    incoming_assignment = None
+    collection_assignment = None
+    if is_farmer_fulfillment:
+        incoming_assignment = await MongoDB.get_collection("incoming_stock").find_one({
+            "$and": [
+                {"orderId": {"$in": outgoing_order_ids}},
+                {"$or": [
+                    {"warehouseId": {"$in": outgoing_warehouse_ids}},
+                    {"currentWarehouseId": {"$in": outgoing_warehouse_ids}},
+                ]},
+                {"deletedAt": None},
+            ]
+        })
+        collection_assignment = await MongoDB.get_collection("warehouse_collections").find_one({
+            "$and": [
+                {"orderId": {"$in": outgoing_order_ids}},
+                {"$or": [
+                    {"warehouseId": {"$in": outgoing_warehouse_ids}},
+                    {"currentWarehouseId": {"$in": outgoing_warehouse_ids}},
+                ]},
+                {"deletedAt": None},
+            ]
+        })
+
+    has_persisted_assignment = (
+        warehouse_id in assigned_warehouse_ids
+        or bool(outgoing_assignment)
+        or bool(incoming_assignment)
+        or bool(collection_assignment)
+    )
+    if not has_persisted_assignment:
         raise HTTPException(status_code=403, detail="This order is not assigned to your warehouse")
 
     raw_address = order.get("deliveryAddress")
