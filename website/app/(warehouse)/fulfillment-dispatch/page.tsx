@@ -24,20 +24,22 @@ const ROUTES: { key: RouteKey; label: string; description: string }[] = [
 
 const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
 const routeOf = (item: any): RouteKey => {
-  const value = norm(
-    item.routeCategory ||
+  // Prefer workflow-specific route decisions over the generic persisted
+  // routeCategory. Older orders can retain routeCategory="route_review" even
+  // after their farmer transfer or warehouse route has been resolved.
+  const specificValue = norm(
     item.farmerFulfillmentRouteType ||
     item.warehouseRouteCategory ||
     item.deliveryPartnerRoute ||
     item.deliveryRoute
   );
+  const value = specificValue || norm(item.routeCategory);
   if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
   if (["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
-  if (["inter_district", "destination_warehouse", "warehouse_transfer", "farmer_fulfillment_transfer"].includes(value)) {
-    // Farmer transfer rows can carry a generic workflow marker instead of
-    // their actual geographic route. Resolve that marker from verified district
-    // and distance data below before falling back to review.
-    if (value !== "farmer_fulfillment_transfer") return "inter_district";
+  if (["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
+  if (value === "farmer_fulfillment_transfer") {
+    // This marker confirms the warehouse-transfer workflow, not the geographic
+    // route itself. Resolve the destination from districts below.
   }
   if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
 
@@ -70,7 +72,9 @@ const routeOf = (item: any): RouteKey => {
   if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) {
     return "needs_location";
   }
-  if (value === "route_review" || !value) return "route_review";
+  // A stale generic route_review must not override a specific route hint or
+  // verified district pair. Keep review only when no reliable route facts exist.
+  if (norm(item.routeCategory) === "route_review" || value === "route_review" || !value) return "route_review";
   return "route_review";
 };
 
