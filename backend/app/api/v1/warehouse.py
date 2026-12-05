@@ -327,8 +327,12 @@ async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) 
         return []
 
     link_clauses = [{"orderId": {"$in": [ObjectId(order_id), order_id]}}]
-    order_number = order.get("orderNumber")
-    if order_number:
+    order_numbers = [
+        str(value).strip()
+        for value in (order.get("orderNumber"), order.get("orderNo"))
+        if value is not None and str(value).strip()
+    ]
+    for order_number in order_numbers:
         link_clauses.extend([
             {"orderNumber": order_number},
             {"orderNo": order_number},
@@ -12712,17 +12716,26 @@ async def correct_order_route_details(
         "deletedAt": None,
     })
 
-    is_farmer_fulfillment = str(
-        order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
-    ).strip().lower() in {"farmer", "farmer_fulfillment", "farmer-fulfillment"} or (
-        "farmer" in str(order.get("logisticsMode") or "").strip().lower()
+    fulfillment_method = str(
+        order.get("fulfillmentMethod") or order.get("fulfillment_method")
+        or order.get("fulfillment_route") or ""
+    ).strip().lower()
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower()
+    is_farmer_fulfillment = (
+        fulfillment_method in {
+            "farmer", "farm_direct", "farmer_fulfillment", "farmer-fulfillment",
+        }
+        or logistics_mode.startswith("farmer_to_")
+        or bool(order.get("farmerId"))
+        or bool(order.get("farmerName"))
     )
     incoming_assignment = []
     collection_assignment = []
+    transfer_leg_assignment = None
     if is_farmer_fulfillment:
-        # Reuse the shared legacy-aware receipt resolver: some Farmer
-        # Fulfillment receipts are linked through order number / collectionId
-        # instead of a direct orderId field.
+        # Use the same warehouse-scoped receipt resolver as the Farmer
+        # Fulfillment Transfers queue. Legacy orders may be identified by
+        # farm_direct / farmerId and receipts may link by orderNo or collection.
         incoming_assignment = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
         try:
             related_collections = await warehouse_collection_repository.get_by_order(order_id)
@@ -12733,12 +12746,22 @@ async def correct_order_route_details(
             if str(row.get("warehouseId") or row.get("currentWarehouseId") or "") == warehouse_id
             and row.get("deletedAt") in (None, False, "")
         ]
+        transfer_leg_assignment = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": outgoing_order_ids},
+            "$or": [
+                {"sourceWarehouseId": {"$in": outgoing_warehouse_ids}},
+                {"destinationWarehouseId": {"$in": outgoing_warehouse_ids}},
+                {"consolidationWarehouseId": {"$in": outgoing_warehouse_ids}},
+            ],
+            "deletedAt": {"$in": [None, False, ""]},
+        })
 
     has_persisted_assignment = (
         warehouse_id in assigned_warehouse_ids
         or bool(outgoing_assignment)
         or bool(incoming_assignment)
         or bool(collection_assignment)
+        or bool(transfer_leg_assignment)
     )
     if not has_persisted_assignment:
         raise HTTPException(status_code=403, detail="This order is not assigned to your warehouse")
