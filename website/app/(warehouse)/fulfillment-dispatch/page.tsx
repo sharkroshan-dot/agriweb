@@ -434,18 +434,30 @@ export default function FulfillmentDispatchPage() {
       setCorrectionSuccess("Delivery details saved. Route classification has been refreshed.");
     } catch (error: any) {
       const detail = error?.response?.data?.detail;
+      const apiMessage = error?.response?.data?.message || error?.response?.data?.error;
       if (Array.isArray(detail)) {
         const messages = detail.map((item: any) => {
           const field = Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "";
           const label = field === "deliveryAddress" ? "Customer Delivery Address" : field === "deliveryLocality" ? "Delivery Locality / City" : field === "deliveryDistrict" ? "Delivery District" : "Delivery details";
           if (item?.type === "string_too_short" || String(item?.msg || "").toLowerCase().includes("at least")) {
-            return field === "deliveryAddress" ? "Customer Delivery Address must contain at least 5 characters. Enter the complete house number, street / area and landmark." : `${label} is too short. Please enter the complete value.`;
+            return field === "deliveryAddress"
+              ? "Please enter the full customer delivery address, including the house number and street or area. A single digit or short name is not enough."
+              : `Please enter a complete value for ${label.toLowerCase()}.`;
           }
-          return `${label}: ${item?.msg || "is invalid"}`;
+          if (item?.type === "string_too_long") return `${label} is too long. Please shorten it.`;
+          return `${label}: The information entered is not valid. Please check it and try again.`;
         });
         setCorrectionError(messages.join(" "));
       } else {
-        setCorrectionError(typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Could not save route details.");
+        const rawMessage = typeof detail === "string" ? detail : typeof apiMessage === "string" ? apiMessage : error?.message || "";
+        const normalized = rawMessage.toLowerCase();
+        if (normalized.includes("string should have at least 5 characters") || normalized.includes("at least 5 characters") || normalized.includes("string_too_short")) {
+          setCorrectionError("Please enter the full customer delivery address, including the house number and street or area. A single digit or short name is not enough.");
+        } else if (normalized.includes("validation failed")) {
+          setCorrectionError("Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.");
+        } else {
+          setCorrectionError(rawMessage || "We could not save the delivery details. Please check the information and try again.");
+        }
       }
     } finally {
       setCorrectionSaving(false);
