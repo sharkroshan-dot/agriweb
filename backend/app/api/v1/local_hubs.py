@@ -393,6 +393,144 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     return {"success": True, "data": {"jobId": job_id, "status": JOB_OPEN}, "message": "Order published to the delivery-partner marketplace"}
 
 
+@router.post("/warehouse/me/local-hubs/{hub_id}/assign-partner")
+async def assign_same_district_local_hub_transfer_partner(
+    hub_id: str,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign an approved source-warehouse pickup partner to same-district hub orders."""
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only the source warehouse manager can assign a Local Hub transfer partner")
+    if not ObjectId.is_valid(hub_id):
+        raise HTTPException(status_code=400, detail="Invalid Local Hub ID")
+    order_ids = list(dict.fromkeys(str(value).strip() for value in (payload.get("orderIds") or []) if str(value).strip()))
+    partner_id = str(payload.get("deliveryPartnerId") or "").strip()
+    if not order_ids or len(order_ids) > 100 or any(not ObjectId.is_valid(value) for value in order_ids):
+        raise HTTPException(status_code=422, detail="Select at least one valid order")
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=422, detail="Select a valid approved pickup partner")
+
+    parent = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not parent:
+        raise HTTPException(status_code=404, detail="Source warehouse not found")
+    source_id = str(parent["_id"])
+    hubs = MongoDB.get_collection("warehouses")
+    hub = await hubs.find_one({
+        "_id": ObjectId(hub_id), "parentWarehouseId": parent["_id"],
+        "facilityType": "local_hub", "status": "active", "deletedAt": None,
+    })
+    if not hub:
+        raise HTTPException(status_code=404, detail="Select an active Local Hub belonging to your warehouse")
+
+    members = await warehouse_pickup_team_repository.get_approved_members(source_id)
+    member = next((row for row in members if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+    if not member:
+        raise HTTPException(status_code=403, detail="The selected partner is not approved for transfers from this warehouse")
+    profile = await delivery_repository.get_by_id(partner_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="The selected delivery partner profile was not found")
+    partner_user_id = str(profile.get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
+    if not ObjectId.is_valid(partner_user_id):
+        raise HTTPException(status_code=409, detail="The selected partner does not have a valid login account")
+    if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
+        raise HTTPException(status_code=409, detail=f"{profile.get('name') or 'Selected partner'} is currently unavailable")
+
+    prepared = []
+    total_quantity = 0.0
+    outgoing_collection = MongoDB.get_collection("outgoing_stock")
+    transfers = MongoDB.get_collection("warehouse_order_transfers")
+    for order_id in order_ids:
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+        source_value = str(order.get("sourceWarehouseId") or order.get("warehouseId") or order.get("fulfillmentWarehouseId") or "")
+        outgoing = await outgoing_collection.find({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [parent["_id"], source_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=500)
+        if source_value != source_id and not outgoing:
+            raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not assigned to your warehouse")
+        if not outgoing:
+            raise HTTPException(status_code=409, detail=f"No warehouse outgoing/packing record exists for {order.get('orderNumber') or order_id}")
+        if any(str(row.get("status") or "").strip().lower() not in ("pending", "packed", "ready_for_dispatch", "dispatched") for row in outgoing):
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} is not ready for Local Hub transfer")
+        quantity = sum(float(row.get("quantity") or 0) for row in outgoing)
+        if quantity <= 0:
+            raise HTTPException(status_code=409, detail=f"Packed quantity is missing for {order.get('orderNumber') or order_id}")
+        existing = await transfers.find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+            "status": {"$in": ["assigned", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]},
+        })
+        if existing and str(existing.get("status") or "") != "assigned":
+            raise HTTPException(status_code=409, detail=f"Transfer for {order.get('orderNumber') or order_id} has already started")
+        if existing and str(existing.get("transferTeamId") or existing.get("assignedDeliveryPartnerId") or "") not in ("", partner_id):
+            raise HTTPException(status_code=409, detail=f"A different pickup partner is already assigned to {order.get('orderNumber') or order_id}")
+        prepared.append((order, order_id, outgoing, quantity, existing))
+        total_quantity += quantity
+
+    vehicle_data = {**profile, **member}
+    if not passes_vehicle_type(vehicle_data, total_quantity):
+        raise HTTPException(status_code=409, detail=f"The selected vehicle is not suitable for the total shipment weight ({total_quantity:g} kg)")
+    _, committed_weight = await partner_commitment(partner_id)
+    if not passes_capacity(vehicle_data, committed_weight, total_quantity):
+        raise HTTPException(status_code=409, detail=f"The selected partner has insufficient remaining vehicle capacity for {total_quantity:g} kg")
+
+    now = datetime.utcnow()
+    partner_name = profile.get("name") or profile.get("fullName") or "Delivery Partner"
+    vehicle_number = profile.get("vehicleNumber") or member.get("vehicleNumber")
+    vehicle_type = profile.get("vehicleType") or member.get("vehicleType")
+    assigned = []
+    for order, order_id, outgoing, quantity, existing in prepared:
+        transfer_fields = {
+            "orderId": ObjectId(order_id),
+            "orderNumber": order.get("orderNumber") or order.get("orderNo"),
+            "sourceWarehouseId": parent["_id"],
+            "destinationWarehouseId": ObjectId(hub_id),
+            "destinationFacilityType": "local_hub",
+            "transferTeamId": ObjectId(partner_id),
+            "transferTeamUserId": ObjectId(partner_user_id),
+            "assignedDeliveryPartnerId": ObjectId(partner_id),
+            "assignedPartnerUserId": ObjectId(partner_user_id),
+            "assignedPartnerName": partner_name,
+            "transferTeamName": partner_name,
+            "transferVehicleNumber": vehicle_number,
+            "transferVehicleType": vehicle_type,
+            "quantity": quantity,
+            "status": "assigned",
+            "assignedAt": now,
+            "assignedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }
+        if existing:
+            await transfers.update_one({"_id": existing["_id"]}, {"$set": transfer_fields})
+            transfer_id = str(existing["_id"])
+        else:
+            transfer_fields.update({"createdAt": now, "deletedAt": None})
+            inserted = await transfers.insert_one(transfer_fields)
+            transfer_id = str(inserted.inserted_id)
+        await order_repository.update({"_id": ObjectId(order_id)}, {
+            "transferStatus": "local_hub_partner_assigned",
+            "warehouseFulfillmentStage": "local_hub_partner_assigned",
+            "localHubId": ObjectId(hub_id),
+            "localHubName": hub.get("name"),
+            "assignedTransferPartnerId": partner_id,
+            "assignedTransferPartnerUserId": partner_user_id,
+            "assignedTransferPartnerName": partner_name,
+            "transferAssignedAt": now,
+            "updatedAt": now,
+        })
+        await outgoing_collection.update_many(
+            {"orderId": {"$in": [ObjectId(order_id), order_id]}, "warehouseId": {"$in": [parent["_id"], source_id]}, "deletedAt": {"$in": [None, False, ""]}},
+            {"$set": {"transferStatus": "local_hub_partner_assigned", "assignedTransferPartnerId": partner_id, "assignedTransferPartnerUserId": partner_user_id, "assignedPartnerName": partner_name, "transferId": ObjectId(transfer_id), "updatedAt": now}},
+        )
+        assigned.append({"orderId": order_id, "transferId": transfer_id, "status": "assigned"})
+    return {"success": True, "data": {"hubId": hub_id, "partnerId": partner_id, "orders": assigned, "totalQuantity": total_quantity}, "message": f"{len(assigned)} order(s) assigned to {partner_name}. The partner can now see the transfer and start the trip when ready."}
+
+
 @router.post("/warehouse/me/local-hubs/{hub_id}/orders/{order_id}/dispatch")
 async def dispatch_order_to_local_hub(hub_id: str, order_id: str, current_user: dict = Depends(get_current_user)):
     """Dispatch an order from the manager's warehouse to one of its local hubs."""
@@ -437,29 +575,27 @@ async def dispatch_order_to_local_hub(hub_id: str, order_id: str, current_user: 
             },
         )
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    existing = await transfers.find_one({"orderId": {"$in": [ObjectId(order_id), order_id]}, "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]}})
-    if existing:
-        raise HTTPException(status_code=409, detail="This order already has an active transfer to this hub")
+    existing = await transfers.find_one({
+        "orderId": {"$in": [ObjectId(order_id), order_id]},
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "sourceWarehouseId": {"$in": [parent["_id"], str(parent["_id"])]},
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]},
+    })
+    if not existing or str(existing.get("status") or "") != "assigned":
+        raise HTTPException(status_code=409, detail="Assign an approved pickup partner before confirming dispatch.")
+    if not (existing.get("transferTeamId") or existing.get("assignedDeliveryPartnerId")):
+        raise HTTPException(status_code=409, detail="The selected transfer partner is missing. Assign a partner and try again.")
     now = datetime.utcnow()
-    transfer_doc = {
-        "orderId": ObjectId(order_id),
-        "orderNumber": order.get("orderNumber") or order.get("orderNo") or order.get("displayOrderNumber"),
-        "sourceWarehouseId": parent["_id"],
-        "destinationWarehouseId": ObjectId(hub_id),
-        "destinationFacilityType": "local_hub",
-        "status": "dispatched",
-        "dispatchedAt": now,
-        "dispatchedBy": ObjectId(str(current_user["_id"])),
-        "createdAt": now,
-        "updatedAt": now,
-        "deletedAt": None,
-    }
-    inserted = await transfers.insert_one(transfer_doc)
     hub_name = hub.get("name") or hub.get("warehouseName") or hub.get("hubName") or "Local hub"
+    await transfers.update_one({"_id": existing["_id"], "status": "assigned"}, {"$set": {
+        "warehouseDispatchConfirmedAt": now,
+        "warehouseDispatchConfirmedBy": ObjectId(str(current_user["_id"])),
+        "updatedAt": now,
+    }})
     await order_repository.update({"_id": ObjectId(order_id)}, {
-        "orderStatus": "dispatched",
-        "transferStatus": "dispatched_to_local_hub",
-        "warehouseFulfillmentStage": "dispatched",
+        "transferStatus": "local_hub_partner_assigned",
+        "warehouseFulfillmentStage": "local_hub_partner_assigned",
         "sourceWarehouseId": parent["_id"],
         "destinationWarehouseId": ObjectId(hub_id),
         "nearbyFulfillmentLocationId": ObjectId(hub_id),
@@ -467,29 +603,7 @@ async def dispatch_order_to_local_hub(hub_id: str, order_id: str, current_user: 
         "localHubName": hub_name,
         "updatedAt": now,
     })
-    # Keep Outgoing / Dispatch in sync with the order and the created transfer.
-    # The shipment is now dispatched from the warehouse, but is still awaiting
-    # physical receipt by the local-hub manager.
-    outgoing_collection = MongoDB.get_collection("outgoing_stock")
-    await outgoing_collection.update_many(
-        {
-            "orderId": {"$in": [ObjectId(order_id), order_id]},
-            "warehouseId": {"$in": [parent["_id"], str(parent["_id"])]},
-            "deletedAt": None,
-        },
-        {"$set": {
-            "status": "dispatched",
-            "transferStatus": "dispatched_to_local_hub",
-            "destinationWarehouseId": ObjectId(hub_id),
-            "destinationFacilityType": "local_hub",
-            "localHubId": ObjectId(hub_id),
-            "localHubName": hub_name,
-            "localHubTransferId": inserted.inserted_id,
-            "dispatchedAt": now,
-            "updatedAt": now,
-        }},
-    )
-    return {"success": True, "data": {"transferId": str(inserted.inserted_id), "orderId": order_id, "hubId": hub_id, "hubName": hub_name, "status": "dispatched", "transferStatus": "dispatched_to_local_hub"}, "message": f"Order dispatched to {hub_name}. Waiting for local-hub receipt."}
+    return {"success": True, "data": {"transferId": str(existing["_id"]), "orderId": order_id, "hubId": hub_id, "hubName": hub_name, "status": "assigned", "transferStatus": "local_hub_partner_assigned"}, "message": f"Dispatch authorization confirmed for {hub_name}. The assigned partner can now start the transfer."}
 
 
 @router.post("/hub/me/change-password")
