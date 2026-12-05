@@ -255,7 +255,8 @@ class WarehouseRouteCorrectionRequest(BaseModel):
     deliveryAddress: str = Field(..., min_length=5, max_length=500)
     deliveryLocality: str = Field(..., min_length=2, max_length=120)
     deliveryDistrict: str = Field(..., min_length=2, max_length=120)
-    sourceWarehouseDistrict: str = Field(..., min_length=2, max_length=120)
+    # Accepted only for backwards compatibility. The authoritative source
+    # district is always read from the assigned warehouse's saved settings.
 
 
 class WarehouseReceiveRequest(BaseModel):
@@ -12637,8 +12638,28 @@ async def correct_order_route_details(
         "locality": data.deliveryLocality.strip(),
         "district": data.deliveryDistrict.strip(),
     })
+    # The source district belongs to the assigned warehouse, not to the
+    # customer/order form. Resolve it from the same warehouse settings record
+    # used by warehouse operations and never trust a manually typed value.
+    warehouse_address_value = warehouse.get("address")
+    warehouse_address = warehouse_address_value if isinstance(warehouse_address_value, dict) else {}
+    source_district = str(
+        warehouse.get("district")
+        or warehouse.get("districtName")
+        or warehouse.get("city")
+        or warehouse_address.get("district")
+        or warehouse_address.get("districtName")
+        or warehouse_address.get("city")
+        or warehouse_address.get("town")
+        or warehouse_address.get("municipality")
+        or ""
+    ).strip()
+    if not source_district:
+        raise HTTPException(
+            status_code=409,
+            detail="The source warehouse district is missing from Warehouse Settings. Update the warehouse address/district there, then retry.",
+        )
     now = datetime.utcnow()
-    source_district = data.sourceWarehouseDistrict.strip()
     destination_district = data.deliveryDistrict.strip()
     source_norm = re.sub(r"[^a-z0-9]+", " ", source_district.lower()).strip()
     destination_norm = re.sub(r"[^a-z0-9]+", " ", destination_district.lower()).strip()
