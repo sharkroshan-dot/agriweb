@@ -216,6 +216,35 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   if(x.source!=="farmer"&&readyPackingStates.includes(packingState)&&!hasActualDispatchTimestamp)return "Ready for Dispatch";
   // Use the normalized transfer-leg status for actual warehouse transfers.
   const destinationLegStatus=destinationLegStatusOfOrder(x);
+  // Same-district warehouse -> Local Hub is not dispatched until the assigned
+  // delivery partner explicitly starts the journey. Legacy outgoing rows may
+  // still say "dispatched" from warehouse-side preparation; do not display that
+  // stale value as a real departure.
+  const isLocalHubTransfer =
+    norm(x.destinationFacilityType)==="local_hub" ||
+    Boolean(x.localHubId || x.localHubName) ||
+    (norm(x.route)==="same_district" && Boolean(x.destinationWarehouseId));
+  const partnerAssignmentValues=[
+    x.transferTeamUserId,x.transferTeamId,x.assignedPartnerUserId,
+    x.assignedDeliveryPartnerId,x.deliveryPartnerId,x.localHubTransferAssigned,
+    x.localHubTransferStatus,
+  ];
+  const hasLocalHubPartner=partnerAssignmentValues.some((value:any)=>
+    value===true ||
+    (value!==null && value!==undefined &&
+      (typeof value==="object" ? Object.keys(value).length>0 : String(value).trim()!=="" &&
+       !["false","none","null","undefined","ready_for_dispatch"].includes(String(value).trim().toLowerCase())))
+  );
+  const localHubStartedAt=Boolean(
+    x.localHubTransferStartedAt || x.transferStartedAt || x.startedAt ||
+    x.partnerStartedAt || x.localHubTransfer?.startedAt
+  );
+  if(isLocalHubTransfer){
+    if(destinationLegStatus==="received_at_destination" || norm(x.localHubTransferStatus)==="received_at_local_hub")return "Received at Destination";
+    if(destinationLegStatus==="arrived_at_destination" || norm(x.localHubTransferStatus)==="hub_arrived_pending_receipt")return "Arrived at Destination";
+    if(hasLocalHubPartner)return localHubStartedAt ? "Dispatched / In Transit" : "Partner Assigned";
+    return "Ready for Dispatch";
+  }
   if(destinationLegStatus==="received_at_destination")return "Received at Destination";
   if(destinationLegStatus==="awaiting_team_assignment")return "Ready for Dispatch";
   if(destinationLegStatus==="arrived_at_destination")return "Arrived at Destination";
