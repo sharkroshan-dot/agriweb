@@ -160,16 +160,24 @@ function warehouseStage(item: any): Stage {
   );
 
   // Do not let the assignment's partner IDs mask a later transfer-leg status.
+  // Do not show an order as in transit unless a real transfer partner is attached.
+  // Legacy records can retain an in_transit status after an incomplete assignment.
   if ([
     "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
     "in_transit", "started",
-  ].includes(transferStatus)) return "in_transfer";
+  ].includes(transferStatus)) {
+    if (hasTransferPartner) return "in_transfer";
+    return "to_route";
+  }
   if ([
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
     "hub_arrived_pending_receipt",
   ].includes(transferStatus)) return "to_receive";
   if (["destination_warehouse_received", "received_at_destination", "received", "hub_received", "received_at_local_hub"].includes(transferStatus)) return "to_dispatch";
-  if (["dispatched_to_local_hub", "local_hub_transfer_in_transit", "hub_transfer_in_transit"].includes(transferStatus)) return "in_transfer";
+  if (["dispatched_to_local_hub", "local_hub_transfer_in_transit", "hub_transfer_in_transit"].includes(transferStatus)) {
+    if (hasTransferPartner) return "in_transfer";
+    return "to_route";
+  }
   if ([
     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
     "destination_warehouse_transfer_pending", "local_hub_partner_assigned", "partner_assigned", "assigned",
@@ -736,8 +744,8 @@ export default function FulfillmentDispatchPage() {
                       {filtered.map((row: any) => {
                         const key = row.source + ":" + row.id;
                         const checked = selectedIds.includes(key);
-                        return <tr key={key} className={checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}>
-                          <td className="px-3 py-3"><input aria-label={`Select order ${row.orderNumber}`} type="checkbox" checked={checked} onChange={(e) => toggleOrder(key, e.target.checked)} className="h-4 w-4 accent-emerald-600"/></td>
+                        return <tr key={key} onClick={() => toggleOrder(key, !checked)} aria-selected={checked} className={`cursor-pointer ${checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}`}>
+                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={`Select order ${row.orderNumber}`} type="checkbox" checked={checked} onChange={(e) => toggleOrder(key, e.target.checked)} className="h-4 w-4 accent-emerald-600"/></td>
                           <td className="whitespace-nowrap px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td>
                           <td className="px-3 py-3"><Badge className={row.source === "farmer" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{row.source === "farmer" ? "Farmer" : "Warehouse"}</Badge></td>
                           <td className="px-3 py-3"><div className="min-w-[125px]"><p className="font-semibold text-slate-800">{row.customerName}</p><p className="mt-0.5 text-[11px] capitalize text-slate-500">{row.buyerType}</p></div></td><td className="px-3 py-3"><div className="min-w-[120px] max-w-[220px]"><p className="whitespace-normal font-medium leading-5 text-slate-800">{row.itemSummary}</p>{Array.isArray(row.items) && row.items.length > 1 && <p className="mt-0.5 text-[11px] text-slate-500">{row.items.length} products in this order</p>}</div></td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
