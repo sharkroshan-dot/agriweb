@@ -10960,6 +10960,40 @@ async def get_my_outgoing_stock(
             or (transfer_leg or {}).get("destinationDistrict")
             or ""
         )
+        # Include canonical customer delivery details from the parent order in
+        # the outgoing-stock response. The operation panel and route-review
+        # form must show the same saved address that the correction endpoint
+        # updates; outgoing_stock rows alone do not always contain this data.
+        order_delivery_address = order.get("deliveryAddress")
+        if isinstance(order_delivery_address, dict):
+            item["deliveryAddress"] = order_delivery_address
+        elif isinstance(order_delivery_address, str):
+            item["deliveryAddress"] = {"addressLine1": order_delivery_address}
+        item["deliveryLocality"] = (
+            order.get("deliveryLocality")
+            or (order_delivery_address.get("locality") if isinstance(order_delivery_address, dict) else "")
+            or item.get("deliveryLocality")
+            or ""
+        )
+        item["deliveryDistrict"] = (
+            order.get("deliveryDistrict")
+            or order.get("destinationDistrict")
+            or (order_delivery_address.get("district") if isinstance(order_delivery_address, dict) else "")
+            or item.get("deliveryDistrict")
+            or ""
+        )
+        item["sourceWarehouseDistrict"] = (
+            order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or item.get("sourceWarehouseDistrict")
+            or ""
+        )
+        item["warehouseRouteCategory"] = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or item.get("warehouseRouteCategory")
+            or ""
+        )
         item["destinationWarehouseId"] = str(
             item.get("destinationWarehouseId")
             or order.get("destinationWarehouseId")
