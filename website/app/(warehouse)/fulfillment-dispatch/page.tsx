@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDownToLine, ArrowLeftRight, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, ClipboardCheck, Clock3, Filter, Info, Leaf, MapPin, MousePointer2, Package, RefreshCw, Route, Search, Truck, Warehouse } from "lucide-react";
 import { Card, CardContent } from "../../components/ui/card";
@@ -333,6 +333,12 @@ export default function FulfillmentDispatchPage() {
   const [transferAssignmentSubmitting, setTransferAssignmentSubmitting] = useState(false);
   const [transferAssignmentError, setTransferAssignmentError] = useState("");
   const [activeSource, setActiveSource] = useState<Source | "all">("all");
+  const [correctionAddress, setCorrectionAddress] = useState("");
+  const [correctionLocality, setCorrectionLocality] = useState("");
+  const [correctionDistrict, setCorrectionDistrict] = useState("");
+  const [correctionSaving, setCorrectionSaving] = useState(false);
+  const [correctionError, setCorrectionError] = useState("");
+  const [correctionSuccess, setCorrectionSuccess] = useState("");
   const transferPartnersQuery = useQuery({
     queryKey: ["availableTransferPartners"],
     queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
@@ -382,6 +388,49 @@ export default function FulfillmentDispatchPage() {
   }, [orders, search, activeStage, activeRoute, activeSource]);
 
   const selectedRows = filtered.filter((row: any) => selectedIds.includes(row.source + ":" + row.id));
+  const correctionTarget = selectedRows.length === 1 && selectedRows[0].route === "route_review" ? selectedRows[0] : null;
+  useEffect(() => {
+    if (!correctionTarget) {
+      setCorrectionError("");
+      setCorrectionSuccess("");
+      return;
+    }
+    const address = correctionTarget.deliveryAddress || correctionTarget.shippingAddress || correctionTarget.customerAddress || {};
+    setCorrectionAddress(typeof address === "string" ? address : [
+      address.addressLine1, address.addressLine2, address.street, address.address
+    ].filter(Boolean).join(", "));
+    setCorrectionLocality(String(address.locality || address.village || address.town || address.city || correctionTarget.deliveryLocality || ""));
+    setCorrectionDistrict(String(address.district || address.districtName || correctionTarget.deliveryDistrict || correctionTarget.destinationDistrict || correctionTarget.customerDistrict || ""));
+    setCorrectionError("");
+    setCorrectionSuccess("");
+  }, [correctionTarget?.id]);
+  const saveRouteCorrection = async () => {
+    if (!correctionTarget?.orderId) {
+      setCorrectionError("The selected order is missing its database order ID. Refresh and try again.");
+      return;
+    }
+    if (correctionAddress.trim().length < 5 || correctionLocality.trim().length < 2 || correctionDistrict.trim().length < 2) {
+      setCorrectionError("Enter the complete delivery address, locality / city and delivery district.");
+      return;
+    }
+    setCorrectionSaving(true);
+    setCorrectionError("");
+    setCorrectionSuccess("");
+    try {
+      await api.put(`/warehouse/me/orders/${encodeURIComponent(correctionTarget.orderId)}/route-correction`, {
+        deliveryAddress: correctionAddress.trim(),
+        deliveryLocality: correctionLocality.trim(),
+        deliveryDistrict: correctionDistrict.trim(),
+      });
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
+      setCorrectionSuccess("Delivery details saved. Route classification has been refreshed.");
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail;
+      setCorrectionError(typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Could not save route details.");
+    } finally {
+      setCorrectionSaving(false);
+    }
+  };
   const stageCounts = useMemo(() => Object.fromEntries((Object.keys(stageMeta) as Stage[]).map((stage) => [stage, orders.filter((row: any) => row.stage === stage).length])) as Record<Stage, number>, [orders]);
   const farmerOrderCount = orders.filter((row: any) => row.source === "farmer").length;
   const warehouseOrderCount = orders.filter((row: any) => row.source === "warehouse").length;
@@ -610,6 +659,18 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
                   {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
+                  {correctionTarget && correctionTarget.source === "warehouse" && <section className="space-y-3 rounded-xl border border-amber-200 bg-white p-4">
+                    <div className="flex items-start gap-3"><div className="rounded-lg bg-amber-50 p-2 text-amber-700"><MapPin className="h-5 w-5"/></div><div><h3 className="text-sm font-bold text-slate-900">Correct delivery location</h3><p className="mt-1 text-xs leading-5 text-slate-600">Update the customer's saved delivery details. The source warehouse district is read automatically from Warehouse Settings.</p></div></div>
+                    <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-700">Customer delivery address <span className="text-rose-600">*</span></label><Input value={correctionAddress} onChange={(event) => setCorrectionAddress(event.target.value)} placeholder="Door no., street and address" className="h-10"/></div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-700">Delivery locality / city <span className="text-rose-600">*</span></label><Input value={correctionLocality} onChange={(event) => setCorrectionLocality(event.target.value)} placeholder="Locality or city" className="h-10"/></div>
+                      <div className="space-y-1.5"><label className="text-xs font-semibold text-slate-700">Delivery district <span className="text-rose-600">*</span></label><Input value={correctionDistrict} onChange={(event) => setCorrectionDistrict(event.target.value)} placeholder="District name" className="h-10"/></div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5"><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Source warehouse district</p><p className="mt-1 text-sm font-semibold text-slate-800">{correctionTarget.currentWarehouseDistrict || correctionTarget.sourceWarehouseDistrict || correctionTarget.sourceDistrict || "Automatically verified from Warehouse Settings when saved"}</p><p className="mt-1 text-[11px] text-slate-500">No manual source-district entry is required.</p></div>
+                    {correctionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">{correctionError}</p>}
+                    {correctionSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{correctionSuccess}</p>}
+                    <Button type="button" className="h-10 w-full bg-emerald-700 hover:bg-emerald-800" disabled={correctionSaving} onClick={saveRouteCorrection}>{correctionSaving ? "Saving and checking route…" : "Save delivery details & recheck route"} <ArrowRight className="ml-2 h-4 w-4"/></Button>
+                  </section>}
                   {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
                   <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>Process Selected Orders ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
                   <p className="text-center text-[11px] leading-4 text-slate-500">Opens the existing route-specific workflow with its backend validations.</p>
