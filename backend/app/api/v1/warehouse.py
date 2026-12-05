@@ -11141,6 +11141,9 @@ async def get_my_outgoing_stock(
             or transfer.get("deliveryPartnerId")
             or ""
         ).strip()
+        # Treat only a real Mongo partner-profile ID as an assignment. Legacy
+        # string values such as "None", empty IDs, or display labels are not IDs.
+        has_valid_partner = ObjectId.is_valid(partner_id)
         started_at = (
             transfer.get("startedAt")
             or transfer.get("transferStartedAt")
@@ -11164,7 +11167,7 @@ async def get_my_outgoing_stock(
         # An assignment is not departure. A bare legacy "dispatched" state
         # without a partner and explicit start timestamp is reset to the
         # warehouse's initial Ready for Dispatch stage.
-        if transfer_state in {"dispatched", "in_transit"} and (not partner_id or not started_at):
+        if transfer_state in {"dispatched", "in_transit"} and (not has_valid_partner or not started_at):
             item.update({
                 "status": "pending",
                 "transferStatus": "ready_for_dispatch",
@@ -11192,24 +11195,24 @@ async def get_my_outgoing_stock(
 
         # Only an assigned partner with an explicit start event can be shown
         # as travelling. Arrival and receipt require their own persisted events.
-        if transfer_state in {"dispatched", "in_transit"} and partner_id and started_at:
+        if transfer_state in {"dispatched", "in_transit"} and has_valid_partner and started_at:
             item.update({
                 "status": "in_transit",
                 "transferStatus": "local_hub_transfer_in_transit",
                 "transferStartedAt": started_at,
             })
-        elif transfer_state == "assigned" and partner_id:
+        elif transfer_state == "assigned" and has_valid_partner:
             item.update({
                 "status": "pending",
                 "transferStatus": "local_hub_partner_assigned",
             })
-        elif transfer_state in {"arrived_at_destination"} and partner_id and arrived_at:
+        elif transfer_state in {"arrived_at_destination"} and has_valid_partner and arrived_at:
             item.update({
                 "status": "arrived_at_destination",
                 "transferStatus": "hub_arrived_pending_receipt",
                 "transferArrivedAtDestination": arrived_at,
             })
-        elif transfer_state in {"received", "ready_for_delivery"} and partner_id and arrived_at:
+        elif transfer_state in {"received", "ready_for_delivery"} and has_valid_partner and arrived_at:
             item.update({
                 "status": "received",
                 "transferStatus": "received_at_local_hub",
