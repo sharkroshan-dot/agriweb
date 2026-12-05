@@ -465,8 +465,38 @@ async def assign_same_district_local_hub_transfer_partner(
             "deletedAt": {"$in": [None, False, ""]},
             "status": {"$in": ["assigned", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]},
         })
-        if existing and str(existing.get("status") or "") != "assigned":
-            raise HTTPException(status_code=409, detail=f"Transfer for {order.get('orderNumber') or order_id} has already started")
+        if existing and str(existing.get("status") or "").strip().lower() != "assigned":
+            existing_status = str(existing.get("status") or "").strip().lower()
+            existing_started_at = (
+                existing.get("startedAt")
+                or existing.get("transferStartedAt")
+                or existing.get("partnerStartedAt")
+            )
+            # Old records can be incorrectly marked in_transit by the generic
+            # outgoing-dispatch flow. If no partner-start event was persisted,
+            # the transfer has not physically departed and is safe to reassign.
+            if existing_status in {"dispatched", "in_transit"} and not existing_started_at:
+                await transfers.update_one(
+                    {"_id": existing["_id"]},
+                    {
+                        "$set": {"status": "pending", "updatedAt": datetime.utcnow()},
+                        "$unset": {
+                            "startedAt": "",
+                            "transferStartedAt": "",
+                            "partnerStartedAt": "",
+                            "assignedDeliveryPartnerId": "",
+                            "assignedPartnerUserId": "",
+                            "transferTeamId": "",
+                            "transferTeamUserId": "",
+                            "assignedPartnerName": "",
+                            "transferTeamName": "",
+                            "assignedAt": "",
+                        },
+                    },
+                )
+                existing = await transfers.find_one({"_id": existing["_id"]})
+            else:
+                raise HTTPException(status_code=409, detail=f"Transfer for {order.get('orderNumber') or order_id} has already started")
         if existing and str(existing.get("transferTeamId") or existing.get("assignedDeliveryPartnerId") or "") not in ("", partner_id):
             raise HTTPException(status_code=409, detail=f"A different pickup partner is already assigned to {order.get('orderNumber') or order_id}")
         prepared.append((order, order_id, outgoing, quantity, existing))
