@@ -648,6 +648,40 @@ export default function FulfillmentDispatchPage() {
                       {selectedRows.map((row: any) => <div key={row.source + ":" + row.id} className="flex items-start gap-3 p-3"><div className="mt-0.5 rounded-lg bg-slate-100 p-2 text-slate-600"><Package className="h-4 w-4"/></div><div className="min-w-0 flex-1"><p className="break-all text-sm font-semibold text-slate-900">{row.orderNumber}</p><p className="mt-0.5 text-xs text-slate-600">{row.source === "farmer" ? "Farmer" : "Warehouse"} · {row.itemSummary} · {row.quantitySummary}</p><p className="mt-1 text-[11px] text-slate-500">{row.customerName}</p></div><Badge className="shrink-0 border-emerald-200 bg-emerald-50 text-[10px] text-emerald-800">{stageMeta[row.stage as Stage].label}</Badge></div>)}
                     </div>
                   </section>
+                  <section className="overflow-hidden rounded-xl border border-sky-200 bg-white">
+                    <div className="flex items-center gap-2 border-b border-sky-100 bg-sky-50 px-3.5 py-3">
+                      <MapPin className="h-4 w-4 text-sky-700"/>
+                      <h3 className="text-sm font-bold text-slate-900">Customer Delivery Details</h3>
+                    </div>
+                    <div className="grid gap-3 p-3.5 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Customer / Buyer</p>
+                        <p className="mt-1 break-words text-sm font-semibold text-slate-900">{selectedRows.length === 1 ? selectedRows[0].customerName : "Multiple customers"}</p>
+                        {selectedRows.length === 1 && <p className="mt-0.5 text-xs text-slate-500">{selectedRows[0].buyerType || "Buyer type unavailable"}</p>}
+                      </div>
+                      <div className="min-w-0 sm:col-span-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Delivery Address</p>
+                        <p className="mt-1 break-words text-sm leading-6 text-slate-800">{selectedRows.length === 1 ? (typeof (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress) === "string" ? (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress) : [
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).addressLine1,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).addressLine2,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).street,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).address,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).locality,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).city,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).district,
+                          (selectedRows[0].deliveryAddress || selectedRows[0].shippingAddress || selectedRows[0].customerAddress || {}).postalCode
+                        ].filter(Boolean).join(", ")) || "Delivery address not available" : "Select one order to view its complete delivery address."}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Locality / City</p>
+                        <p className="mt-1 text-sm font-medium text-slate-800">{selectedRows.length === 1 ? selectedRows[0].deliveryLocality || (typeof selectedRows[0].deliveryAddress === "object" ? selectedRows[0].deliveryAddress?.locality || selectedRows[0].deliveryAddress?.city : "") || "Not provided" : "—"}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Delivery District</p>
+                        <p className="mt-1 text-sm font-medium text-slate-800">{selectedRows.length === 1 ? selectedRows[0].deliveryDistrict || selectedRows[0].destinationDistrict || selectedRows[0].district || "Not provided" : "—"}</p>
+                      </div>
+                    </div>
+                  </section>
                   <section className="overflow-hidden rounded-xl border border-slate-200"><div className="flex items-center gap-2 bg-slate-50 px-3.5 py-3"><Route className="h-4 w-4 text-slate-600"/><h3 className="text-sm font-bold text-slate-900">Route &amp; Dispatch Details</h3></div>
                     <dl className="divide-y divide-slate-100 px-3.5">
                       <div className="grid grid-cols-[105px_minmax(0,1fr)] gap-3 py-3 text-xs"><dt className="text-slate-500">Route Type</dt><dd className="font-semibold text-slate-800">{selectedRouteKey ? selectedRouteConfig?.title : "Multiple route types"}</dd></div>
