@@ -565,7 +565,7 @@ how the AI price check is working in the create RFQ page
 
 again it display only one order in the fullfillment&dispatch page so check and correct it and display the all order after packing 
 
-
+if the orders are reciverd from the other warehouse then it displayed in the recieved from Other WH because they have seperate section for this in the incoming stock page 
 
 
 

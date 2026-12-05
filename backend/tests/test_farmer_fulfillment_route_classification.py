@@ -3,6 +3,7 @@ from app.services.logistics_routing_service import (
     _warehouse_serves_district,
     classify_farmer_fulfillment_route,
     farmer_receipts_quality_approved,
+    warehouse_district,
 )
 
 
@@ -45,6 +46,20 @@ def test_warehouse_matches_district_in_free_text_address():
         {"address": {"fullAddress": "Perambalur, Tamil Nadu, India"}},
         "Perambalur",
     )
+
+
+def test_warehouse_district_resolves_legacy_snake_case_fields():
+    source_district = warehouse_district({"district_name": "Perambalur"})
+    assert source_district == "Perambalur"
+    assert warehouse_district({"address": {"district_name": "Perambalur"}}) == "Perambalur"
+    assert classify_farmer_fulfillment_route(
+        423.4, 15, source_district, "Chennai", False,
+    ) == "inter_district"
+
+
+def test_warehouse_district_resolves_registered_location_and_city():
+    assert warehouse_district({"location": {"district": "Perambalur"}}) == "Perambalur"
+    assert warehouse_district({"city": "Perambalur"}) == "Perambalur"
 
 
 def test_farmer_receipts_require_every_line_to_be_received_fully_and_quality_approved():

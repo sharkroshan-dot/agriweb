@@ -9,6 +9,32 @@ from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
 
 
+def warehouse_district(warehouse: Dict[str, Any]) -> str:
+    """Resolve the registered district across supported warehouse field shapes."""
+    address = warehouse.get("address") or warehouse.get("warehouseAddress") or {}
+    location = warehouse.get("location") or warehouse.get("coordinates") or {}
+    address = address if isinstance(address, dict) else {}
+    location = location if isinstance(location, dict) else {}
+    for value in (
+        warehouse.get("district"),
+        warehouse.get("districtName"),
+        warehouse.get("district_name"),
+        address.get("district"),
+        address.get("districtName"),
+        address.get("district_name"),
+        address.get("city"),
+        address.get("town"),
+        location.get("district"),
+        location.get("districtName"),
+        location.get("district_name"),
+        warehouse.get("city"),
+        warehouse.get("town"),
+    ):
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
 def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
     """Use one packing rule across the delivery map and routing service.
 

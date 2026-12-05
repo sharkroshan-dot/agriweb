@@ -28,7 +28,7 @@ from app.schemas.warehouse import (
 )
 from app.services.warehouse_service import WarehouseService
 from app.services.user_service import UserService
-from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, nearest_local_hub, warehouse_for_district
+from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, nearest_local_hub, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
 from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN
 from app.repositories.warehouse_packing_repository import warehouse_packing_repository
@@ -11136,13 +11136,7 @@ async def get_my_outgoing_stock(
     # classification used by Farmer Fulfillment Transfers. Resolve saved-address
     # snapshots for legacy orders before deciding location data is missing.
     warehouse_location = warehouse.get("location") or warehouse.get("coordinates") or (warehouse.get("address", {}).get("location") if isinstance(warehouse.get("address"), dict) else None) or {}
-    warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
-    warehouse_location_data = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
-    source_district = str(
-        warehouse.get("district") or warehouse.get("districtName") or warehouse_address.get("district")
-        or warehouse_address.get("districtName") or warehouse_location_data.get("district")
-        or warehouse_address.get("city") or warehouse_address.get("town") or ""
-    ).strip()
+    source_district = warehouse_district(warehouse)
 
     def _first_location(*values):
         for value in values:
