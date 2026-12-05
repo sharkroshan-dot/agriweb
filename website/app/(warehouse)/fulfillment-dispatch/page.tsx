@@ -433,30 +433,54 @@ export default function FulfillmentDispatchPage() {
       await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
       setCorrectionSuccess("Delivery details saved. Route classification has been refreshed.");
     } catch (error: any) {
-      const detail = error?.response?.data?.detail;
-      const apiMessage = error?.response?.data?.message || error?.response?.data?.error;
-      if (Array.isArray(detail)) {
-        const messages = detail.map((item: any) => {
-          const field = Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "";
-          const label = field === "deliveryAddress" ? "Customer Delivery Address" : field === "deliveryLocality" ? "Delivery Locality / City" : field === "deliveryDistrict" ? "Delivery District" : "Delivery details";
-          if (item?.type === "string_too_short" || String(item?.msg || "").toLowerCase().includes("at least")) {
-            return field === "deliveryAddress"
-              ? "Please enter the full customer delivery address, including the house number and street or area. A single digit or short name is not enough."
-              : `Please enter a complete value for ${label.toLowerCase()}.`;
-          }
-          if (item?.type === "string_too_long") return `${label} is too long. Please shorten it.`;
-          return `${label}: The information entered is not valid. Please check it and try again.`;
-        });
-        setCorrectionError(messages.join(" "));
+      // The API's global validation handler wraps Pydantic errors as:
+      // { error: { message: "Validation failed", details: [{ field, message, type }] } }.
+      // Read that envelope first; response.data.detail is not populated for this shape.
+      const responseData = error?.response?.data || {};
+      const apiError = responseData.error && typeof responseData.error === "object" ? responseData.error : {};
+      const validationDetails = Array.isArray(apiError.details)
+        ? apiError.details
+        : Array.isArray(responseData.details)
+          ? responseData.details
+          : Array.isArray(responseData.detail)
+            ? responseData.detail
+            : [];
+      const humanizeValidation = (item: any) => {
+        const rawField = String(item?.field || (Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "") || "");
+        const field = rawField.split(".").pop();
+        const rawType = String(item?.type || "");
+        const rawMessage = String(item?.message || item?.msg || "").toLowerCase();
+        if (field === "deliveryAddress" && (rawType.includes("too_short") || rawMessage.includes("at least 5") || rawMessage.includes("too short"))) {
+          return "Please enter the complete customer delivery address, including the house number and street or area. A single digit or short name is not enough.";
+        }
+        if (field === "deliveryLocality") {
+          return "Please enter the customer's full locality or city name.";
+        }
+        if (field === "deliveryDistrict") {
+          return "Please enter the full delivery district name.";
+        }
+        if (field === "deliveryAddress") {
+          return "Please check the customer delivery address and enter a complete address.";
+        }
+        return "Some delivery details are missing or incorrect. Please check the address, locality and district.";
+      };
+      if (validationDetails.length) {
+        setCorrectionError([...new Set(validationDetails.map(humanizeValidation))].join(" "));
       } else {
-        const rawMessage = typeof detail === "string" ? detail : typeof apiMessage === "string" ? apiMessage : error?.message || "";
+        const detail = responseData.detail;
+        const rawMessage =
+          (typeof apiError.message === "string" ? apiError.message : "") ||
+          (typeof responseData.message === "string" ? responseData.message : "") ||
+          (typeof detail === "string" ? detail : "") ||
+          (typeof detail?.message === "string" ? detail.message : "") ||
+          (typeof error?.message === "string" ? error.message : "");
         const normalized = rawMessage.toLowerCase();
         if (normalized.includes("string should have at least 5 characters") || normalized.includes("at least 5 characters") || normalized.includes("string_too_short")) {
-          setCorrectionError("Please enter the full customer delivery address, including the house number and street or area. A single digit or short name is not enough.");
+          setCorrectionError("Please enter the complete customer delivery address, including the house number and street or area. A single digit or short name is not enough.");
         } else if (normalized.includes("validation failed")) {
-          setCorrectionError("Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.");
+          setCorrectionError("Some delivery details are missing or incorrect. Please check the customer address, locality and district.");
         } else {
-          setCorrectionError(rawMessage || "We could not save the delivery details. Please check the information and try again.");
+          setCorrectionError("We could not save the delivery details. Please check the information and try again.");
         }
       }
     } finally {
