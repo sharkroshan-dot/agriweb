@@ -47,6 +47,18 @@ const formatAddress = (addr: any) => {
 };
 
 const getOrderId = (delivery: any) => String(delivery?.orderId || delivery?.order?.id || delivery?.id || delivery?._id || "");
+const getDisplayOrderId = (delivery: any) => String(
+  delivery?.orderNumber
+  || delivery?.orderCode
+  || delivery?.order?.orderNumber
+  || delivery?.order?.orderCode
+  || (typeof delivery?.orderId === "string" && /^ORD[-_]/i.test(delivery.orderId) ? delivery.orderId : "")
+  || delivery?.orderId
+  || delivery?.order?.id
+  || delivery?.id
+  || delivery?._id
+  || "Order ID unavailable"
+);
 
 const getAssignmentId = (delivery: any) => (
   delivery?.assignmentId
@@ -558,8 +570,8 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
           </CardContent>
         </Card>
 
-        <div className={compact ? "grid gap-3 xl:grid-cols-2 xl:items-start" : "space-y-4"}>
-          <Card className={compact ? "xl:order-2" : ""}>
+        <div className={compact ? "min-w-0 space-y-3" : "space-y-4"}>
+          <Card className="min-w-0 overflow-hidden">
             <CardHeader>
               <CardTitle>Selected Order</CardTitle>
               <CardDescription>Accept one order or build a route from all visible orders.</CardDescription>
@@ -570,11 +582,12 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
               ) : (
                 <div className="space-y-4">
                   <div>
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="font-semibold">{selectedOrder.customerName || selectedOrder.orderNumber || "Delivery order"}</p>
-                      <Badge variant={canAcceptOrder(selectedOrder) ? "success" : "outline"}>{getStatus(selectedOrder).replace(/_/g, " ") || "unknown"}</Badge>
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                      <p className="min-w-0 break-words font-semibold">{selectedOrder.customerName || "Delivery order"}</p>
+                      <Badge className="shrink-0" variant={canAcceptOrder(selectedOrder) ? "success" : "outline"}>{getStatus(selectedOrder).replace(/_/g, " ") || "unknown"}</Badge>
                     </div>
-                    <p className="mt-2 text-sm text-muted-foreground">{formatAddress(getDeliveryAddress(selectedOrder))}</p>
+                    <p className="mt-1 break-all text-xs font-semibold text-emerald-800">Order ID: {getDisplayOrderId(selectedOrder)}</p>
+                    <p className="mt-2 break-words text-sm text-muted-foreground">{formatAddress(getDeliveryAddress(selectedOrder))}</p>
                     {selectedOrder.distanceFromPartnerKm != null && (
                       <p className="mt-2 text-sm font-medium text-emerald-700">{selectedOrder.distanceFromPartnerKm.toFixed(1)} km from you</p>
                     )}
@@ -621,7 +634,7 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
             </CardContent>
           </Card>
 
-          <Card className={compact ? "xl:order-1" : ""}>
+          <Card className="min-w-0 overflow-hidden">
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -633,7 +646,7 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
                 </Button>
               </div>
             </CardHeader>
-            <CardContent className="max-h-[520px] space-y-3 overflow-y-auto">
+            <CardContent className="max-h-[520px] min-w-0 space-y-3 overflow-y-auto overflow-x-hidden">
               {visibleOrders.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">No orders to show.</p>
               ) : (
@@ -641,20 +654,19 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
                   const orderId = getOrderId(order);
                   const selected = orderId === selectedOrderId || (!selectedOrderId && index === 0);
                   return (
-                    <div key={orderId} className="flex w-full items-start gap-3 rounded-lg border bg-white p-3">
-                      <input type="checkbox" aria-label="Add order to route" checked={selectedRouteOrderIds.includes(orderId)} disabled={!canAcceptOrder(order)} onChange={() => toggleRouteOrder(orderId)} className="mt-1 h-4 w-4 shrink-0 accent-emerald-600" />
+                    <div key={orderId} className="flex min-w-0 w-full items-start gap-2 rounded-lg border bg-white p-3">
+                      <input type="checkbox" aria-label={`Add order ${getDisplayOrderId(order)} to route`} checked={selectedRouteOrderIds.includes(orderId)} disabled={!canAcceptOrder(order)} onChange={() => toggleRouteOrder(orderId)} className="mt-1 h-4 w-4 shrink-0 accent-emerald-600" />
                       <button type="button" onClick={() => setSelectedOrderId(orderId)} className="min-w-0 flex-1 text-left">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold">{index + 1}. {order.customerName || order.orderNumber || "Delivery order"}</p>
-                          <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{formatAddress(getDeliveryAddress(order))}</p>
-                          <DeliveryDistances delivery={order} origin={liveLocation} compact />
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                          <p className="min-w-0 break-words text-sm font-semibold">{index + 1}. {order.customerName || "Delivery order"}</p>
+                          <Badge className="shrink-0" variant={canAcceptOrder(order) ? "success" : "outline"}>{getStatus(order).replace(/_/g, " ") || "unknown"}</Badge>
                         </div>
-                        {order.distanceFromPartnerKm != null && (
-                          <Badge variant="outline">{order.distanceFromPartnerKm.toFixed(1)} km</Badge>
-                        )}
-                        <Badge variant={canAcceptOrder(order) ? "success" : "outline"}>{getStatus(order).replace(/_/g, " ") || "unknown"}</Badge>
-                      </div>
+                        <p className="mt-1 break-all text-xs font-semibold text-emerald-800">Order ID: {getDisplayOrderId(order)}</p>
+                        <p className="mt-1 break-words text-xs text-muted-foreground">{formatAddress(getDeliveryAddress(order))}</p>
+                        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+                          <DeliveryDistances delivery={order} origin={liveLocation} compact />
+                          {order.distanceFromPartnerKm != null && <Badge variant="outline">{order.distanceFromPartnerKm.toFixed(1)} km</Badge>}
+                        </div>
                       </button>
                     </div>
                   );
