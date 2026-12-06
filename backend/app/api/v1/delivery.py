@@ -1252,8 +1252,16 @@ async def get_nearby_orders(
     open_jobs = await delivery_job_repository.find_many(
         {
             "status": JOB_OPEN,
-            "expiresAt": {"$gt": now},
             "deletedAt": None,
+            # Farmer-created offers keep the normal expiry window. A job
+            # published by a Local Hub represents stock physically received
+            # and ready for final-mile delivery, so it must remain discoverable
+            # until accepted or closed instead of silently disappearing after
+            # the generic two-hour offer window.
+            "$or": [
+                {"expiresAt": {"$gt": now}},
+                {"localHubId": {"$exists": True, "$ne": None}},
+            ],
         },
         sort=[("openedAt", -1)],
         limit=limit,
