@@ -333,7 +333,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
         current = canonical_transfers.get(order_key)
         candidate_key = (
             status_rank.get(str(transfer.get("status") or "").strip().lower(), 0),
-            transfer.get("updatedAt") or transfer.get("createdAt") or datetime.min,
+            str(transfer.get("updatedAt") or transfer.get("createdAt") or ""),
             str(transfer.get("_id") or ""),
         )
         if current is None:
@@ -341,7 +341,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
             continue
         current_key = (
             status_rank.get(str(current.get("status") or "").strip().lower(), 0),
-            current.get("updatedAt") or current.get("createdAt") or datetime.min,
+            str(current.get("updatedAt") or current.get("createdAt") or ""),
             str(current.get("_id") or ""),
         )
         if candidate_key > current_key:
