@@ -1314,18 +1314,23 @@ async def get_nearby_orders(
             distance_from_partner=distance,
             reveal=False,
         )
-        # Keep customer identity consistent with standard delivery cards.
-        # The generic job serializer intentionally hides personal details before
-        # acceptance, so add only the display name here (never phone/contact data).
+        # The original job may contain the literal placeholder "Customer"
+        # written when the Local Hub published it. Do not treat that placeholder
+        # as a real name; resolve the canonical customer from the order's user ID,
+        # using the same firstName/lastName fields as _enrich_assignment.
+        def usable_customer_name(value):
+            name = " ".join(str(value or "").split()).strip()
+            return name if name and name.casefold() not in {"customer", "unknown customer", "guest"} else ""
+
         customer_name = (
-            order.get("customerName")
-            or order.get("buyerName")
-            or job.get("customerName")
-            or ""
+            usable_customer_name(order.get("customerName"))
+            or usable_customer_name(order.get("buyerName"))
+            or usable_customer_name(job.get("customerName"))
         )
-        if not customer_name and order.get("customerId"):
+        customer_id = order.get("customerId") or job.get("customerId")
+        if not customer_name and customer_id:
             try:
-                customer = await UserService.get_user_by_id(str(order["customerId"]))
+                customer = await UserService.get_user_by_id(str(customer_id))
                 if customer:
                     customer_name = " ".join(
                         part for part in (
@@ -1333,7 +1338,11 @@ async def get_nearby_orders(
                             customer.get("lastName"),
                         ) if part
                     ).strip()
-                    customer_name = customer_name or customer.get("name") or ""
+                    customer_name = (
+                        customer_name
+                        or usable_customer_name(customer.get("name"))
+                        or usable_customer_name(customer.get("fullName"))
+                    )
             except Exception:
                 logger.warning(
                     "Could not resolve customer name for Local Hub delivery order %s",
