@@ -225,13 +225,15 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
     norm(x.destinationFacilityType)==="local_hub" ||
     Boolean(x.localHubId || x.localHubName) ||
     (norm(x.route)==="same_district" && Boolean(x.destinationWarehouseId));
+  // Only partner/team identity fields prove an assignment. Transfer
+  // lifecycle fields (for example localHubTransferStatus === "assigned")
+  // describe the transfer record's stage, not the presence of a partner.
+  // Treating that status string as a partner ID caused unrelated orders to
+  // appear as Partner Assigned in the warehouse list.
   const partnerAssignmentValues=[
     x.transferTeamUserId,x.transferTeamId,x.assignedPartnerUserId,
     x.assignedDeliveryPartnerId,x.assignedTransferPartnerUserId,
     x.assignedTransferPartnerId,x.deliveryPartnerId,x.localHubTransferAssigned,
-    // A transfer document can exist before a partner is assigned. Its ID
-    // identifies the route record, not a partner assignment.
-    x.localHubTransferStatus,
   ];
   const hasLocalHubPartner=partnerAssignmentValues.some((value:any)=>
     value===true ||
