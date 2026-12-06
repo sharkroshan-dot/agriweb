@@ -1314,6 +1314,33 @@ async def get_nearby_orders(
             distance_from_partner=distance,
             reveal=False,
         )
+        # Keep customer identity consistent with standard delivery cards.
+        # The generic job serializer intentionally hides personal details before
+        # acceptance, so add only the display name here (never phone/contact data).
+        customer_name = (
+            order.get("customerName")
+            or order.get("buyerName")
+            or job.get("customerName")
+            or ""
+        )
+        if not customer_name and order.get("customerId"):
+            try:
+                customer = await UserService.get_user_by_id(str(order["customerId"]))
+                if customer:
+                    customer_name = " ".join(
+                        part for part in (
+                            customer.get("firstName"),
+                            customer.get("lastName"),
+                        ) if part
+                    ).strip()
+                    customer_name = customer_name or customer.get("name") or ""
+            except Exception:
+                logger.warning(
+                    "Could not resolve customer name for Local Hub delivery order %s",
+                    order_id,
+                    exc_info=True,
+                )
+
         marketplace_item.update({
             "id": order_id,
             "orderId": order_id,
@@ -1321,6 +1348,7 @@ async def get_nearby_orders(
             "isMarketplaceJob": True,
             "status": "ready_for_delivery",
             "orderStatus": job.get("orderStatus") or "ready_for_delivery",
+            "customerName": customer_name or "Customer",
             "deliveryAddress": full_address,
             "address": full_address,
             "deliveryLocation": delivery_loc,
