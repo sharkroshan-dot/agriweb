@@ -419,7 +419,15 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     if len(hub_coords) < 2:
         raise HTTPException(status_code=409, detail="Configure the local hub map coordinates before publishing delivery jobs")
     farm = {"name": hub.get("name") or "Local Hub", "address": hub.get("address") or "", "lat": float(hub_coords[1]), "lng": float(hub_coords[0])}
-    job = build_job_document(order_for_job, farm, float(order.get("routeDistanceKm") or 0))
+    # Local Hub stock has already been physically received. Give the
+    # offer a longer expiry as a safety net; the delivery marketplace also
+    # keeps open Local Hub jobs visible until they are claimed or closed.
+    job = build_job_document(
+        order_for_job,
+        farm,
+        float(order.get("routeDistanceKm") or 0),
+        expires_in_minutes=24 * 60,
+    )
     job["jobType"] = "customer_delivery"
     job["localHubId"] = ObjectId(hub_id)
     job["publishedByHubManagerId"] = ObjectId(str(current_user["_id"]))
