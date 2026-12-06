@@ -538,18 +538,24 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const selectAllEligibleOrders=()=>setSelectedOrders(Object.fromEntries(filtered.filter(isSelectableForOperations).map((o:any)=>[o.source+":"+o.id,true])));
   const clearSelectedOrders=()=>setSelectedOrders({});
   const assignSelectedSameDistrictPartner=async()=>{
-    const targets=selectedDispatchOrders.length
-      ? selectedDispatchOrders
-      : (selected?[selected]:[]);
-    const localHubOrders=targets.filter((o:any)=>o.source==="warehouse"&&o.route==="same_district"&&o.dispatchStatus==="Ready for Dispatch");
-    if(!localHubOrders.length){toast.error("Select at least one Same-District Warehouse order that is Ready for Dispatch");return;}
-    if(localHubOrders.length!==targets.length){toast.error("Select only Same-District Warehouse Route orders for this assignment");return;}
+    // The Operations panel is bound to the single order shown in its detail
+    // panel. Do not use the global checkbox selection here: it can retain
+    // earlier multi-select state and silently assign more orders than the
+    // operator is currently viewing.
+    const localHubOrders=selected?[selected]:[];
+    if(!localHubOrders.length){toast.error("Select one Same-District Warehouse order first");return;}
+    if(localHubOrders[0].source!=="warehouse"||localHubOrders[0].route!=="same_district"){
+      toast.error("Select a Same-District Warehouse Route order");return;
+    }
+    if(localHubOrders[0].dispatchStatus!=="Ready for Dispatch"){
+      toast.error("This order is not Ready for Dispatch");return;
+    }
     const hubIds=Array.from(new Set(localHubOrders.map((o:any)=>getSelectedHubId(o)).filter(Boolean)));
-    if(hubIds.length!==1||localHubOrders.some((o:any)=>!o.orderId||!getSelectedHubId(o))){
-      toast.error("Selected orders must have valid customer order IDs and the same confirmed Local Hub. Process different hubs separately.");
+    if(hubIds.length!==1||!localHubOrders[0].orderId||!getSelectedHubId(localHubOrders[0])){
+      toast.error("The selected order must have a valid customer order ID and confirmed Local Hub.");
       return;
     }
-    const partnerId=partnerByOrder[selected?.id]||partnerByOrder[localHubOrders[0].id];
+    const partnerId=partnerByOrder[localHubOrders[0].id];
     if(!partnerId){toast.error("Select an approved Local Hub pickup partner first");return;}
     const team=teams.find((item:any)=>item.id===partnerId);
     const totalQuantity=localHubOrders.reduce((sum:number,o:any)=>sum+orderQuantity(o),0);
