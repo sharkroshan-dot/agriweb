@@ -12,6 +12,7 @@ from app.repositories.user_repository import user_repository
 from app.repositories.order_repository import order_repository
 from app.repositories.delivery_repository import delivery_repository
 from app.repositories.warehouse_pickup_team_repository import warehouse_pickup_team_repository
+from app.repositories.warehouse_packing_repository import warehouse_packing_repository
 from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN
 from app.services.delivery_job_service import (
     build_job_document,
@@ -475,9 +476,28 @@ async def assign_same_district_local_hub_transfer_partner(
             raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not assigned to your warehouse")
         if not outgoing:
             raise HTTPException(status_code=409, detail=f"No warehouse outgoing/packing record exists for {order.get('orderNumber') or order_id}")
-        if any(str(row.get("status") or "").strip().lower() not in ("pending", "packed", "ready_for_dispatch", "dispatched") for row in outgoing):
-            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} is not ready for Local Hub transfer")
-        quantity = sum(float(row.get("quantity") or 0) for row in outgoing)
+        # The warehouse packing task is the source of truth for readiness.
+        # outgoing_stock.status is a stock-ledger lifecycle field and can be
+        # stale or already marked dispatched by the legacy warehouse flow; it
+        # must not decide whether the order has completed packing.
+        packing_tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+        ready_packing_statuses = {"packed", "verified", "ready_for_dispatch", "dispatched"}
+        eligible_tasks = [
+            task for task in packing_tasks
+            if str(task.get("warehouseId") or "") == source_id
+            and str(task.get("status") or "").strip().lower() in ready_packing_statuses
+        ]
+        if not eligible_tasks:
+            actual_statuses = sorted({
+                str(task.get("status") or "unknown").strip().lower()
+                for task in packing_tasks
+            })
+            status_label = ", ".join(actual_statuses) if actual_statuses else "no packing task found"
+            raise HTTPException(
+                status_code=409,
+                detail=f"Order {order.get('orderNumber') or order_id} is not ready for Local Hub transfer. Warehouse packing status: {status_label}. Complete packing and verification first.",
+            )
+        quantity = sum(float(row.get("quantity") or row.get("packedQuantity") or 0) for row in outgoing)
         if quantity <= 0:
             raise HTTPException(status_code=409, detail=f"Packed quantity is missing for {order.get('orderNumber') or order_id}")
         existing = await transfers.find_one({
