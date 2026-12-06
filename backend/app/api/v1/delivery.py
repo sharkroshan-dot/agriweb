@@ -1383,7 +1383,11 @@ async def get_nearby_orders(
             or usable_customer_name(order.get("buyerName"))
             or usable_customer_name(job.get("customerName"))
         )
-        customer_id = order.get("customerId") or job.get("customerId")
+        customer_id = (
+            order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+            or job.get("customerId") or job.get("userId") or job.get("buyerUserId")
+            or ((order.get("customer") or {}).get("userId") if isinstance(order.get("customer"), dict) else None)
+        )
         if not customer_name and customer_id:
             try:
                 customer = await UserService.get_user_by_id(str(customer_id))
