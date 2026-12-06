@@ -46,6 +46,7 @@ from app.services.delivery_job_service import (
     passes_capacity,
     ACCEPTABLE_ORDER_STATUSES,
     build_job_document,
+    format_customer_delivery_address,
     eligible_partners_for_job,
     JOB_DEFAULT_EXPIRY_MINUTES,
     passes_vehicle_type,
@@ -1273,13 +1274,22 @@ async def get_nearby_orders(
         if not order_id or order_id in seen_order_ids:
             continue
 
+        # Load the canonical order alongside the published job. Local Hub
+        # jobs can contain only an area label in older records, while the order
+        # still has the complete customer address entered at checkout.
+        order = await order_repository.get_by_id(order_id)
+        order = order or {}
         delivery_loc = _normalize_location(job.get("deliveryLocation"))
+        delivery_address = (
+            order.get("deliveryAddress")
+            or order.get("shippingAddress")
+            or order.get("address")
+            or {}
+        )
         if not delivery_loc:
-            order = await order_repository.get_by_id(order_id)
-            delivery_address = (order or {}).get("deliveryAddress") or {}
             delivery_loc = (
-                _normalize_location(delivery_address.get("location"))
-                or _normalize_location(delivery_address.get("deliveryLocation"))
+                _normalize_location(delivery_address.get("location") if isinstance(delivery_address, dict) else None)
+                or _normalize_location(delivery_address.get("deliveryLocation") if isinstance(delivery_address, dict) else None)
                 or _normalize_location(delivery_address)
             )
         if not delivery_loc:
@@ -1290,9 +1300,15 @@ async def get_nearby_orders(
         if radius != 0 and distance > radius:
             continue
 
-        # Keep the customer's street address and phone private until acceptance.
-        # A city/area label and map coordinate are sufficient for the offer card.
         area = job.get("deliveryArea") or job.get("deliveryCity") or "Customer delivery"
+        # Match the full-address display used by the other ready-for-delivery
+        # orders. Never replace the customer's address with only the city name.
+        full_address = format_customer_delivery_address(delivery_address, order)
+        if not full_address:
+            full_address = format_customer_delivery_address(job.get("deliveryAddress"), job)
+        if not full_address:
+            full_address = area
+
         marketplace_item = serialize_job_for_partner(
             job,
             distance_from_partner=distance,
@@ -1305,14 +1321,9 @@ async def get_nearby_orders(
             "isMarketplaceJob": True,
             "status": "ready_for_delivery",
             "orderStatus": job.get("orderStatus") or "ready_for_delivery",
-            "deliveryAddress": {
-                "city": area,
-                "location": delivery_loc,
-            },
-            "address": {
-                "city": area,
-                "location": delivery_loc,
-            },
+            "deliveryAddress": full_address,
+            "address": full_address,
+            "deliveryLocation": delivery_loc,
             "distance": round(distance, 1),
             "pickup": {
                 "name": job.get("pickupName") or "Local Hub",
