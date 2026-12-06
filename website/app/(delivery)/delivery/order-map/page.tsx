@@ -353,9 +353,11 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
 
     setAcceptingOrderId(orderId);
     try {
-      const res = assignmentId
-        ? await api.put(`/delivery/assignments/${assignmentId}/accept`)
-        : await api.put(`/delivery/orders/${orderId}/accept`);
+      const res = order?.isMarketplaceJob && order?.jobId
+        ? await api.post(`/delivery/jobs/${order.jobId}/accept`)
+        : assignmentId
+          ? await api.put(`/delivery/assignments/${assignmentId}/accept`)
+          : await api.put(`/delivery/orders/${orderId}/accept`);
 
       if (res?.success === false) {
         toast.error(res?.detail || "Failed to accept order");
