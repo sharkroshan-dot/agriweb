@@ -237,15 +237,16 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
       (typeof value==="object" ? Object.keys(value).length>0 : String(value).trim()!=="" &&
        !["false","none","null","undefined","ready_for_dispatch"].includes(String(value).trim().toLowerCase())))
   );
+  // Only an explicit Local Hub partner-start event proves physical departure.
+  // Generic/stale order or outgoing-stock dispatch timestamps are not sufficient.
   const localHubStartedAt=Boolean(
-    x.localHubTransferStartedAt || x.transferStartedAt || x.startedAt ||
-    x.partnerStartedAt || x.localHubTransfer?.startedAt
+    x.localHubTransferStartedAt || x.localHubTransfer?.startedAt
   );
   if(isLocalHubTransfer){
     const transferStatus=norm(x.transferStatus||x.localHubTransferStatus||x.warehouseFulfillmentStage);
     if(destinationLegStatus==="received_at_destination" || ["received_at_local_hub","local_hub_received","received"].includes(transferStatus))return "Received at Destination";
     if(destinationLegStatus==="arrived_at_destination" || ["hub_arrived_pending_receipt","arrived_at_destination","arrived_at_hub"].includes(transferStatus))return "Arrived at Destination";
-    if(hasLocalHubPartner)return localHubStartedAt || ["local_hub_transfer_in_transit","in_transit"].includes(transferStatus) ? "Dispatched / In Transit" : "Partner Assigned";
+    if(hasLocalHubPartner)return localHubStartedAt ? "Dispatched / In Transit" : "Partner Assigned";
     return "Ready for Dispatch";
   }
   if(x.source!=="farmer"&&readyPackingStates.includes(packingState)&&!hasActualDispatchTimestamp)return "Ready for Dispatch";
