@@ -414,8 +414,12 @@ async def assign_same_district_local_hub_transfer_partner(
         raise HTTPException(status_code=400, detail="Invalid Local Hub ID")
     order_ids = list(dict.fromkeys(str(value).strip() for value in (payload.get("orderIds") or []) if str(value).strip()))
     partner_id = str(payload.get("deliveryPartnerId") or "").strip()
-    if not order_ids or len(order_ids) > 100 or any(not ObjectId.is_valid(value) for value in order_ids):
-        raise HTTPException(status_code=422, detail="Select at least one valid order")
+    # Same-District Local Hub assignment is deliberately a one-order action.
+    # Bulk assignment caused one selected order's partner/status to be applied
+    # to other visible orders in earlier UI flows. Require a single canonical
+    # order ID at the API boundary as well as in the frontend.
+    if len(order_ids) != 1 or any(not ObjectId.is_valid(value) for value in order_ids):
+        raise HTTPException(status_code=422, detail="Assign one Same-District order at a time. Select exactly one order and try again.")
     if not ObjectId.is_valid(partner_id):
         raise HTTPException(status_code=422, detail="Select a valid approved pickup partner")
 
