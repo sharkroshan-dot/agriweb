@@ -445,11 +445,25 @@ async def assign_same_district_local_hub_transfer_partner(
         if not order:
             raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
         source_value = str(order.get("sourceWarehouseId") or order.get("warehouseId") or order.get("fulfillmentWarehouseId") or "")
-        outgoing = await outgoing_collection.find({
-            "orderId": {"$in": [ObjectId(order_id), order_id]},
+        # Match the canonical customer order against legacy outgoing rows using
+        # every supported reference field. Older rows do not always store the
+        # Mongo order ID in outgoing_stock.orderId; some use customerOrderId,
+        # orderMongoId, or only the human order number.
+        warehouse_outgoing_rows = await outgoing_collection.find({
             "warehouseId": {"$in": [parent["_id"], source_id]},
             "deletedAt": {"$in": [None, False, ""]},
-        }).to_list(length=500)
+        }).to_list(length=2000)
+        order_number = str(order.get("orderNumber") or order.get("orderNo") or "").strip()
+        order_refs = {order_id, str(order.get("_id") or ""), str(order.get("id") or "")}
+        outgoing = []
+        for row in warehouse_outgoing_rows:
+            row_refs = {
+                str(row.get(key) or "").strip()
+                for key in ("orderId", "customerOrderId", "orderMongoId", "customerOrderMongoId")
+            }
+            row_number = str(row.get("orderNumber") or row.get("orderNo") or "").strip()
+            if order_refs.intersection(row_refs) or (order_number and row_number == order_number):
+                outgoing.append(row)
         if source_value != source_id and not outgoing:
             raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not assigned to your warehouse")
         if not outgoing:
@@ -553,10 +567,20 @@ async def assign_same_district_local_hub_transfer_partner(
             "transferAssignedAt": now,
             "updatedAt": now,
         })
-        await outgoing_collection.update_many(
-            {"orderId": {"$in": [ObjectId(order_id), order_id]}, "warehouseId": {"$in": [parent["_id"], source_id]}, "deletedAt": {"$in": [None, False, ""]}},
-            {"$set": {"transferStatus": "local_hub_partner_assigned", "assignedTransferPartnerId": partner_id, "assignedTransferPartnerUserId": partner_user_id, "assignedPartnerName": partner_name, "transferId": ObjectId(transfer_id), "updatedAt": now}},
-        )
+        for outgoing_row in outgoing:
+            await outgoing_collection.update_one(
+                {"_id": outgoing_row["_id"]},
+                {"$set": {
+                    "transferStatus": "local_hub_partner_assigned",
+                    "assignedTransferPartnerId": partner_id,
+                    "assignedTransferPartnerUserId": partner_user_id,
+                    "assignedPartnerName": partner_name,
+                    "transferId": ObjectId(transfer_id),
+                    "destinationWarehouseId": ObjectId(hub_id),
+                    "destinationFacilityType": "local_hub",
+                    "updatedAt": now,
+                }},
+            )
         assigned.append({"orderId": order_id, "transferId": transfer_id, "status": "assigned"})
     return {"success": True, "data": {"hubId": hub_id, "partnerId": partner_id, "orders": assigned, "totalQuantity": total_quantity}, "message": f"{len(assigned)} order(s) assigned to {partner_name}. The partner can now see the transfer and start the trip when ready."}
 
