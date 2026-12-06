@@ -16,6 +16,7 @@ from app.repositories.warehouse_packing_repository import warehouse_packing_repo
 from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN
 from app.services.delivery_job_service import (
     build_job_document,
+    format_customer_delivery_address,
     partner_commitment,
     passes_vehicle_type,
     passes_capacity,
@@ -404,7 +405,15 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
         raise HTTPException(status_code=409, detail="Confirm physical receipt at this hub before publishing the order")
     existing = await delivery_job_repository.get_by_order_id(order_id)
     if existing and str(existing.get("localHubId") or "") == hub_id and existing.get("status") in (JOB_OPEN, "accepted", "delivered"):
-        return {"success": True, "data": {"jobId": str(existing["_id"]), "status": existing.get("status")}, "message": "Delivery job is already published from this hub"}
+        # Repair older published jobs whose address was saved as only the
+        # street line or area. Do not overwrite an address with an empty value.
+        complete_address = format_customer_delivery_address(order.get("deliveryAddress"), order)
+        if complete_address and complete_address != existing.get("deliveryAddress"):
+            await MongoDB.get_collection("delivery_jobs").update_one(
+                {"_id": existing["_id"]},
+                {"$set": {"deliveryAddress": complete_address, "updatedAt": datetime.utcnow()}},
+            )
+        return {"success": True, "data": {"jobId": str(existing["_id"]), "status": existing.get("status")}, "message": "Delivery job is already published from this hub; customer address was refreshed"}
     if existing and existing.get("status") in ("accepted", "delivered") and str(existing.get("localHubId") or "") != hub_id:
         raise HTTPException(status_code=409, detail="This order already has a delivery partner or completed delivery from another source")
     hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub"})
