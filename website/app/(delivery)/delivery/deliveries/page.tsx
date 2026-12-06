@@ -442,9 +442,11 @@ export default function DeliveryDeliveriesPage({ compact = false }: { compact?: 
     if (!orderId) return;
     setAcceptingOrderId(orderId);
     try {
-      const res = assignmentId
-        ? await api.put(`/delivery/assignments/${assignmentId}/accept`)
-        : await api.put(`/delivery/orders/${orderId}/accept`);
+      const res = delivery?.isMarketplaceJob && delivery?.jobId
+        ? await api.post(`/delivery/jobs/${delivery.jobId}/accept`)
+        : assignmentId
+          ? await api.put(`/delivery/assignments/${assignmentId}/accept`)
+          : await api.put(`/delivery/orders/${orderId}/accept`);
       if (res?.success) {
         toast.success("Delivery accepted!");
         void refetchDeliveries();
