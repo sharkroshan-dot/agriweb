@@ -3974,13 +3974,21 @@ async def get_my_delivery_page(
     }
 
     point = _partner_current_point(profile)
-    # Open marketplace jobs must be proximity-scoped. Do not expose every
-    # published customer delivery to a partner who has not shared a location.
-    open_jobs = (
-        await delivery_job_repository.find_open_jobs_near(
-            point["lng"], point["lat"], 200, limit=limit
-        )
-        if point else []
+    # Local Hub publication creates a customer_delivery job in delivery_jobs.
+    # The Deliveries page must still list that job when the partner has not yet
+    # shared GPS: requiring a 2dsphere near-query here silently hides every
+    # published job for partners without currentLocation. Keep customer data
+    # private until acceptance; if GPS exists, use it only to rank/filter by
+    # the same 200 km service radius.
+    open_jobs = await delivery_job_repository.find_many(
+        {
+            "status": JOB_OPEN,
+            "expiresAt": {"$gt": now},
+            "deletedAt": None,
+            "jobType": {"$in": sorted(allowed_types)},
+        },
+        sort=[("openedAt", -1)],
+        limit=limit,
     )
     accepted_jobs = await delivery_job_repository.get_jobs_for_partner(partner_id)
 
@@ -4010,6 +4018,9 @@ async def get_my_delivery_page(
             )
             if distance_from_partner > 200:
                 continue
+        elif point and not pickup_coords:
+            # A malformed published job should not be shown as a nearby offer.
+            continue
 
         serialized = serialize_job_for_partner(
             job,
