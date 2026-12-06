@@ -313,8 +313,42 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Assigned local hub was not found")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
     incoming = await transfers.find({"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]}}).sort("updatedAt", -1).to_list(length=300)
-    rows = []
+
+    # A legacy/generic dispatch path may have created a second transfer
+    # document for the same customer order. The hub must process an order
+    # only once, so collapse transfer documents by canonical orderId and
+    # keep the furthest verified lifecycle state (then newest update).
+    status_rank = {
+        "dispatched": 1,
+        "in_transit": 2,
+        "arrived_at_destination": 3,
+        "received": 4,
+        "ready_for_delivery": 5,
+    }
+    canonical_transfers = {}
     for transfer in incoming:
+        order_key = str(transfer.get("orderId") or "").strip()
+        if not order_key:
+            order_key = f"transfer:{transfer.get('_id')}"
+        current = canonical_transfers.get(order_key)
+        candidate_key = (
+            status_rank.get(str(transfer.get("status") or "").strip().lower(), 0),
+            str(transfer.get("updatedAt") or transfer.get("createdAt") or ""),
+            str(transfer.get("_id") or ""),
+        )
+        if current is None:
+            canonical_transfers[order_key] = transfer
+            continue
+        current_key = (
+            status_rank.get(str(current.get("status") or "").strip().lower(), 0),
+            str(current.get("updatedAt") or current.get("createdAt") or ""),
+            str(current.get("_id") or ""),
+        )
+        if candidate_key > current_key:
+            canonical_transfers[order_key] = transfer
+
+    rows = []
+    for transfer in canonical_transfers.values():
         order_id = str(transfer.get("orderId") or "")
         order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
         job = await delivery_job_repository.get_by_order_id(order_id) if order else None
@@ -507,9 +541,10 @@ async def assign_same_district_local_hub_transfer_partner(
         existing = await transfers.find_one({
             "orderId": {"$in": [ObjectId(order_id), order_id]},
             "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+            "sourceWarehouseId": {"$in": [parent["_id"], source_id]},
             "deletedAt": {"$in": [None, False, ""]},
-            "status": {"$in": ["assigned", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]},
-        })
+            "status": {"$nin": ["cancelled", "rejected", "deleted"]},
+        }, sort=[("updatedAt", -1), ("createdAt", -1)])
         if existing and str(existing.get("status") or "").strip().lower() != "assigned":
             existing_status = str(existing.get("status") or "").strip().lower()
             existing_started_at = (
@@ -517,10 +552,11 @@ async def assign_same_district_local_hub_transfer_partner(
                 or existing.get("transferStartedAt")
                 or existing.get("partnerStartedAt")
             )
-            # Old records can be incorrectly marked in_transit by the generic
-            # outgoing-dispatch flow. If no partner-start event was persisted,
-            # the transfer has not physically departed and is safe to reassign.
-            if existing_status in {"dispatched", "in_transit"} and not existing_started_at:
+            # Reuse a not-yet-started transfer instead of inserting a second
+            # document. Generic dispatch may also leave a stale dispatched /
+            # in_transit status without a partner-start event; that is safe
+            # to reset and assign again.
+            if existing_status in {"pending", "ready_for_dispatch", "dispatched", "in_transit"} and not existing_started_at:
                 await transfers.update_one(
                     {"_id": existing["_id"]},
                     {
