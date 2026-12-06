@@ -3973,16 +3973,16 @@ async def get_my_delivery_page(
         "farmer_fulfillment_direct_warehouse_delivery",
     }
 
-    open_jobs = await delivery_job_repository.find_many(
-        {
-            "status": JOB_OPEN,
-            "expiresAt": {"$gt": now},
-            "deletedAt": None,
-        },
-        limit=limit,
+    point = _partner_current_point(profile)
+    # Open marketplace jobs must be proximity-scoped. Do not expose every
+    # published customer delivery to a partner who has not shared a location.
+    open_jobs = (
+        await delivery_job_repository.find_open_jobs_near(
+            point["lng"], point["lat"], 200, limit=limit
+        )
+        if point else []
     )
     accepted_jobs = await delivery_job_repository.get_jobs_for_partner(partner_id)
-    point = _partner_current_point(profile)
 
     rows = []
     for job in (open_jobs or []) + (accepted_jobs or []):
