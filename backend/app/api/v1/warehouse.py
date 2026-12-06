@@ -10935,6 +10935,33 @@ async def get_my_outgoing_stock(
             "legType": "warehouse_to_destination_warehouse",
             "deletedAt": {"$in": [None, False, ""]},
         }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+
+        # Same-District -> Local Hub assignments have their own canonical
+        # warehouse_order_transfers record. Do not infer an assignment from
+        # stale outgoing_stock or parent-order fields: a previous bulk update
+        # could leave those fields populated for an order with no transfer leg.
+        order_route = str(
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or item.get("warehouseRouteCategory")
+            or item.get("routeCategory")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        is_local_hub_order = (
+            str(item.get("destinationFacilityType") or order.get("destinationFacilityType") or "").strip().lower() == "local_hub"
+            or bool(order.get("localHubId") or item.get("localHubId"))
+            or order_route in {"same_district", "same_district_delivery", "local_hub"}
+        )
+        local_hub_transfer = None
+        if is_local_hub_order:
+            local_hub_transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+                "destinationFacilityType": "local_hub",
+                "deletedAt": {"$in": [None, False, ""]},
+            }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+
         leg_status = str((transfer_leg or {}).get("status") or "").strip().lower()
         parent_transfer_status = str(
             order.get("transferStatus")
@@ -11007,29 +11034,53 @@ async def get_my_outgoing_stock(
             or (transfer_leg or {}).get("destinationWarehouseName")
             or ""
         )
-        item["assignedTransferPartnerId"] = str(
-            (transfer_leg or {}).get("assignedDeliveryPartnerId")
-            or order.get("assignedTransferPartnerId")
-            or item.get("assignedTransferPartnerId")
-            or ""
-        )
-        item["assignedTransferPartnerUserId"] = str(
-            (transfer_leg or {}).get("assignedPartnerUserId")
-            or order.get("assignedTransferPartnerUserId")
-            or item.get("assignedTransferPartnerUserId")
-            or ""
-        )
-        item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or item["assignedTransferPartnerId"])
-        item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or item["assignedTransferPartnerUserId"])
-        item["assignedPartnerName"] = (
-            (transfer_leg or {}).get("assignedPartnerName")
-            or order.get("assignedTransferPartnerName")
-            or order.get("transferPartnerName")
-            or item.get("assignedPartnerName")
-        )
-        item["transferVehicleNumber"] = (transfer_leg or {}).get("transferVehicleNumber") or item.get("transferVehicleNumber")
-        item["transferVehicleType"] = (transfer_leg or {}).get("transferVehicleType") or item.get("transferVehicleType")
-        item["transferAssignedAt"] = (transfer_leg or {}).get("assignedAt") or order.get("transferAssignedAt")
+        if is_local_hub_order:
+            # The transfer document is the sole authority for this route.
+            # If there is no active transfer document, deliberately clear any
+            # legacy partner/transfer identifiers returned by outgoing_stock
+            # or copied onto the parent order.
+            authoritative_transfer = local_hub_transfer or {}
+            item["transferId"] = str(authoritative_transfer.get("_id") or "")
+            item["transferStatus"] = str(authoritative_transfer.get("status") or "ready_for_dispatch")
+            item["destinationTransferStatus"] = item["transferStatus"]
+            item["transferLegStatus"] = item["transferStatus"]
+            item["localHubTransferStatus"] = item["transferStatus"]
+            item["destinationFacilityType"] = "local_hub"
+            item["assignedTransferPartnerId"] = str(authoritative_transfer.get("assignedDeliveryPartnerId") or "")
+            item["assignedTransferPartnerUserId"] = str(authoritative_transfer.get("assignedPartnerUserId") or "")
+            item["assignedDeliveryPartnerId"] = item["assignedTransferPartnerId"]
+            item["assignedPartnerUserId"] = item["assignedTransferPartnerUserId"]
+            item["transferTeamId"] = str(authoritative_transfer.get("transferTeamId") or "")
+            item["transferTeamUserId"] = str(authoritative_transfer.get("transferTeamUserId") or "")
+            item["assignedPartnerName"] = authoritative_transfer.get("assignedPartnerName") or ""
+            item["transferVehicleNumber"] = authoritative_transfer.get("transferVehicleNumber") or ""
+            item["transferVehicleType"] = authoritative_transfer.get("transferVehicleType") or ""
+            item["transferAssignedAt"] = authoritative_transfer.get("assignedAt")
+            item["localHubTransferStartedAt"] = authoritative_transfer.get("startedAt") or authoritative_transfer.get("transferStartedAt") or authoritative_transfer.get("partnerStartedAt")
+        else:
+            item["assignedTransferPartnerId"] = str(
+                (transfer_leg or {}).get("assignedDeliveryPartnerId")
+                or order.get("assignedTransferPartnerId")
+                or item.get("assignedTransferPartnerId")
+                or ""
+            )
+            item["assignedTransferPartnerUserId"] = str(
+                (transfer_leg or {}).get("assignedPartnerUserId")
+                or order.get("assignedTransferPartnerUserId")
+                or item.get("assignedTransferPartnerUserId")
+                or ""
+            )
+            item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or item["assignedTransferPartnerId"])
+            item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or item["assignedTransferPartnerUserId"])
+            item["assignedPartnerName"] = (
+                (transfer_leg or {}).get("assignedPartnerName")
+                or order.get("assignedTransferPartnerName")
+                or order.get("transferPartnerName")
+                or item.get("assignedPartnerName")
+            )
+            item["transferVehicleNumber"] = (transfer_leg or {}).get("transferVehicleNumber") or item.get("transferVehicleNumber")
+            item["transferVehicleType"] = (transfer_leg or {}).get("transferVehicleType") or item.get("transferVehicleType")
+            item["transferAssignedAt"] = (transfer_leg or {}).get("assignedAt") or order.get("transferAssignedAt")
         # Keep transfer-assigned and completed-transfer records in this unified
         # workspace. Their outgoing-stock status can be "dispatched" while the
         # transfer leg progresses through assigned -> in_transit -> arrived ->

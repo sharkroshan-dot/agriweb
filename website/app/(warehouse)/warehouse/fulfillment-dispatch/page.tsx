@@ -236,7 +236,9 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
     x.transferTeamUserId,x.transferTeamId,x.assignedPartnerUserId,
     x.assignedDeliveryPartnerId,x.assignedTransferPartnerUserId,
     x.assignedTransferPartnerId,x.deliveryPartnerId,x.localHubTransferAssigned,
-    x.transferId,x.localHubTransferStatus,
+    // A transfer document can exist before a partner is assigned. Its ID
+    // identifies the route record, not a partner assignment.
+    x.localHubTransferStatus,
   ];
   const hasLocalHubPartner=partnerAssignmentValues.some((value:any)=>
     value===true ||
