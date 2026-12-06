@@ -101,7 +101,7 @@ function classify(row:any,source:Source):RouteKey {
   if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
   // Source receipt alone does not complete an inter-district warehouse transfer.
   const transferState=norm(row.destinationTransferStatus||row.transferStatus||row.warehouseFulfillmentStage||row.status);
-  const destinationReceived=source==="farmer"&&(Boolean(row.destinationWarehouseReceivedAt)||["destination_warehouse_received","received_at_destination"].includes(transferState)||(row.currentWarehouseRole==="destination"&&row.physicalReceiptConfirmed===true));
+  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)||["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(transferState)||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
   if(destinationReceived){
     const from=normDistrict(row.currentWarehouseDistrict||row.destinationWarehouseDistrict||row.destinationWarehouse?.district||row.sourceWarehouseDistrict||row.sourceDistrict);
     const to=orderDestinationDistrict(row);
