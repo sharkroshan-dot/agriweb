@@ -1218,10 +1218,14 @@ async def get_nearby_orders(
 
     origin = {"type": "Point", "coordinates": [lng, lat]}
     results = []
-    # This query is deliberately limited to unassigned ready orders. Never
-    # merge other partners assignments into the nearby marketplace.
+    seen_order_ids = set()
+
+    # Standard ready-for-delivery orders (farmer/customer delivery flow).
     for order in await order_repository.get_ready_for_delivery(limit=limit):
         order_id = str(order["_id"])
+        if order_id in seen_order_ids:
+            continue
+        seen_order_ids.add(order_id)
         order["id"] = order_id
         order["orderId"] = order_id
         order["status"] = order.get("orderStatus") or "ready_for_delivery"
@@ -1238,6 +1242,78 @@ async def get_nearby_orders(
         if distance <= radius:
             enriched["distance"] = round(distance, 1)
             results.append(enriched)
+
+    # Local Hub "Publish for Delivery" creates a delivery_jobs marketplace
+    # record. These jobs are not necessarily present in get_ready_for_delivery
+    # (warehouse/hub order statuses differ), so include open, unexpired
+    # customer-delivery jobs in the same Order Map feed. Exclude warehouse
+    # pickup/transfer jobs: those belong to Pickup Routes, not customer delivery.
+    now = datetime.utcnow()
+    open_jobs = await delivery_job_repository.find_many(
+        {
+            "status": JOB_OPEN,
+            "expiresAt": {"$gt": now},
+            "deletedAt": None,
+        },
+        sort=[("openedAt", -1)],
+        limit=limit,
+    )
+    for job in open_jobs or []:
+        if job.get("jobType", "customer_delivery") not in ("customer_delivery", "local_hub_delivery"):
+            continue
+        order_id = str(job.get("orderId") or "")
+        if not order_id or order_id in seen_order_ids:
+            continue
+
+        delivery_loc = _normalize_location(job.get("deliveryLocation"))
+        if not delivery_loc:
+            order = await order_repository.get_by_id(order_id)
+            delivery_address = (order or {}).get("deliveryAddress") or {}
+            delivery_loc = (
+                _normalize_location(delivery_address.get("location"))
+                or _normalize_location(delivery_address.get("deliveryLocation"))
+                or _normalize_location(delivery_address)
+            )
+        if not delivery_loc:
+            logger.warning("Skipping published delivery job %s: customer delivery coordinates are missing", job.get("_id"))
+            continue
+
+        distance = await delivery_repository.calculate_distance(origin, delivery_loc)
+        if radius != 0 and distance > radius:
+            continue
+
+        # Keep the customer's street address and phone private until acceptance.
+        # A city/area label and map coordinate are sufficient for the offer card.
+        area = job.get("deliveryArea") or job.get("deliveryCity") or "Customer delivery"
+        marketplace_item = serialize_job_for_partner(
+            job,
+            distance_from_partner=distance,
+            reveal=False,
+        )
+        marketplace_item.update({
+            "id": order_id,
+            "orderId": order_id,
+            "jobId": str(job["_id"]),
+            "isMarketplaceJob": True,
+            "status": "ready_for_delivery",
+            "orderStatus": job.get("orderStatus") or "ready_for_delivery",
+            "deliveryAddress": {
+                "city": area,
+                "location": delivery_loc,
+            },
+            "address": {
+                "city": area,
+                "location": delivery_loc,
+            },
+            "distance": round(distance, 1),
+            "pickup": {
+                "name": job.get("pickupName") or "Local Hub",
+                "address": job.get("pickupAddress") or "",
+                "location": _normalize_location(job.get("pickupLocation")),
+            },
+        })
+        seen_order_ids.add(order_id)
+        results.append(marketplace_item)
 
     results.sort(key=lambda item: item.get("distance", float("inf")))
     return _serialize_delivery_data({"success": True, "data": results[:limit], "radius": radius})
