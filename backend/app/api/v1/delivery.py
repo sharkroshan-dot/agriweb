@@ -3940,6 +3940,138 @@ def _partner_current_point(profile: dict) -> Optional[dict]:
     return None
 
 
+@router.get("/me/deliveries")
+async def get_my_delivery_page(
+    status: Optional[str] = Query(None),
+    date: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    """Compatibility feed for the Delivery Partner > Deliveries page.
+
+    Published Local Hub customer-delivery jobs are open marketplace jobs, not
+    delivery_assignment rows yet. Read them from delivery_jobs so they appear
+    immediately after the hub publishes them. Customer contact/address details
+    remain hidden until a partner accepts the job.
+    """
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can access this endpoint")
+
+    profile = await _get_or_create_partner(str(current_user["_id"]))
+    partner_id = str(profile["_id"])
+    now = datetime.utcnow()
+    allowed_types = {
+        "customer_delivery",
+        "last_mile_delivery",
+        "business_delivery",
+        "b2b_delivery",
+        "event_consolidated_delivery",
+        "event_hub_transfer",
+        "event_source_transfer",
+        "farmer_fulfillment_consolidated_delivery",
+        "farmer_fulfillment_nearby_delivery",
+        "farmer_fulfillment_direct_warehouse_delivery",
+    }
+
+    point = _partner_current_point(profile)
+    # Open marketplace jobs must be proximity-scoped. Do not expose every
+    # published customer delivery to a partner who has not shared a location.
+    open_jobs = (
+        await delivery_job_repository.find_open_jobs_near(
+            point["lng"], point["lat"], 200, limit=limit
+        )
+        if point else []
+    )
+    accepted_jobs = await delivery_job_repository.get_jobs_for_partner(partner_id)
+
+    rows = []
+    for job in (open_jobs or []) + (accepted_jobs or []):
+        job_type = str(job.get("jobType") or "customer_delivery").lower()
+        if job_type not in allowed_types:
+            continue
+
+        accepted_by = str(job.get("acceptedBy") or "")
+        assigned_partner = str(job.get("assignedPartnerId") or "")
+        eligible_ids = {str(value) for value in (job.get("eligiblePartnerIds") or [])}
+        is_accepted_by_me = accepted_by == partner_id
+        if job.get("status") == JOB_OPEN:
+            if assigned_partner and assigned_partner != partner_id:
+                continue
+            if eligible_ids and partner_id not in eligible_ids:
+                continue
+        elif not is_accepted_by_me:
+            continue
+
+        distance_from_partner = None
+        pickup_coords = (job.get("pickupLocation") or {}).get("coordinates") or []
+        if point and len(pickup_coords) >= 2:
+            distance_from_partner = _haversine_km(
+                point["lat"], point["lng"], float(pickup_coords[1]), float(pickup_coords[0])
+            )
+            if distance_from_partner > 200:
+                continue
+
+        serialized = serialize_job_for_partner(
+            job,
+            distance_from_partner=distance_from_partner,
+            reveal=is_accepted_by_me,
+        )
+        raw_status = str(job.get("status") or "").lower()
+        display_status = (
+            "assigned" if raw_status == JOB_OPEN else
+            "accepted" if raw_status == JOB_ACCEPTED else
+            "delivered" if raw_status in {"delivered", "completed"} else
+            "in_transit" if raw_status in {"in_transit", "picked_up"} else raw_status
+        )
+        if status and status.lower() != "all" and display_status != status.lower():
+            continue
+
+        opened_at = job.get("openedAt") or job.get("createdAt")
+        if date and date.lower() not in {"all", "all_time"} and opened_at:
+            try:
+                job_date = opened_at.date() if hasattr(opened_at, "date") else datetime.fromisoformat(str(opened_at).replace("Z", "+00:00")).date()
+                today = now.date()
+                if date.lower() == "today" and job_date != today:
+                    continue
+                if date.lower() == "week" and (today - job_date).days > 7:
+                    continue
+                if date.lower() == "month" and (today - job_date).days > 31:
+                    continue
+            except (TypeError, ValueError):
+                pass
+
+        rows.append({
+            "id": serialized["id"],
+            "jobId": serialized["id"],
+            "orderId": serialized.get("orderId"),
+            "orderNumber": serialized.get("orderNumber") or "",
+            "jobType": serialized.get("jobType"),
+            "status": display_status,
+            "priority": "high" if int(serialized.get("priority") or 1) >= 2 else "normal",
+            "customerName": serialized.get("customerName") or "Available customer",
+            "customerPhone": serialized.get("customerPhone"),
+            "distance": serialized.get("distanceFromPartner") or serialized.get("distanceKm"),
+            "eta": None,
+            "address": serialized.get("deliveryAddress") or serialized.get("deliveryArea") or "Address available after acceptance",
+            "items": serialized.get("items") or [],
+            "totalAmount": serialized.get("earnings") or 0,
+            "pickupName": serialized.get("pickupName"),
+            "pickupAddress": serialized.get("pickupAddress"),
+            "deliveryAddress": serialized.get("deliveryAddress"),
+            "deliveryArea": serialized.get("deliveryArea"),
+            "weightKg": serialized.get("weightKg"),
+            "expiresAt": serialized.get("expiresAt"),
+            "accepted": is_accepted_by_me,
+        })
+
+    rows.sort(key=lambda item: (
+        0 if item.get("status") == "accepted" else 1,
+        item.get("distance") if item.get("distance") is not None else 1e9,
+        item.get("orderNumber") or "",
+    ))
+    return {"success": True, "data": {"deliveries": rows, "total": len(rows)}}
+
+
 @router.get("/me/jobs")
 async def get_my_delivery_jobs(
     lat: Optional[float] = Query(None, ge=-90, le=90),
