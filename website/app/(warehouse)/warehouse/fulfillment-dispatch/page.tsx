@@ -101,16 +101,26 @@ function classify(row:any,source:Source):RouteKey {
   if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
   // Source receipt alone does not complete an inter-district warehouse transfer.
   const transferState=norm(row.destinationTransferStatus||row.transferStatus||row.warehouseFulfillmentStage||row.status);
-  const destinationReceived=source==="farmer"&&(Boolean(row.destinationWarehouseReceivedAt)||["destination_warehouse_received","received_at_destination"].includes(transferState)||(row.currentWarehouseRole==="destination"&&row.physicalReceiptConfirmed===true));
+  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)||["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(transferState)||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
   if(destinationReceived){
-    const from=normDistrict(row.currentWarehouseDistrict||row.destinationWarehouseDistrict||row.destinationWarehouse?.district||row.sourceWarehouseDistrict||row.sourceDistrict);
+    // Once the destination warehouse confirms receipt, classify from that
+    // warehouse (never from the original source warehouse). A source-to-customer
+    // distance is stale for the final-mile decision and must not be reused.
+    const destinationRole=norm(row.currentWarehouseRole)==="destination";
+    const from=normDistrict(
+      row.destinationWarehouseDistrict
+      ||row.destinationWarehouse?.district
+      ||(destinationRole?row.currentWarehouseDistrict:"")
+    );
     const to=orderDestinationDistrict(row);
     if(!from||!to)return "route_review";
     if(from!==to)return "inter_district";
-    const currentPoint=row.currentWarehouseLocation||row.destinationWarehouseLocation||row.destinationWarehouse?.location||row.destinationWarehouse?.coordinates||row.sourceWarehouseLocation;
-    const calculatedDistance=geoDistanceKm(currentPoint,orderDestinationPoint(row));
-    const savedDistance=Number(row.routeDistanceKm);
-    const distance=calculatedDistance!==null?calculatedDistance:(Number.isFinite(savedDistance)?savedDistance:null);
+    const currentPoint=
+      row.destinationWarehouseLocation
+      ||row.destinationWarehouse?.location
+      ||row.destinationWarehouse?.coordinates
+      ||(destinationRole?row.currentWarehouseLocation:null);
+    const distance=geoDistanceKm(currentPoint,orderDestinationPoint(row));
     const threshold=Number(row.nearbyThresholdKm??15);
     if(distance===null)return "route_review";
     return distance<=threshold?"nearby":"same_district";

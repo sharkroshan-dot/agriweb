@@ -292,7 +292,63 @@ async def _enrich_assignment(assignment: dict) -> dict:
     assignment["deliveryAddress"] = address
     assignment["pickup"] = await _resolve_pickup_info(order)
     assignment["items"] = order.get("items", [])
-    assignment["customerName"] = order.get("customerName") or "Customer"
+    # Resolve the buyer identity from the canonical customer/user record.
+    # Farmer/farm names and email addresses are not customer display names.
+    def _usable_customer_name(value: Any) -> str:
+        if not isinstance(value, str):
+            return ""
+        name = " ".join(value.split()).strip()
+        if not name or "@" in name or name.casefold() in {
+            "customer", "unknown customer", "guest", "farm", "farmer",
+            "customer name not provided", "customer details unavailable",
+        }:
+            return ""
+        return name
+
+    customer_profile = None
+    customer_id = (
+        order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        or (order.get("customer") or {}).get("userId")
+    )
+    if customer_id:
+        try:
+            customer_profile = await UserService.get_user_by_id(str(customer_id))
+        except Exception:
+            logger.warning(
+                "Could not resolve customer profile for delivery order %s",
+                oid,
+                exc_info=True,
+            )
+
+    profile_name = ""
+    if customer_profile:
+        profile_name = " ".join(
+            part for part in (
+                _usable_customer_name(customer_profile.get("firstName") or customer_profile.get("first_name")),
+                _usable_customer_name(customer_profile.get("lastName") or customer_profile.get("last_name")),
+            ) if part
+        ).strip()
+        profile_name = (
+            profile_name
+            or _usable_customer_name(customer_profile.get("fullName"))
+            or _usable_customer_name(customer_profile.get("name"))
+            or _usable_customer_name(customer_profile.get("displayName"))
+            or _usable_customer_name(customer_profile.get("businessName"))
+        )
+
+    order_customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
+    address_contact = address.get("contactName") if isinstance(address, dict) else None
+    customer_name = (
+        profile_name
+        or _usable_customer_name(order.get("customerName"))
+        or _usable_customer_name(order.get("buyerName"))
+        or _usable_customer_name(order_customer.get("fullName"))
+        or _usable_customer_name(order_customer.get("name"))
+        or _usable_customer_name(address_contact)
+        or "Customer"
+    )
+    assignment["customerName"] = customer_name
+    assignment["customerId"] = str(customer_id) if customer_id else None
     assignment["earnings"] = order.get("deliveryCharge", 0)
     assignment["status"] = assignment.get("status") or order.get("orderStatus")
     priority_order = await calculate_order_delivery_priority(order, persist=True)
@@ -1327,7 +1383,11 @@ async def get_nearby_orders(
             or usable_customer_name(order.get("buyerName"))
             or usable_customer_name(job.get("customerName"))
         )
-        customer_id = order.get("customerId") or job.get("customerId")
+        customer_id = (
+            order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+            or job.get("customerId") or job.get("userId") or job.get("buyerUserId")
+            or ((order.get("customer") or {}).get("userId") if isinstance(order.get("customer"), dict) else None)
+        )
         if not customer_name and customer_id:
             try:
                 customer = await UserService.get_user_by_id(str(customer_id))
