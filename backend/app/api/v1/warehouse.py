@@ -10343,11 +10343,13 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
         stage in ("ready_for_dispatch", "delivery_decision", "packed")
         or (task_verified and task_stage in ("ready_for_dispatch", "packed", "verified"))
     )
+    # A completed, explicitly verified packing task with complete packed and
+    # outgoing quantities is the dispatch gate. Legacy order/task stage labels
+    # are not consistent across older records, so stage_ready is diagnostic only.
     ready = (
         all_verified
         and not missing_outgoing
         and not shortage_pending
-        and stage_ready
     )
     return {
         "success": True,
@@ -10371,7 +10373,7 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
             "readinessReasons": [
                 *([] if all_verified else ["Packing task is not verified or packed quantities are incomplete"]),
                 *([] if not missing_outgoing else ["Outgoing shipment quantities are incomplete"]),
-                *([] if not stage_ready else ["Neither the order nor its verified packing task is at a dispatch-ready stage"]),
+                *([] if stage_ready else ["Saved order/packing-task stage is stale; verified packing evidence is used for dispatch readiness"]),
                 *([] if not shortage_pending else ["A stock shortage is still unresolved"]),
             ],
         },
