@@ -215,7 +215,7 @@ export default function WarehouseIncomingPage() {
     refetchOnWindowFocus: true,
   });
 
-  const { data: transferPayload, isLoading: isLoadingTransfers } = useQuery({
+  const { data: transferPayload, isLoading: isLoadingTransfers, refetch: refetchTransfers } = useQuery({
     queryKey: ["incomingStockInterDistrictTransfers"],
     queryFn: () => api.get("/warehouse/me/farmer-fulfillment-transfers"),
     refetchInterval: 15000,
@@ -480,44 +480,57 @@ export default function WarehouseIncomingPage() {
       : Array.from(new Set([...current, ...eligibleIds])));
   };
   const processSelectedTransfers = async () => {
-    if (!selectedTransferRows.length) { toast.error("Select at least one incoming warehouse transfer."); return; }
+    if (!selectedTransferRows.length) {
+      toast.error("Select at least one incoming warehouse transfer.");
+      return;
+    }
+
+    // Use the exact same destination-receipt workflow as the single-transfer action.
+    // These rows represent transfer orders, not ordinary incoming_stock receipt rows.
+    const pendingTransfers = selectedTransferRows.filter((transfer: any) => {
+      const rows = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length
+        ? transfer.incomingItems
+        : [transfer];
+      return rows.some((item: any) => canSelectForBatchReceipt(item));
+    });
+    if (!pendingTransfers.length) {
+      toast.error("None of the selected transfers is awaiting destination receipt. Refresh and check their current status.");
+      return;
+    }
+
     setIsSaving(true);
     let succeeded = 0;
+    const failures: string[] = [];
     try {
-      if (selectedTransferReceivableItems.length) {
-        for (const item of selectedTransferReceivableItems) {
-          const id = String(item.id || item._id || "");
-          if (!id) continue;
-          await api.put("/warehouse/me/incoming/" + id + "/receive", undefined, { params: {
-            quantity: Number(item.quantity || 0),
-            usableQuantity: Number(item.quantity || 0),
-            quality_check: "pending",
-            notes: "Destination warehouse transfer receipt confirmed. Quality inspection is the next step.",
-          }});
-          succeeded++;
+      for (const transfer of pendingTransfers) {
+        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "");
+        const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || orderId || "Unknown order");
+        if (!orderId) {
+          failures.push(orderLabel + ": missing transfer order ID");
+          continue;
         }
-        toast.success("Received " + succeeded + " selected transfer shipment(s). Complete quality inspection next.");
-        await refetch();
-        return;
+        try {
+          const response = await api.post("/warehouse/me/farmer-fulfillment/" + orderId + "/receive-at-destination");
+          const payload = response?.data?.data || response?.data || {};
+          if (response?.data?.success === false || payload?.success === false) {
+            throw new Error(response?.data?.message || payload?.message || "Destination receipt was not confirmed");
+          }
+          succeeded += 1;
+        } catch (error: any) {
+          failures.push(orderLabel + ": " + (error?.response?.data?.detail || error?.message || "Receipt failed"));
+        }
       }
-      if (selectedTransferQualityItems.length) {
-        setBulkQualityItems(selectedTransferQualityItems);
-        setShowBulkQualityDialog(true);
-        return;
+
+      await Promise.all([refetch(), refetchTransfers()]);
+      if (failures.length) {
+        toast.error("Destination receipt confirmed for " + succeeded + " of " + pendingTransfers.length + " transfers. " + failures.join(" | "));
+      } else {
+        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). Their transfer status has been refreshed.");
       }
-      if (selectedTransferApprovedItems.length) {
-        const ids = Array.from(new Set(selectedTransferApprovedItems.map((item: any) =>
-          String(item.orderId || item.order_id || item.order?._id || item.order?.id || "")
-        ).filter(Boolean)));
-        if (!ids.length) { toast.error("Selected transfers do not contain customer order IDs for dispatch."); return; }
-        window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(ids.join(","));
-        return;
-      }
-      toast("No next action is available for the selected transfers.");
-    } catch (error: any) {
-      toast.error("Processed " + succeeded + " of the selected transfer shipment(s). " + (error?.response?.data?.detail || error?.message || "Refresh and review each transfer before retrying."));
-      await refetch();
-    } finally { setIsSaving(false); }
+      setSelectedTransferIds([]);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const toggleIncomingSelection = (id: string) => {
