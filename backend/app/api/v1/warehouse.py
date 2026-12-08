@@ -95,6 +95,92 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     )
 
 
+def _is_outgoing_transfer_ready(row: Dict[str, Any]) -> bool:
+    status = str(row.get("status") or "pending").strip().lower().replace("-", "_").replace(" ", "_")
+    return status in {
+        "pending",
+        "packed",
+        "verified",
+        "quality_approved",
+        "qc_passed",
+        "ready_for_dispatch",
+        "ready_to_dispatch",
+        "to_route",
+        "ready_for_transfer",
+        "received_transfer",
+        "stored",
+        "consolidated",
+        "consolidation_portions_received",
+        "packing_complete",
+        "packing_completed",
+        "dispatched",
+        "destination_warehouse_transfer_assigned",
+        "partner_assigned",
+        "team_assigned",
+    }
+
+
+def _normalized_transfer_statuses(*records: Dict[str, Any]) -> set:
+    return {
+        str(record.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for record in records
+        for field in (
+            "destinationTransferStatus",
+            "destination_transfer_status",
+            "transferStatus",
+            "transfer_status",
+            "transferLegStatus",
+            "warehouseFulfillmentStage",
+            "status",
+        )
+        if record.get(field)
+    }
+
+
+def _preferred_transfer_status(*records: Dict[str, Any]) -> str:
+    statuses = _normalized_transfer_statuses(*records)
+    if statuses.intersection({
+        "received",
+        "received_at_destination",
+        "destination_warehouse_received",
+        "destination_received",
+    }):
+        return "received_at_destination"
+    if statuses.intersection({
+        "arrived",
+        "arrived_at_destination",
+        "destination_arrived",
+        "awaiting_destination_receipt",
+        "destination_warehouse_arrived_pending_receipt",
+    }):
+        return "arrived_at_destination"
+    if statuses.intersection({
+        "in_transit",
+        "started",
+        "transfer_in_transit",
+        "destination_warehouse_transfer_in_transit",
+    }):
+        return "in_transit"
+    if statuses.intersection({
+        "assigned",
+        "team_assigned",
+        "partner_assigned",
+        "destination_warehouse_transfer_assigned",
+    }):
+        return "assigned"
+    if statuses.intersection({
+        "destination_warehouse_assignment_confirmed",
+        "destination_warehouse_transfer_pending",
+        "awaiting_transfer_manifest",
+        "manifest_created",
+        "awaiting_team_assignment",
+        "pending_team_assignment",
+        "transfer_pending",
+    }):
+        return "awaiting_team_assignment"
+    return ""
+
+
 def _packing_task_fully_dispatched(task: Dict[str, Any], outgoing_rows: List[Dict[str, Any]]) -> bool:
     packing_items = task.get("packingItems") or []
     if not packing_items or not outgoing_rows:
@@ -10371,6 +10457,18 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
         bool(order.get("shortageResolutionRequired"))
         or str(order.get("warehouseFulfillmentStage") or "").strip().lower() == "shortage_pending"
     )
+    # Legacy warehouse orders can have a verified packing task and no
+    # outgoing_stock document. The packing checklist is the recorded physical
+    # evidence, so partner assignment may reconcile that canonical shipment
+    # record instead of repeatedly blocking a completed order.
+    can_reconcile_outgoing = (
+        task_verified
+        and not missing
+        and not shortage_pending
+        and not outgoing
+    )
+    if can_reconcile_outgoing:
+        missing_outgoing = []
     stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
     task_stage = str((current_task or {}).get("status") or "").strip().lower()
     # The order stage can be stale on legacy records. A verified packing task
@@ -10396,6 +10494,7 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
             "packingComplete": not missing,
             "allPackingVerified": all_verified,
             "outgoingComplete": not missing_outgoing,
+            "outgoingReconciledFromPackingTask": can_reconcile_outgoing,
             "shortagePending": shortage_pending,
             "missingItems": missing,
             "missingOutgoing": missing_outgoing,
@@ -11088,7 +11187,12 @@ async def get_my_outgoing_stock(
             or order.get("warehouseFulfillmentStage")
             or ""
         ).strip().lower()
-        transfer_status = leg_status or parent_transfer_status or str(item.get("transferStatus") or "").strip().lower()
+        transfer_status = (
+            _preferred_transfer_status(transfer_leg or {}, order, item)
+            or leg_status
+            or parent_transfer_status
+            or str(item.get("transferStatus") or "").strip().lower()
+        )
         item["destinationTransferStatus"] = transfer_status
         item["transferLegStatus"] = leg_status or None
         item["transferStatus"] = transfer_status
@@ -12708,9 +12812,80 @@ async def assign_warehouse_transfer_partners(
                 raise HTTPException(status_code=409, detail=f"Quality approval is required for {order.get('orderNumber') or order_id} before transfer assignment")
             quantity = sum(float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("actualReceivedQuantity") or row.get("actualQuantityReceived") or row.get("receivedQty") or row.get("quantity") or row.get("expectedQuantity") or 0) for row in incoming)
         else:
+            reconciliation_lines = []
+            transfer_states = _normalized_transfer_statuses(order, *outgoing_rows)
+            arrived_states = {
+                "arrived",
+                "arrived_at_destination",
+                "destination_arrived",
+                "awaiting_destination_receipt",
+                "destination_warehouse_arrived_pending_receipt",
+                "received",
+                "received_at_destination",
+                "destination_warehouse_received",
+            }
+            in_transit_states = {
+                "in_transit",
+                "started",
+                "transfer_in_transit",
+                "destination_warehouse_transfer_in_transit",
+            }
+            if transfer_states.intersection(arrived_states):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Transfer for {order.get('orderNumber') or order_id} has already arrived at the destination warehouse and cannot be reassigned",
+                )
+            if transfer_states.intersection(in_transit_states):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Transfer for {order.get('orderNumber') or order_id} has already started and cannot be reassigned",
+                )
+            fulfillment_audit = await warehouse_fulfillment_check(order_id, current_user)
+            if not (fulfillment_audit.get("data") or {}).get("readyForDispatch"):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Packing is not fully verified for {order.get('orderNumber') or order_id}. Complete and verify every shipment line before assigning a transfer partner.",
+                )
             if not outgoing_rows:
-                raise HTTPException(status_code=409, detail=f"No outgoing shipment rows are available for {order.get('orderNumber') or order_id}")
-            if any(str(row.get("status") or "pending").strip().lower() not in ("pending", "packed", "ready_for_dispatch", "dispatched") for row in outgoing_rows):
+                packing_tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+                linked_task_id = str(order.get("packingTaskId") or "")
+                reconciliation_task = next(
+                    (
+                        task for task in packing_tasks
+                        if str(task.get("warehouseId") or "") == source_id
+                        and str(task.get("_id") or task.get("id") or "") == linked_task_id
+                        and task.get("verified") is True
+                    ),
+                    None,
+                )
+                if reconciliation_task is None:
+                    reconciliation_task = next(
+                        (
+                            task for task in packing_tasks
+                            if str(task.get("warehouseId") or "") == source_id
+                            and task.get("verified") is True
+                        ),
+                        None,
+                    )
+                packing_lines = (reconciliation_task or {}).get("packingItems") or []
+                reconciliation_lines = []
+                for line in packing_lines:
+                    packed_quantity = float(line.get("packedQuantity") or 0)
+                    required_quantity = float(line.get("quantityRequired") or 0)
+                    if packed_quantity + 1e-9 < required_quantity:
+                        reconciliation_lines = []
+                        break
+                    if packed_quantity <= 0:
+                        continue
+                    reconciliation_lines.append({
+                        "productId": str(line.get("productId") or ""),
+                        "variantId": str(line.get("variantId") or "") if line.get("variantId") else None,
+                        "quantity": packed_quantity,
+                    })
+                if not reconciliation_lines:
+                    raise HTTPException(status_code=409, detail=f"No outgoing shipment rows are available and no verified complete packing record exists for {order.get('orderNumber') or order_id}")
+                outgoing_rows = reconciliation_lines
+            if any(not _is_outgoing_transfer_ready(row) for row in outgoing_rows):
                 raise HTTPException(status_code=409, detail=f"Outgoing shipment for {order.get('orderNumber') or order_id} is not ready for transfer")
             quantity = sum(float(row.get("quantity") or 0) for row in outgoing_rows)
         if quantity <= 0:
@@ -12736,6 +12911,7 @@ async def assign_warehouse_transfer_partners(
             "destinationDistrict": resolved_destination_district,
             "quantity": quantity, "existingLeg": existing_leg,
             "isFarmerFulfillment": is_farmer_fulfillment,
+            "reconciliationLines": reconciliation_lines if not is_farmer_fulfillment else [],
         })
 
     # Validate aggregate vehicle capacity per destination/partner before writes.
@@ -12820,7 +12996,38 @@ async def assign_warehouse_transfer_partners(
                 "deletedAt": {"$in": [None, False, ""]},
             }).to_list(length=2000)
             if not outgoing_documents:
-                raise HTTPException(status_code=409, detail=f"No source-warehouse outgoing records were found for {order.get('orderNumber') or order_id}; transfer assignment was not fully completed")
+                reconciliation_lines = row.get("reconciliationLines") or []
+                if not reconciliation_lines:
+                    raise HTTPException(status_code=409, detail=f"No source-warehouse outgoing records were found for {order.get('orderNumber') or order_id}; transfer assignment was not fully completed")
+                for line in reconciliation_lines:
+                    product_id = line.get("productId") or ""
+                    variant_id = line.get("variantId")
+                    product_value = ObjectId(product_id) if ObjectId.is_valid(product_id) else product_id
+                    variant_value = ObjectId(variant_id) if variant_id and ObjectId.is_valid(str(variant_id)) else variant_id
+                    await outgoing_collection.insert_one({
+                        "orderId": ObjectId(order_id),
+                        "orderNumber": order.get("orderNumber") or order_id,
+                        "warehouseId": ObjectId(source_id),
+                        "productId": product_value,
+                        "variantId": variant_value,
+                        "quantity": float(line.get("quantity") or 0),
+                        "status": "ready_for_dispatch",
+                        "transferStatus": "destination_warehouse_transfer_assigned",
+                        "destinationWarehouseId": ObjectId(destination_id),
+                        "destinationFacilityType": "warehouse",
+                        "assignedDeliveryPartnerId": ObjectId(partner_id),
+                        "assignedPartnerUserId": ObjectId(partner_user_id),
+                        "transferLegId": ObjectId(leg_id),
+                        "packingTaskId": ObjectId(str(order.get("packingTaskId"))) if ObjectId.is_valid(str(order.get("packingTaskId") or "")) else order.get("packingTaskId"),
+                        "createdAt": now,
+                        "updatedAt": now,
+                        "deletedAt": None,
+                    })
+                outgoing_documents = await outgoing_collection.find({
+                    "orderId": {"$in": outgoing_refs},
+                    "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                    "deletedAt": {"$in": [None, False, ""]},
+                }).to_list(length=2000)
             for outgoing_document in outgoing_documents:
                 outgoing_result = await outgoing_collection.update_one(
                     {"_id": outgoing_document["_id"]},

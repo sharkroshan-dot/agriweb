@@ -10,6 +10,7 @@ import { Badge } from "../../../components/ui/badge";
 import { Input } from "../../../components/ui/input";
 import { api } from "../../../lib/api/client";
 import { getWarehouseDispatchStage } from "../../../lib/utils/warehouse-dispatch-stage";
+import { destinationLegStatus, transferStatusCandidates } from "../../../lib/utils/warehouse-transfer-status";
 
 type Source = "farmer" | "warehouse";
 type RouteKey = "nearby" | "same_district" | "inter_district" | "multi_warehouse" | "route_review";
@@ -28,16 +29,6 @@ const ROUTE_OPERATION_STEPS: Record<RouteKey,string[]> = {
   route_review:["Verify Current Warehouse","Review Customer Address and District","Resolve Missing Route Data","Recalculate Delivery Distance"],
 };
 const norm=(v:any)=>String(v??"").trim().toLowerCase().replace(/[\s-]+/g,"_");
-const destinationLegStatus=(order:any)=>{
-  const raw=norm(order?.destinationTransferStatus||order?.destination_transfer_status||order?.destinationTransfer?.status||order?.destinationTransferLeg?.status||order?.transferStatus||order?.transfer_status||order?.currentTransferStatus||"");
-  if(["destination_warehouse_assignment_confirmed","destination_warehouse_transfer_pending","awaiting_transfer_manifest","manifest_created","awaiting_team_assignment","pending_team_assignment","transfer_pending"].includes(raw))return "awaiting_team_assignment";
-  if(["started","start","inprogress","in_progress","dispatched","in_transit","transfer_started","destination_warehouse_in_transit"].includes(raw))return "in_transit";
-  if(["arrived","arrived_at_destination","destination_arrived","awaiting_destination_receipt"].includes(raw))return "arrived_at_destination";
-  if(["received","received_at_destination","destination_warehouse_received","completed"].includes(raw))return "received_at_destination";
-  if(["team_assigned","pickup_team_assigned","assigned"].includes(raw))return "assigned";
-  if(["awaiting_team_assignment","pending_team_assignment","transfer_pending"].includes(raw))return "awaiting_team_assignment";
-  return raw;
-};
 const normDistrict=(v:any)=>String(v??"").trim().toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
 const hubPoint=(value:any):{lat:number;lng:number}|null=>{
   if(!value||typeof value!=="object")return null;
@@ -100,8 +91,8 @@ function classify(row:any,source:Source):RouteKey {
   const consolidationComplete=["consolidated","complete","completed"].includes(norm(row.consolidationStatus||row.warehouseFulfillmentStage));
   if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
   // Source receipt alone does not complete an inter-district warehouse transfer.
-  const transferState=norm(row.destinationTransferStatus||row.transferStatus||row.warehouseFulfillmentStage||row.status);
-  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)||["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(transferState)||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
+  const transferStates=transferStatusCandidates(row);
+  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)||transferStates.some((state:string)=>["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(state))||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
   if(destinationReceived){
     // Once the destination warehouse confirms receipt, classify from that
     // warehouse (never from the original source warehouse). A source-to-customer
@@ -230,6 +221,7 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   const packingState=norm(x.packingStatus);
   const hasActualDispatchTimestamp=Boolean(x.dispatchedAt||x.dispatchCompletedAt||x.deliveryStartedAt||x.deliveredAt);
   const readyPackingStates=["packed","packing_completed","packing_complete","quality_approved","qc_passed","ready_for_dispatch","ready_to_dispatch"];
+  const statusValues=[x.dispatchStatus,x.orderStatus,x.fulfillmentStatus,x.transferStatus,x.warehouseFulfillmentStage,x.currentStage,x.stage,x.packingStatus,x.status,...transferStatusCandidates(x)].map(norm);
   // Evaluate Local Hub assignment/departure before the generic packing fallback.
   // A packed order can already have a real pickup partner assigned.
   // Use the normalized transfer-leg status for actual warehouse transfers.
@@ -270,25 +262,31 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
     if(hasLocalHubPartner)return localHubStartedAt ? "Dispatched / In Transit" : "Partner Assigned";
     return "Ready for Dispatch";
   }
-  if(x.source!=="farmer"&&readyPackingStates.includes(packingState)&&!hasActualDispatchTimestamp)return "Ready for Dispatch";
+  if(statusValues.some(s=>["delivered","completed"].includes(s)))return "Delivered";
   if(destinationLegStatus==="received_at_destination")return "Received at Destination";
   if(destinationLegStatus==="awaiting_team_assignment")return "Ready for Dispatch";
   if(destinationLegStatus==="arrived_at_destination")return "Arrived at Destination";
   if(destinationLegStatus==="in_transit")return "Dispatched / In Transit";
   if(destinationLegStatus==="assigned")return "Partner Assigned";
+  if(statusValues.some(s=>[
+    "arrived",
+    "arrived_at_destination",
+    "destination_arrived",
+    "awaiting_destination_receipt",
+    "destination_warehouse_arrived_pending_receipt",
+  ].includes(s)))return "Arrived at Destination";
+  if(x.source!=="farmer"&&readyPackingStates.includes(packingState)&&!hasActualDispatchTimestamp)return "Ready for Dispatch";
   if(x.source==="farmer"&&x.qualityApproved!==true)return "Not Dispatch Ready";
   // Packing-task state is authoritative for the handoff from Packing to Dispatch.
   // Legacy outgoing rows can retain status="dispatched" even when no dispatch
   // actually happened (for example, a failed stock reservation). Do not let that
   // stale outgoing status hide an order whose verified packing task is ready.
-  const values=[x.dispatchStatus,x.orderStatus,x.fulfillmentStatus,x.transferStatus,x.warehouseFulfillmentStage,x.currentStage,x.stage,x.packingStatus,x.status].map(norm);
-  if(values.some(s=>["delivered","completed"].includes(s)))return "Delivered";
   const assignedFields=[x.deliveryPartnerId,x.deliveryPartner,x.assignedDeliveryPartnerId,x.assignedDeliveryPartner,x.partnerId,x.assignedPartner,x.assignedTeam,x.transferTeam,x.destinationPickupTeam,x.localHubPickupTeam,x.pickupTeam];
   const hasAssignedPartner=assignedFields.some(v=>v!==null&&v!==undefined&&(typeof v==="object"?Object.keys(v).length>0:String(v).trim()!==""));
-  if(hasAssignedPartner||values.some(s=>["partner_assigned","delivery_partner_assigned","assigned","team_assigned","transfer_team_assigned","pickup_team_assigned"].includes(s)))return "Partner Assigned";
+  if(hasAssignedPartner||statusValues.some(s=>["partner_assigned","delivery_partner_assigned","assigned","team_assigned","transfer_team_assigned","pickup_team_assigned"].includes(s)))return "Partner Assigned";
   const readyStates=["packed","packing_completed","packing_complete","quality_approved","qc_passed","ready_for_dispatch","ready_to_dispatch","to_route","ready_for_transfer","received_transfer","stored","consolidated","consolidation_portions_received"];
-  if(values.some(s=>["dispatched","in_transit","out_for_delivery","shipped","dispatch_completed","delivery_in_progress"].includes(s)))return "Dispatched / In Transit";
-  if(values.some(s=>readyStates.includes(s))||x.physicalReceiptConfirmed===true)return "Ready for Dispatch";
+  if(statusValues.some(s=>["dispatched","in_transit","out_for_delivery","shipped","dispatch_completed","delivery_in_progress"].includes(s)))return "Dispatched / In Transit";
+  if(statusValues.some(s=>readyStates.includes(s))||x.physicalReceiptConfirmed===true)return "Ready for Dispatch";
   return "Not Dispatch Ready";
 };
 function normalizeFarmer(x:any) {
@@ -338,7 +336,7 @@ export default function FulfillmentDispatchPage() {
   const orders=useMemo(()=>{const farmer=farmerRows.filter((row:any)=>!isBusinessFulfillmentOrder(row)).map((row:any)=>{const detail=consolidationRows.find((x:any)=>String(x.orderId||x.requestId||"")===String(row.orderId||row.id||""));return normalizeFarmer({...row,...(detail?{consolidationLegs:detail.consolidationLegs||[],consolidationStatus:detail.consolidationStatus||row.consolidationStatus,allConsolidationLegsReceived:detail.allConsolidationLegsReceived,canDispatchToConsolidation:detail.canDispatchToConsolidation,isConsolidationWarehouse:detail.isConsolidationWarehouse,productPortions:detail.productPortions||row.productPortions,consolidation:detail.consolidation||row.consolidation}: {})});});const grouped=new Map<string,any>();for(const line of outgoingRows){if(isBusinessFulfillmentOrder(line)||isFarmerFulfillmentOrder(line))continue;// Farmer-packed rows are owned by the dedicated transfer feed; outgoing copies are not dispatch orders.
 // Prefer the human order number because legacy outgoing rows can carry
 // different row/order references for the same customer order.
-const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=String(line.id||line._id||"");const canonicalOrderId=[line.customerOrderId,line.orderMongoId,line.order?._id,line.order?.id,line.orderId].map((value:any)=>String(value||"").trim()).find(isDatabaseId)||String(line.orderId||line.customerOrderId||key);const existing=grouped.get(key);const orderItems=Array.isArray(line.items)&&line.items.length?line.items.map((item:any)=>({...item,quantity:Number(item.quantity??item.expectedQuantity??0)})):[{productId:line.productId,variantId:line.variantId,productName:line.productName||line.name||"Product",quantity:Number(line.quantity||0),unit:line.unit}];if(!existing){grouped.set(key,{...line,id:outgoingId||key,orderId:canonicalOrderId,outgoingIds:outgoingId?[outgoingId]:[],items:orderItems,totalQuantity:orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0)});}else{if(outgoingId&&!existing.outgoingIds.includes(outgoingId))existing.outgoingIds.push(outgoingId);if(!existing.orderId||isDatabaseId(canonicalOrderId))existing.orderId=canonicalOrderId;if((!existing.items||!existing.items.length)&&orderItems.length){existing.items=orderItems;existing.totalQuantity=orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0);}const packingRank=(v:any)=>({ready_for_dispatch:3,ready_to_dispatch:3,packed:2,packing_completed:2,dispatched:1}[norm(v)]||0);if(packingRank(line.packingStatus)>packingRank(existing.packingStatus)){existing.packingStatus=line.packingStatus;existing.status=line.status;existing.dispatchedAt=line.dispatchedAt;}}}const warehouse=[...grouped.values()].map((x:any)=>normalizeWarehouse({...x,id:x.id,orderId:x.orderId,items:x.items,quantity:x.totalQuantity,totalQuantity:x.totalQuantity}));// A customer order may appear in both the farmer-transfer feed and outgoing-stock feed.
+const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=String(line.id||line._id||"");const canonicalOrderId=[line.customerOrderId,line.orderMongoId,line.order?._id,line.order?.id,line.orderId].map((value:any)=>String(value||"").trim()).find(isDatabaseId)||String(line.orderId||line.customerOrderId||key);const existing=grouped.get(key);const orderItems=Array.isArray(line.items)&&line.items.length?line.items.map((item:any)=>({...item,quantity:Number(item.quantity??item.expectedQuantity??0)})):[{productId:line.productId,variantId:line.variantId,productName:line.productName||line.name||"Product",quantity:Number(line.quantity||0),unit:line.unit}];if(!existing){grouped.set(key,{...line,id:outgoingId||key,orderId:canonicalOrderId,outgoingIds:outgoingId?[outgoingId]:[],outgoingTransferStatuses:transferStatusCandidates(line),items:orderItems,totalQuantity:orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0)});}else{existing.outgoingTransferStatuses=[...new Set([...(existing.outgoingTransferStatuses||[]),...transferStatusCandidates(line)])];if(outgoingId&&!existing.outgoingIds.includes(outgoingId))existing.outgoingIds.push(outgoingId);if(!existing.orderId||isDatabaseId(canonicalOrderId))existing.orderId=canonicalOrderId;if((!existing.items||!existing.items.length)&&orderItems.length){existing.items=orderItems;existing.totalQuantity=orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0);}const packingRank=(v:any)=>({ready_for_dispatch:3,ready_to_dispatch:3,packed:2,packing_completed:2,dispatched:1}[norm(v)]||0);if(packingRank(line.packingStatus)>packingRank(existing.packingStatus)){existing.packingStatus=line.packingStatus;existing.dispatchedAt=line.dispatchedAt;}}}const warehouse=[...grouped.values()].map((x:any)=>normalizeWarehouse({...x,id:x.id,orderId:x.orderId,items:x.items,quantity:x.totalQuantity,totalQuantity:x.totalQuantity}));// A customer order may appear in both the farmer-transfer feed and outgoing-stock feed.
   // Render one canonical row per customer order; prefer the warehouse outgoing row
   // because it owns the dispatch actions, while preserving farmer-only transfer rows.
   const canonical=new Map<string,any>();for(const row of farmer){const key=String(row.orderNumber||row.orderId||row.id);if(!canonical.has(key))canonical.set(key,row);}for(const row of warehouse){const key=String(row.orderNumber||row.orderId||row.id);const existing=canonical.get(key);canonical.set(key,existing?{...existing,...row,source:"warehouse"}:row);}return [...canonical.values()];},[farmerRows,outgoingRows,consolidationRows]);
@@ -435,8 +433,18 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   };
   const destinationWarehouseMatches=(o:any)=>{const district=orderDestinationDistrict(o);if(!district)return [];return destinationWarehouses.filter((w:any)=>normDistrict(w.district)===district);};
   const hasExactlyOneDestinationWarehouse=(o:any)=>o.route!=="inter_district"||destinationWarehouseMatches(o).length===1;
-  const isSelectableForOperations=(o:any)=>o.source==="farmer"&&o.qualityApproved!==true?false:o.source==="farmer"&&o.route==="inter_district"?o.dispatchStatus!=="Delivered"&&!["delivered","completed"].includes(norm(o.orderStatus))&&["Ready for Dispatch","Partner Assigned","Dispatched / In Transit","Arrived at Destination","Received at Destination"].includes(o.dispatchStatus):isBulkEligible(o);
-  const isBulkEligible=(o:any)=>!(o.source==="farmer"&&o.route==="inter_district")&&o.dispatchStatus==="Ready for Dispatch"&&(o.source!=="farmer"||o.qualityApproved===true)&&!["assigned","in_transit","arrived_at_destination"].includes(destinationLegStatus(o))&&!["assigned","in_transit","arrived_at_hub","received"].includes(norm(o.localHubTransferStatus))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received"||destinationLegStatus(o)==="received_at_destination")&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
+  const isSelectableForOperations=(o:any)=>{
+    const legStatus=destinationLegStatus(o);
+    const alreadyProgressed=["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)||transferStatusCandidates(o).some((state:string)=>["destination_warehouse_transfer_assigned","partner_assigned","assigned","team_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt","destination_warehouse_received","received_at_destination"].includes(state));
+    if(o.source==="farmer"&&o.qualityApproved!==true)return false;
+    if(o.source==="farmer"&&o.route==="inter_district")return !alreadyProgressed&&o.dispatchStatus!=="Delivered"&&!["delivered","completed"].includes(norm(o.orderStatus))&&o.dispatchStatus==="Ready for Dispatch";
+    return isBulkEligible(o)&&!alreadyProgressed;
+  };
+  const isBulkEligible=(o:any)=>{
+    const legStatus=destinationLegStatus(o);
+    const alreadyProgressed=["assigned","in_transit","arrived_at_destination","received_at_destination"].includes(legStatus)||transferStatusCandidates(o).some((state:string)=>["assigned","partner_assigned","team_assigned","destination_warehouse_transfer_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt","received_at_destination","destination_warehouse_received"].includes(state));
+    return !(o.source==="farmer"&&o.route==="inter_district")&&o.dispatchStatus==="Ready for Dispatch"&&!alreadyProgressed&&(o.source!=="farmer"||o.qualityApproved===true)&&!["assigned","in_transit","arrived_at_hub","received"].includes(norm(o.localHubTransferStatus))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received"||legStatus==="received_at_destination")&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
+  };
   const allEligibleDispatchOrders=orders.filter(isBulkEligible);
   const selectedDispatchOrders=orders.filter((o:any)=>selectedOrders[o.source+":"+o.id]);
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isSelectableForOperations);
@@ -445,8 +453,14 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&["","awaiting_team_assignment"].includes(destinationLegStatus(o)));
   const selectedInterDistrictOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.route==="inter_district"&&(o.source==="warehouse"||selectedInterDistrictFarmerOrders.some((farmerOrder:any)=>farmerOrder.id===o.id)));
   const openTransferPartnerAssignment=(ordersToAssign:any[])=>{
-    setSelectedOrders(Object.fromEntries(ordersToAssign.map((order:any)=>[order.source+":"+order.id,true])));
-    if(ordersToAssign.length===1)setSelectedKey(ordersToAssign[0].source+":"+ordersToAssign[0].id);
+    const eligibleOrders=ordersToAssign.filter(isSelectableForOperations);
+    if(!eligibleOrders.length){
+      clearSelectedOrders();
+      toast("These transfers are already assigned, in transit, or arrived. Refresh the queue before continuing.",{icon:"ℹ️"});
+      return;
+    }
+    setSelectedOrders(Object.fromEntries(eligibleOrders.map((order:any)=>[order.source+":"+order.id,true])));
+    if(eligibleOrders.length===1)setSelectedKey(eligibleOrders[0].source+":"+eligibleOrders[0].id);
     setTransferTeamByGroup({});
     setTransferPreparationOpen(true);
   };
@@ -477,11 +491,42 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       if(!team||Number(team.capacity||0)<group.quantity){toast.error("Selected team does not have enough capacity for "+group.name);return;}
     }
     setWorking("assign-transfer-groups");
-    let assigned=0;let dispatched=0;const errors:string[]=[];const skipped:string[]=[];
+    let assigned=0;let dispatched=0;const errors:string[]=[];const skipped:string[]=[];let hadConflict=false;
     // Re-read the authoritative transfer queue immediately before writes.
     // The page refresh interval is not sufficient protection against a transfer
     // starting in another session while this assignment dialog remains open.
     let latestById=new Map<string,any>();
+    let latestWarehouseById=new Map<string,any>();
+    let latestWarehouseByOrderNumber=new Map<string,any>();
+    if(selectedInterDistrictOrders.some((order:any)=>order.source==="warehouse")){
+      try{
+        const latestResponse=await outgoingQuery.refetch({throwOnError:true});
+        const latestOutgoing=latestResponse.data?.data?.outgoing||[];
+        latestWarehouseById=new Map<string,any>();
+        latestWarehouseByOrderNumber=new Map<string,any>();
+        latestOutgoing.forEach((row:any)=>{
+          const orderId=String(row.orderId||row.orderMongoId||"");
+          const orderNumber=String(row.orderNumber||"");
+          const key=orderId||orderNumber;
+          if(!key)return;
+          const previous=latestWarehouseById.get(key);
+          const combined={
+            ...(previous||row),
+            ...row,
+            outgoingTransferStatuses:[...new Set([
+              ...(previous?.outgoingTransferStatuses||[]),
+              ...transferStatusCandidates(row),
+            ])],
+          };
+          latestWarehouseById.set(key,combined);
+          if(orderNumber)latestWarehouseByOrderNumber.set(orderNumber,combined);
+        });
+      }catch(e:any){
+        setWorking("");
+        toast.error("Could not verify the latest outgoing transfer status. Refresh and try again.");
+        return;
+      }
+    }
     if(selectedInterDistrictOrders.some((order:any)=>order.source==="farmer")){
       try{
         const latestResponse=await api.get("/warehouse/me/farmer-fulfillment-transfers");
@@ -494,11 +539,27 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         return;
       }
     }
+    const warehouseOrderKey=(order:any)=>String(order.orderId||order.orderNumber||order.id);
+    const warehouseOrdersToAssign=new Set<string>();
+    for(const order of selectedInterDistrictOrders.filter((item:any)=>item.source==="warehouse")){
+      const latest=latestWarehouseById.get(String(order.orderId||""))||latestWarehouseByOrderNumber.get(String(order.orderNumber||""));
+      if(!latest){
+        skipped.push((order.orderNumber||order.id)+" (not found in the latest outgoing queue)");
+        continue;
+      }
+      const status=destinationLegStatus(latest);
+      const dispatchStatus=dispatchStatusOf({...latest,source:"warehouse"});
+      if(["assigned","in_transit","arrived_at_destination","received_at_destination"].includes(status)||dispatchStatus!=="Ready for Dispatch"){
+        skipped.push((order.orderNumber||order.id)+" ("+(status||dispatchStatus).replace(/_/g," ")+")");
+        continue;
+      }
+      warehouseOrdersToAssign.add(warehouseOrderKey(order));
+    }
     // Preflight every ordinary warehouse order before creating any transfer.
     // This mirrors the single-order readiness audit and prevents a multi-select
     // batch from assigning only its first few orders before a later one fails.
     try{
-      const warehouseOrders=selectedInterDistrictOrders.filter((order:any)=>order.source==="warehouse");
+      const warehouseOrders=selectedInterDistrictOrders.filter((order:any)=>order.source==="warehouse"&&warehouseOrdersToAssign.has(warehouseOrderKey(order)));
       await Promise.all(warehouseOrders.map(async(order:any)=>{
         if(!order.orderId||!isDatabaseId(order.orderId))throw new Error((order.orderNumber||order.id)+": customer order database ID is missing or invalid");
         const response=await api.get("/warehouse/me/orders/"+encodeURIComponent(order.orderId)+"/fulfillment-check");
@@ -527,7 +588,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     }
     for(const group of transferPreparationGroups){
       const teamId=transferTeamByGroup[group.key];
-      const warehouseOrders=group.items.filter((order:any)=>order.source==="warehouse");
+      const warehouseOrders=group.items.filter((order:any)=>order.source==="warehouse"&&warehouseOrdersToAssign.has(warehouseOrderKey(order)));
       if(warehouseOrders.length){
         try{
           // Use the canonical bulk transfer-leg endpoint for warehouse orders.
@@ -547,6 +608,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         }catch(e:any){
           const detail=e?.response?.data?.detail;
           const message=typeof detail==="string"?detail:detail?.message||e?.message||"Bulk transfer partner assignment failed";
+          hadConflict=hadConflict||e?.status===409;
           errors.push(warehouseOrders.map((order:any)=>order.orderNumber||order.id).join(", ")+": "+message);
         }
       }
@@ -578,12 +640,18 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     }
     setWorking("");
     await refresh();
+    if(hadConflict){
+      setTransferPreparationOpen(false);
+      clearSelectedOrders();
+    }
     if(errors.length){
       toast.error(errors.slice(0,3).join("; "));
       return;
     }
     if(skipped.length&&assigned===0){
-      toast.error("No pickup team was assigned. These transfers have already been assigned, started, or arrived: "+skipped.slice(0,4).join("; "));
+      setTransferPreparationOpen(false);
+      clearSelectedOrders();
+      toast.error("No transfer partner was assigned. These orders are no longer eligible for transfer assignment: "+skipped.slice(0,4).join("; "));
       return;
     }
     if(skipped.length)toast.success("Assigned "+assigned+" transfer partner(s). Already assigned or started orders were left unchanged: "+skipped.slice(0,3).join("; "));
@@ -923,8 +991,9 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
             </>}
             {selected.source==="warehouse"&&selected.route==="same_district"&&(()=>{const recommendation=getRecommendedHub(selected);const chosen=getSelectedHubId(selected);const selectedPartner=partnerByOrder[selected.id]||"";const eligibleTeams=teams.filter((team:any)=>teamCanCarry(team,selected));return <div className="mt-2 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-semibold text-slate-800">Destination Local Hub</p>{recommendation&&<Badge className="border-0 bg-emerald-100 text-emerald-800">Recommended</Badge>}</div>{recommendation?<div className="rounded-lg border border-emerald-100 bg-white px-3 py-2"><p className="text-sm font-semibold text-slate-900">{recommendation.name||recommendation.warehouseName||"Local Hub"}</p><p className="mt-0.5 text-[11px] text-slate-600">{recommendation.address?.address||recommendation.address||recommendation.district||"Address not provided"}</p><p className="mt-1 text-[10px] font-medium text-emerald-700">{recommendation._recommendationSource==="distance"&&recommendation._recommendedDistanceKm!==null?"Nearest by delivery coordinates · "+recommendation._recommendedDistanceKm.toFixed(1)+" km":recommendation._recommendationSource==="service-area"?"Matched delivery locality coverage":"Matched delivery district"}</p></div>:<div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">{hubsQuery.isLoading?"Finding an active local hub…":"No active local hub matches this delivery address. Check the customer's address and the hub's service-area coverage."}</div>}<select aria-label="Warehouse local hub" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs" value={chosen} onChange={e=>setHubByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">Choose another active local hub</option>{hubs.filter((h:any)=>norm(h.status)==="active"&&h.deletedAt==null).map((h:any)=>{const d=geoDistanceKm(orderDestinationPoint(selected),h.location||h.coordinates);return <option key={String(h.id||h._id)} value={String(h.id||h._id)}>{h.name||h.warehouseName} · {h.district||"District unavailable"}{d!==null?" · "+d.toFixed(1)+" km":""}</option>})}</select><div className="space-y-1"><label className="block text-xs font-semibold text-slate-800">Approved Local Hub Pickup Partner</label><select aria-label="Local Hub pickup partner" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs" value={selectedPartner} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">{eligibleTeams.length?"Select partner with sufficient capacity":"No approved partner has sufficient capacity"}</option>{eligibleTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} · {team.vehicleNumber||team.vehicle} · {team.capacity} kg</option>)}</select></div>{selected.dispatchStatus==="Ready for Dispatch"&&<Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy||!chosen||!selectedPartner||!eligibleTeams.some((team:any)=>team.id===selectedPartner)} onClick={assignSelectedSameDistrictPartner}><Truck className="mr-2 h-4 w-4"/>Assign Pickup Partner<ArrowRight className="ml-2 h-4 w-4"/></Button>}{selected.dispatchStatus==="Partner Assigned"&&<div className="space-y-2"><p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">Partner assigned successfully. The order is available in Delivery Partner → Local Hub Transfers. The transfer remains pending until the partner clicks Start Transfer.</p><Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy} onClick={confirmSelectedSameDistrictDispatch}><Truck className="mr-2 h-4 w-4"/>Confirm &amp; Dispatch</Button></div>}{selected.dispatchStatus==="Dispatched / In Transit"&&<p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">Transfer started by the delivery partner. Track the transfer in the Local Hub Transfers section.</p>}</div>})()}
             {selected.source==="warehouse"&&selected.route==="nearby"&&!isBulkEligible(selected)&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"nearby")}>Verify packing &amp; dispatch to delivery</Button>}
-            {selectedDispatchOrders.length<=1&&selected.source==="warehouse"&&selected.route==="inter_district"&&selected.dispatchStatus==="Ready for Dispatch"&&<div className="mt-2 space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 p-3"><div><p className="text-xs font-bold text-violet-950">Next process · Transfer to destination warehouse</p><p className="mt-1 text-[11px] leading-4 text-violet-800">Confirm the active warehouse serving the customer’s delivery district and assign a transfer partner. This route does not use a Local Hub.</p></div>{destinationWarehouseMatches(selected).length===1?<div className="rounded-lg border border-violet-100 bg-white px-3 py-2"><p className="text-[11px] font-semibold text-slate-800">Destination warehouse</p><p className="text-xs text-violet-900">{destinationWarehouseMatches(selected)[0].name} · {destinationWarehouseMatches(selected)[0].district}</p></div>:<p className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-2 text-[11px] text-amber-900">{destinationWarehousesQuery.isLoading?"Checking active destination warehouse…":destinationWarehouseMatches(selected).length===0?"No active warehouse is configured for "+orderDestinationDistrict(selected)+". Add/activate the district warehouse before dispatch.":"Multiple active warehouses match this district. Resolve the duplicate warehouse configuration before dispatch."}</p>}<Button type="button" size="lg" className="h-11 w-full justify-center bg-emerald-700 text-sm font-bold text-white hover:bg-emerald-800" disabled={!!busy} onClick={event=>{event.preventDefault();event.stopPropagation();openTransferPartnerAssignment([selected]);}}><Truck className="mr-2 h-4 w-4"/>{busy?"Loading partner assignment…":"Assign destination warehouse & choose transfer partner"}<ArrowRight className="ml-2 h-4 w-4"/></Button></div>}
+            {selectedDispatchOrders.length<=1&&selected.source==="warehouse"&&selected.route==="inter_district"&&isSelectableForOperations(selected)&&<div className="mt-2 space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 p-3"><div><p className="text-xs font-bold text-violet-950">Next process · Transfer to destination warehouse</p><p className="mt-1 text-[11px] leading-4 text-violet-800">Confirm the active warehouse serving the customer’s delivery district and assign a transfer partner. This route does not use a Local Hub.</p></div>{destinationWarehouseMatches(selected).length===1?<div className="rounded-lg border border-violet-100 bg-white px-3 py-2"><p className="text-[11px] font-semibold text-slate-800">Destination warehouse</p><p className="text-xs text-violet-900">{destinationWarehouseMatches(selected)[0].name} · {destinationWarehouseMatches(selected)[0].district}</p></div>:<p className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-2 text-[11px] text-amber-900">{destinationWarehousesQuery.isLoading?"Checking active destination warehouse…":destinationWarehouseMatches(selected).length===0?"No active warehouse is configured for "+orderDestinationDistrict(selected)+". Add/activate the district warehouse before dispatch.":"Multiple active warehouses match this district. Resolve the duplicate warehouse configuration before dispatch."}</p>}<Button type="button" size="lg" className="h-11 w-full justify-center bg-emerald-700 text-sm font-bold text-white hover:bg-emerald-800" disabled={!!busy} onClick={event=>{event.preventDefault();event.stopPropagation();openTransferPartnerAssignment([selected]);}}><Truck className="mr-2 h-4 w-4"/>{busy?"Loading partner assignment…":"Assign destination warehouse & choose transfer partner"}<ArrowRight className="ml-2 h-4 w-4"/></Button></div>}
             {selected.source==="warehouse"&&selected.route==="inter_district"&&selected.dispatchStatus==="Dispatched / In Transit"&&<div className="mt-2 rounded-xl border border-blue-200 bg-blue-50 p-3"><p className="text-xs font-semibold text-blue-900">Transfer dispatched – awaiting destination receipt</p><p className="mt-1 text-[11px] leading-4 text-blue-800">Do not create another transfer. The destination warehouse must confirm the received quantity and condition before final delivery assignment.</p></div>}
+            {selected.source==="warehouse"&&selected.route==="inter_district"&&selected.dispatchStatus==="Arrived at Destination"&&<div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-semibold text-amber-950">Transfer already arrived – assignment is locked</p><p className="mt-1 text-[11px] leading-4 text-amber-900">Do not assign another transfer partner. Confirm the shipment’s physical receipt in Incoming Stock before continuing.</p><a href="/warehouse/incoming" className="mt-2 inline-flex text-xs font-semibold text-emerald-800 underline underline-offset-2">Open Incoming Stock</a></div>}
             {isBulkEligible(selected)&&selected.route!=="inter_district"&&!(selected.source==="warehouse"&&selected.route==="same_district")&&<Button size="lg" className="mt-2 h-11 w-full justify-center bg-emerald-700 text-sm font-bold text-white shadow-sm hover:bg-emerald-800" disabled={!!busy||(selected.route==="nearby"&&selected.source==="farmer"&&Boolean(selected.nearbyDeliveryPublished||selected.deliveryPartnerId))||(selected.route==="same_district"&&selected.source==="warehouse"&&!getSelectedHubId(selected))} onClick={()=>{if(selected.source==="farmer"&&selected.route==="inter_district"&&destinationLegStatus(selected)==="received_at_destination"){act(selected,"hub-handoff");}else if(selected.source==="farmer"&&selected.route==="inter_district"){openTransferPartnerAssignment([selected]);}else act(selected,selected.route==="nearby"?"nearby":selected.route==="same_district"?(selected.source==="farmer"&&selected.currentWarehouseRole==="destination"?"hub-handoff":"same"):"destination");}}><Truck className="mr-2 h-5 w-5"/>{busy?"Publishing order…":selected.route==="nearby"?(selected.source==="farmer"?"Publish to Delivery Partners":"Publish delivery request"):selected.route==="same_district"?(selected.source==="farmer"?(selected.currentWarehouseRole==="destination"?"Continue same-district route to local hub":"Create local-hub transfer"):"Dispatch to local hub"):selected.source==="warehouse"?"Assign destination & transfer team, then dispatch":(destinationLegStatus(selected)==="received_at_destination"&&selected.currentWarehouseRole==="destination"?"Continue to local hub":"Prepare transfer & assign pickup team")}<ArrowRight className="ml-2 h-4 w-4"/></Button>}
             {selected.route==="route_review"&&(()=>{const reason=firstText(selected.routeReviewReason,selected.routeReviewDetails,selected.routeDecisionReason,selected.routeIssue,selected.routeError,selected.locationIssue,selected.locationValidationMessage,selected.validationMessage,selected.reviewReason,selected.exceptionReason,selected.routingError)||(!getDeliveryAddress(selected)?"Customer delivery address is missing.":!orderDestinationDistrict(selected)?"Delivery district is missing or could not be identified.":"The delivery route needs review before dispatch.");const addressValue=routeCorrection[selected.id]?.address??(typeof (selected.deliveryAddress||selected.shippingAddress)==="string"?(selected.deliveryAddress||selected.shippingAddress):firstText(selected.deliveryAddress?.addressLine1,selected.deliveryAddress?.street,selected.deliveryAddress?.line1,selected.shippingAddress?.addressLine1,selected.shippingAddress?.street)||"");const localityValue=routeCorrection[selected.id]?.locality??String(firstText(selected.deliveryAddress?.locality,selected.deliveryAddress?.city,selected.deliveryAddress?.town,selected.deliveryLocality,selected.deliveryCity)||"");const districtValue=routeCorrection[selected.id]?.district??String(firstText(selected.deliveryAddress?.district,selected.deliveryDistrict,selected.destinationDistrict,selected.customerDistrict)||"");return <div className="space-y-3">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">

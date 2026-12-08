@@ -87,17 +87,14 @@ export function NotificationBell() {
   const sessionUser = session?.user as any;
   const isWarehouseUser = sessionStatus === "authenticated" && sessionUser?.role === "warehouse";
 
-  // The collection-queue endpoint repairs missed packed-transfer pickup records
-  // and backfills the warehouse manager's in-app notification. Run it from the
-  // shared header for signed-in warehouse users, not only after they discover
-  // and open the Incoming Stock page themselves.
   useQuery({
     queryKey: ["warehousePickupNotificationSync", sessionUser?.id || sessionUser?.email || "warehouse"],
     queryFn: () => api.get("/warehouse/me/collections", { params: { status: "all" } }),
     enabled: isWarehouseUser,
-    refetchInterval: 15000,
+    refetchInterval: 60000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
-    retry: 1,
+    retry: false,
   });
 
   useEffect(() => {
@@ -114,10 +111,11 @@ export function NotificationBell() {
   const { data: countData } = useQuery({
     queryKey: [...NOTIFICATIONS_QUERY_KEY, "count"],
     queryFn: () => api.get("/notifications/unread/count"),
-    enabled: true,
-    refetchInterval: 3000,
-    refetchIntervalInBackground: true,
+    enabled: sessionStatus === "authenticated",
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
+    retry: false,
   });
 
   const { data: listData, refetch: refetchList } = useQuery({

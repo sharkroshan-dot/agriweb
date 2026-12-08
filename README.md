@@ -565,7 +565,23 @@ how the AI price check is working in the create RFQ page
 
 again it display only one order in the fullfillment&dispatch page so check and correct it and display the all order after packing 
 
-if the orders are reciverd from the other warehouse then it displayed in the recieved from Other WH because they have seperate section for this in the incoming stock page 
+what are the order and what is current status and where it can display for the next process i want complete all status with pages and particular section  for the normal customer orders
+
+
+why in the page they hav pickup the order in the farm only the farmer fullfillment order and that order is nearby in that case only display the order then why display all the order 
+
+the page is mainly used to delivery the order to customer which means final delivery 
+
+Required workflow
+Inter-District Transfer
+
+Source Warehouse → Transfer Partner → Destination Warehouse → Receive Stock → Reclassify Route
+Nearby Direct Delivery
+
+Destination Warehouse → Assign Delivery Partner → Plan Route → Customer → OTP → Delivered
+Same-District Warehouse Route
+
+Destination Warehouse → Local Hub → Confirm Receipt → Publish for Delivery → Final Delivery Partner → Customer → OTP → Delivered
 
 
 

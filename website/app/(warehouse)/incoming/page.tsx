@@ -15,6 +15,7 @@ import { api } from "../../lib/api/client";
 import toast from "react-hot-toast";
 import { WarehousePageHeader } from "../../components/warehouse/warehouse-page-header";
 import { QRCodeSVG } from "qrcode.react";
+import { isIncomingFromOtherWarehouse } from "../../lib/utils/incoming-warehouse-transfer";
 
 const statusColors: Record<string, string> = {
   scheduled: "bg-blue-500/10 text-blue-600 border-blue-500/20",
@@ -71,6 +72,16 @@ const isFarmerPackedIncoming = (item: any) => {
   if (item?.packingRequired === false) return true;
   if (item?.packingRequired === true) return false;
   return Boolean(item?.orderId && item?.pickupRouteId);
+};
+
+const sameIncomingOrder = (left: any, right: any) => {
+  const leftKeys = [left?.orderId, left?.orderNumber, left?.id, left?._id]
+    .map((value: any) => String(value || "").trim())
+    .filter(Boolean);
+  const rightKeys = [right?.orderId, right?.orderNumber, right?.id, right?._id]
+    .map((value: any) => String(value || "").trim())
+    .filter(Boolean);
+  return leftKeys.some((key: string) => rightKeys.includes(key));
 };
 
 const getFarmDisplayName = (item: any) =>
@@ -203,11 +214,51 @@ export default function WarehouseIncomingPage() {
   const receivedWarehouseOrders = useMemo(() => {
     const raw = transferPayload?.data?.transfers ?? transferPayload?.transfers ?? [];
     const rows: any[] = Array.isArray(raw) ? raw : [];
-    return rows.filter((row: any) => {
+    const destinationTransfers = rows.filter((row: any) => {
       const role = String(row.currentWarehouseRole || "").toLowerCase();
       return role === "destination";
     });
-  }, [transferPayload]);
+    const rawIncoming = incomingData?.data?.incoming;
+    const incomingItems: any[] = Array.isArray(rawIncoming)
+      ? rawIncoming
+      : Array.isArray(rawIncoming?.items)
+        ? rawIncoming.items
+        : Array.isArray(rawIncoming?.results)
+          ? rawIncoming.results
+          : [];
+    const transferKeys = new Set(destinationTransfers.flatMap((row: any) =>
+      [row.orderId, row.id, row._id, row.orderNumber].map((value: any) => String(value || "").trim()).filter(Boolean)
+    ));
+    const incomingTransfers = incomingItems.filter((item: any) =>
+      isIncomingFromOtherWarehouse(item) ||
+      [item.orderId, item.orderNumber].some((value: any) => transferKeys.has(String(value || "").trim()))
+    );
+    const byOrder = new Map<string, any>();
+    destinationTransfers.forEach((row: any) => {
+      const key = String(row.orderId || row.orderNumber || row.id || row._id);
+      byOrder.set(key, { ...row, incomingItems: [] });
+    });
+    incomingTransfers.forEach((item: any) => {
+      const key = String(item.orderId || item.orderNumber || item.id || item._id);
+      const existing = byOrder.get(key) || [...byOrder.values()].find((row: any) =>
+        [row.orderId, row.orderNumber, row.id, row._id].some((value: any) => String(value || "").trim() === key)
+      );
+      if (existing) {
+        existing.incomingItems = [...(existing.incomingItems || []), item];
+        existing.sourceMode = item.sourceMode || existing.sourceMode;
+        existing.sourceWarehouseName = item.sourceWarehouseName || existing.sourceWarehouseName;
+        existing.transferStatus = item.transferStatus || existing.transferStatus;
+      } else {
+        byOrder.set(key, {
+          ...item,
+          currentWarehouseRole: "destination",
+          transferStatus: item.transferStatus || item.status,
+          incomingItems: [item],
+        });
+      }
+    });
+    return [...byOrder.values()];
+  }, [transferPayload, incomingData]);
   const handleInboundTransferAction = async (order: any, action: "receive" | "hub") => {
     const id = String(order.id || order.orderId || order._id || "");
     if (!id) { toast.error("Transfer is missing its order identifier."); return; }
@@ -241,7 +292,10 @@ export default function WarehouseIncomingPage() {
       all: items.length,
       received_warehouse: receivedWarehouseOrders.length,
       farmer: items.filter((item: any) => isFarmerPackedIncoming(item)).length,
-      warehouse: items.filter((item: any) => !isFarmerPackedIncoming(item)).length,
+      warehouse: items.filter((item: any) =>
+        !isFarmerPackedIncoming(item) && !isIncomingFromOtherWarehouse(item) &&
+        !receivedWarehouseOrders.some((transfer: any) => sameIncomingOrder(item, transfer))
+      ).length,
     };
   }, [incomingData, receivedWarehouseOrders]);
 
@@ -280,9 +334,11 @@ export default function WarehouseIncomingPage() {
       .filter((item: any) => {
         const partnerName = String(item.deliveryPartnerName || item.pickupTeamName || item.collectionTeamName || item.assignedPartnerName || "").trim().toLowerCase();
         if (selectedPartner !== "all" && partnerName !== selectedPartner) return false;
-        if (fulfillmentFilter === "received_warehouse") return false;
+        const receivedFromOtherWarehouse = isIncomingFromOtherWarehouse(item) ||
+          receivedWarehouseOrders.some((transfer: any) => sameIncomingOrder(item, transfer));
+        if (fulfillmentFilter === "received_warehouse") return receivedFromOtherWarehouse;
         if (fulfillmentFilter === "farmer") return isFarmerPackedIncoming(item);
-        if (fulfillmentFilter === "warehouse") return !isFarmerPackedIncoming(item);
+        if (fulfillmentFilter === "warehouse") return !isFarmerPackedIncoming(item) && !receivedFromOtherWarehouse;
         return true;
       })
       .filter((item: any) => statusFilter === "all" || item.displayStatus === statusFilter)
@@ -309,7 +365,7 @@ export default function WarehouseIncomingPage() {
       stagePriority(a) - stagePriority(b) ||
       new Date(a.expectedDate || a.createdAt || 0).getTime() - new Date(b.expectedDate || b.createdAt || 0).getTime()
     );
-  }, [incomingData, searchTerm, statusFilter, fulfillmentFilter, dateFilter, deliveryPartnerFilter]);
+  }, [incomingData, receivedWarehouseOrders, searchTerm, statusFilter, fulfillmentFilter, dateFilter, deliveryPartnerFilter]);
 
   const selectedIncomingRow =
     incomingList.find((item: any) => String(item.id || item._id) === selectedIncomingId) ||
@@ -1012,7 +1068,7 @@ export default function WarehouseIncomingPage() {
           <Card className="border-slate-200 shadow-sm">
             <div className="border-b bg-slate-50/70 px-4 py-3"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-900">Operations</h2><Badge variant="outline">{fulfillmentFilter === "received_warehouse" ? "Transfer" : selectedIncomingIds.length > 0 ? selectedIncomingIds.length + " selected" : "Single shipment"}</Badge></div></div>
             <CardContent className="space-y-4 p-4">
-              {fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const transferId = String(selectedTransfer.id || selectedTransfer.orderId || selectedTransfer._id || ""); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p></div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">Already packed · No bulk receiving or repacking required.</p></div><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Confirm destination receipt, reclassify its route and continue delivery there. Do not send it back to Incoming Stock, Farmer Fulfillment or Order Packing.</p></>; })() :
+              {fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openReceiveDialog(receivableItems[0])}><Package className="mr-2 h-4 w-4" />Receive Warehouse Transfer{receivableItems.length > 1 ? " (" + receivableItems.length + " lines)" : ""}</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
               selectedIncomingIds.length > 0 ? <>
                 <div className="space-y-1"><p className="text-sm font-semibold text-slate-900">{selectedBatchItems.length} selected shipments</p><p className="text-xs text-muted-foreground">Every selected order is listed below. Actions are grouped by workflow stage and fulfillment type, so each order receives the correct next action.</p></div>
                 <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-2">

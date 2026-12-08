@@ -8,7 +8,10 @@ from fastapi import HTTPException
 from app.api.v1 import warehouse as warehouse_api
 from app.api.v1.warehouse import (
     WarehouseRouteCorrectionRequest,
+    _is_outgoing_transfer_ready,
     _is_warehouse_dispatch_task,
+    _normalized_transfer_statuses,
+    _preferred_transfer_status,
     _packing_task_fully_dispatched,
     _reconcile_dispatched_packing_tasks,
 )
@@ -25,6 +28,72 @@ def test_legacy_order_with_matching_warehouse_packing_task_is_dispatchable():
     task = {"orderId": order_id, "warehouseId": warehouse_id}
 
     assert _is_warehouse_dispatch_task(order, task, str(warehouse_id))
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "pending",
+        "packed",
+        "verified",
+        "ready_for_dispatch",
+        "ready for dispatch",
+        "ready-to-dispatch",
+        "quality_approved",
+        "qc_passed",
+        "to_route",
+        "ready_for_transfer",
+        "ready for transfer",
+        "received_transfer",
+        "stored",
+        "consolidated",
+        "consolidation_portions_received",
+        "packing_complete",
+        "packing_completed",
+        "dispatched",
+    ],
+)
+def test_transfer_readiness_accepts_packed_status_variants(status):
+    assert _is_outgoing_transfer_ready({"status": status})
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "in_transit",
+        "arrived_at_destination",
+        "destination_warehouse_arrived_pending_receipt",
+        "received",
+        "received_at_destination",
+        "destination_warehouse_received",
+        "cancelled",
+    ],
+)
+def test_transfer_readiness_rejects_started_or_terminal_statuses(status):
+    assert not _is_outgoing_transfer_ready({"status": status})
+
+
+def test_transfer_statuses_keep_arrival_when_transfer_status_is_stale():
+    transfer_leg = {"transferStatus": "destination_warehouse_transfer_assigned"}
+    outgoing = {
+        "transferStatus": "destination_warehouse_transfer_assigned",
+        "status": "arrived_at_destination",
+    }
+    statuses = _normalized_transfer_statuses(
+        transfer_leg,
+        outgoing,
+    )
+
+    assert "destination_warehouse_transfer_assigned" in statuses
+    assert "arrived_at_destination" in statuses
+    assert _preferred_transfer_status(transfer_leg, outgoing) == "arrived_at_destination"
+
+
+def test_transfer_status_resolution_prefers_receipt_over_arrival():
+    assert _preferred_transfer_status(
+        {"transferStatus": "arrived_at_destination"},
+        {"destinationTransferStatus": "received_at_destination"},
+    ) == "received_at_destination"
 
 
 def test_warehouse_dispatch_task_rejects_non_warehouse_orders():
@@ -176,6 +245,11 @@ async def test_inter_district_dispatch_finds_outgoing_rows_with_string_reference
 
     find_many = AsyncMock(side_effect=find_outgoing)
     monkeypatch.setattr(warehouse_api.outgoing_stock_repository, "find_many", find_many)
+    monkeypatch.setattr(
+        warehouse_api,
+        "warehouse_fulfillment_check",
+        AsyncMock(return_value={"data": {"readyForDispatch": True}}),
+    )
     monkeypatch.setattr(
         warehouse_api,
         "warehouse_for_district",

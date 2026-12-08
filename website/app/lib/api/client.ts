@@ -98,6 +98,9 @@ function extractErrorMessage(text: string, fallback: string): string {
 
     if (err?.message) return String(err.message);
     if (typeof parsed?.detail === "string") return parsed.detail;
+    if (parsed?.detail && typeof parsed.detail === "object" && parsed.detail.message) {
+      return String(parsed.detail.message);
+    }
     if (details.length) {
       const messages = details.map((item: any) =>
         humanizeApiValidationError(item?.field || item?.loc?.[item.loc.length - 1], item?.message || item?.msg)
@@ -165,19 +168,7 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
       if (firstError?.name === "AbortError") {
         throw new Error(`Request timeout: ${method} ${url}`);
       }
-      try {
-        response = await fetch(url, {
-          method,
-          headers,
-          credentials: "include",
-          // Keep the fallback attempt under the same deadline as the first
-          // request; otherwise a network failure can leave a page waiting.
-          signal: controller.signal,
-          body: options.body === undefined ? undefined : bodyIsFormData ? options.body as FormData : JSON.stringify(options.body),
-        });
-      } catch {
-        throw new Error(`Network error: ${method} ${url} (${firstError?.message || firstError})`);
-      }
+      throw new Error(`Network error: ${method} ${url} (${firstError?.message || firstError})`);
     } finally {
       clearTimeout(timeoutId);
     }
@@ -196,7 +187,9 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
 
 if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(extractErrorMessage(text, `Request failed with status ${response.status}`));
+    const error = new Error(extractErrorMessage(text, `Request failed with status ${response.status}`));
+    Object.assign(error, { status: response.status });
+    throw error;
   }
 
   if (response.status === 204) {
