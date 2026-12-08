@@ -494,7 +494,11 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       await Promise.all(warehouseOrders.map(async(order:any)=>{
         if(!order.orderId||!isDatabaseId(order.orderId))throw new Error((order.orderNumber||order.id)+": customer order database ID is missing or invalid");
         const response=await api.get("/warehouse/me/orders/"+encodeURIComponent(order.orderId)+"/fulfillment-check");
-        const audit=response?.data||response;
+        // Axios response.data is the API envelope { success, data: { readyForDispatch, ... } }.
+        // Unwrap both layers; reading only response.data makes readyForDispatch undefined
+        // and incorrectly blocks every order with the generic "not ready" message.
+        const apiPayload=response?.data??response;
+        const audit=apiPayload?.data??apiPayload;
         if(!audit?.readyForDispatch){
           const missing=(audit?.missingItems||[]).map((item:any)=>item.productName||item.productId||"shipment item");
           const outgoing=(audit?.missingOutgoing||[]).map((item:any)=>item.productName||item.productId||"shipment item");
