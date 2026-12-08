@@ -410,18 +410,6 @@ export default function WarehouseIncomingPage() {
       !alreadyReceived;
   });
   const selectedBatchItems = incomingList.filter((item: any) => selectedIncomingIds.includes(String(item.id || item._id)));
-  const selectedTransferRows = visibleReceivedWarehouseOrders.filter((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)));
-  const selectedTransferIncomingItems = selectedTransferRows.flatMap((transfer: any) => Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer]);
-  const selectedTransferReceivableItems = selectedTransferIncomingItems.filter(canSelectForBatchReceipt);
-  const selectedTransferQualityItems = selectedTransferIncomingItems.filter(canSelectForBatchQuality);
-  const selectedTransferApprovedItems = selectedTransferIncomingItems.filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item));
-  const selectedTransferPrimaryAction = selectedTransferReceivableItems.length
-    ? { label: "Receive Selected Transfers", count: selectedTransferReceivableItems.length, stage: "receive" }
-    : selectedTransferQualityItems.length
-      ? { label: "Quality Check Selected Transfers", count: selectedTransferQualityItems.length, stage: "quality" }
-      : selectedTransferApprovedItems.length
-        ? { label: "Continue to Fulfillment & Dispatch", count: selectedTransferApprovedItems.length, stage: "dispatch" }
-        : null;
   const canSelectForBatchReceipt = (item: any) => {
     const status = String(item.status || "").toLowerCase();
     const arrived = Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
@@ -446,6 +434,18 @@ export default function WarehouseIncomingPage() {
   const canSelectForBatchAction = (item: any) =>
     canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForNextProcess(item) ||
     String(item.status || "").toLowerCase() === "rejected";
+  const selectedTransferRows = visibleReceivedWarehouseOrders.filter((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)));
+  const selectedTransferIncomingItems = selectedTransferRows.flatMap((transfer: any) => Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer]);
+  const selectedTransferReceivableItems = selectedTransferIncomingItems.filter(canSelectForBatchReceipt);
+  const selectedTransferQualityItems = selectedTransferIncomingItems.filter(canSelectForBatchQuality);
+  const selectedTransferApprovedItems = selectedTransferIncomingItems.filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item));
+  const selectedTransferPrimaryAction = selectedTransferReceivableItems.length
+    ? { label: "Receive Selected Transfers", count: selectedTransferReceivableItems.length, stage: "receive" }
+    : selectedTransferQualityItems.length
+      ? { label: "Quality Check Selected Transfers", count: selectedTransferQualityItems.length, stage: "quality" }
+      : selectedTransferApprovedItems.length
+        ? { label: "Continue to Fulfillment & Dispatch", count: selectedTransferApprovedItems.length, stage: "dispatch" }
+        : null;
   const batchEligibleItems = selectedBatchItems.filter((item: any) => canSelectForBatchReceipt(item));
   const selectedBatchFarmerReceipts = batchEligibleItems.filter((item: any) => isFarmerPackedIncoming(item));
   const selectedBatchWarehouseReceipts = batchEligibleItems.filter((item: any) => !isFarmerPackedIncoming(item));
