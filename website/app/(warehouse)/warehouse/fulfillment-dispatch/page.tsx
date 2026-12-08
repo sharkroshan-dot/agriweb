@@ -527,16 +527,31 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     }
     for(const group of transferPreparationGroups){
       const teamId=transferTeamByGroup[group.key];
-      for(const order of group.items){
+      const warehouseOrders=group.items.filter((order:any)=>order.source==="warehouse");
+      if(warehouseOrders.length){
         try{
-          if(order.source==="warehouse"){
-            if(!order.id||!isDatabaseId(order.id))throw new Error("Outgoing shipment reference is missing or invalid");
-            if(!order.orderId||!isDatabaseId(order.orderId))throw new Error("Customer order database ID is missing or invalid");
-            await api.post("/warehouse/me/outgoing/"+encodeURIComponent(order.id)+"/inter-district-dispatch",undefined,{params:{deliveryPartnerId:teamId}});
-            assigned++;
-            dispatched++;
-            continue;
-          }
+          // Use the canonical bulk transfer-leg endpoint for warehouse orders.
+          // The old per-outgoing endpoint performs a separate dispatch operation
+          // and can reject otherwise valid multi-order batches with HTTP 409.
+          const response=await api.post("/warehouse/me/warehouse-fulfillment-transfers/assign-partner",{
+            orders:warehouseOrders.map((order:any)=>({
+              orderId:order.orderId,
+              deliveryPartnerId:teamId,
+              destinationWarehouseId:String(group.warehouse?.id||group.warehouse?._id||""),
+            })),
+          });
+          const payload=response?.data??response;
+          const result=payload?.data??payload;
+          const count=Number(result?.count??result?.assignments?.length??warehouseOrders.length);
+          assigned+=count;
+        }catch(e:any){
+          const detail=e?.response?.data?.detail;
+          const message=typeof detail==="string"?detail:detail?.message||e?.message||"Bulk transfer partner assignment failed";
+          errors.push(warehouseOrders.map((order:any)=>order.orderNumber||order.id).join(", ")+": "+message);
+        }
+      }
+      for(const order of group.items.filter((item:any)=>item.source==="farmer")){
+        try{
           const latest=latestById.get(String(order.id));
           if(!latest){
             skipped.push((order.orderNumber||order.id)+" (not found in latest transfer queue)");
@@ -548,15 +563,12 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
             continue;
           }
           if(legStatus==="awaiting_team_assignment"){
-            // Ensure the manifest exists even for legacy parent statuses that
-            // predate the transfer-leg record, then assign the selected team.
             await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
             await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           }else{
             if(!latest.destinationWarehouseId){
               await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
             }
-            // Create the manifest before assigning the pickup team.
             await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
             await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
           }
