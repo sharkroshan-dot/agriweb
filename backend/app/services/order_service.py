@@ -1372,21 +1372,42 @@ class OrderService:
                 except Exception:
                     logger.exception("Failed to update product stock projection for %s", product_id)
 
-        # Every time the farmer starts Processing, require an explicit
-        # fulfillment-route choice. This also repairs legacy orders that were
-        # previously auto-defaulted to Farmer Fulfillment.
+        # Only initialize the route-selection step for a genuinely untouched
+        # order. A status retry/replay must never erase fulfillment progress,
+        # packing work, an assigned partner, or a warehouse transfer already
+        # recorded on the order.
         if role == "farmer" and new_status == OrderStatus.PROCESSING:
-            await order_repository.update(
-                {"_id": order["_id"]},
-                {
-                    "fulfillmentMethod": None,
-                    "fulfillmentRouteSelected": False,
-                    "fulfillmentRouteVersion": 0,
-                    "deliveryResponsibility": None,
-                    "fulfillmentStage": FulfillmentStage.PENDING.value,
-                    "updatedAt": datetime.utcnow(),
-                },
-            )
+            fulfillment_stage = str(order.get("fulfillmentStage") or "").strip().lower()
+            warehouse_stage = str(
+                order.get("warehouseFulfillmentStage")
+                or order.get("warehouseStage")
+                or ""
+            ).strip().lower()
+            has_fulfillment_progress = any((
+                fulfillment_stage not in ("", FulfillmentStage.PENDING.value),
+                warehouse_stage not in ("", "pending"),
+                bool(order.get("fulfillmentRouteSelected")),
+                bool(order.get("packingStarted") or order.get("packing_started")),
+                bool(order.get("packingComplete") or order.get("packing_complete")),
+                bool(order.get("packingCompletedAt") or order.get("packing_completed_at")),
+                bool(order.get("deliveryDecision")),
+                bool(order.get("deliveryPartnerId") or order.get("deliveryPartnerJobId")),
+                bool(order.get("deliveryAssignmentId")),
+                bool(order.get("transferStatus") or order.get("warehouseTransferId")),
+                bool(order.get("warehouseTransferStatus")),
+            ))
+            if not has_fulfillment_progress:
+                await order_repository.update(
+                    {"_id": order["_id"]},
+                    {
+                        "fulfillmentMethod": None,
+                        "fulfillmentRouteSelected": False,
+                        "fulfillmentRouteVersion": 0,
+                        "deliveryResponsibility": None,
+                        "fulfillmentStage": FulfillmentStage.PENDING.value,
+                        "updatedAt": datetime.utcnow(),
+                    },
+                )
 
         if success and new_status in (OrderStatus.CANCELLED, OrderStatus.REFUNDED) and int(order.get("pointsRedeemed") or 0) > 0:
             try:

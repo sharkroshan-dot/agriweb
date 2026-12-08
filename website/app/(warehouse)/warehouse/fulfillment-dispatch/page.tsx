@@ -494,6 +494,32 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         return;
       }
     }
+    // Preflight every ordinary warehouse order before creating any transfer.
+    // This mirrors the single-order readiness audit and prevents a multi-select
+    // batch from assigning only its first few orders before a later one fails.
+    try{
+      const warehouseOrders=selectedInterDistrictOrders.filter((order:any)=>order.source==="warehouse");
+      await Promise.all(warehouseOrders.map(async(order:any)=>{
+        if(!order.orderId||!isDatabaseId(order.orderId))throw new Error((order.orderNumber||order.id)+": customer order database ID is missing or invalid");
+        const response=await api.get("/warehouse/me/orders/"+encodeURIComponent(order.orderId)+"/fulfillment-check");
+        const audit=response?.data||response;
+        if(!audit?.readyForDispatch){
+          const missing=(audit?.missingItems||[]).map((item:any)=>item.productName||item.productId||"shipment item");
+          const outgoing=(audit?.missingOutgoing||[]).map((item:any)=>item.productName||item.productId||"shipment item");
+          const reasons=[
+            !audit?.allPackingVerified?"packing verification is incomplete":null,
+            missing.length?"packed quantity is incomplete for "+missing.join(", "):null,
+            outgoing.length?"outgoing shipment quantity is incomplete for "+outgoing.join(", "):null,
+            audit?.shortagePending?"a stock shortage is still unresolved":null,
+          ].filter(Boolean);
+          throw new Error((order.orderNumber||order.id)+": "+(reasons.join("; ")||"order is not ready for dispatch"));
+        }
+      }));
+    }catch(error:any){
+      setWorking("");
+      toast.error(error?.response?.data?.detail?.message||error?.response?.data?.detail||error?.message||"Packing verification failed. No transfer partners were assigned.");
+      return;
+    }
     for(const group of transferPreparationGroups){
       const teamId=transferTeamByGroup[group.key];
       for(const order of group.items){
@@ -501,7 +527,6 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
           if(order.source==="warehouse"){
             if(!order.id||!isDatabaseId(order.id))throw new Error("Outgoing shipment reference is missing or invalid");
             if(!order.orderId||!isDatabaseId(order.orderId))throw new Error("Customer order database ID is missing or invalid");
-            await api.get("/warehouse/me/orders/"+encodeURIComponent(order.orderId)+"/fulfillment-check");
             await api.post("/warehouse/me/outgoing/"+encodeURIComponent(order.id)+"/inter-district-dispatch",undefined,{params:{deliveryPartnerId:teamId}});
             assigned++;
             dispatched++;
