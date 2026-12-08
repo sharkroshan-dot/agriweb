@@ -12828,14 +12828,16 @@ async def assign_warehouse_transfer_partners(
                 outgoing_result = await outgoing_collection.update_one(
                     {"_id": outgoing_document["_id"]},
                     {"$set": {
-                        "status": "dispatched",
+                        # Partner assignment is not physical departure. Keep the
+                        # outgoing line dispatch-ready until the partner explicitly
+                        # starts the warehouse transfer from their login.
+                        "status": "ready_for_dispatch",
                         "transferStatus": "destination_warehouse_transfer_assigned",
                         "destinationWarehouseId": ObjectId(destination_id),
                         "destinationFacilityType": "warehouse",
                         "assignedDeliveryPartnerId": ObjectId(partner_id),
                         "assignedPartnerUserId": ObjectId(partner_user_id),
                         "transferLegId": ObjectId(leg_id),
-                        "dispatchedAt": now,
                         "updatedAt": now,
                     }},
                 )
