@@ -10270,30 +10270,96 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
         and not outgoing
     ):
         raise HTTPException(status_code=404, detail="Warehouse order not found for this warehouse")
-    required = [{"productId": str(i.get("productId")), "variantId": str(i.get("variantId") or ""), "quantity": float(i.get("quantity") or 0), "productName": i.get("productName") or "Product"} for i in (order.get("items") or [])]
-    packed = {}
-    for t in tasks:
-        for line in (t.get("packingItems") or []):
-            packed[str(line.get("itemKey"))] = float(line.get("packedQuantity") or 0)
-    missing=[]
-    for i in required:
-        key=f"{i['productId']}:{i['variantId']}"
-        qty=packed.get(key, 0.0)
-        if qty + 1e-9 < i["quantity"]:
-            missing.append({**i, "packedQuantity": qty})
-    all_verified=bool(tasks) and all(t.get("verified") is True for t in tasks) and not missing
-    outgoing_keys={(str(x.get("productId")), str(x.get("variantId") or "")): float(x.get("quantity") or 0) for x in outgoing}
-    missing_outgoing=[]
-    for i in required:
-        qty=outgoing_keys.get((i["productId"],i["variantId"]),0)
-        if qty + 1e-9 < i["quantity"]: missing_outgoing.append({**i,"outgoingQuantity":qty})
-    shortage_pending = bool(order.get("shortageResolutionRequired")) or str(order.get("warehouseFulfillmentStage") or "") == "shortage_pending"
-    # A resolved Cancel/Refund shortage changes the final order quantities.
-    # Dispatch is evaluated against those final quantities, never the original
-    # customer-requested quantity.
-    final_quantity_complete = not missing
-    ready=all_verified and final_quantity_complete and not missing_outgoing and not shortage_pending and str(order.get("warehouseFulfillmentStage")) in ("ready_for_dispatch","delivery_decision")
-    return {"success":True,"data":{"orderId":order_id,"orderNumber":order.get("orderNumber"),"readyForDispatch":ready,"packingComplete":not missing,"allPackingVerified":all_verified,"outgoingComplete":not missing_outgoing,"shortagePending":shortage_pending,"missingItems":missing,"missingOutgoing":missing_outgoing,"taskCount":len(tasks),"outgoingCount":len(outgoing)}}
+    required = [
+        {
+            "productId": str(i.get("productId")),
+            "variantId": str(i.get("variantId") or ""),
+            "quantity": float(i.get("quantity") or 0),
+            "productName": i.get("productName") or "Product",
+        }
+        for i in (order.get("items") or [])
+    ]
+
+    # Use the order's explicitly linked packing task when available. Legacy
+    # orders can have older/reopened task rows; choosing the latest current task
+    # avoids letting a stale historical task block a completed packing run.
+    current_task = None
+    linked_task_id = str(order.get("packingTaskId") or "")
+    if linked_task_id:
+        current_task = next((t for t in tasks if str(t.get("_id") or t.get("id") or "") == linked_task_id), None)
+    if current_task is None and tasks:
+        current_task = max(
+            tasks,
+            key=lambda t: str(t.get("updatedAt") or t.get("verifiedAt") or t.get("createdAt") or ""),
+        )
+
+    packed_quantities = {}
+    packing_lines = (current_task or {}).get("packingItems") or []
+    for line in packing_lines:
+        key = (str(line.get("productId") or ""), str(line.get("variantId") or ""))
+        # Some legacy packing tasks only stored itemKey. Resolve that format
+        # too, but prefer explicit product/variant IDs whenever present.
+        if not key[0] and line.get("itemKey"):
+            parts = str(line.get("itemKey")).split(":", 1)
+            key = (parts[0], parts[1] if len(parts) > 1 else "")
+        packed_quantities[key] = packed_quantities.get(key, 0.0) + float(line.get("packedQuantity") or 0)
+
+    missing = []
+    for item in required:
+        key = (item["productId"], item["variantId"])
+        qty = packed_quantities.get(key, 0.0)
+        if qty + 1e-9 < item["quantity"]:
+            missing.append({**item, "packedQuantity": qty})
+
+    task_verified = bool(current_task) and current_task.get("verified") is True
+    order_verified = order.get("packingVerified") is True
+    all_verified = task_verified and order_verified and not missing
+
+    outgoing_quantities = {}
+    for row in outgoing:
+        key = (str(row.get("productId") or ""), str(row.get("variantId") or ""))
+        outgoing_quantities[key] = outgoing_quantities.get(key, 0.0) + float(row.get("quantity") or 0)
+    missing_outgoing = []
+    for item in required:
+        qty = outgoing_quantities.get((item["productId"], item["variantId"]), 0.0)
+        if qty + 1e-9 < item["quantity"]:
+            missing_outgoing.append({**item, "outgoingQuantity": qty})
+
+    shortage_pending = (
+        bool(order.get("shortageResolutionRequired"))
+        or str(order.get("warehouseFulfillmentStage") or "") == "shortage_pending"
+    )
+    stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
+    # The verified packing task + order verification flag are authoritative.
+    # Legacy orders can retain "packed" while the dispatch queue correctly
+    # presents them as Ready for Dispatch; do not reject that valid state.
+    stage_ready = stage in ("ready_for_dispatch", "delivery_decision", "packed")
+    ready = (
+        all_verified
+        and not missing_outgoing
+        and not shortage_pending
+        and stage_ready
+    )
+    return {
+        "success": True,
+        "data": {
+            "orderId": order_id,
+            "orderNumber": order.get("orderNumber"),
+            "readyForDispatch": ready,
+            "packingComplete": not missing,
+            "allPackingVerified": all_verified,
+            "outgoingComplete": not missing_outgoing,
+            "shortagePending": shortage_pending,
+            "missingItems": missing,
+            "missingOutgoing": missing_outgoing,
+            "taskCount": len(tasks),
+            "currentPackingTaskId": str((current_task or {}).get("_id") or ""),
+            "outgoingCount": len(outgoing),
+            "warehouseFulfillmentStage": stage,
+            "orderPackingVerified": order_verified,
+            "currentTaskVerified": task_verified,
+        },
+    }
 
 @router.put("/me/packing-tasks/{task_id}/verify")
 async def verify_packing_task(task_id: str, data: PackingVerifyRequest, current_user: dict = Depends(get_current_user)):
