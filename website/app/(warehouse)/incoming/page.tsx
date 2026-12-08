@@ -411,6 +411,17 @@ export default function WarehouseIncomingPage() {
   });
   const selectedBatchItems = incomingList.filter((item: any) => selectedIncomingIds.includes(String(item.id || item._id)));
   const selectedTransferRows = visibleReceivedWarehouseOrders.filter((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)));
+  const selectedTransferIncomingItems = selectedTransferRows.flatMap((transfer: any) => Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer]);
+  const selectedTransferReceivableItems = selectedTransferIncomingItems.filter(canSelectForBatchReceipt);
+  const selectedTransferQualityItems = selectedTransferIncomingItems.filter(canSelectForBatchQuality);
+  const selectedTransferApprovedItems = selectedTransferIncomingItems.filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item));
+  const selectedTransferPrimaryAction = selectedTransferReceivableItems.length
+    ? { label: "Receive Selected Transfers", count: selectedTransferReceivableItems.length, stage: "receive" }
+    : selectedTransferQualityItems.length
+      ? { label: "Quality Check Selected Transfers", count: selectedTransferQualityItems.length, stage: "quality" }
+      : selectedTransferApprovedItems.length
+        ? { label: "Continue to Fulfillment & Dispatch", count: selectedTransferApprovedItems.length, stage: "dispatch" }
+        : null;
   const canSelectForBatchReceipt = (item: any) => {
     const status = String(item.status || "").toLowerCase();
     const arrived = Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
@@ -458,6 +469,66 @@ export default function WarehouseIncomingPage() {
     else groups.push({ key, label: item.displayFarmName || getFarmDisplayName(item) || "Farm", items: [item] });
     return groups;
   }, []);
+  const toggleTransferSelection = (id: string) => {
+    setSelectedTransferIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  };
+  const toggleAllVisibleTransfers = () => {
+    const eligibleIds = visibleReceivedWarehouseOrders.map((item: any) => String(item.id || item.orderId || item._id || item.orderNumber));
+    setSelectedTransferIds((current) => eligibleIds.every((id: string) => current.includes(id))
+      ? current.filter((id) => !eligibleIds.includes(id))
+      : Array.from(new Set([...current, ...eligibleIds])));
+  };
+  const processSelectedTransfers = async () => {
+    if (!selectedTransferRows.length) { toast.error("Select at least one incoming warehouse transfer."); return; }
+    setIsSaving(true);
+    let succeeded = 0;
+    try {
+      if (selectedTransferReceivableItems.length) {
+        for (const item of selectedTransferReceivableItems) {
+          const id = String(item.id || item._id || "");
+          if (!id) continue;
+          await api.put("/warehouse/me/incoming/" + id + "/receive", undefined, { params: {
+            quantity: Number(item.quantity || 0),
+            usableQuantity: Number(item.quantity || 0),
+            quality_check: "pending",
+            notes: "Destination warehouse transfer receipt confirmed. Quality inspection is the next step.",
+          }});
+          succeeded++;
+        }
+        toast.success("Received " + succeeded + " selected transfer shipment(s). Complete quality inspection next.");
+        await refetch();
+        return;
+      }
+      if (selectedTransferQualityItems.length) {
+        for (const item of selectedTransferQualityItems) {
+          const id = String(item.id || item._id || "");
+          if (!id) continue;
+          await api.put("/warehouse/me/incoming/" + id + "/quality", {
+            qualityCheck: "passed",
+            usableQuantity: Number(item.quantityReceived ?? item.receivedQuantity ?? item.quantity ?? 0),
+            notes: "Quality approved from Incoming Stock bulk operations.",
+          });
+          succeeded++;
+        }
+        toast.success("Quality approved for " + succeeded + " selected transfer shipment(s).");
+        await refetch();
+        return;
+      }
+      if (selectedTransferApprovedItems.length) {
+        const ids = Array.from(new Set(selectedTransferApprovedItems.map((item: any) =>
+          String(item.orderId || item.order_id || item.order?._id || item.order?.id || "")
+        ).filter(Boolean)));
+        if (!ids.length) { toast.error("Selected transfers do not contain customer order IDs for dispatch."); return; }
+        window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(ids.join(","));
+        return;
+      }
+      toast("No next action is available for the selected transfers.");
+    } catch (error: any) {
+      toast.error("Processed " + succeeded + " of the selected transfer shipment(s). " + (error?.response?.data?.detail || error?.message || "Refresh and review each transfer before retrying."));
+      await refetch();
+    } finally { setIsSaving(false); }
+  };
+
   const toggleIncomingSelection = (id: string) => {
     const item = incomingList.find((row: any) => String(row.id || row._id) === id);
     if (!item || !canSelectForBatchAction(item)) return;
@@ -1085,7 +1156,7 @@ export default function WarehouseIncomingPage() {
         <aside className="space-y-4 xl:sticky xl:top-4">
           <Card className="border-slate-200 shadow-sm">
             <CardContent className="space-y-4 p-4">
-              <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Filter Shipments</h2><Button type="button" variant="ghost" size="sm" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFulfillmentFilter("all"); }}>Reset</Button></div>
+              <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Filter Shipments</h2><Button type="button" variant="ghost" size="sm" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFarmFilter("all"); setFulfillmentFilter("all"); setSelectedIncomingIds([]); setSelectedTransferIds([]); }}>Reset</Button></div>
               <div className="space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Fulfillment Type</p>
                 {([
@@ -1116,6 +1187,14 @@ export default function WarehouseIncomingPage() {
                 ))}
               </div>
               <div className="space-y-2">
+                <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Farm</label>
+                <Select value={farmFilter} onValueChange={(value) => { setFarmFilter(value); setCurrentPage(1); setSelectedIncomingIds([]); setSelectedTransferIds([]); }}>
+                  <SelectTrigger><SelectValue placeholder="All farms" /></SelectTrigger>
+                  <SelectContent><SelectItem value="all">All farms</SelectItem>{farmOptions.map((name: string) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent>
+                </Select>
+                {farmOptions.length === 0 && <p className="text-xs text-muted-foreground">Farm names appear when shipment or transfer records include farm details.</p>}
+              </div>
+              <div className="space-y-2">
                 <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Delivery Partner</label>
                 <Select value={deliveryPartnerFilter} onValueChange={(value) => { setDeliveryPartnerFilter(value); setCurrentPage(1); }}>
                   <SelectTrigger><SelectValue placeholder="All delivery partners" /></SelectTrigger>
@@ -1135,14 +1214,15 @@ export default function WarehouseIncomingPage() {
         <main className="min-w-0">
           <Card className="overflow-hidden border-slate-200 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50/70 px-4 py-3">
-              <div><h2 className="font-semibold text-slate-900">{fulfillmentFilter === "received_warehouse" ? "Incoming Warehouse Transfers" : "Incoming Shipments (" + incomingList.length + ")"}</h2><p className="text-xs text-muted-foreground">{fulfillmentFilter === "received_warehouse" ? receivedWarehouseOrders.length + " destination transfer(s)" : selectedIncomingIds.length + " selected · Select rows to process multiple orders together"}</p></div>
+              <div><h2 className="font-semibold text-slate-900">{fulfillmentFilter === "received_warehouse" ? "Incoming Warehouse Transfers" : "Incoming Shipments (" + incomingList.length + ")"}</h2><p className="text-xs text-muted-foreground">{fulfillmentFilter === "received_warehouse" ? selectedTransferIds.length + " selected · " + visibleReceivedWarehouseOrders.length + " destination transfer(s)" : selectedIncomingIds.length + " selected · Select rows to process multiple orders together"}</p></div>
               {fulfillmentFilter !== "received_warehouse" && <div className="relative w-full sm:max-w-[290px]"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><Input value={searchTerm} onChange={(event) => { setSearchTerm(event.target.value); setCurrentPage(1); }} placeholder="Search by order, farm or product..." className="pl-9" /></div>}
             </div>
+            {fulfillmentFilter === "received_warehouse" && selectedTransferIds.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-emerald-50/70 px-4 py-3"><div><p className="text-sm font-semibold text-emerald-900">{selectedTransferIds.length} transfers selected</p><p className="text-xs text-emerald-800">One primary action will process the next outstanding stage for these transfers.</p></div><Button type="button" variant="outline" size="sm" onClick={() => setSelectedTransferIds([])}>Clear selection</Button></div>}
             {fulfillmentFilter !== "received_warehouse" && selectedIncomingIds.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-emerald-50/70 px-4 py-3"><div><p className="text-sm font-semibold text-emerald-900">{selectedIncomingIds.length} orders selected</p><p className="text-xs text-emerald-800">Selections can include different workflow stages. Available actions below are grouped by each order’s next required step.</p></div><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" onClick={() => setSelectedIncomingIds([])}>Clear selection</Button></div></div>}
             {fulfillmentFilter === "received_warehouse" ? (
               isLoadingTransfers ? <div className="p-10 text-center text-sm text-muted-foreground">Loading warehouse transfers…</div> :
               receivedWarehouseOrders.length === 0 ? <div className="p-10 text-center"><Warehouse className="mx-auto h-9 w-9 text-slate-300" /><p className="mt-3 font-semibold">No incoming warehouse transfers</p><p className="mt-1 text-sm text-muted-foreground">Destination warehouse transfers will appear here.</p></div> :
-              <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-3 font-semibold">Order</th><th className="px-4 py-3 font-semibold">Products</th><th className="px-4 py-3 font-semibold">Transfer status</th><th className="px-4 py-3 font-semibold">Action</th></tr></thead><tbody className="divide-y">{receivedWarehouseOrders.map((order: any) => { const id = String(order.id || order.orderId || order._id || order.orderNumber); const active = id === String(selectedTransfer?.id || selectedTransfer?.orderId || selectedTransfer?._id || selectedTransfer?.orderNumber); return <tr key={id} onClick={() => setSelectedTransferId(id)} className={cn("cursor-pointer transition-colors hover:bg-slate-50", active && "bg-emerald-50/70")}><td className="px-4 py-3 font-semibold text-slate-900">{order.orderNumber || order.displayOrderNumber || "Order reference unavailable"}</td><td className="max-w-[180px] truncate px-4 py-3 text-slate-600">{order.productName || (Array.isArray(order.items) ? order.items.map((item: any) => item.productName || item.name).filter(Boolean).join(", ") : "") || "Packed customer order"}</td><td className="px-4 py-3"><Badge variant="outline">{String(order.transferStatus || order.status || "received").replace(/_/g, " ")}</Badge></td><td className="px-4 py-3 text-xs font-medium text-emerald-700">View operations →</td></tr>; })}</tbody></table></div>
+              <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="w-10 px-3 py-3"><input aria-label="Select all incoming warehouse transfers" type="checkbox" checked={visibleReceivedWarehouseOrders.length > 0 && visibleReceivedWarehouseOrders.every((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)))} onChange={toggleAllVisibleTransfers} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></th><th className="px-4 py-3 font-semibold">Order</th><th className="px-4 py-3 font-semibold">Products</th><th className="px-4 py-3 font-semibold">Transfer status</th><th className="px-4 py-3 font-semibold">Action</th></tr></thead><tbody className="divide-y">{receivedWarehouseOrders.map((order: any) => { const id = String(order.id || order.orderId || order._id || order.orderNumber); const active = id === String(selectedTransfer?.id || selectedTransfer?.orderId || selectedTransfer?._id || selectedTransfer?.orderNumber); return <tr key={id} onClick={() => setSelectedTransferId(id)} className={cn("cursor-pointer transition-colors hover:bg-slate-50", active && "bg-emerald-50/70", selectedTransferIds.includes(id) && "bg-emerald-50/50")}><td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={"Select transfer " + (order.orderNumber || id)} type="checkbox" checked={selectedTransferIds.includes(id)} onChange={() => toggleTransferSelection(id)} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></td><td className="px-4 py-3 font-semibold text-slate-900">{order.orderNumber || order.displayOrderNumber || "Order reference unavailable"}</td><td className="max-w-[180px] truncate px-4 py-3 text-slate-600">{order.productName || (Array.isArray(order.items) ? order.items.map((item: any) => item.productName || item.name).filter(Boolean).join(", ") : "") || "Packed customer order"}</td><td className="px-4 py-3"><Badge variant="outline">{String(order.transferStatus || order.status || "received").replace(/_/g, " ")}</Badge></td><td className="px-4 py-3 text-xs font-medium text-emerald-700">View operations →</td></tr>; })}</tbody></table></div>
             ) : isLoading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading incoming shipments…</div> :
             incomingList.length === 0 ? <div className="p-10 text-center"><Package className="mx-auto h-9 w-9 text-slate-300" /><p className="mt-3 font-semibold">No incoming shipments found</p><p className="mt-1 text-sm text-muted-foreground">Try changing the filters or search terms.</p></div> :
             <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="w-10 px-3 py-3"><input aria-label="Select all visible shipments" type="checkbox" checked={incomingList.some((item: any) => canSelectForBatchAction(item)) && incomingList.filter((item: any) => canSelectForBatchAction(item)).every((item: any) => selectedIncomingIds.includes(String(item.id || item._id)))} onChange={toggleAllVisibleIncoming} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></th><th className="px-4 py-3 font-semibold">Order / Shipment</th><th className="px-4 py-3 font-semibold">Farm / Product</th><th className="px-4 py-3 font-semibold">Quantity</th><th className="px-4 py-3 font-semibold">Status</th><th className="px-4 py-3 font-semibold">Expected</th></tr></thead><tbody className="divide-y divide-slate-100">{incomingList.map((item: any) => { const id = String(item.id || item._id); const active = id === String(selectedIncomingRow?.id || selectedIncomingRow?._id); const status = String(item.status || "scheduled").toLowerCase(); return <tr key={id} onClick={() => setSelectedIncomingId(id)} className={cn("cursor-pointer transition-colors hover:bg-slate-50", active && "bg-emerald-50/70", selectedIncomingIds.includes(id) && "bg-emerald-50/50")}><td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={"Select " + item.displayOrderNumber} type="checkbox" checked={selectedIncomingIds.includes(id)} disabled={!canSelectForBatchAction(item)} title={!canSelectForBatchAction(item) ? "No receiving, quality or next-process action is currently available" : "Select this order; its next available process appears in the Operations panel"} onChange={() => toggleIncomingSelection(id)} className="h-4 w-4 rounded border-slate-300 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-40" /></td><td className="px-4 py-3"><p className="font-semibold text-slate-900">{item.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-0.5 text-xs text-slate-500">{isFarmerPackedIncoming(item) ? "Farmer fulfillment" : "Warehouse fulfillment"}</p></td><td className="px-4 py-3"><p className="font-medium text-slate-800">{item.displayFarmName || getFarmDisplayName(item)}</p><p className="mt-0.5 max-w-[190px] truncate text-xs text-slate-500">{item.displayProductName || getProductDisplayName(item)}</p></td><td className="whitespace-nowrap px-4 py-3 font-medium">{item.quantity ?? "—"} {item.unit || "kg"}</td><td className="px-4 py-3"><div className="flex flex-wrap items-center gap-1.5"><Badge variant="outline" className={cn("border", statusColors[status] || "border-slate-200 bg-slate-50 text-slate-700")}>{statusLabels[item.displayStatus || status] || (item.displayStatus || status).replace(/_/g, " ")}</Badge></div></td><td className="whitespace-nowrap px-4 py-3 text-slate-600">{formatDate(item.expectedDate)}</td></tr>; })}</tbody></table></div>}
@@ -1154,7 +1234,12 @@ export default function WarehouseIncomingPage() {
           <Card className="border-slate-200 shadow-sm">
             <div className="border-b bg-slate-50/70 px-4 py-3"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-900">Operations</h2><Badge variant="outline">{fulfillmentFilter === "received_warehouse" ? "Transfer" : selectedIncomingIds.length > 0 ? selectedIncomingIds.length + " selected" : "Single shipment"}</Badge></div></div>
             <CardContent className="space-y-4 p-4">
-              {fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openReceiveDialog(receivableItems[0])}><Package className="mr-2 h-4 w-4" />Receive Warehouse Transfer{receivableItems.length > 1 ? " (" + receivableItems.length + " lines)" : ""}</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
+              {fulfillmentFilter === "received_warehouse" && selectedTransferIds.length > 0 ? <div className="space-y-3">
+                <div><p className="text-sm font-semibold">{selectedTransferRows.length} selected warehouse transfer(s)</p><p className="text-xs text-muted-foreground">The next action is determined from the selected transfer shipment lines. Existing receipt and quality progress is preserved.</p></div>
+                <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-2">{selectedTransferRows.map((transfer: any) => <div key={String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber)} className="rounded-md bg-slate-50 px-3 py-2"><p className="text-xs font-semibold">{transfer.orderNumber || transfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-xs text-muted-foreground">{transfer.productName || "Packed customer order"} · {String(transfer.transferStatus || transfer.status || "received").replace(/_/g, " ")}</p></div>)}</div>
+                {selectedTransferPrimaryAction ? <Button type="button" className="w-full" disabled={isSaving} onClick={processSelectedTransfers}><Route className="mr-2 h-4 w-4" />{isSaving ? "Processing selected transfers…" : selectedTransferPrimaryAction.label + " (" + selectedTransferPrimaryAction.count + ")"}</Button> : <p className="rounded-lg border bg-slate-50 p-3 text-xs text-muted-foreground">No bulk action is available. Review the selected transfer's current status.</p>}
+                <Button type="button" variant="outline" className="w-full" onClick={() => setSelectedTransferIds([])}>Clear selection</Button>
+              </div> : fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openReceiveDialog(receivableItems[0])}><Package className="mr-2 h-4 w-4" />Receive Warehouse Transfer{receivableItems.length > 1 ? " (" + receivableItems.length + " lines)" : ""}</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
               selectedIncomingIds.length > 0 ? <>
                 <div className="space-y-1"><p className="text-sm font-semibold text-slate-900">{selectedBatchItems.length} selected shipments</p><p className="text-xs text-muted-foreground">Every selected order is listed below. Actions are grouped by workflow stage and fulfillment type, so each order receives the correct next action.</p></div>
                 <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-2">
