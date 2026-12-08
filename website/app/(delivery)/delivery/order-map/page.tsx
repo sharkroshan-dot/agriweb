@@ -151,8 +151,7 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken;
   const [radiusKm, setRadiusKm] = useState<RadiusFilter>(10);
-  const [customRadiusInput, setCustomRadiusInput] = useState("15");
-  const [showCustomRadius, setShowCustomRadius] = useState(false);
+  const [customRadiusInput, setCustomRadiusInput] = useState("");
   const [liveLocation, setLiveLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [locationLoading, setLocationLoading] = useState(false);
   const [locationError, setLocationError] = useState(false);
@@ -191,7 +190,6 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
       return;
     }
     setRadiusKm(parsed);
-    setShowCustomRadius(false);
     toast.success(`Showing orders within ${parsed} km`);
   };
 
@@ -460,6 +458,24 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
           <p className="mt-1 text-sm text-muted-foreground">View available delivery orders by location and accept them from one place.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="sr-only" htmlFor="delivery-custom-radius">Enter radius in kilometres</label>
+          <div className="relative">
+            <input
+              id="delivery-custom-radius"
+              type="number"
+              min="1"
+              max="500"
+              step="0.5"
+              inputMode="decimal"
+              value={customRadiusInput}
+              onChange={(event) => setCustomRadiusInput(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") applyCustomRadius(); }}
+              placeholder="KM"
+              aria-label="Enter custom radius in kilometres and press Enter"
+              className="h-9 w-[76px] rounded-md border border-slate-300 bg-white px-2 pr-7 text-center text-sm font-medium outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+            />
+            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-500">KM</span>
+          </div>
           {RADIUS_OPTIONS.map((distance) => (
             <Button
               key={distance}
@@ -470,9 +486,6 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
               {distance} km
             </Button>
           ))}
-          <Button size="sm" variant={showCustomRadius ? "default" : "outline"} onClick={() => setShowCustomRadius((value) => !value)}>
-            Custom
-          </Button>
           <Button
             size="sm"
             variant={radiusKm === "all" ? "default" : "outline"}
@@ -528,18 +541,8 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
           <p className="text-xs text-muted-foreground">{visibleOrders.length} orders within {radiusKm === "all" ? "all areas" : `${radiusKm} km`} · {liveLocation ? "GPS active" : "Waiting for location"}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {RADIUS_OPTIONS.map((distance) => <Button key={distance} size="sm" variant={radiusKm === distance ? "default" : "outline"} onClick={() => setRadiusKm(distance)}>{distance} km</Button>)}
-          <Button size="sm" variant={showCustomRadius ? "default" : "outline"} onClick={() => setShowCustomRadius((value) => !value)}>Custom</Button>
-          <Button size="sm" variant={radiusKm === "all" ? "default" : "outline"} onClick={() => setRadiusKm("all")}>All</Button>
-          <Button size="sm" variant="outline" onClick={requestLiveLocation} disabled={locationLoading}>{locationLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Crosshair className="h-4 w-4" />}<span className="ml-1">Locate</span></Button>
-          <Button size="sm" variant="outline" onClick={refetchOrders}><RefreshCw className="mr-1 h-4 w-4" />Refresh</Button>
-        </div>
-      </div>}
-
-      {showCustomRadius && (
-        <div className="flex flex-wrap items-end gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 shadow-sm">
-          <div className="min-w-[180px] flex-1">
-            <label htmlFor="delivery-custom-radius" className="mb-1 block text-xs font-semibold text-slate-700">Custom search radius (km)</label>
+          <label className="sr-only" htmlFor="delivery-custom-radius">Enter radius in kilometres</label>
+          <div className="relative">
             <input
               id="delivery-custom-radius"
               type="number"
@@ -550,17 +553,20 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
               value={customRadiusInput}
               onChange={(event) => setCustomRadiusInput(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter") applyCustomRadius(); }}
-              placeholder="Enter radius in kilometres"
-              className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+              placeholder="KM"
+              aria-label="Enter custom radius in kilometres and press Enter"
+              className="h-9 w-[76px] rounded-md border border-slate-300 bg-white px-2 pr-7 text-center text-sm font-medium outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
             />
-            <p className="mt-1 text-[11px] text-slate-500">Enter any value from 1 to 500 km.</p>
+            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-500">KM</span>
           </div>
-          <Button size="sm" onClick={applyCustomRadius}>Apply Radius</Button>
-          <Button size="sm" variant="outline" onClick={() => setShowCustomRadius(false)}>Cancel</Button>
+          {RADIUS_OPTIONS.map((distance) => <Button key={distance} size="sm" variant={radiusKm === distance ? "default" : "outline"} onClick={() => setRadiusKm(distance)}>{distance} km</Button>)}
+          <Button size="sm" variant={radiusKm === "all" ? "default" : "outline"} onClick={() => setRadiusKm("all")}>All</Button>
+          <Button size="sm" variant="outline" onClick={requestLiveLocation} disabled={locationLoading}>{locationLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Crosshair className="h-4 w-4" />}<span className="ml-1">Locate</span></Button>
+          <Button size="sm" variant="outline" onClick={refetchOrders}><RefreshCw className="mr-1 h-4 w-4" />Refresh</Button>
         </div>
-      )}
+      </div>}
 
-      <div className={compact ? "grid gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]" : "grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(360px,0.8fr)]"}>
+            <div className={compact ? "grid gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]" : "grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(360px,0.8fr)]"}>
         <Card>
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
