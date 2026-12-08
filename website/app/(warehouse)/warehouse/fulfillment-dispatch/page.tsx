@@ -511,6 +511,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
           const missing=(audit?.missingItems||[]).map((item:any)=>item.productName||item.productId||"shipment item");
           const outgoing=(audit?.missingOutgoing||[]).map((item:any)=>item.productName||item.productId||"shipment item");
           const reasons=[
+            ...((audit?.readinessReasons||[]).filter((reason:string)=>Boolean(reason))),
             !audit?.allPackingVerified?"packing verification is incomplete":null,
             missing.length?"packed quantity is incomplete for "+missing.join(", "):null,
             outgoing.length?"outgoing shipment quantity is incomplete for "+outgoing.join(", "):null,

@@ -10270,38 +10270,80 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
         and not outgoing
     ):
         raise HTTPException(status_code=404, detail="Warehouse order not found for this warehouse")
-    required = [
-        {
-            "productId": str(i.get("productId")),
-            "variantId": str(i.get("variantId") or ""),
-            "quantity": float(i.get("quantity") or 0),
-            "productName": i.get("productName") or "Product",
-        }
-        for i in (order.get("items") or [])
-    ]
+    # Prefer a verified, fully packed warehouse task over a stale order.packingTaskId.
+    # Some legacy orders retain a link to an older/reopened task even though a
+    # later task contains the completed physical packing record.
+    def task_has_complete_packing(task):
+        lines = task.get("packingItems") or []
+        return bool(lines) and all(
+            float(line.get("packedQuantity") or 0) + 1e-9 >= float(line.get("quantityRequired") or 0)
+            for line in lines
+        )
 
-    # Use the order's explicitly linked packing task when available. Legacy
-    # orders can have older/reopened task rows; choosing the latest current task
-    # avoids letting a stale historical task block a completed packing run.
-    current_task = None
     linked_task_id = str(order.get("packingTaskId") or "")
-    if linked_task_id:
-        current_task = next((t for t in tasks if str(t.get("_id") or t.get("id") or "") == linked_task_id), None)
-    if current_task is None and tasks:
+    linked_task = next(
+        (t for t in tasks if str(t.get("_id") or t.get("id") or "") == linked_task_id),
+        None,
+    ) if linked_task_id else None
+    verified_complete_tasks = [
+        task for task in tasks
+        if task.get("verified") is True and task_has_complete_packing(task)
+    ]
+    if linked_task and linked_task.get("verified") is True and task_has_complete_packing(linked_task):
+        current_task = linked_task
+    elif verified_complete_tasks:
+        current_task = max(
+            verified_complete_tasks,
+            key=lambda t: str(t.get("updatedAt") or t.get("verifiedAt") or t.get("createdAt") or ""),
+        )
+    elif linked_task:
+        current_task = linked_task
+    elif tasks:
         current_task = max(
             tasks,
             key=lambda t: str(t.get("updatedAt") or t.get("verifiedAt") or t.get("createdAt") or ""),
         )
+    else:
+        current_task = None
+
+    packing_lines = (current_task or {}).get("packingItems") or []
+    # The warehouse packing checklist is the final quantity authority. This
+    # matters when customer order lines differ from a reconciled packing task
+    # after an approved shortage/quantity adjustment.
+    required = []
+    for line in packing_lines:
+        product_id = str(line.get("productId") or "")
+        variant_id = str(line.get("variantId") or "")
+        if not product_id and line.get("itemKey"):
+            parts = str(line.get("itemKey")).split(":", 1)
+            product_id = parts[0]
+            variant_id = parts[1] if len(parts) > 1 else variant_id
+        required.append({
+            "productId": product_id,
+            "variantId": variant_id,
+            "quantity": float(line.get("quantityRequired") or 0),
+            "productName": line.get("productName") or "Product",
+        })
+    if not required:
+        required = [
+            {
+                "productId": str(i.get("productId") or ""),
+                "variantId": str(i.get("variantId") or ""),
+                "quantity": float(i.get("quantity") or 0),
+                "productName": i.get("productName") or "Product",
+            }
+            for i in (order.get("items") or [])
+        ]
 
     packed_quantities = {}
-    packing_lines = (current_task or {}).get("packingItems") or []
     for line in packing_lines:
-        key = (str(line.get("productId") or ""), str(line.get("variantId") or ""))
-        # Some legacy packing tasks only stored itemKey. Resolve that format
-        # too, but prefer explicit product/variant IDs whenever present.
-        if not key[0] and line.get("itemKey"):
+        product_id = str(line.get("productId") or "")
+        variant_id = str(line.get("variantId") or "")
+        if not product_id and line.get("itemKey"):
             parts = str(line.get("itemKey")).split(":", 1)
-            key = (parts[0], parts[1] if len(parts) > 1 else "")
+            product_id = parts[0]
+            variant_id = parts[1] if len(parts) > 1 else variant_id
+        key = (product_id, variant_id)
         packed_quantities[key] = packed_quantities.get(key, 0.0) + float(line.get("packedQuantity") or 0)
 
     missing = []
@@ -10313,9 +10355,6 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
 
     task_verified = bool(current_task) and current_task.get("verified") is True
     order_verified = order.get("packingVerified") is True
-    # The packing task is the authoritative verification record. Older orders
-    # created before the order-level flag was introduced can legitimately have
-    # a verified task while packingVerified is absent/false on the order.
     all_verified = task_verified and not missing
 
     outgoing_quantities = {}
@@ -10340,11 +10379,13 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
         stage in ("ready_for_dispatch", "delivery_decision", "packed")
         or (task_verified and task_stage in ("ready_for_dispatch", "packed", "verified"))
     )
+    # A completed, explicitly verified packing task with complete packed and
+    # outgoing quantities is the dispatch gate. Legacy order/task stage labels
+    # are not consistent across older records, so stage_ready is diagnostic only.
     ready = (
         all_verified
         and not missing_outgoing
         and not shortage_pending
-        and stage_ready
     )
     return {
         "success": True,
@@ -10368,7 +10409,7 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
             "readinessReasons": [
                 *([] if all_verified else ["Packing task is not verified or packed quantities are incomplete"]),
                 *([] if not missing_outgoing else ["Outgoing shipment quantities are incomplete"]),
-                *([] if not stage_ready else ["Neither the order nor its verified packing task is at a dispatch-ready stage"]),
+                *([] if stage_ready else ["Saved order/packing-task stage is stale; verified packing evidence is used for dispatch readiness"]),
                 *([] if not shortage_pending else ["A stock shortage is still unresolved"]),
             ],
         },
