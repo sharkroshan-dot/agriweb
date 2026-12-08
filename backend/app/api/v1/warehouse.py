@@ -12260,8 +12260,27 @@ async def dispatch_ordinary_inter_district_order(
         raise HTTPException(status_code=409, detail="No outgoing shipment lines exist for this order.")
     if any(float(row.get("quantity") or 0) <= 0 for row in all_outgoing):
         raise HTTPException(status_code=409, detail="One or more shipment lines have an invalid quantity.")
-    if any(str(row.get("status") or "pending") not in {"pending", "packed", "dispatched"} for row in all_outgoing):
-        raise HTTPException(status_code=409, detail="Every shipment line must be packed and ready for dispatch.")
+    # Use the same authoritative packing audit as the single-order dispatch flow.
+    # Older outgoing rows may already be labelled ready_for_dispatch after packing;
+    # the verified packing task + complete outgoing quantities are the source of truth.
+    audit = await warehouse_fulfillment_check(order_id, current_user)
+    audit_data = audit.get("data") or {}
+    if not audit_data.get("readyForDispatch"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Packing is not fully verified for this order. Complete and verify every shipment line before assigning a transfer partner.",
+                "packingComplete": audit_data.get("packingComplete", False),
+                "allPackingVerified": audit_data.get("allPackingVerified", False),
+                "outgoingComplete": audit_data.get("outgoingComplete", False),
+                "shortagePending": audit_data.get("shortagePending", False),
+                "missingItems": audit_data.get("missingItems", []),
+                "missingOutgoing": audit_data.get("missingOutgoing", []),
+            },
+        )
+    dispatchable_line_statuses = {"pending", "packed", "ready_for_dispatch", "dispatched"}
+    if any(str(row.get("status") or "pending").strip().lower() not in dispatchable_line_statuses for row in all_outgoing):
+        raise HTTPException(status_code=409, detail="One or more shipment lines are not in a dispatchable packing state.")
 
     required_capacity = sum(float(row.get("quantity") or 0) for row in all_outgoing)
     destination = await warehouse_for_district(
