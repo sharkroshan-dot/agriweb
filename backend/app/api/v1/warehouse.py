@@ -10313,7 +10313,10 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
 
     task_verified = bool(current_task) and current_task.get("verified") is True
     order_verified = order.get("packingVerified") is True
-    all_verified = task_verified and order_verified and not missing
+    # The packing task is the authoritative verification record. Older orders
+    # created before the order-level flag was introduced can legitimately have
+    # a verified task while packingVerified is absent/false on the order.
+    all_verified = task_verified and not missing
 
     outgoing_quantities = {}
     for row in outgoing:
@@ -10327,13 +10330,16 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
 
     shortage_pending = (
         bool(order.get("shortageResolutionRequired"))
-        or str(order.get("warehouseFulfillmentStage") or "") == "shortage_pending"
+        or str(order.get("warehouseFulfillmentStage") or "").strip().lower() == "shortage_pending"
     )
     stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
-    # The verified packing task + order verification flag are authoritative.
-    # Legacy orders can retain "packed" while the dispatch queue correctly
-    # presents them as Ready for Dispatch; do not reject that valid state.
-    stage_ready = stage in ("ready_for_dispatch", "delivery_decision", "packed")
+    task_stage = str((current_task or {}).get("status") or "").strip().lower()
+    # The order stage can be stale on legacy records. A verified packing task
+    # explicitly marked ready_for_dispatch is an equivalent persisted stage.
+    stage_ready = (
+        stage in ("ready_for_dispatch", "delivery_decision", "packed")
+        or (task_verified and task_stage in ("ready_for_dispatch", "packed", "verified"))
+    )
     ready = (
         all_verified
         and not missing_outgoing
@@ -10358,6 +10364,13 @@ async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depend
             "warehouseFulfillmentStage": stage,
             "orderPackingVerified": order_verified,
             "currentTaskVerified": task_verified,
+            "currentPackingTaskStatus": task_stage,
+            "readinessReasons": [
+                *([] if all_verified else ["Packing task is not verified or packed quantities are incomplete"]),
+                *([] if not missing_outgoing else ["Outgoing shipment quantities are incomplete"]),
+                *([] if not stage_ready else ["Neither the order nor its verified packing task is at a dispatch-ready stage"]),
+                *([] if not shortage_pending else ["A stock shortage is still unresolved"]),
+            ],
         },
     }
 
