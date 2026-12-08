@@ -561,7 +561,12 @@ export default function WarehouseIncomingPage() {
     try {
       for (const item of eligible) {
         const id = String(item.id || item._id);
-        await api.put("/warehouse/me/incoming/" + id + "/receive", undefined, { params: { quantity: Number(item.quantity || 0), usableQuantity: Number(item.quantity || 0), quality_check: "pending", notes: "Batch warehouse receipt confirmed. Awaiting warehouse quality inspection." } });
+        const response = await api.put("/warehouse/me/incoming/" + id + "/receive", undefined, { params: { quantity: Number(item.quantity || 0), usableQuantity: Number(item.quantity || 0), quality_check: "pending", notes: "Batch warehouse receipt confirmed. Awaiting warehouse quality inspection." } });
+        const saved = response?.data?.data || response?.data || {};
+        const savedStatus = String(saved.status || saved.record?.status || "").toLowerCase();
+        if (response?.data?.success === false || !["received", "quality_check", "stored"].includes(savedStatus)) {
+          throw new Error((response?.data?.message || saved?.message || "The server did not confirm the received status") + " (returned status: " + (savedStatus || "missing") + ")");
+        }
         succeeded += 1;
       }
       toast.success("Warehouse receipt confirmed for " + succeeded + " farmer orders. Quality Check (Approve / Reject) is now the next step in Operations.");
@@ -736,7 +741,12 @@ export default function WarehouseIncomingPage() {
     setIsSaving(true); let succeeded = 0;
     try {
       for (const item of bulkFarmItems) {
-        await api.put("/warehouse/me/incoming/" + String(item.id || item._id) + "/receive-bulk-reference", undefined, { params: { declaredTotal, measuredTotal, quality_check: "pending", notes: [bulkReceiveNotes.trim(), `Bulk lot: ${bulkFarmItems.length} order label references; declared total ${declaredTotal} kg; measured total ${measuredTotal} kg. Physical receipt is recorded; quality inspection is a separate step.`].filter(Boolean).join(" | ") } });
+        const response = await api.put("/warehouse/me/incoming/" + String(item.id || item._id) + "/receive-bulk-reference", undefined, { params: { declaredTotal, measuredTotal, quality_check: "pending", notes: [bulkReceiveNotes.trim(), `Bulk lot: ${bulkFarmItems.length} order label references; declared total ${declaredTotal} kg; measured total ${measuredTotal} kg. Physical receipt is recorded; quality inspection is a separate step.`].filter(Boolean).join(" | ") } });
+        const saved = response?.data?.data || response?.data || {};
+        const savedStatus = String(saved.status || saved.record?.status || "").toLowerCase();
+        if (response?.data?.success === false || !["received", "quality_check", "stored"].includes(savedStatus)) {
+          throw new Error((response?.data?.message || saved?.message || "The server did not confirm the received status") + " (returned status: " + (savedStatus || "missing") + ")");
+        }
         succeeded++;
         // Each row is marked as a packing reference for this accepted bulk lot.
       }
