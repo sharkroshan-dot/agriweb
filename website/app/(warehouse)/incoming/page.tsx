@@ -188,6 +188,7 @@ export default function WarehouseIncomingPage() {
   const [selectedTransferId, setSelectedTransferId] = useState<string | null>(null);
   const [qualityNotes, setQualityNotes] = useState("");
   const [showBulkReceiveDialog, setShowBulkReceiveDialog] = useState(false);
+  const [showBulkQualityDialog, setShowBulkQualityDialog] = useState(false);
   const [bulkFarmItems, setBulkFarmItems] = useState<any[]>([]);
   const [bulkMeasuredTotal, setBulkMeasuredTotal] = useState("");
   const [bulkReceiveNotes, setBulkReceiveNotes] = useState("");
@@ -529,7 +530,7 @@ export default function WarehouseIncomingPage() {
       return;
     }
     if (selectedBatchQualityItems.length > 0) {
-      await handleBatchQuality("passed");
+      setShowBulkQualityDialog(true);
       return;
     }
     if (selectedBatchApprovedDispatch.length > 0) {
@@ -1205,6 +1206,31 @@ export default function WarehouseIncomingPage() {
           </Card>
         </aside>
       </div>
+
+      <Dialog open={showBulkQualityDialog} onOpenChange={setShowBulkQualityDialog}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Quality Inspection — Selected Orders</DialogTitle>
+            <DialogDescription>Review the selected received shipments and record one consistent quality decision for this batch. Rejected shipments remain on hold and cannot proceed to Fulfillment &amp; Dispatch.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-3">
+            {selectedBatchQualityItems.map((item: any) => (
+              <div key={String(item.id || item._id)} className="flex items-center justify-between gap-3 rounded-md bg-slate-50 px-3 py-2">
+                <div>
+                  <p className="text-sm font-semibold">{item.displayOrderNumber || item.orderNumber || item.id}</p>
+                  <p className="text-xs text-muted-foreground">{item.displayProductName || getProductDisplayName(item)} · Received {Number(item.quantityReceived ?? item.receivedQuantity ?? item.quantity ?? 0)} {item.unit || "kg"}</p>
+                </div>
+                <Badge variant="outline">QC pending</Badge>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setShowBulkQualityDialog(false)} disabled={isSaving}>Cancel</Button>
+            <Button type="button" variant="destructive" onClick={async () => { await handleBatchQuality("failed"); setShowBulkQualityDialog(false); }} disabled={isSaving || !selectedBatchQualityItems.length}><XCircle className="mr-2 h-4 w-4" />Reject / Hold</Button>
+            <Button type="button" onClick={async () => { await handleBatchQuality("passed"); setShowBulkQualityDialog(false); }} disabled={isSaving || !selectedBatchQualityItems.length}><CheckCircle className="mr-2 h-4 w-4" />Approve Quality</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showBulkReceiveDialog} onOpenChange={setShowBulkReceiveDialog}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
