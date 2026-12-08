@@ -191,6 +191,7 @@ export default function WarehouseIncomingPage() {
   const [qualityNotes, setQualityNotes] = useState("");
   const [showBulkReceiveDialog, setShowBulkReceiveDialog] = useState(false);
   const [showBulkQualityDialog, setShowBulkQualityDialog] = useState(false);
+  const [bulkQualityItems, setBulkQualityItems] = useState<any[]>([]);
   const [bulkFarmItems, setBulkFarmItems] = useState<any[]>([]);
   const [bulkMeasuredTotal, setBulkMeasuredTotal] = useState("");
   const [bulkReceiveNotes, setBulkReceiveNotes] = useState("");
@@ -500,18 +501,8 @@ export default function WarehouseIncomingPage() {
         return;
       }
       if (selectedTransferQualityItems.length) {
-        for (const item of selectedTransferQualityItems) {
-          const id = String(item.id || item._id || "");
-          if (!id) continue;
-          await api.put("/warehouse/me/incoming/" + id + "/quality", {
-            qualityCheck: "passed",
-            usableQuantity: Number(item.quantityReceived ?? item.receivedQuantity ?? item.quantity ?? 0),
-            notes: "Quality approved from Incoming Stock bulk operations.",
-          });
-          succeeded++;
-        }
-        toast.success("Quality approved for " + succeeded + " selected transfer shipment(s).");
-        await refetch();
+        setBulkQualityItems(selectedTransferQualityItems);
+        setShowBulkQualityDialog(true);
         return;
       }
       if (selectedTransferApprovedItems.length) {
@@ -571,8 +562,8 @@ export default function WarehouseIncomingPage() {
       await refetch();
     } finally { setIsSaving(false); }
   };
-  const handleBatchQuality = async (qualityCheck: "passed" | "failed") => {
-    const eligible = selectedBatchQualityItems;
+  const handleBatchQuality = async (qualityCheck: "passed" | "failed", targetItems: any[] = selectedBatchQualityItems) => {
+    const eligible = targetItems;
     if (!eligible.length) { toast.error("Select received orders awaiting quality inspection."); return; }
     const decision = qualityCheck === "passed" ? "approve" : "reject";
     if (!window.confirm(`${decision === "approve" ? "Approve" : "Reject"} quality for ${eligible.length} selected orders?`)) return;
@@ -618,6 +609,7 @@ export default function WarehouseIncomingPage() {
       return;
     }
     if (selectedBatchQualityItems.length > 0) {
+      setBulkQualityItems(selectedBatchQualityItems);
       setShowBulkQualityDialog(true);
       return;
     }
@@ -1316,7 +1308,7 @@ export default function WarehouseIncomingPage() {
             <DialogDescription>Review the selected received shipments and record one consistent quality decision for this batch. Rejected shipments remain on hold and cannot proceed to Fulfillment &amp; Dispatch.</DialogDescription>
           </DialogHeader>
           <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-3">
-            {selectedBatchQualityItems.map((item: any) => (
+            {bulkQualityItems.map((item: any) => (
               <div key={String(item.id || item._id)} className="flex items-center justify-between gap-3 rounded-md bg-slate-50 px-3 py-2">
                 <div>
                   <p className="text-sm font-semibold">{item.displayOrderNumber || item.orderNumber || item.id}</p>
@@ -1328,8 +1320,8 @@ export default function WarehouseIncomingPage() {
           </div>
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setShowBulkQualityDialog(false)} disabled={isSaving}>Cancel</Button>
-            <Button type="button" variant="destructive" onClick={async () => { await handleBatchQuality("failed"); setShowBulkQualityDialog(false); }} disabled={isSaving || !selectedBatchQualityItems.length}><XCircle className="mr-2 h-4 w-4" />Reject / Hold</Button>
-            <Button type="button" onClick={async () => { await handleBatchQuality("passed"); setShowBulkQualityDialog(false); }} disabled={isSaving || !selectedBatchQualityItems.length}><CheckCircle className="mr-2 h-4 w-4" />Approve Quality</Button>
+            <Button type="button" variant="destructive" onClick={async () => { await handleBatchQuality("failed", bulkQualityItems); setShowBulkQualityDialog(false); }} disabled={isSaving || !bulkQualityItems.length}><XCircle className="mr-2 h-4 w-4" />Reject / Hold</Button>
+            <Button type="button" onClick={async () => { await handleBatchQuality("passed", bulkQualityItems); setShowBulkQualityDialog(false); }} disabled={isSaving || !bulkQualityItems.length}><CheckCircle className="mr-2 h-4 w-4" />Approve Quality</Button>
           </div>
         </DialogContent>
       </Dialog>
