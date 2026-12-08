@@ -16,6 +16,7 @@ import {
   Phone,
   RefreshCw,
   Route,
+  Search,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { Badge } from "../../../components/ui/badge";
@@ -459,7 +460,8 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="sr-only" htmlFor="delivery-custom-radius">Enter radius in kilometres</label>
-          <div className="relative h-9 w-[80px] min-w-[80px] shrink-0">
+          <div className="relative h-9 w-[190px] min-w-[160px] shrink-0">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               id="delivery-custom-radius"
               type="number"
@@ -470,11 +472,11 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
               value={customRadiusInput}
               onChange={(event) => setCustomRadiusInput(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter") applyCustomRadius(); }}
-              placeholder="0"
+              placeholder="Enter custom KM"
               aria-label="Enter custom radius in kilometres and press Enter"
-              className="h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 pr-7 text-center text-sm font-medium outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+              className="h-9 w-full rounded-md border border-slate-300 bg-white pl-9 pr-10 text-left text-sm font-medium outline-none transition placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
             />
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-500">KM</span>
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-500">KM</span>
           </div>
           {RADIUS_OPTIONS.map((distance) => (
             <Button
@@ -542,7 +544,8 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <label className="sr-only" htmlFor="delivery-custom-radius">Enter radius in kilometres</label>
-          <div className="relative h-9 w-[80px] min-w-[80px] shrink-0">
+          <div className="relative h-9 w-[190px] min-w-[160px] shrink-0">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               id="delivery-custom-radius"
               type="number"
@@ -553,11 +556,11 @@ export default function DeliveryOrderMapPage({ compact = false }: { compact?: bo
               value={customRadiusInput}
               onChange={(event) => setCustomRadiusInput(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter") applyCustomRadius(); }}
-              placeholder="0"
+              placeholder="Enter custom KM"
               aria-label="Enter custom radius in kilometres and press Enter"
-              className="h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 pr-7 text-center text-sm font-medium outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+              className="h-9 w-full rounded-md border border-slate-300 bg-white pl-9 pr-10 text-left text-sm font-medium outline-none transition placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
             />
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-500">KM</span>
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-500">KM</span>
           </div>
           {RADIUS_OPTIONS.map((distance) => <Button key={distance} size="sm" variant={radiusKm === distance ? "default" : "outline"} onClick={() => setRadiusKm(distance)}>{distance} km</Button>)}
           <Button size="sm" variant={radiusKm === "all" ? "default" : "outline"} onClick={() => setRadiusKm("all")}>All</Button>
