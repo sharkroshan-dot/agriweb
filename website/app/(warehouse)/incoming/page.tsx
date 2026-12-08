@@ -165,6 +165,8 @@ export default function WarehouseIncomingPage() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [dateFilter, setDateFilter] = useState<string>("all");
   const [deliveryPartnerFilter, setDeliveryPartnerFilter] = useState<string>("all");
+  const [farmFilter, setFarmFilter] = useState<string>("all");
+  const [selectedTransferIds, setSelectedTransferIds] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(5);
   const [fulfillmentFilter, setFulfillmentFilter] = useState<"all" | "received_warehouse" | "farmer" | "warehouse">("all");
@@ -278,6 +280,19 @@ export default function WarehouseIncomingPage() {
     } catch (error: any) { toast.error(error?.message || (action === "receive" ? "Could not confirm destination receipt." : "Could not send order to local hub.")); }
     finally { setTransferActionBusy(null); }
   };
+  const farmOptions = useMemo(() => {
+    const rawIncoming = incomingData?.data?.incoming;
+    const items: any[] = Array.isArray(rawIncoming) ? rawIncoming : Array.isArray(rawIncoming?.items) ? rawIncoming.items : Array.isArray(rawIncoming?.results) ? rawIncoming.results : [];
+    const transferItems = receivedWarehouseOrders.flatMap((transfer: any) => Array.isArray(transfer.incomingItems) ? transfer.incomingItems : [transfer]);
+    return Array.from(new Set([...items, ...transferItems].map((item: any) => getFarmDisplayName(item).trim()).filter((name: string) => name && name !== "Farm details unavailable"))).sort((a: string, b: string) => a.localeCompare(b));
+  }, [incomingData, receivedWarehouseOrders]);
+
+  const visibleReceivedWarehouseOrders = useMemo(() => receivedWarehouseOrders.filter((transfer: any) => {
+    if (farmFilter === "all") return true;
+    const rows = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer];
+    return rows.some((item: any) => getFarmDisplayName(item) === farmFilter);
+  }), [receivedWarehouseOrders, farmFilter]);
+
   const deliveryPartnerOptions = useMemo(() => {
     const rawIncoming = incomingData?.data?.incoming;
     const items: any[] = Array.isArray(rawIncoming) ? rawIncoming : Array.isArray(rawIncoming?.items) ? rawIncoming.items : Array.isArray(rawIncoming?.results) ? rawIncoming.results : [];
@@ -340,6 +355,7 @@ export default function WarehouseIncomingPage() {
       .filter((item: any) => {
         const partnerName = String(item.deliveryPartnerName || item.pickupTeamName || item.collectionTeamName || item.assignedPartnerName || "").trim().toLowerCase();
         if (selectedPartner !== "all" && partnerName !== selectedPartner) return false;
+        if (farmFilter !== "all" && getFarmDisplayName(item) !== farmFilter) return false;
         const receivedFromOtherWarehouse = isIncomingFromOtherWarehouse(item) ||
           receivedWarehouseOrders.some((transfer: any) => sameIncomingOrder(item, transfer));
         if (fulfillmentFilter === "received_warehouse") return receivedFromOtherWarehouse;
@@ -371,15 +387,15 @@ export default function WarehouseIncomingPage() {
       stagePriority(a) - stagePriority(b) ||
       new Date(a.expectedDate || a.createdAt || 0).getTime() - new Date(b.expectedDate || b.createdAt || 0).getTime()
     );
-  }, [incomingData, receivedWarehouseOrders, searchTerm, statusFilter, fulfillmentFilter, dateFilter, deliveryPartnerFilter]);
+  }, [incomingData, receivedWarehouseOrders, searchTerm, statusFilter, fulfillmentFilter, dateFilter, deliveryPartnerFilter, farmFilter]);
 
   const selectedIncomingRow =
     incomingList.find((item: any) => String(item.id || item._id) === selectedIncomingId) ||
     incomingList[0] ||
     null;
   const selectedTransfer =
-    receivedWarehouseOrders.find((item: any) => String(item.id || item.orderId || item._id) === selectedTransferId) ||
-    receivedWarehouseOrders[0] ||
+    visibleReceivedWarehouseOrders.find((item: any) => String(item.id || item.orderId || item._id) === selectedTransferId) ||
+    visibleReceivedWarehouseOrders[0] ||
     null;
   const selectedFarmItems = selectedIncomingRow
     ? incomingList.filter((item: any) => getFarmGroupKey(item) === getFarmGroupKey(selectedIncomingRow))
@@ -394,6 +410,7 @@ export default function WarehouseIncomingPage() {
       !alreadyReceived;
   });
   const selectedBatchItems = incomingList.filter((item: any) => selectedIncomingIds.includes(String(item.id || item._id)));
+  const selectedTransferRows = visibleReceivedWarehouseOrders.filter((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)));
   const canSelectForBatchReceipt = (item: any) => {
     const status = String(item.status || "").toLowerCase();
     const arrived = Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
@@ -584,15 +601,15 @@ export default function WarehouseIncomingPage() {
   const selectedCanQualityCheck = Boolean(selectedIncomingRow && selectedReceiptComplete && !selectedQualityPassed && selectedStatus !== "rejected" && ["received", "quality_check"].includes(selectedStatus));
   useEffect(() => {
     if (fulfillmentFilter === "received_warehouse") {
-      if (!receivedWarehouseOrders.some((item: any) => String(item.id || item.orderId || item._id) === selectedTransferId)) {
-        setSelectedTransferId(receivedWarehouseOrders[0] ? String(receivedWarehouseOrders[0].id || receivedWarehouseOrders[0].orderId || receivedWarehouseOrders[0]._id) : null);
+      if (!visibleReceivedWarehouseOrders.some((item: any) => String(item.id || item.orderId || item._id) === selectedTransferId)) {
+        setSelectedTransferId(visibleReceivedWarehouseOrders[0] ? String(visibleReceivedWarehouseOrders[0].id || visibleReceivedWarehouseOrders[0].orderId || visibleReceivedWarehouseOrders[0]._id) : null);
       }
       return;
     }
     if (!incomingList.some((item: any) => String(item.id || item._id) === selectedIncomingId)) {
       setSelectedIncomingId(incomingList[0] ? String(incomingList[0].id || incomingList[0]._id) : null);
     }
-  }, [fulfillmentFilter, incomingList, receivedWarehouseOrders, selectedIncomingId, selectedTransferId]);
+  }, [fulfillmentFilter, incomingList, visibleReceivedWarehouseOrders, selectedIncomingId, selectedTransferId]);
 
 
 
