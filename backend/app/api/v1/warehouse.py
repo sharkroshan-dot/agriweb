@@ -3709,6 +3709,13 @@ async def get_farmer_fulfillment_transfers(
             and int(consolidation.get("receivedLegs") or 0) >= int(consolidation.get("totalLegs") or 0)
             and (not receipt_rows or len(fully_received_lines) == len(receipt_rows))
         )
+        # Farmer Fulfillment receipts are already packed and checked upstream.
+        # A complete physical receipt is the only destination-side gate; never
+        # make the dispatch queue wait for a second warehouse QC approval.
+        is_prepacked_farmer_fulfillment = bool(linked_packed_rows or transfer_receipt_rows) or (
+            str(order.get("fulfillmentMethod") or order.get("fulfillment_route") or "").strip().lower()
+            in {"farmer", "farm_direct"}
+        )
         quality_receipts = receipt_rows
         if destination_receipt_complete and not farmer_receipts_quality_approved(quality_receipts):
             quality_receipts = await incoming_stock_repository.find_many({
@@ -3716,11 +3723,17 @@ async def get_farmer_fulfillment_transfers(
                 "sourceMode": "farmer_fulfillment_transfer",
                 "deletedAt": None,
             }, skip=0, limit=1000)
-        quality_approved = farmer_receipts_quality_approved(quality_receipts)
+        quality_approved = (
+            physical_receipt_confirmed if is_prepacked_farmer_fulfillment
+            else farmer_receipts_quality_approved(quality_receipts)
+        )
 
-        if is_destination_warehouse and destination_receipt_complete:
-            # The inter-warehouse leg is complete. Route and dispatch operations
-            # now belong to this destination warehouse's Fulfillment & Dispatch queue.
+        if (
+            (is_destination_warehouse and destination_receipt_complete)
+            or (is_prepacked_farmer_fulfillment and physical_receipt_confirmed)
+        ):
+            # The packed order is physically received. Route and dispatch
+            # operations now belong to this warehouse; no second QC/packing gate.
             order_stage = "ready_for_dispatch"
 
         # Always hydrate the persisted destination leg when this order is
