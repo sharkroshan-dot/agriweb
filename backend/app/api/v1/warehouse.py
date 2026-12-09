@@ -11453,8 +11453,7 @@ async def get_my_outgoing_stock(
         "$and": [
             {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"]) ]}},
             {"sourceMode": "warehouse_to_warehouse_transfer"},
-            {"status": {"$in": ["stored", "approved"]}},
-            {"qualityCheck": {"$in": ["passed", "approved"]}},
+            {"status": {"$in": ["received", "quality_check", "stored", "approved"]}},
             {"orderId": {"$exists": True, "$nin": [None, ""]}},
             {"deletedAt": {"$in": [None, False, ""]}},
         ],
@@ -11481,9 +11480,15 @@ async def get_my_outgoing_stock(
                 {"deletedAt": {"$in": [None, False, ""]}},
             ],
         }, skip=0, limit=1000)
+        # Warehouse-to-warehouse transfer stock was packed and checked at
+        # the source warehouse. Destination receipt is sufficient for route
+        # classification; do not impose the local warehouse-fulfillment QC
+        # gate on these transfer receipts. Local warehouse fulfillment still
+        # follows its separate QC workflow.
         if not all_order_receipts or any(
-            str(row.get("status") or "").strip().lower() not in {"stored", "approved"}
-            or str(row.get("qualityCheck") or "").strip().lower() not in {"passed", "approved"}
+            str(row.get("status") or "").strip().lower() not in {"received", "quality_check", "stored", "approved"}
+            or float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("quantity") or 0)
+               + 1e-9 < float(row.get("quantity") or 0)
             for row in all_order_receipts
         ):
             continue
@@ -11514,8 +11519,8 @@ async def get_my_outgoing_stock(
             "id": receipt_order_id,
             "orderId": receipt_order_id,
             "orderNumber": order.get("orderNumber") or latest_receipt.get("orderNumber"),
-            "status": "quality_approved",
-            "warehouseFulfillmentStage": "quality_approved",
+            "status": "received_at_destination",
+            "warehouseFulfillmentStage": "received_at_destination",
             "packingStatus": "packed_at_source",
             "packingVerified": True,
             "sourceMode": "warehouse_to_warehouse_transfer",
@@ -11541,8 +11546,9 @@ async def get_my_outgoing_stock(
             "deliveryDistrictName": order.get("deliveryDistrict") or order.get("destinationDistrict"),
             "routeDataComplete": order.get("routeDataComplete"),
             "routeDistanceKm": order.get("routeDistanceKm") or order.get("warehouseToCustomerDistanceKm"),
-            "qualityApprovedAt": max((row.get("qualityCheckedAt") or row.get("updatedAt") or datetime.min) for row in all_order_receipts),
-            "receivedAt": max((row.get("receivedAt") or datetime.min) for row in all_order_receipts),
+            "qualityApprovedAt": None,
+            "qualityCheckRequired": False,
+            "receivedAt": max((row.get("receivedAt") or row.get("updatedAt") or datetime.min) for row in all_order_receipts),
             "destinationReceiptIds": [str(row.get("_id") or "") for row in all_order_receipts],
         }
         eligible_outgoing.append(destination_row)
