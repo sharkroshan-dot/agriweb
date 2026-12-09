@@ -670,7 +670,7 @@ export default function WarehouseIncomingPage() {
       if (failures.length) {
         toast.error("Destination receipt confirmed for " + succeeded + " of " + pendingTransfers.length + " transfers. " + failures.join(" | "));
       } else {
-        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). They are already packed; select Continue to Fulfillment & Dispatch for route classification.");
+        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). They are already packed and will appear automatically in Fulfillment & Dispatch for route classification.");
       }
       // Keep the selected transfers selected after receipt. The refreshed
       // status changes the next available action from Receive to Dispatch.
