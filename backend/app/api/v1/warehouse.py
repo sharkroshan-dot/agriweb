@@ -3161,6 +3161,10 @@ async def get_farmer_fulfillment_transfers(
                 "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner",
                 "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner",
             )
+            # Older farmer orders may not have fulfillmentMethod/logisticsMode
+            # populated. The linked customer order's farmer ownership is a
+            # reliable fallback when Incoming Stock already has a receipt row.
+            or bool(linked_order.get("farmerId") or linked_order.get("farmerName"))
             or packed_receipt
         )
         # The history/progress view intentionally includes in-flight transfers
