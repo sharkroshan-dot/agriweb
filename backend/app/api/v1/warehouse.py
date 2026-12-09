@@ -11648,6 +11648,138 @@ async def get_my_outgoing_stock(
         else:
             eligible_outgoing.append(received_row)
 
+    # The warehouse transfer assignment workflow writes its canonical
+    # destination leg to farmer_fulfillment_transfer_legs (for both farmer and
+    # warehouse fulfillment). Receipt updates that leg to received_at_destination.
+    # Read these legs directly as well as warehouse_order_transfers: otherwise a
+    # correctly received order can disappear from Fulfillment & Dispatch simply
+    # because it has no outgoing_stock row at the destination warehouse.
+    transfer_legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    received_legs = await transfer_legs.find({
+        "legType": "warehouse_to_destination_warehouse",
+        "destinationWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+        "status": {"$in": [
+            "received_at_destination",
+            "destination_warehouse_received",
+            "received",
+        ]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=5000)
+
+    for leg in received_legs:
+        leg_order_id = str(leg.get("orderId") or "")
+        if not ObjectId.is_valid(leg_order_id):
+            logger.warning(
+                "Received destination transfer leg %s has invalid orderId %s",
+                leg.get("_id"), leg_order_id,
+            )
+            continue
+        order = await order_repository.get_by_id(leg_order_id)
+        if not order:
+            logger.warning(
+                "Received destination transfer leg %s references missing order %s",
+                leg.get("_id"), leg_order_id,
+            )
+            continue
+
+        display = await _resolve_dispatch_order_display(order)
+        source_id = str(
+            leg.get("sourceWarehouseId")
+            or order.get("sourceWarehouseId")
+            or order.get("warehouseId")
+            or ""
+        )
+        source_warehouse = None
+        if ObjectId.is_valid(source_id):
+            source_warehouse = await warehouse_repository.get_by_id(source_id)
+        source_district = (
+            leg.get("sourceWarehouseDistrict")
+            or order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or (source_warehouse or {}).get("district")
+            or ((source_warehouse or {}).get("address") or {}).get("district")
+        )
+        destination_district = (
+            leg.get("destinationDistrict")
+            or order.get("destinationDistrict")
+            or order.get("deliveryDistrict")
+            or order.get("customerDistrict")
+            or ((order.get("deliveryAddress") or {}).get("district")
+                if isinstance(order.get("deliveryAddress"), dict) else None)
+            or ((order.get("shippingAddress") or {}).get("district")
+                if isinstance(order.get("shippingAddress"), dict) else None)
+        )
+        explicit_route = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or leg.get("warehouseRouteCategory")
+            or leg.get("routeCategory")
+        )
+        leg_row = {
+            "id": leg_order_id,
+            "orderId": leg_order_id,
+            "orderNumber": order.get("orderNumber") or leg.get("orderNumber"),
+            "status": "received_at_destination",
+            "transferStatus": "destination_warehouse_received",
+            "transferLegStatus": "received_at_destination",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "packingStatus": "packed_at_source",
+            "packingVerified": True,
+            "sourceMode": "warehouse_to_warehouse_transfer",
+            "qualityCheckRequired": False,
+            "customerName": display.get("customerName"),
+            "buyerName": display.get("customerName"),
+            "buyerType": display.get("buyerType"),
+            "items": display.get("items") or order.get("items") or [],
+            "productName": ((display.get("items") or [{}])[0]).get("productName") or "Multiple products",
+            "quantity": float(leg.get("quantity") or 0) or sum(
+                float(line.get("quantity") or line.get("packedQuantity") or 0)
+                for line in (display.get("items") or order.get("items") or [])
+                if isinstance(line, dict)
+            ),
+            "routeCategory": explicit_route or "route_review",
+            "warehouseRouteCategory": explicit_route or None,
+            "sourceWarehouseId": source_id,
+            "sourceWarehouseName": leg.get("sourceWarehouseName")
+                or (source_warehouse or {}).get("name")
+                or (source_warehouse or {}).get("warehouseName")
+                or order.get("sourceWarehouseName"),
+            "sourceWarehouseDistrict": source_district,
+            "sourceDistrict": source_district,
+            "destinationWarehouseId": str(warehouse["_id"]),
+            "destinationWarehouseName": warehouse.get("name")
+                or warehouse.get("warehouseName")
+                or leg.get("destinationWarehouseName"),
+            "destinationWarehouseDistrict": warehouse.get("district")
+                or leg.get("destinationWarehouseDistrict"),
+            "destinationDistrict": destination_district,
+            "deliveryDistrict": destination_district,
+            "customerDistrict": order.get("customerDistrict") or destination_district,
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress")
+                or leg.get("deliveryAddress"),
+            "deliveryLocality": order.get("deliveryLocality") or leg.get("deliveryLocality"),
+            "routeDataComplete": order.get("routeDataComplete"),
+            "routeDistanceKm": order.get("routeDistanceKm")
+                or order.get("warehouseToCustomerDistanceKm")
+                or leg.get("routeDistanceKm"),
+            "receivedAt": leg.get("receivedAtDestination") or leg.get("updatedAt") or datetime.utcnow(),
+            "warehouseTransferId": str(leg.get("_id") or ""),
+            "assignedTransferPartnerId": str(leg.get("assignedDeliveryPartnerId") or ""),
+            "assignedPartnerName": leg.get("assignedPartnerName") or "",
+            "transferVehicleNumber": leg.get("transferVehicleNumber") or "",
+            "transferVehicleType": leg.get("transferVehicleType") or "",
+        }
+        matching = [
+            row for row in eligible_outgoing
+            if str(row.get("orderId") or "") == leg_order_id
+        ]
+        if matching:
+            for row in matching:
+                row.update(leg_row)
+        else:
+            eligible_outgoing.append(leg_row)
+
     # Paginate only after filtering. This guarantees that a page containing
     # many ineligible/legacy rows does not suppress later valid dispatch orders.
     total = len(eligible_outgoing)
