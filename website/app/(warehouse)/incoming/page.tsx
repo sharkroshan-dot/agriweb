@@ -618,6 +618,20 @@ export default function WarehouseIncomingPage() {
     }
   };
 
+  // All receive entry points use the same grouped workflow dialog.
+  // Keep this as the single entry point so the Operations panel cannot bypass it.
+  const openUnifiedIncomingProcess = (items: any[]) => {
+    const ids = Array.from(new Set((items || [])
+      .map((item: any) => String(item?.id || item?._id || "").trim())
+      .filter(Boolean)));
+    if (!ids.length) {
+      toast.error("Select at least one eligible incoming shipment.");
+      return;
+    }
+    setSelectedIncomingIds(ids);
+    setShowUnifiedProcessDialog(true);
+  };
+
   const toggleIncomingSelection = (id: string) => {
     const item = incomingList.find((row: any) => String(row.id || row._id) === id);
     if (!item || !canSelectForBatchAction(item)) return;
@@ -1399,7 +1413,7 @@ export default function WarehouseIncomingPage() {
                 <div className="space-y-1 text-sm"><div className="flex justify-between gap-2"><span className="text-muted-foreground">Declared quantity</span><span className="font-medium">{selectedIncomingRow.quantity ?? "—"} {selectedIncomingRow.unit || "kg"}</span></div><div className="flex justify-between gap-2"><span className="text-muted-foreground">Received quantity</span><span className="font-medium">{selectedIncomingRow.quantityReceived ?? selectedIncomingRow.receivedQuantity ?? "—"} {selectedIncomingRow.unit || "kg"}</span></div><div className="flex justify-between gap-2"><span className="text-muted-foreground">Expected date</span><span className="font-medium">{formatDate(selectedIncomingRow.expectedDate)}</span></div></div>
                 <div className="space-y-2 border-t pt-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Available actions</p>
                   {selectedStatus === "scheduled" && <Button type="button" variant="outline" className="w-full" onClick={() => { setSelectedIncoming(selectedIncomingRow); setShowTrackDialog(true); }}><Clock className="mr-2 h-4 w-4" />Track Shipment</Button>}
-                  {selectedCanReceive && (selectedPackedFarmer ? <Button type="button" className="w-full" onClick={() => openReceiveDialog(selectedIncomingRow)}><CheckCircle className="mr-2 h-4 w-4" />Receive Order</Button> : <Button type="button" className="w-full" onClick={() => openBulkReceiveDialog(selectedEligibleToReceive)} disabled={!selectedEligibleToReceive.length || isSaving}><Package className="mr-2 h-4 w-4" />Receive Orders</Button>)}
+                  {selectedCanReceive && <Button type="button" className="w-full" onClick={() => openUnifiedIncomingProcess(selectedIncomingIds.length ? selectedBatchItems.filter(canSelectForBatchReceipt) : (selectedPackedFarmer ? [selectedIncomingRow] : selectedEligibleToReceive))} disabled={isSaving || !(selectedIncomingIds.length ? selectedBatchItems.some(canSelectForBatchReceipt) : selectedPackedFarmer ? canSelectForBatchReceipt(selectedIncomingRow) : selectedEligibleToReceive.length)}><Package className="mr-2 h-4 w-4" />{selectedIncomingIds.length > 1 ? "Receive Selected Orders (" + selectedIncomingIds.length + ")" : "Receive Orders"}</Button>}
                   {selectedCanReceive && <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900">{selectedPackedFarmer ? "Verify the sealed packets and confirm the warehouse handover. Quality Check is still required before Farmer Fulfillment." : "Record the actual bulk weight first. Quality Check is a separate step; approve or reject after receipt."}</p>}
                   {selectedCanQualityCheck && <Button type="button" className="w-full" onClick={() => openQualityDialog(selectedIncomingRow)}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check (Approve / Reject)</Button>}
                   
