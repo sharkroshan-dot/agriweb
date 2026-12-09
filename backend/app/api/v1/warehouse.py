@@ -9656,12 +9656,39 @@ async def update_incoming_quality(
     incoming = await incoming_stock_repository.get_by_id(incoming_id)
     if not incoming or str(incoming.get("warehouseId")) != str(warehouse["_id"]):
         raise HTTPException(status_code=404, detail="Incoming shipment not found")
+
+    # Quality inspection is a Warehouse Fulfillment-only gate. Farmer-packed,
+    # event, and inter-warehouse transfers have already been packed/checked
+    # upstream and must not be blocked by this endpoint.
+    linked_order = None
+    linked_order_id = str(incoming.get("orderId") or "")
+    if linked_order_id and ObjectId.is_valid(linked_order_id):
+        linked_order = await order_repository.get_by_id(linked_order_id)
+    fulfillment_method = str(
+        incoming.get("fulfillmentMethod") or incoming.get("fulfillmentType")
+        or incoming.get("fulfillmentMode") or (linked_order or {}).get("fulfillmentMethod")
+        or (linked_order or {}).get("fulfillmentType")
+        or (linked_order or {}).get("fulfillmentMode") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    source_mode_normalized = str(incoming.get("sourceMode") or "").strip().lower()
+    is_warehouse_fulfillment = (
+        fulfillment_method in {"warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk"}
+        or source_mode_normalized in {"warehouse_fulfillment", "warehouse_fulfillment_bulk"}
+        or incoming.get("packingRequired") is True
+        or incoming.get("packing_required") is True
+        or (linked_order or {}).get("packingRequired") is True
+        or (linked_order or {}).get("packing_required") is True
+    )
+    if not is_warehouse_fulfillment:
+        raise HTTPException(
+            status_code=409,
+            detail="Quality inspection is only required for Warehouse Fulfillment. This shipment is already packed and can continue to its next process.",
+        )
+
     source_mode = str(incoming.get("sourceMode") or "")
     incoming_status = str(incoming.get("status") or "").lower()
-    # Farmer-packed orders also pass through this explicit warehouse quality
-    # decision. They skip repacking, not the receiving quality gate.
-    # Event portions may be quality-rechecked after a failed inspection, without
-    # issuing a second physical receipt or creating a duplicate receipt record.
+    # Only Warehouse Fulfillment reaches this endpoint. Event/other
+    # fulfillment types and upstream-packed farmer/warehouse transfers bypass QC.
     physically_received = bool(
         incoming.get("receivedAt")
         or incoming.get("receivedDate")
