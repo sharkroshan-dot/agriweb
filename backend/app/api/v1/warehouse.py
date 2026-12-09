@@ -6847,21 +6847,24 @@ async def receive_farmer_fulfillment_at_destination(
     order = await order_repository.get_by_id(order_id)
     if not warehouse or not order:
         raise HTTPException(status_code=404, detail="Order or warehouse not found")
-    if str(order.get("logisticsMode") or "") != "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        raise HTTPException(status_code=404, detail="Inter-district farmer fulfillment order not found")
-    destination_id = str(order.get("destinationWarehouseId") or "")
+    # The transfer-leg manifest is the canonical source of truth for an
+    # inter-warehouse movement. Do not require a particular order logisticsMode:
+    # legacy and warehouse-fulfillment orders can use the same destination leg.
+    # This prevents valid warehouse transfers from being misclassified as
+    # farmer-fulfillment orders and rejected with a misleading 404.
     warehouse_id = str(warehouse["_id"])
-    if not destination_id or warehouse_id != destination_id:
-        raise HTTPException(status_code=403, detail="Only the assigned destination warehouse can confirm receipt")
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     leg = await legs.find_one({
         "orderId": ObjectId(order_id),
         "legType": "warehouse_to_destination_warehouse",
-        "destinationWarehouseId": ObjectId(warehouse_id),
+        "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
         "deletedAt": None,
     })
     if not leg:
-        raise HTTPException(status_code=404, detail="No source-to-destination transfer manifest exists")
+        raise HTTPException(status_code=404, detail="No source-to-destination transfer manifest exists for this order and warehouse")
+    destination_id = str(leg.get("destinationWarehouseId") or order.get("destinationWarehouseId") or "")
+    if destination_id != warehouse_id:
+        raise HTTPException(status_code=403, detail="Only the assigned destination warehouse can confirm receipt")
     if str(leg.get("status") or "") == "received_at_destination":
         return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"}, "message": "Destination warehouse receipt was already confirmed."}
     if str(leg.get("status") or "") != "arrived_at_destination":
