@@ -63,6 +63,9 @@ const getFarmGroupKey = (item: any) =>
     : isFarmerPackedIncoming(item) ? "farmer-fulfillment:" : "warehouse-fulfillment:") +
   String(item.farmId || item.farmerId || item.farmName || item.farmerName || item.pickupLocation?.name || item.pickupLocation?.address || "unknown-farm");
 
+const requiresIncomingQualityCheck = (item: any) =>
+  !isFarmerPackedIncoming(item) && !isIncomingFromOtherWarehouse(item);
+
 const isFarmerPackedIncoming = (item: any) => {
   // The farmer's explicit choice takes precedence over legacy route links.
   // Warehouse-fulfilled orders also have orderId + pickupRouteId, but they
@@ -503,6 +506,7 @@ export default function WarehouseIncomingPage() {
     return arrived && !received && ["scheduled", "in_transit", "ready_for_pickup"].includes(status);
   };
   const canSelectForBatchQuality = (item: any) => {
+    if (!requiresIncomingQualityCheck(item)) return false;
     const status = String(item.status || "").toLowerCase();
     const qc = String(item.qualityCheck || item.quality_check || "").toLowerCase();
     const physicallyReceived = Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt || item.bulkShipmentReceivedAt) ||
@@ -510,10 +514,13 @@ export default function WarehouseIncomingPage() {
     return physicallyReceived && ["received", "quality_check"].includes(status) && !["passed", "failed"].includes(qc);
   };
   const canSelectForNextProcess = (item: any) => {
-    const status = String(item.status || "").toLowerCase();
-    return isReceiptQualityPassed(item) && (isFarmerPackedIncoming(item)
-      ? status !== "rejected"
-      : status !== "stored");
+    const status = String(item.status || item.displayStatus || "").toLowerCase();
+    if (["rejected", "failed"].includes(status)) return false;
+    const physicallyReceived = Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt || item.bulkShipmentReceivedAt) ||
+      ["received", "quality_check", "stored", "approved"].includes(status);
+    return requiresIncomingQualityCheck(item)
+      ? isReceiptQualityPassed(item) && status !== "rejected"
+      : physicallyReceived;
   };
   const canSelectForBatchAction = (item: any) =>
     canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForNextProcess(item) ||
@@ -521,7 +528,7 @@ export default function WarehouseIncomingPage() {
   const selectedTransferRows = visibleReceivedWarehouseOrders.filter((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)));
   const selectedTransferIncomingItems = selectedTransferRows.flatMap((transfer: any) => Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer]);
   const selectedTransferReceivableItems = selectedTransferIncomingItems.filter(canSelectForBatchReceipt);
-  const selectedTransferQualityItems = selectedTransferIncomingItems.filter(canSelectForBatchQuality);
+  const selectedTransferQualityItems = selectedTransferIncomingItems.filter((item: any) => requiresIncomingQualityCheck(item) && canSelectForBatchQuality(item));
   const selectedTransferApprovedItems = selectedTransferIncomingItems.filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item));
   const selectedTransferPrimaryAction = selectedTransferReceivableItems.length
     ? { label: "Receive Selected Transfers", count: selectedTransferReceivableItems.length, stage: "receive" }
@@ -786,7 +793,7 @@ export default function WarehouseIncomingPage() {
   ) : false;
   const selectedQualityPassed = selectedIncomingRow ? isReceiptQualityPassed(selectedIncomingRow) : false;
   const selectedCanReceive = Boolean(selectedIncomingRow && ["scheduled", "in_transit", "ready_for_pickup"].includes(selectedStatus) && selectedPhysicallyArrived && !selectedReceiptComplete);
-  const selectedCanQualityCheck = Boolean(selectedIncomingRow && selectedReceiptComplete && !selectedQualityPassed && selectedStatus !== "rejected" && ["received", "quality_check"].includes(selectedStatus));
+  const selectedCanQualityCheck = Boolean(selectedIncomingRow && requiresIncomingQualityCheck(selectedIncomingRow) && selectedReceiptComplete && !selectedQualityPassed && selectedStatus !== "rejected" && ["received", "quality_check"].includes(selectedStatus));
   useEffect(() => {
     if (fulfillmentFilter === "received_warehouse") {
       if (!visibleReceivedWarehouseOrders.some((item: any) => String(item.id || item.orderId || item._id) === selectedTransferId)) {
