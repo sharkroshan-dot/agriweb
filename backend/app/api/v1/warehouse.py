@@ -11810,6 +11810,25 @@ async def get_my_outgoing_stock(
         if bool(order.get("shortageResolutionRequired")):
             continue
 
+        # This collection represents Warehouse Fulfillment. Unlike sealed
+        # farmer-packed transfers, warehouse-fulfilled goods must pass the
+        # destination warehouse's explicit QC gate before route classification.
+        destination_receipt_rows = await incoming_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(transfer_order_id), transfer_order_id]},
+            "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        if not destination_receipt_rows or any(
+            str(row.get("status") or "").strip().lower() not in {"received", "stored"}
+            or str(row.get("qualityCheck") or row.get("quality_check")
+                   or ((row.get("receipt") or {}).get("qualityResult") if isinstance(row.get("receipt"), dict) else "")
+                   or "").strip().lower() != "passed"
+            for row in destination_receipt_rows
+        ):
+            # Keep received / QC-pending orders in Incoming Stock; they become
+            # dispatch-eligible only after every shipment line is approved.
+            continue
+
         display = await _resolve_dispatch_order_display(order)
         source_id = str(
             destination_transfer.get("sourceWarehouseId")
