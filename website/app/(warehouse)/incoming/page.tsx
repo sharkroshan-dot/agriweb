@@ -312,7 +312,7 @@ export default function WarehouseIncomingPage() {
     try {
       setTransferActionBusy(key);
       const endpoint = action === "receive" ? "receive-at-destination" : "handoff-local-hub";
-      await api.post("/warehouse/me/farmer-fulfillment/" + id + "/" + endpoint);
+      await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + id + "/" + endpoint);
       toast.success(action === "receive" ? "Destination warehouse receipt confirmed." : "Order sent to the local hub.");
       await refetch();
     } catch (error: any) { toast.error(error?.message || (action === "receive" ? "Could not confirm destination receipt." : "Could not send order to local hub.")); }
@@ -590,7 +590,7 @@ export default function WarehouseIncomingPage() {
           continue;
         }
         try {
-          const response = await api.post("/warehouse/me/farmer-fulfillment/" + orderId + "/receive-at-destination");
+          const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + orderId + "/receive-at-destination");
           const payload = response?.data?.data || response?.data || {};
           if (response?.data?.success === false || payload?.success === false) {
             throw new Error(response?.data?.message || payload?.message || "Destination receipt was not confirmed");
