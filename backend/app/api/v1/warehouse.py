@@ -11453,7 +11453,11 @@ async def get_my_outgoing_stock(
         "$and": [
             {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"]) ]}},
             {"sourceMode": "warehouse_to_warehouse_transfer"},
-            {"status": {"$in": ["received", "quality_check", "stored", "approved"]}},
+            {"status": {"$in": ["received", "stored", "approved"]}},
+            {"$or": [
+                {"qualityCheck": {"$in": ["passed", "approved"]}},
+                {"receipt.qualityResult": {"$in": ["passed", "approved"]}},
+            ]},
             {"orderId": {"$exists": True, "$nin": [None, ""]}},
             {"deletedAt": {"$in": [None, False, ""]}},
         ],
@@ -11486,7 +11490,12 @@ async def get_my_outgoing_stock(
         # gate on these transfer receipts. Local warehouse fulfillment still
         # follows its separate QC workflow.
         if not all_order_receipts or any(
-            str(row.get("status") or "").strip().lower() not in {"received", "quality_check", "stored", "approved"}
+            str(row.get("status") or "").strip().lower() not in {"received", "stored", "approved"}
+            or str(
+                row.get("qualityCheck") or row.get("quality_check")
+                or ((row.get("receipt") or {}).get("qualityResult") if isinstance(row.get("receipt"), dict) else "")
+                or ""
+            ).strip().lower() not in {"passed", "approved"}
             or float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("quantity") or 0)
                + 1e-9 < float(row.get("quantity") or 0)
             for row in all_order_receipts
