@@ -1171,7 +1171,7 @@ export default function WarehouseIncomingPage() {
         <aside className="space-y-4 xl:sticky xl:top-4">
           <Card className="border-slate-200 shadow-sm">
             <CardContent className="space-y-4 p-4">
-              <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Filter Shipments</h2><Button type="button" variant="ghost" size="sm" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFarmFilter("all"); setFulfillmentFilter("all"); setSelectedIncomingIds([]); setSelectedTransferIds([]); }}>Reset</Button></div>
+              <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Filter Shipments</h2><Button type="button" variant="ghost" size="sm" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFarmFilter("all"); setFulfillmentFilter("all"); setSelectedIncomingIds([]); setSelectedTransferIds([]); setCurrentPage(1); }}>Reset</Button></div>
               <div className="space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Fulfillment Type</p>
                 {([
@@ -1180,7 +1180,7 @@ export default function WarehouseIncomingPage() {
                   { key: "warehouse", label: "Warehouse Fulfillment", count: incomingTypeCounts.warehouse },
                   { key: "received_warehouse", label: "Received from Other WH", count: incomingTypeCounts.received_warehouse },
                 ] as const).map((tab) => (
-                  <button key={tab.key} type="button" onClick={() => setFulfillmentFilter(tab.key)} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm transition-colors", fulfillmentFilter === tab.key ? "border-emerald-600 bg-emerald-50 font-semibold text-emerald-800" : "border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-slate-50")}>
+                  <button key={tab.key} type="button" onClick={() => { setFulfillmentFilter(tab.key); setCurrentPage(1); setSelectedIncomingIds([]); setSelectedTransferIds([]); }} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm transition-colors", fulfillmentFilter === tab.key ? "border-emerald-600 bg-emerald-50 font-semibold text-emerald-800" : "border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-slate-50")}>
                     <span>{tab.label}</span><span className={cn("rounded-full px-2 py-0.5 text-xs", fulfillmentFilter === tab.key ? "bg-emerald-700 text-white" : "bg-slate-100 text-slate-600")}>{tab.count}</span>
                   </button>
                 ))}
@@ -1221,7 +1221,6 @@ export default function WarehouseIncomingPage() {
                 <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Date Range</label>
                 <Select value={dateFilter} onValueChange={(value) => { setDateFilter(value); setCurrentPage(1); }}><SelectTrigger><SelectValue placeholder="All time" /></SelectTrigger><SelectContent><SelectItem value="all">All time</SelectItem><SelectItem value="today">Today</SelectItem><SelectItem value="yesterday">Yesterday</SelectItem><SelectItem value="week">This week</SelectItem><SelectItem value="month">This month</SelectItem></SelectContent></Select>
               </div>
-              <div className="flex gap-2 border-t pt-3"><Button type="button" className="flex-1" onClick={() => setCurrentPage(1)}><Search className="mr-2 h-4 w-4" />Apply Filters</Button><Button type="button" variant="outline" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFulfillmentFilter("all"); setCurrentPage(1); }}><RefreshCw className="mr-2 h-4 w-4" />Reset</Button></div>
             </CardContent>
           </Card>
         </aside>
