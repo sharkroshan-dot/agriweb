@@ -11481,10 +11481,6 @@ async def get_my_outgoing_stock(
             {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"]) ]}},
             {"sourceMode": "warehouse_to_warehouse_transfer"},
             {"status": {"$in": ["received", "stored", "approved"]}},
-            {"$or": [
-                {"qualityCheck": {"$in": ["passed", "approved"]}},
-                {"receipt.qualityResult": {"$in": ["passed", "approved"]}},
-            ]},
             {"orderId": {"$exists": True, "$nin": [None, ""]}},
             {"deletedAt": {"$in": [None, False, ""]}},
         ],
@@ -11501,8 +11497,9 @@ async def get_my_outgoing_stock(
     for receipt_order_id, receipt_rows in receipts_by_order.items():
         if receipt_order_id in existing_dispatch_order_ids:
             continue
-        # All destination receipt lines for this order must be received and QC
-        # approved. A partially inspected multi-product order stays out of dispatch.
+        # All destination receipt lines must be physically received in full.
+        # These orders were already packed/checked at the source warehouse;
+        # destination QC is not part of this transfer workflow.
         all_order_receipts = await incoming_stock_repository.find_many({
             "$and": [
                 {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}},
@@ -11518,13 +11515,8 @@ async def get_my_outgoing_stock(
         # follows its separate QC workflow.
         if not all_order_receipts or any(
             str(row.get("status") or "").strip().lower() not in {"received", "stored", "approved"}
-            or str(
-                row.get("qualityCheck") or row.get("quality_check")
-                or ((row.get("receipt") or {}).get("qualityResult") if isinstance(row.get("receipt"), dict) else "")
-                or ""
-            ).strip().lower() not in {"passed", "approved"}
-            or float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("quantity") or 0)
-               + 1e-9 < float(row.get("quantity") or 0)
+            or float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("actualQuantityReceived") or row.get("quantity") or 0)
+               + 1e-9 < float(row.get("quantity") or row.get("expectedQuantity") or 0)
             for row in all_order_receipts
         ):
             continue
@@ -11846,23 +11838,18 @@ async def get_my_outgoing_stock(
         if bool(order.get("shortageResolutionRequired")):
             continue
 
-        # This collection represents Warehouse Fulfillment. Unlike sealed
-        # farmer-packed transfers, warehouse-fulfilled goods must pass the
-        # destination warehouse's explicit QC gate before route classification.
+        # Source-warehouse transfers are already packed and quality-checked.
+        # The destination warehouse only confirms physical receipt; do not
+        # require a second QC decision for Farmer or Other Warehouse transfers.
         destination_receipt_rows = await incoming_stock_repository.find_many({
             "orderId": {"$in": [ObjectId(transfer_order_id), transfer_order_id]},
             "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
             "deletedAt": {"$in": [None, False, ""]},
         }, skip=0, limit=1000)
-        if not destination_receipt_rows or any(
-            str(row.get("status") or "").strip().lower() not in {"received", "stored"}
-            or str(row.get("qualityCheck") or row.get("quality_check")
-                   or ((row.get("receipt") or {}).get("qualityResult") if isinstance(row.get("receipt"), dict) else "")
-                   or "").strip().lower() != "passed"
+        if destination_receipt_rows and any(
+            str(row.get("status") or "").strip().lower() not in {"received", "stored", "approved"}
             for row in destination_receipt_rows
         ):
-            # Keep received / QC-pending orders in Incoming Stock; they become
-            # dispatch-eligible only after every shipment line is approved.
             continue
 
         display = await _resolve_dispatch_order_display(order)
@@ -11906,7 +11893,7 @@ async def get_my_outgoing_stock(
             "transferLegStatus": "destination_warehouse_received",
             "warehouseFulfillmentStage": "destination_warehouse_received",
             "sourceMode": "warehouse_to_warehouse_transfer",
-            "qualityCheckRequired": True,
+            "qualityCheckRequired": False,
             "customerName": display.get("customerName"),
             "buyerName": display.get("customerName"),
             "buyerType": display.get("buyerType"),
