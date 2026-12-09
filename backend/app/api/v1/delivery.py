@@ -1437,9 +1437,10 @@ async def get_nearby_orders(
 @router.put("/assignments/{assignment_id}/complete")
 async def complete_assignment(
     assignment_id: str,
+    otp: Optional[str] = Body(None, embed=True),
     current_user: dict = Depends(get_current_user)
 ):
-    """Mark an assignment as delivered/completed (mobile completion flow, no OTP)."""
+    """Mark an assignment delivered only after customer OTP verification."""
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can complete deliveries")
 
@@ -1461,11 +1462,30 @@ async def complete_assignment(
     if delivery_partner_id != partner_profile_id:
         raise HTTPException(status_code=403, detail="You can only complete your own deliveries")
 
-    assignment = await DeliveryService.complete_assignment(
+    order = await order_repository.get_by_id(str(assignment.get("orderId")))
+    if not order:
+        raise HTTPException(status_code=404, detail="Assigned order not found")
+    if not order.get("deliveryVerificationVerifiedAt"):
+        supplied = str(otp or "").strip()
+        expected = str(order.get("deliveryVerificationCode") or "")
+        if not expected or supplied != expected:
+            raise HTTPException(status_code=400, detail="Valid customer delivery OTP is required")
+        await order_repository.update(
+            {"_id": order["_id"]},
+            {
+                "deliveryVerificationVerifiedAt": datetime.utcnow(),
+                "deliveryVerificationMethod": "otp",
+                "deliveryVerificationVerifiedBy": str(current_user["_id"]),
+                "updatedAt": datetime.utcnow(),
+            },
+        )
+
+    assignment = await DeliveryService.deliver_order(
         assignment_id,
         partner_profile_id,
+        str(otp or order.get("deliveryVerificationCode") or ""),
         delivery_photo=None,
-        location=None
+        location=None,
     )
 
     if not assignment:
@@ -4625,28 +4645,21 @@ async def accept_delivery_job(
     await order_repository.update_order_field(order_id, "partnerAssignmentOpen", False)
     await order_repository.update_order_field(order_id, "partnerRequested", False)
 
-    # Advance the order through the pipeline like the order map: once a partner
-    # picks up a ready job the order moves ready_for_delivery -> in_transit.
-    if order_status in ("ready_for_delivery", "dispatched"):
-        try:
-            await order_repository.update_order_status(
-                order_id, "in_transit", str(current_user["_id"]), "Delivery partner accepted job"
-            )
-            order_status = "in_transit"
-        except Exception as e:
-            logger.warning(f"Job accept: failed to advance order {order_id} to in_transit: {e}")
+    # Assignment and acceptance do not equal physical dispatch. Keep the order
+    # ready until the assigned partner explicitly starts final delivery.
     await delivery_job_repository.sync_order_status(job_id, order_status)
 
     try:
         existing = await delivery_assignment_repository.get_by_order_id(order_id)
         if existing:
             await delivery_assignment_repository.reassign_open_assignment(order_id, partner_id)
+            existing = await delivery_assignment_repository.get_by_id(str(existing["_id"]))
         else:
             await delivery_assignment_repository.create_assignment({
                 "orderId": ObjectId(order_id),
                 "deliveryPartnerId": ObjectId(partner_id),
                 "farmerId": ObjectId(farmer_id) if farmer_id else None,
-                "status": DeliveryStatus.IN_TRANSIT,
+                "status": DeliveryStatus.ASSIGNED,
                 "priority": int(order.get("priority", 1) or 1),
                 "priorityLabel": order.get("priorityLabel") or "Normal",
                 "deliveryDeadline": order.get("deliveryDeadline"),
@@ -4655,6 +4668,12 @@ async def accept_delivery_job(
                 "assignee": "partner",
                 "assignmentMethod": "self_service",
             })
+            existing = await delivery_assignment_repository.get_by_order_id(order_id)
+        if existing:
+            await delivery_assignment_repository.update_status(
+                str(existing["_id"]),
+                DeliveryStatus.ACCEPTED,
+            )
     except Exception as e:
         logger.warning(f"Job accept: assignment record error for {order_id}: {e}")
 
@@ -4673,6 +4692,76 @@ async def accept_delivery_job(
         "success": True,
         "data": serialize_job_for_partner(refreshed, reveal=True),
         "message": "Delivery job accepted",
+    }
+
+
+@router.put("/jobs/{job_id}/start")
+async def start_delivery_job(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Start an accepted final customer delivery, not merely an assignment."""
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can start deliveries")
+    profile = await _get_or_create_partner(str(current_user["_id"]))
+    partner_id = str(profile["_id"])
+    job = await delivery_job_repository.get_by_id(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Delivery job not found")
+    if str(job.get("acceptedBy") or job.get("assignedPartnerId") or "") != partner_id:
+        raise HTTPException(status_code=403, detail="This delivery job is assigned to another partner")
+    if str(job.get("status") or "") != JOB_ACCEPTED:
+        raise HTTPException(status_code=409, detail="Accept the delivery assignment before starting delivery")
+    order_id = str(job.get("orderId") or "")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Delivery job has no valid order reference")
+    order = await order_repository.get_by_id(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Assigned order not found")
+    if str(order.get("orderStatus") or "").lower() in ("delivered", "completed", "cancelled", "refunded"):
+        raise HTTPException(status_code=409, detail="This order is no longer available for delivery")
+
+    now = datetime.utcnow()
+    updated = await delivery_job_repository.collection.update_one(
+        {"_id": ObjectId(job_id), "status": JOB_ACCEPTED, "deletedAt": None},
+        {"$set": {
+            "status": "in_transit",
+            "eventProgressStatus": "out_for_delivery",
+            "outForDeliveryAt": now,
+            "startedAt": now,
+            "updatedAt": now,
+        }},
+    )
+    if not updated.modified_count:
+        raise HTTPException(status_code=409, detail="Delivery status changed while starting. Refresh and try again.")
+
+    await order_repository.update_order_status(
+        order_id,
+        "in_transit",
+        partner_id,
+        "Final delivery partner started delivery",
+    )
+    await order_repository.update({"_id": ObjectId(order_id)}, {
+        "outForDeliveryAt": now,
+        "deliveryStartedAt": now,
+        "updatedAt": now,
+    })
+    assignment = await delivery_assignment_repository.get_by_order_id(order_id)
+    if assignment and str(assignment.get("deliveryPartnerId") or "") == partner_id:
+        await delivery_assignment_repository.update_status(
+            str(assignment["_id"]),
+            DeliveryStatus.IN_TRANSIT,
+            {"startedAt": now, "outForDeliveryAt": now},
+        )
+    return {
+        "success": True,
+        "data": {
+            "jobId": job_id,
+            "orderId": order_id,
+            "status": "out_for_delivery",
+            "startedAt": now.isoformat(),
+        },
+        "message": "Delivery started",
     }
 
 

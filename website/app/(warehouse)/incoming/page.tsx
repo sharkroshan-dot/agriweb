@@ -1118,9 +1118,19 @@ export default function WarehouseIncomingPage() {
       if (!isFarmerPacked && !quantityMismatch) {
         printIncomingPackingReceipt({ ...selectedIncoming, ...savedIncoming }, actualQuantity, Number(receiveForm.usableQuantity));
       }
-      toast.success("Warehouse receipt recorded. Complete Quality Check and approve or reject this shipment before the next process.");
+      toast.success(isFarmerPacked
+        ? "Packed order receipt recorded. Opening Fulfillment & Dispatch for route classification."
+        : "Warehouse receipt recorded. Complete Quality Check and approve or reject this shipment before the next process.");
       setShowReceiveDialog(false);
       await refetch();
+      if (isFarmerPacked) {
+        const orderId = String(
+          selectedIncoming.orderId || selectedIncoming.order?.id || selectedIncoming.order?._id ||
+          selectedIncoming.orderNumber || ""
+        ).trim();
+        window.location.href = "/warehouse/fulfillment-dispatch" +
+          (orderId ? "?orderIds=" + encodeURIComponent(orderId) : "");
+      }
     } catch (error) {
       toast.error("Failed to receive stock");
     } finally {
@@ -1768,13 +1778,14 @@ export default function WarehouseIncomingPage() {
 
       <Dialog open={showReceiveDialog} onOpenChange={setShowReceiveDialog}>
         <DialogContent>
-          <DialogHeader><DialogTitle>{isFarmerPackedIncoming(selectedIncoming) ? "Receive Farmer Fulfillment Order" : "Receive Warehouse Fulfillment Stock"}</DialogTitle><DialogDescription>{selectedIncoming?.sourceMode === "farmer_fulfillment_transfer" ? "Verify the sealed packets and record physical receipt. Then complete the separate Quality Check by approving or rejecting the shipment." : "Record the physical quantity received only. Then complete the separate Quality Check by approving or rejecting the shipment before Store or Order Packing."}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{isFarmerPackedIncoming(selectedIncoming) ? "Receive Packed Fulfillment Order" : "Receive Warehouse Fulfillment Stock"}</DialogTitle><DialogDescription>{isFarmerPackedIncoming(selectedIncoming) ? "Verify the sealed packets and record physical receipt. Packed orders continue directly to Fulfillment & Dispatch without destination quality inspection." : "Record the physical quantity received only. Then complete the separate Quality Check by approving or rejecting the shipment before Store or Order Packing."}</DialogDescription></DialogHeader>
           <form className="space-y-4" onSubmit={handleReceiveStock}>
             <div className="rounded-lg border bg-slate-50 p-3 text-sm"><p className="font-medium">Farmer declared quantity: {selectedIncoming?.quantity ?? "—"} {selectedIncoming?.unit || "kg"}</p><p className="mt-1 text-muted-foreground">{selectedIncoming?.sourceMode === "farmer_fulfillment_transfer" ? "Count the sealed packets and confirm the number of packed orders received." : "Weigh the bulk stock on the warehouse scale and enter the measured quantity below."}</p></div>
             <div><label className="text-sm font-medium">{selectedIncoming?.sourceMode === "farmer_fulfillment_transfer" ? "Received packet quantity / order units" : "Actual weight measured at warehouse (kg)"}</label><Input type="number" min="0.01" step="0.01" value={receiveForm.quantity} onChange={(event) => updateReceiveForm("quantity", event.target.value)} className="mt-1" required /><p className="mt-1 text-xs text-muted-foreground">Difference: {(Number(receiveForm.quantity || 0) - Number(selectedIncoming?.quantity || 0)).toFixed(2)} {selectedIncoming?.unit || "kg"}</p></div>
             <div><label className="text-sm font-medium">Usable Quantity for Packing</label><Input type="number" min="0" max={receiveForm.quantity} step="0.01" value={receiveForm.usableQuantity} onChange={(event) => updateReceiveForm("usableQuantity", event.target.value)} className="mt-1" required /><p className="mt-1 text-xs text-muted-foreground">A quantity mismatch requires a note and keeps the receipt pending. Failed stock is rejected and must not be stored.</p></div>
-            <p className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">Receipt and quality inspection are separate. Saving this receipt moves the shipment to Received; use Quality Check next to Approve or Reject.</p>
-            {selectedIncoming?.sourceMode === "farmer_fulfillment_transfer" && <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">After receipt, continue to Farmer Fulfillment Transfers / Multi-Warehouse Consolidation. Storage is optional and this order will not enter bulk inventory.</p>}
+            {isFarmerPackedIncoming(selectedIncoming)
+              ? <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">After receipt, this packed order opens Fulfillment & Dispatch automatically for route classification. Storage and destination quality inspection are not required.</p>
+              : <p className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">Receipt and quality inspection are separate. Saving this receipt moves the shipment to Received; use Quality Check next to Approve or Reject.</p>}
             <div><label className="text-sm font-medium">Notes</label><Input value={receiveForm.notes} onChange={(event) => updateReceiveForm("notes", event.target.value)} className="mt-1" /></div>
             <div className="flex justify-end gap-2 pt-4"><Button type="button" variant="outline" onClick={() => setShowReceiveDialog(false)}>Cancel</Button><Button type="submit" disabled={isSaving}>{isSaving ? "Saving..." : "Save & Print Receipt"}</Button></div>
           </form>

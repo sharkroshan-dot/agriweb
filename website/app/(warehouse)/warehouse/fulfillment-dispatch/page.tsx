@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeftRight, ArrowRight, CheckCircle2, Leaf, MapPin, Package, RefreshCw, Route, Search, Truck, Warehouse, X } from "lucide-react";
 import toast from "react-hot-toast";
@@ -214,6 +214,16 @@ function warehouseStage(x:any) {
 }
 type DispatchStatus = "Ready for Dispatch" | "Partner Assigned" | "Dispatched / In Transit" | "Arrived at Destination" | "Received at Destination" | "Delivered" | "Not Dispatch Ready";
 const destinationLegStatusOfOrder=(order:any)=>destinationLegStatus(order);
+const isCurrentDestinationReceipt=(order:any)=>{
+  return order.source==="farmer"
+    && norm(order.currentWarehouseRole)==="destination"
+    && destinationLegStatusOfOrder(order)==="received_at_destination"
+    && (
+      order.physicalReceiptConfirmed===true
+      || Boolean(order.destinationWarehouseReceivedAt)
+      || order.qualityCheckRequired===false
+    );
+};
 const dispatchStatusOf=(x:any):DispatchStatus=>{
   // For warehouse orders, a completed packing task is the source of truth for
   // the Packing -> Dispatch handoff. Legacy outgoing rows can carry a stale
@@ -255,6 +265,10 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   const localHubStartedAt=Boolean(
     x.localHubTransferStartedAt || x.localHubTransfer?.startedAt
   );
+  if(statusValues.some(s=>["delivered","completed"].includes(s)))return "Delivered";
+  // Receipt completes the inbound warehouse leg. It is the start of route
+  // classification here, not a transfer that is still in progress.
+  if(isCurrentDestinationReceipt(x))return "Ready for Dispatch";
   if(isLocalHubTransfer){
     const transferStatus=norm(x.transferStatus||x.localHubTransferStatus||x.warehouseFulfillmentStage);
     if(destinationLegStatus==="received_at_destination" || ["received_at_local_hub","local_hub_received","received"].includes(transferStatus))return "Received at Destination";
@@ -262,7 +276,6 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
     if(hasLocalHubPartner)return localHubStartedAt ? "Dispatched / In Transit" : "Partner Assigned";
     return "Ready for Dispatch";
   }
-  if(statusValues.some(s=>["delivered","completed"].includes(s)))return "Delivered";
   if(destinationLegStatus==="received_at_destination")return "Received at Destination";
   if(destinationLegStatus==="awaiting_team_assignment")return "Ready for Dispatch";
   if(destinationLegStatus==="arrived_at_destination")return "Arrived at Destination";
@@ -293,7 +306,7 @@ function normalizeFarmer(x:any) {
   const category=classify(x,"farmer");
   const nearbyJobId=x.deliveryJobId||x.deliveryPartnerJobId||x.nearbyDeliveryJobId||null;
   const nearbyPublished=Boolean(nearbyJobId||x.nearbyDeliveryPublishedAt||x.nearbyDeliveryPublished||x.partnerAssignmentOpen);
-  const qualityApproved=x.qualityApproved===true;
+  const qualityApproved=x.qualityApproved===true || x.qualityCheckRequired===false;
   return {...x,qualityApproved,deliveryJobId:nearbyJobId,nearbyDeliveryPublished:nearbyPublished,id:String(x.id||x._id||x.orderId||x.orderNumber),orderId:String(x.orderId||x.id||x._id||""),orderNumber:readableOrderReference(x,"farmer"),source:"farmer" as Source,route:category,routeDistanceKm:orderRouteDistance(x),stage:farmerStage({...x,qualityApproved}),dispatchStatus:dispatchStatusOf({...x,source:"farmer",qualityApproved}),destinationGroup:destinationName(x),customerName:getBuyerName(x),district:x.destinationDistrict||x.deliveryDistrict||x.customerDistrict||"Location unavailable",itemSummary:getProductSummary(x),quantitySummary:getQuantitySummary(x),currentStatus:!qualityApproved?"Quality inspection pending":nearbyPublished&&category==="nearby"?"Delivery request published":({assigned:"Transfer team assigned",in_transit:"Transfer in transit",arrived_at_destination:"Arrived at destination warehouse",received_at_destination:"Received at destination warehouse"} as any)[norm(x.destinationTransferStatus)]||x.transferStatus||x.status||x.stage||"Awaiting receipt"};
 }
 function normalizeWarehouse(x:any) {
@@ -339,7 +352,25 @@ export default function FulfillmentDispatchPage() {
 const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=String(line.id||line._id||"");const canonicalOrderId=[line.customerOrderId,line.orderMongoId,line.order?._id,line.order?.id,line.orderId].map((value:any)=>String(value||"").trim()).find(isDatabaseId)||String(line.orderId||line.customerOrderId||key);const existing=grouped.get(key);const orderItems=Array.isArray(line.items)&&line.items.length?line.items.map((item:any)=>({...item,quantity:Number(item.quantity??item.expectedQuantity??0)})):[{productId:line.productId,variantId:line.variantId,productName:line.productName||line.name||"Product",quantity:Number(line.quantity||0),unit:line.unit}];if(!existing){grouped.set(key,{...line,id:outgoingId||key,orderId:canonicalOrderId,outgoingIds:outgoingId?[outgoingId]:[],outgoingTransferStatuses:transferStatusCandidates(line),items:orderItems,totalQuantity:orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0)});}else{existing.outgoingTransferStatuses=[...new Set([...(existing.outgoingTransferStatuses||[]),...transferStatusCandidates(line)])];if(outgoingId&&!existing.outgoingIds.includes(outgoingId))existing.outgoingIds.push(outgoingId);if(!existing.orderId||isDatabaseId(canonicalOrderId))existing.orderId=canonicalOrderId;if((!existing.items||!existing.items.length)&&orderItems.length){existing.items=orderItems;existing.totalQuantity=orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0);}const packingRank=(v:any)=>({ready_for_dispatch:3,ready_to_dispatch:3,packed:2,packing_completed:2,dispatched:1}[norm(v)]||0);if(packingRank(line.packingStatus)>packingRank(existing.packingStatus)){existing.packingStatus=line.packingStatus;existing.dispatchedAt=line.dispatchedAt;}}}const warehouse=[...grouped.values()].map((x:any)=>normalizeWarehouse({...x,id:x.id,orderId:x.orderId,items:x.items,quantity:x.totalQuantity,totalQuantity:x.totalQuantity}));// A customer order may appear in both the farmer-transfer feed and outgoing-stock feed.
   // Render one canonical row per customer order; prefer the warehouse outgoing row
   // because it owns the dispatch actions, while preserving farmer-only transfer rows.
-  const canonical=new Map<string,any>();for(const row of farmer){const key=String(row.orderNumber||row.orderId||row.id);if(!canonical.has(key))canonical.set(key,row);}for(const row of warehouse){const key=String(row.orderNumber||row.orderId||row.id);const existing=canonical.get(key);canonical.set(key,existing?{...existing,...row,source:"warehouse"}:row);}return [...canonical.values()];},[farmerRows,outgoingRows,consolidationRows]);
+  const canonical=new Map<string,any>();for(const row of farmer){const key=String(row.orderNumber||row.orderId||row.id);if(!canonical.has(key))canonical.set(key,row);}for(const row of warehouse){const key=String(row.orderNumber||row.orderId||row.id);const existing=canonical.get(key);canonical.set(key,existing?{...existing,...row,source:"warehouse"}:row);}return [...canonical.values()];  },[farmerRows,outgoingRows,consolidationRows]);
+  const handledOrderIdsRef=useRef("");
+  useEffect(()=>{
+    const requestedIds=new URLSearchParams(window.location.search).get("orderIds");
+    if(!requestedIds||farmerQuery.isLoading||outgoingQuery.isLoading||farmerQuery.isError||outgoingQuery.isError)return;
+    const ids=Array.from(new Set(requestedIds.split(",").map((id)=>id.trim()).filter(Boolean)));
+    const requestKey=ids.slice().sort().join(",");
+    if(!requestKey||handledOrderIdsRef.current===requestKey)return;
+    handledOrderIdsRef.current=requestKey;
+    const matches=orders.filter((order:any)=>ids.includes(String(order.orderId||""))||ids.includes(String(order.id||""))||ids.includes(String(order.orderNumber||"")));
+    if(!matches.length){
+      toast.error("Receipt was confirmed, but the order is missing from the dispatch feed. Refresh the warehouse queue and check the transfer record.");
+      return;
+    }
+    setSelectedOrders(Object.fromEntries(matches.map((order:any)=>[order.source+":"+order.id,true])));
+    setSelectedKey(matches.length===1?matches[0].source+":"+matches[0].id:"");
+    if(matches.every((order:any)=>order.route===matches[0].route))setActiveRoute(matches[0].route);
+    setActiveStage("All");
+  },[orders,farmerQuery.isLoading,farmerQuery.isError,outgoingQuery.isLoading,outgoingQuery.isError]);
   const filtered=useMemo(()=>{
     const q=search.trim().toLowerCase();
     return orders.filter((o:any)=>(activeRoute==="all"||o.route===activeRoute)&&(activeStage==="All"||o.dispatchStatus===activeStage)&&(sourceFilter==="all"||o.source===sourceFilter)&&(!q||[o.orderNumber,o.customerName,o.district,o.destinationGroup,o.itemSummary,o.currentStatus].some(v=>String(v||"").toLowerCase().includes(q)))).sort((a:any,b:any)=>{
@@ -435,14 +466,26 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const hasExactlyOneDestinationWarehouse=(o:any)=>o.route!=="inter_district"||destinationWarehouseMatches(o).length===1;
   const isSelectableForOperations=(o:any)=>{
     const legStatus=destinationLegStatus(o);
-    const alreadyProgressed=["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)||transferStatusCandidates(o).some((state:string)=>["destination_warehouse_transfer_assigned","partner_assigned","assigned","team_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt","destination_warehouse_received","received_at_destination"].includes(state));
+    const destinationReceipt=isCurrentDestinationReceipt(o);
+    const alreadyProgressed=["in_transit","arrived_at_destination","assigned"].includes(legStatus)
+      || (legStatus==="received_at_destination"&&!destinationReceipt)
+      || transferStatusCandidates(o).some((state:string)=>
+        ["destination_warehouse_transfer_assigned","partner_assigned","assigned","team_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt"].includes(state)
+        || (!destinationReceipt&&["destination_warehouse_received","received_at_destination"].includes(state))
+      );
     if(o.source==="farmer"&&o.qualityApproved!==true)return false;
     if(o.source==="farmer"&&o.route==="inter_district")return !alreadyProgressed&&o.dispatchStatus!=="Delivered"&&!["delivered","completed"].includes(norm(o.orderStatus))&&o.dispatchStatus==="Ready for Dispatch";
     return isBulkEligible(o)&&!alreadyProgressed;
   };
   const isBulkEligible=(o:any)=>{
     const legStatus=destinationLegStatus(o);
-    const alreadyProgressed=["assigned","in_transit","arrived_at_destination","received_at_destination"].includes(legStatus)||transferStatusCandidates(o).some((state:string)=>["assigned","partner_assigned","team_assigned","destination_warehouse_transfer_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt","received_at_destination","destination_warehouse_received"].includes(state));
+    const destinationReceipt=isCurrentDestinationReceipt(o);
+    const alreadyProgressed=["assigned","in_transit","arrived_at_destination"].includes(legStatus)
+      || (legStatus==="received_at_destination"&&!destinationReceipt)
+      || transferStatusCandidates(o).some((state:string)=>
+        ["assigned","partner_assigned","team_assigned","destination_warehouse_transfer_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt"].includes(state)
+        || (!destinationReceipt&&["received_at_destination","destination_warehouse_received"].includes(state))
+      );
     return !(o.source==="farmer"&&o.route==="inter_district")&&o.dispatchStatus==="Ready for Dispatch"&&!alreadyProgressed&&(o.source!=="farmer"||o.qualityApproved===true)&&!["assigned","in_transit","arrived_at_hub","received"].includes(norm(o.localHubTransferStatus))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received"||legStatus==="received_at_destination")&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
   };
   const allEligibleDispatchOrders=orders.filter(isBulkEligible);
@@ -450,7 +493,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isSelectableForOperations);
   const blockedSelectedDispatchOrders=selectedDispatchOrders.filter((o:any)=>!isSelectableForOperations(o));
   const visibleEligibleDispatchOrders=filtered.filter(isSelectableForOperations);
-  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&["","awaiting_team_assignment"].includes(destinationLegStatus(o)));
+  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&(["","awaiting_team_assignment"].includes(destinationLegStatus(o))||isCurrentDestinationReceipt(o)));
   const selectedInterDistrictOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.route==="inter_district"&&(o.source==="warehouse"||selectedInterDistrictFarmerOrders.some((farmerOrder:any)=>farmerOrder.id===o.id)));
   const openTransferPartnerAssignment=(ordersToAssign:any[])=>{
     const eligibleOrders=ordersToAssign.filter(isSelectableForOperations);

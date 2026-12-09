@@ -30,7 +30,8 @@ from app.services.warehouse_service import WarehouseService
 from app.services.user_service import UserService
 from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, nearest_local_hub, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
-from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN
+from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN, JOB_ACCEPTED
+from app.repositories.delivery_assignment_repository import delivery_assignment_repository
 from app.repositories.warehouse_packing_repository import warehouse_packing_repository
 from app.schemas.warehouse_packing import PackingTeamAssignment, PackingCompleteRequest, PackingVerifyRequest
 from app.repositories.warehouse_collection_repository import warehouse_collection_repository
@@ -46,6 +47,7 @@ from app.repositories.warehouse_pickup_route_repository import warehouse_pickup_
 from app.services.warehouse_pickup_route_service import build_smart_routes, serialize_route, assign_route, enrich_pickup_route_display
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
+from app.schemas.delivery import DeliveryStatus
 import logging
 
 logger = logging.getLogger(__name__)
@@ -2983,7 +2985,10 @@ async def get_farmer_fulfillment_transfers(
     # have missing fulfillmentMethod, logisticsMode, or warehouse route fields.
     transfer_leg_collection = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     active_destination_legs = await transfer_leg_collection.find({
-        "sourceWarehouseId": {"$in": warehouse_refs},
+        "$or": [
+            {"sourceWarehouseId": {"$in": warehouse_refs}},
+            {"destinationWarehouseId": {"$in": warehouse_refs}},
+        ],
         "legType": "warehouse_to_destination_warehouse",
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": [
@@ -3008,11 +3013,18 @@ async def get_farmer_fulfillment_transfers(
         linked_logistics = str(linked_order.get("logisticsMode") or "").strip().lower()
         if linked_method in ("warehouse", "warehouse_fulfillment", "warehouse-fulfillment"):
             continue
+        is_destination_receipt = (
+            str(transfer_leg.get("destinationWarehouseId") or "") == warehouse_id
+            and str(transfer_leg.get("status") or "").strip().lower() in (
+                "received_at_destination", "destination_warehouse_received",
+            )
+        )
         is_farmer_order = (
             linked_method in ("farmer", "farm_direct")
             or linked_logistics.startswith("farmer_to_")
             or bool(linked_order.get("farmerId"))
             or bool(linked_order.get("farmerName"))
+            or is_destination_receipt
         )
         if not is_farmer_order:
             continue
@@ -3204,10 +3216,19 @@ async def get_farmer_fulfillment_transfers(
             logistics_mode == "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner"
             and str(order.get("consolidationWarehouseId") or "") == warehouse_id
         )
+        destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": [order["_id"], str(order["_id"])]},
+            "legType": "warehouse_to_destination_warehouse",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("assignedAt", -1), ("createdAt", -1)])
         # Identify this warehouse's role from persisted assignment fields, rather
         # than showing the source warehouse as the destination (or vice versa).
         source_warehouse_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
-        destination_warehouse_id = str(order.get("destinationWarehouseId") or "")
+        destination_warehouse_id = str(
+            order.get("destinationWarehouseId")
+            or (destination_transfer or {}).get("destinationWarehouseId")
+            or ""
+        )
         is_destination_warehouse = bool(destination_warehouse_id and destination_warehouse_id == warehouse_id)
         is_allocated_source_warehouse = (
             any(
@@ -3459,8 +3480,20 @@ async def get_farmer_fulfillment_transfers(
         # sourceWarehouseId/sourceWarehouseName for audit, but calculate route
         # distance and district from the warehouse currently handling the order.
         destination_receipt_complete = (
-            str(order.get("transferStatus") or "").strip().lower() == "destination_warehouse_received"
-            or order.get("destinationWarehouseReceivedAt") is not None
+            is_destination_warehouse
+            and (
+                str((destination_transfer or {}).get("status") or "").strip().lower()
+                in ("received_at_destination", "destination_warehouse_received")
+                or (
+                    str(order.get("currentWarehouseId") or "") == warehouse_id
+                    and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+                    and (
+                        str(order.get("transferStatus") or "").strip().lower()
+                        == "destination_warehouse_received"
+                        or order.get("destinationWarehouseReceivedAt") is not None
+                    )
+                )
+            )
         )
         if is_destination_warehouse and destination_receipt_complete:
             source_warehouse_doc = warehouse
@@ -3727,9 +3760,9 @@ async def get_farmer_fulfillment_transfers(
                 "sourceMode": "farmer_fulfillment_transfer",
                 "deletedAt": None,
             }, skip=0, limit=1000)
-        quality_approved = (
-            physical_receipt_confirmed if is_prepacked_farmer_fulfillment
-            else farmer_receipts_quality_approved(quality_receipts)
+        quality_approved = farmer_receipts_quality_approved(quality_receipts)
+        destination_quality_not_required = bool(
+            is_destination_warehouse and destination_receipt_complete
         )
 
         if (
@@ -3745,12 +3778,6 @@ async def get_farmer_fulfillment_transfers(
         # an incomplete/older logisticsMode value even though their transfer
         # manifest exists; omitting the leg status makes the dispatch UI offer
         # an invalid second assignment.
-        destination_transfer = None
-        destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
-            "orderId": {"$in": [order["_id"], str(order["_id"])]},
-            "legType": "warehouse_to_destination_warehouse",
-            "deletedAt": {"$in": [None, False, ""]},
-        }, sort=[("updatedAt", -1), ("assignedAt", -1), ("createdAt", -1)])
         if destination_transfer:
             destination_warehouse_id = str(
                 destination_transfer.get("destinationWarehouseId") or destination_warehouse_id or ""
@@ -3816,8 +3843,12 @@ async def get_farmer_fulfillment_transfers(
             "directDeliveryConfigured": direct_delivery_configured,
             "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
             "physicalReceiptConfirmed": physical_receipt_confirmed,
-            "qualityApproved": quality_approved,
-            "qualityCheckStatus": "passed" if quality_approved else "pending",
+            "qualityApproved": quality_approved or destination_quality_not_required,
+            "qualityCheckRequired": not destination_quality_not_required,
+            "qualityCheckStatus": (
+                "not_required" if destination_quality_not_required
+                else "passed" if quality_approved else "pending"
+            ),
             "receivedLineCount": len(fully_received_lines),
             "incomingLineCount": len(receipt_rows),
             "routeDataComplete": route_category != "needs_location" or is_multi_warehouse_order,
@@ -5771,7 +5802,9 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
                 "eligiblePartnerIds": [ObjectId(profile_id)],
                 "assignedPartnerId": ObjectId(profile_id),
                 "assignedPartnerUserId": ObjectId(user_id),
-                "status": "open",
+                "status": JOB_ACCEPTED,
+                "acceptedBy": ObjectId(profile_id),
+                "acceptedAt": datetime.utcnow(),
                 "updatedAt": datetime.utcnow(),
             }},
         )
@@ -5788,7 +5821,9 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
             "assignedPartnerId": ObjectId(profile_id),
             "assignedPartnerUserId": ObjectId(user_id),
             "sourceWarehouseId": ObjectId(warehouse_id),
-            "status": "open",
+            "status": JOB_ACCEPTED,
+            "acceptedBy": ObjectId(profile_id),
+            "acceptedAt": datetime.utcnow(),
             "singleFinalDelivery": True,
         })
         job_id = await delivery_job_repository.create_job(job_doc)
@@ -5797,6 +5832,28 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
     if not await order_repository.assign_delivery_partner(order_id, profile_id):
         # The marketplace job is idempotent by order; retrying can safely reuse it.
         raise HTTPException(status_code=409, detail="The delivery partner could not be assigned; refresh and retry")
+    try:
+        existing_assignment = await delivery_assignment_repository.get_by_order_id(order_id)
+        if existing_assignment:
+            await delivery_assignment_repository.reassign_open_assignment(order_id, profile_id)
+        else:
+            await delivery_assignment_repository.create_assignment({
+                "orderId": ObjectId(order_id),
+                "deliveryPartnerId": ObjectId(profile_id),
+                "farmerId": ObjectId(str(order.get("farmerId"))) if ObjectId.is_valid(str(order.get("farmerId") or "")) else None,
+                "status": DeliveryStatus.ASSIGNED,
+                "source": "warehouse_final_delivery",
+                "assignee": "partner",
+                "assignmentMethod": "warehouse_assignment",
+                "deliveryPartnerJobId": ObjectId(job_id),
+                "vehicleId": member.get("vehicleId"),
+                "vehicleType": partner_profile.get("vehicleType") or member.get("vehicleType"),
+                "vehicleNumber": partner_profile.get("vehicleNumber") or member.get("vehicleNumber"),
+                "assignedAt": datetime.utcnow(),
+            })
+    except Exception:
+        logger.exception("Unable to persist final delivery assignment record for order %s", order_id)
+        raise HTTPException(status_code=500, detail="Delivery job was created but the partner assignment record could not be saved")
     now = datetime.utcnow()
     await order_repository.update({"_id": ObjectId(order_id)}, {
         "deliveryPartnerId": ObjectId(profile_id),
@@ -11530,11 +11587,28 @@ async def get_my_outgoing_stock(
         # classification; do not impose the local warehouse-fulfillment QC
         # gate on these transfer receipts. Local warehouse fulfillment still
         # follows its separate QC workflow.
+        def _destination_receipt_complete(row: Dict[str, Any]) -> bool:
+            status_value = str(row.get("status") or "").strip().lower()
+            if status_value not in {"received", "stored", "approved"}:
+                return False
+            expected_value = next(
+                (row.get(key) for key in ("quantity", "expectedQuantity", "plannedQuantity") if row.get(key) is not None),
+                0,
+            )
+            received_value = next(
+                (row.get(key) for key in (
+                    "quantityReceived", "receivedQuantity", "actualQuantityReceived",
+                    "actualReceivedQuantity", "receivedQty",
+                ) if row.get(key) is not None),
+                expected_value if status_value in {"received", "stored", "approved"} else 0,
+            )
+            try:
+                return float(received_value or 0) + 1e-9 >= float(expected_value or 0)
+            except (TypeError, ValueError):
+                return False
+
         if not all_order_receipts or any(
-            str(row.get("status") or "").strip().lower() not in {"received", "stored", "approved"}
-            or float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("actualQuantityReceived") or row.get("quantity") or 0)
-               + 1e-9 < float(row.get("quantity") or row.get("expectedQuantity") or 0)
-            for row in all_order_receipts
+            not _destination_receipt_complete(row) for row in all_order_receipts
         ):
             continue
         order = await order_repository.get_by_id(receipt_order_id)
