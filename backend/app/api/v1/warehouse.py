@@ -6839,48 +6839,149 @@ async def receive_farmer_fulfillment_at_destination(
     order_id: str,
     current_user: dict = Depends(get_current_user),
 ):
-    """Record physical receipt of an inter-warehouse transfer at its destination warehouse."""
+    """Confirm receipt using the canonical transfer record for this fulfillment type."""
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can confirm destination warehouse receipts")
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
+
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     order = await order_repository.get_by_id(order_id)
     if not warehouse or not order:
         raise HTTPException(status_code=404, detail="Order or warehouse not found")
-    # The transfer-leg manifest is the canonical source of truth for an
-    # inter-warehouse movement. Do not require a particular order logisticsMode:
-    # legacy and warehouse-fulfillment orders can use the same destination leg.
-    # This prevents valid warehouse transfers from being misclassified as
-    # farmer-fulfillment orders and rejected with a misleading 404.
+
     warehouse_id = str(warehouse["_id"])
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    order_refs = [ObjectId(order_id), order_id]
+    now = datetime.utcnow()
+
+    # Warehouse Fulfillment has a separate canonical transfer collection.
+    # Never try to find these orders in farmer_fulfillment_transfer_legs.
+    warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_transfer = await warehouse_transfers.find_one({
+        "orderId": {"$in": order_refs},
+        "destinationWarehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+
+    if warehouse_transfer:
+        transfer_status = str(warehouse_transfer.get("status") or "").strip().lower()
+        if transfer_status in ("received", "received_at_destination", "destination_warehouse_received"):
+            return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+                    "message": "Destination warehouse receipt was already confirmed."}
+        if transfer_status != "arrived_at_destination":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Transfer has not arrived yet (current transfer status: {transfer_status or 'unknown'}). The assigned partner must record arrival first.",
+            )
+
+        result = await warehouse_transfers.update_one(
+            {"_id": warehouse_transfer["_id"], "status": "arrived_at_destination"},
+            {"$set": {
+                "status": "received_at_destination",
+                "receivedAtDestination": now,
+                "receivedByDestination": ObjectId(str(current_user["_id"])),
+                "updatedAt": now,
+            }},
+        )
+        if not result.modified_count:
+            latest = await warehouse_transfers.find_one({"_id": warehouse_transfer["_id"]})
+            if str((latest or {}).get("status") or "").lower() not in ("received", "received_at_destination", "destination_warehouse_received"):
+                raise HTTPException(status_code=409, detail="Transfer status changed while confirming receipt. Refresh and try again.")
+
+        source_id = str(warehouse_transfer.get("sourceWarehouseId") or order.get("sourceWarehouseId") or order.get("warehouseId") or "")
+        destination_name = warehouse.get("name") or warehouse.get("warehouseName") or order.get("destinationWarehouseName") or "Destination Warehouse"
+        await order_repository.update({"_id": ObjectId(order_id)}, {
+            "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
+            "destinationWarehouseId": ObjectId(warehouse_id),
+            "destinationWarehouseName": destination_name,
+            "currentWarehouseId": ObjectId(warehouse_id),
+            "currentWarehouseName": destination_name,
+            "currentWarehouseRole": "destination",
+            "destinationWarehouseReceivedAt": now,
+            "destinationWarehouseReceivedBy": ObjectId(str(current_user["_id"])),
+            "transferStatus": "destination_warehouse_received",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "updatedAt": now,
+        })
+        # Update only destination-side receipt rows. Keep quality inspection
+        # separate; receipt must not silently approve QC or store the goods.
+        for collection_name in ("incoming_stock", "warehouse_collections"):
+            collection = MongoDB.get_collection(collection_name)
+            await collection.update_many(
+                {
+                    "orderId": {"$in": order_refs},
+                    "warehouseId": {"$in": warehouse_refs},
+                    "deletedAt": {"$in": [None, False, ""]},
+                },
+                {"$set": {
+                    "status": "received",
+                    "receivedAt": now,
+                    "warehouseReceivedAt": now,
+                    "currentWarehouseId": ObjectId(warehouse_id),
+                    "currentWarehouseName": destination_name,
+                    "currentWarehouseRole": "destination",
+                    "destinationWarehouseReceivedAt": now,
+                    "updatedAt": now,
+                }},
+            )
+        await order_repository.append_tracking_event(
+            order_id, "destination_warehouse_received", "Order received at destination warehouse",
+            "The destination warehouse confirmed physical receipt of the warehouse-fulfilled transfer.",
+            actor_id=str(current_user["_id"]), actor_role="warehouse",
+            metadata={"destinationWarehouseId": warehouse_id, "sourceWarehouseId": source_id},
+        )
+        return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+                "message": "Warehouse transfer receipt confirmed. Continue with the separate quality inspection."}
+
+    # Farmer Fulfillment uses the transfer-leg manifest collection instead.
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     leg = await legs.find_one({
-        "orderId": ObjectId(order_id),
+        "orderId": {"$in": order_refs},
         "legType": "warehouse_to_destination_warehouse",
-        "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
-        "deletedAt": None,
-    })
+        "destinationWarehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, sort=[("updatedAt", -1), ("assignedAt", -1)])
     if not leg:
-        raise HTTPException(status_code=404, detail="No source-to-destination transfer manifest exists for this order and warehouse")
-    destination_id = str(leg.get("destinationWarehouseId") or order.get("destinationWarehouseId") or "")
-    if destination_id != warehouse_id:
-        raise HTTPException(status_code=403, detail="Only the assigned destination warehouse can confirm receipt")
-    if str(leg.get("status") or "") == "received_at_destination":
-        return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"}, "message": "Destination warehouse receipt was already confirmed."}
-    if str(leg.get("status") or "") != "arrived_at_destination":
-        raise HTTPException(status_code=400, detail="The assigned transfer partner must record arrival before warehouse receipt")
-    now = datetime.utcnow()
-    await legs.update_one({"_id": leg["_id"], "status": "arrived_at_destination"}, {"$set": {
-        "status": "received_at_destination", "receivedAtDestination": now,
-        "receivedByDestination": ObjectId(str(current_user["_id"])), "updatedAt": now,
-    }})
-    source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
-    destination_name = warehouse.get("name") or warehouse.get("warehouseName") or order.get("destinationWarehouseName") or "Destination Warehouse"
+        raise HTTPException(
+            status_code=404,
+            detail="No destination transfer was found for this order and warehouse. Refresh Incoming Stock and verify the destination assignment.",
+        )
+
+    leg_status = str(leg.get("status") or "").strip().lower()
+    if leg_status in ("received_at_destination", "destination_warehouse_received"):
+        return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+                "message": "Destination warehouse receipt was already confirmed."}
+    arrived_statuses = {
+        "arrived_at_destination",
+        "destination_warehouse_arrived_pending_receipt",
+        "destination_arrived",
+        "awaiting_destination_receipt",
+    }
+    if leg_status not in arrived_statuses:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Transfer has not arrived yet (current transfer status: {leg_status or 'unknown'}). The assigned partner must record arrival first.",
+        )
+
+    updated = await legs.update_one(
+        {"_id": leg["_id"], "status": leg.get("status")},
+        {"$set": {
+            "status": "received_at_destination",
+            "receivedAtDestination": now,
+            "receivedByDestination": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }},
+    )
+    if not updated.modified_count:
+        latest = await legs.find_one({"_id": leg["_id"]})
+        if str((latest or {}).get("status") or "").lower() not in ("received_at_destination", "destination_warehouse_received"):
+            raise HTTPException(status_code=409, detail="Transfer status changed while confirming receipt. Refresh and try again.")
+
+    source_id = str(leg.get("sourceWarehouseId") or order.get("sourceWarehouseId") or order.get("warehouseId") or "")
+    destination_name = warehouse.get("name") or warehouse.get("warehouseName") or leg.get("destinationWarehouseName") or "Destination Warehouse"
     destination_location = warehouse.get("location") or warehouse.get("coordinates")
     await order_repository.update({"_id": ObjectId(order_id)}, {
-        # Preserve the original source references for audit while recording the
-        # current physical custodian separately.
         "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
         "sourceWarehouseName": order.get("sourceWarehouseName") or order.get("warehouseName"),
         "destinationWarehouseId": ObjectId(warehouse_id),
@@ -6895,12 +6996,10 @@ async def receive_farmer_fulfillment_at_destination(
         "warehouseFulfillmentStage": "destination_warehouse_received",
         "updatedAt": now,
     })
-    # Mirror the confirmed handover on operational rows so Incoming Stock and
-    # the transfers page agree on where the sealed packet currently resides.
     for collection_name in ("incoming_stock", "warehouse_collections"):
         operational_collection = MongoDB.get_collection(collection_name)
         await operational_collection.update_many(
-            {"orderId": {"$in": [ObjectId(order_id), order_id]}, "deletedAt": None},
+            {"orderId": {"$in": order_refs}, "deletedAt": {"$in": [None, False, ""]}},
             {"$set": {
                 "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
                 "destinationWarehouseId": ObjectId(warehouse_id),
@@ -6916,7 +7015,7 @@ async def receive_farmer_fulfillment_at_destination(
         order_id, "destination_warehouse_received", "Order received at destination warehouse",
         "The destination warehouse confirmed physical receipt of the sealed farmer-packed order.",
         actor_id=str(current_user["_id"]), actor_role="warehouse",
-        metadata={"destinationWarehouseId": warehouse_id, "sourceWarehouseId": str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")},
+        metadata={"destinationWarehouseId": warehouse_id, "sourceWarehouseId": source_id},
     )
     try:
         refreshed_order = await order_repository.get_by_id(order_id)
@@ -6932,7 +7031,8 @@ async def receive_farmer_fulfillment_at_destination(
             )
     except Exception:
         logger.exception("Failed to notify order participants after destination warehouse receipt")
-    return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"}, "message": "Destination warehouse receipt recorded."}
+    return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+            "message": "Destination warehouse receipt recorded."}
 
 
 @router.post("/me/farmer-fulfillment/{order_id}/dispatch-to-consolidation")
