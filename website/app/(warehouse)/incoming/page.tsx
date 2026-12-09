@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Calendar, Search, CheckCircle, XCircle, Clock, ArrowDown, ArrowRight, RefreshCw, MoreVertical, Package, Info, ShieldCheck, Warehouse, Truck, Route } from "lucide-react";
+import { Calendar, Search, CheckCircle, XCircle, Clock, ArrowDown, ArrowRight, RefreshCw, RotateCcw, MoreVertical, Package, Info, ShieldCheck, Warehouse, Truck, Route } from "lucide-react";
 import { Card, CardContent } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -1235,7 +1235,7 @@ export default function WarehouseIncomingPage() {
         <aside className="space-y-4 xl:sticky xl:top-4">
           <Card className="border-slate-200 shadow-sm">
             <CardContent className="space-y-4 p-4">
-              <div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Filter Shipments</h2><Button type="button" variant="ghost" size="sm" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFarmFilter("all"); setFulfillmentFilter("all"); setSelectedIncomingIds([]); setSelectedTransferIds([]); setCurrentPage(1); }}>Reset</Button></div>
+              <div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-900">Filter Shipments</h2><Button type="button" variant="outline" size="sm" className="h-9 shrink-0 gap-2 border-emerald-300 bg-emerald-50 px-3 font-semibold text-emerald-800 shadow-sm hover:border-emerald-400 hover:bg-emerald-100 hover:text-emerald-900 focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { setSearchTerm(""); setStatusFilter("all"); setDateFilter("all"); setDeliveryPartnerFilter("all"); setFarmFilter("all"); setFulfillmentFilter("all"); setSelectedIncomingIds([]); setSelectedTransferIds([]); setCurrentPage(1); }}><RotateCcw className="h-3.5 w-3.5" />Reset filters</Button></div>
               <div className="space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Fulfillment Type</p>
                 {([
