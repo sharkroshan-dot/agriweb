@@ -226,6 +226,7 @@ export default function WarehouseIncomingPage() {
   const [qualityNotes, setQualityNotes] = useState("");
   const [showBulkReceiveDialog, setShowBulkReceiveDialog] = useState(false);
   const [showBulkQualityDialog, setShowBulkQualityDialog] = useState(false);
+  const [showUnifiedProcessDialog, setShowUnifiedProcessDialog] = useState(false);
   const [bulkQualityItems, setBulkQualityItems] = useState<any[]>([]);
   const [bulkFarmItems, setBulkFarmItems] = useState<any[]>([]);
   const [bulkMeasuredTotal, setBulkMeasuredTotal] = useState("");
@@ -476,6 +477,18 @@ export default function WarehouseIncomingPage() {
       !alreadyReceived;
   });
   const selectedBatchItems = incomingList.filter((item: any) => selectedIncomingIds.includes(String(item.id || item._id)));
+  const selectedBatchOtherWarehouseItems = selectedBatchItems.filter((item: any) =>
+    isIncomingFromOtherWarehouse(item) || receivedWarehouseOrders.some((transfer: any) => sameIncomingOrder(item, transfer))
+  );
+  const selectedBatchFarmerGroupItems = selectedBatchItems.filter((item: any) =>
+    !selectedBatchOtherWarehouseItems.includes(item) && isFarmerPackedIncoming(item)
+  );
+  const selectedBatchWarehouseGroupItems = selectedBatchItems.filter((item: any) =>
+    !selectedBatchOtherWarehouseItems.includes(item) && !isFarmerPackedIncoming(item)
+  );
+  const selectedBatchTotalQuantity = selectedBatchItems.reduce((sum: number, item: any) =>
+    sum + Number(item.quantity ?? item.declaredQuantity ?? 0), 0
+  );
   const canSelectForBatchReceipt = (item: any) => {
     const status = String(item.status || "").toLowerCase();
     const arrived = Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
@@ -1367,7 +1380,7 @@ export default function WarehouseIncomingPage() {
                     {selectedBatchRejected.length > 0 && <p className="mt-2 text-xs text-red-700">{selectedBatchRejected.length} rejected order(s) will remain on hold and will not be advanced.</p>}
                   </div>
                   {selectedBatchPrimaryAction ? (
-                    <Button type="button" className="w-full" disabled={isSaving} onClick={processSelectedIncoming}>
+                    <Button type="button" className="w-full" disabled={isSaving} onClick={() => setShowUnifiedProcessDialog(true)}>
                       <Route className="mr-2 h-4 w-4" />
                       {isSaving ? "Processing selected orders…" : selectedBatchPrimaryAction.label + " (" + selectedBatchPrimaryAction.count + ")"}
                     </Button>
@@ -1398,6 +1411,77 @@ export default function WarehouseIncomingPage() {
           </Card>
         </aside>
       </div>
+
+      <Dialog open={showUnifiedProcessDialog} onOpenChange={setShowUnifiedProcessDialog}>
+        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Process Incoming Orders ({selectedBatchItems.length})</DialogTitle>
+            <DialogDescription>
+              Review the selected shipments. AgriConnect groups them by fulfillment type and advances each group using its own receiving and quality workflow.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900"><Warehouse className="h-4 w-4" />Warehouse Fulfillment</div>
+              <p className="mt-2 text-2xl font-bold text-emerald-900">{selectedBatchWarehouseGroupItems.length}</p>
+              <p className="text-xs text-emerald-800">Bulk stock receiving and bulk quality check</p>
+              <p className="mt-1 text-xs text-emerald-800">Declared: {selectedBatchWarehouseGroupItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
+            </div>
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-blue-900"><Package className="h-4 w-4" />Farmer Fulfillment</div>
+              <p className="mt-2 text-2xl font-bold text-blue-900">{selectedBatchFarmerGroupItems.length}</p>
+              <p className="text-xs text-blue-800">Already-packed order receipt and order-wise inspection</p>
+              <p className="mt-1 text-xs text-blue-800">Declared: {selectedBatchFarmerGroupItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
+            </div>
+            <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-violet-900"><Truck className="h-4 w-4" />Received from Other WH</div>
+              <p className="mt-2 text-2xl font-bold text-violet-900">{selectedBatchOtherWarehouseItems.length}</p>
+              <p className="text-xs text-violet-800">Transfer receipt and condition verification</p>
+              <p className="mt-1 text-xs text-violet-800">Declared: {selectedBatchOtherWarehouseItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
+            </div>
+          </div>
+          <div className="rounded-xl border">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-3">
+              <div><p className="font-semibold">Selected shipment details</p><p className="text-xs text-muted-foreground">{selectedBatchItems.length} selected · {selectedBatchTotalQuantity.toLocaleString()} kg total declared quantity</p></div>
+              <Badge variant="outline">Grouped automatically</Badge>
+            </div>
+            <div className="max-h-64 divide-y overflow-y-auto">
+              {selectedBatchItems.map((item: any) => {
+                const isOtherWarehouse = selectedBatchOtherWarehouseItems.includes(item);
+                const isFarmer = selectedBatchFarmerGroupItems.includes(item);
+                const groupLabel = isOtherWarehouse ? "Other Warehouse" : isFarmer ? "Farmer Fulfillment" : "Warehouse Fulfillment";
+                const groupClass = isOtherWarehouse ? "border-violet-200 bg-violet-50 text-violet-800" : isFarmer ? "border-blue-200 bg-blue-50 text-blue-800" : "border-emerald-200 bg-emerald-50 text-emerald-800";
+                return (
+                  <div key={String(item.id || item._id)} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">{item.displayOrderNumber || item.orderNumber || item.id || item._id}</p>
+                      <p className="text-xs text-muted-foreground">{item.displayProductName || getProductDisplayName(item)} · {item.displayFarmName || getFarmDisplayName(item)} · {Number(item.quantity || 0)} {item.unit || "kg"}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className={groupClass}>{groupLabel}</Badge>
+                      <Badge variant="outline" className={cn("border", statusColors[item.displayStatus || item.status] || "border-slate-200")}>{statusLabels[item.displayStatus || item.status] || String(item.displayStatus || item.status || "Status unavailable").replace(/_/g, " ")}</Badge>
+                    </div>
+                  </div>
+                );
+              })}
+              {!selectedBatchItems.length && <p className="p-5 text-center text-sm text-muted-foreground">Select one or more shipments from the table first.</p>}
+            </div>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Next available process</p>
+            <p className="mt-1 font-semibold text-emerald-950">{selectedBatchPrimaryAction?.label || "No action currently available"}</p>
+            <p className="mt-1 text-xs leading-5 text-emerald-800">
+              Warehouse Fulfillment uses bulk quantity verification and one bulk quality decision. Farmer and Other Warehouse orders remain packed and follow their own receipt and inspection steps. Completed stages are preserved.
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setShowUnifiedProcessDialog(false)}>Back to shipments</Button>
+            <Button type="button" disabled={isSaving || !selectedBatchPrimaryAction} onClick={() => { setShowUnifiedProcessDialog(false); void processSelectedIncoming(); }}>
+              <Route className="mr-2 h-4 w-4" />Continue to next process
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showBulkQualityDialog} onOpenChange={setShowBulkQualityDialog}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
