@@ -233,6 +233,7 @@ export default function WarehouseIncomingPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [transferActionBusy, setTransferActionBusy] = useState<string | null>(null);
   const [farmLabelPrintItems, setFarmLabelPrintItems] = useState<any[]>([]);
+  const [labelPrintedIds, setLabelPrintedIds] = useState<string[]>([]);
   const farmLabelPrintWindowRef = useRef<Window | null>(null);
 
   const { data: incomingData, isLoading, refetch } = useQuery({
@@ -523,6 +524,8 @@ export default function WarehouseIncomingPage() {
     ...selectedBatchApprovedWarehouse.filter(isCustomerOrderIncoming),
   ];
   const selectedBatchApprovedStock = selectedBatchApprovedWarehouse.filter((item: any) => !isCustomerOrderIncoming(item));
+  const selectedBatchApprovedForLabels = [...selectedBatchApprovedDispatch, ...selectedBatchApprovedStock];
+  const selectedBatchLabelItems = selectedBatchApprovedForLabels.filter((item: any) => !labelPrintedIds.includes(String(item.id || item._id)));
   const selectedBatchRejected = selectedBatchItems.filter((item: any) =>
     String(item.status || "").toLowerCase() === "rejected" ||
     String(item.qualityCheck || item.quality_check || "").toLowerCase() === "failed"
@@ -665,10 +668,8 @@ export default function WarehouseIncomingPage() {
       }
       toast.success(`${decision === "approve" ? "Approved" : "Rejected"} quality for ${succeeded} orders.`);
       await refetch();
-      if (qualityCheck === "passed" && qualityApprovedItems.length > 1) {
-        const shouldPrint = window.confirm(`Quality approved for ${qualityApprovedItems.length} orders. Would you like to print all ${qualityApprovedItems.length} order labels now?`);
-        if (shouldPrint) printFarmPackingLabels(qualityApprovedItems);
-      }
+      // Label printing is the next explicit workflow action after QC approval.
+      // Keep the approved orders selected so the Operations panel can show Print Labels.
     } catch (error: any) {
       toast.error(`Quality decision saved for ${succeeded} of ${eligible.length} orders. ${error?.response?.data?.detail || error?.message || "Refresh and review before retrying."}`);
       await refetch();
@@ -693,6 +694,14 @@ export default function WarehouseIncomingPage() {
     if (selectedBatchQualityItems.length > 0) {
       setBulkQualityItems(selectedBatchQualityItems);
       setShowBulkQualityDialog(true);
+      return;
+    }
+    if (selectedBatchLabelItems.length > 0) {
+      const printed = printFarmPackingLabels(selectedBatchLabelItems);
+      if (printed) {
+        setLabelPrintedIds((current) => Array.from(new Set([...current, ...selectedBatchLabelItems.map((item: any) => String(item.id || item._id))])));
+        toast.success(`Opened ${selectedBatchLabelItems.length} quality-approved order label(s) for printing. After printing, continue to the next fulfillment step.`);
+      }
       return;
     }
     if (selectedBatchApprovedDispatch.length > 0) {
@@ -727,10 +736,12 @@ export default function WarehouseIncomingPage() {
       ? { label: "Receive Selected Warehouse Orders", count: selectedBatchWarehouseReceipts.length }
       : selectedBatchQualityItems.length > 0
         ? { label: "Approve Quality for Selected Orders", count: selectedBatchQualityItems.length }
-        : selectedBatchApprovedDispatch.length > 0
-          ? { label: "Process Approved Orders", count: selectedBatchApprovedDispatch.length }
-          : selectedBatchApprovedStock.length > 0
-            ? { label: "Continue Inventory Processing", count: selectedBatchApprovedStock.length }
+        : selectedBatchLabelItems.length > 0
+          ? { label: "Print Labels for Approved Orders", count: selectedBatchLabelItems.length }
+          : selectedBatchApprovedDispatch.length > 0
+            ? { label: "Continue to Fulfillment & Dispatch", count: selectedBatchApprovedDispatch.length }
+            : selectedBatchApprovedStock.length > 0
+              ? { label: "Continue Inventory Processing", count: selectedBatchApprovedStock.length }
             : null;
 
   const selectedPackedFarmer = selectedIncomingRow ? isFarmerPackedIncoming(selectedIncomingRow) : false;
@@ -924,11 +935,12 @@ export default function WarehouseIncomingPage() {
   };
 
   const printFarmPackingLabels = (items: any[]) => {
-    if (!items.length) { toast.error("No received order labels are available for this farm."); return; }
+    if (!items.length) { toast.error("No quality-approved order labels are available to print."); return false; }
     const win = window.open("", "_blank", "width=900,height=900");
-    if (!win) { toast.error("Allow pop-ups to print farm packing labels."); return; }
+    if (!win) { toast.error("Allow pop-ups to print order labels, then try again."); return false; }
     farmLabelPrintWindowRef.current = win;
     setFarmLabelPrintItems(items);
+    return true;
   };
 
   useEffect(() => {
@@ -1034,10 +1046,7 @@ export default function WarehouseIncomingPage() {
       });
       toast.success(qualityCheck === "passed" ? "Quality approved. Continue to the next fulfillment process." : "Quality rejected. Shipment is on hold and cannot proceed.");
       setShowQualityDialog(false); setQualityNotes(""); await refetch();
-      if (qualityCheck === "passed") {
-        const shouldPrint = window.confirm("Quality approved for this order. Would you like to print its order label now?");
-        if (shouldPrint) printFarmPackingLabels([selectedIncoming]);
-      }
+      // The Operations panel now exposes Print Order Label as the next step after approval.
     } catch (error: any) { toast.error(error?.message || "Failed to update quality result"); }
     finally { setIsSaving(false); }
   };
