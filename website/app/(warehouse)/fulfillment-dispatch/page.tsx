@@ -180,7 +180,9 @@ function warehouseStage(item: any): Stage {
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
     "hub_arrived_pending_receipt",
   ].includes(transferStatus)) return "to_receive";
-  // Destination receipt completes the inter-warehouse leg. The order must now enter route classification at this warehouse before final dispatch.\n  if (["destination_warehouse_received", "received_at_destination"].includes(transferStatus)) return "to_route";\n  if (["received", "hub_received", "received_at_local_hub"].includes(transferStatus)) return "to_dispatch";
+  // Destination receipt completes the inter-warehouse leg. The order must now enter route classification at this warehouse before final dispatch.
+  if (["destination_warehouse_received", "received_at_destination"].includes(transferStatus)) return "to_route";
+  if (["received", "hub_received", "received_at_local_hub"].includes(transferStatus)) return "to_dispatch";
   if (["dispatched_to_local_hub"].includes(transferStatus)) {
     return hasTransferPartner ? "partner_assigned" : "to_route";
   }
