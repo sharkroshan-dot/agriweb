@@ -6833,14 +6833,15 @@ async def assign_farmer_fulfillment_destination_pickup_team(
         logger.exception("Unable to notify partner about inter-district transfer")
     return {"success": True, "data": {"orderId": order_id, "orderNumber": display_number, "status": "assigned", "deliveryPartnerId": profile_id, "isEventOrder": bool(event_request)}, "message": "Approved pickup team assigned to destination transfer"}
 
+@router.post("/me/warehouse-fulfillment-transfers/{order_id}/receive-at-destination")
 @router.post("/me/farmer-fulfillment/{order_id}/receive-at-destination")
 async def receive_farmer_fulfillment_at_destination(
     order_id: str,
     current_user: dict = Depends(get_current_user),
 ):
-    """Record physical receipt of a sealed order at its destination warehouse."""
+    """Record physical receipt of an inter-warehouse transfer at its destination warehouse."""
     if current_user.get("role") != "warehouse":
-        raise HTTPException(status_code=403, detail="Only warehouse managers can receive farmer fulfillment transfers")
+        raise HTTPException(status_code=403, detail="Only warehouse managers can confirm destination warehouse receipts")
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
