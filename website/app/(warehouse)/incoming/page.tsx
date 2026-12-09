@@ -406,11 +406,27 @@ export default function WarehouseIncomingPage() {
     const selectedPartner = String(deliveryPartnerFilter || "all").trim().toLowerCase();
 
     const readableItems = items
-      .map((item: any) => ({
-        ...item,
-        displayStatus: isReceiptQualityPassed(item)
+      .map((item: any) => {
+        const matchingWarehouseTransfer = receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(item, transfer));
+        // Older incoming-stock rows may not carry sourceMode/warehouseTransferId.
+        // Enrich them from the canonical transfer record so the UI never offers
+        // destination QC for stock already packed and checked at the source.
+        const normalizedItem = matchingWarehouseTransfer
+          ? {
+              ...item,
+              ...(!item.sourceMode && matchingWarehouseTransfer.sourceMode ? { sourceMode: matchingWarehouseTransfer.sourceMode } : {}),
+              ...(!item.warehouseTransferId && (matchingWarehouseTransfer.warehouseTransferId || matchingWarehouseTransfer.transferId || matchingWarehouseTransfer.id)
+                ? { warehouseTransferId: matchingWarehouseTransfer.warehouseTransferId || matchingWarehouseTransfer.transferId || matchingWarehouseTransfer.id }
+                : {}),
+              fulfillmentMethod: item.fulfillmentMethod || matchingWarehouseTransfer.fulfillmentMethod || "warehouse",
+              packingRequired: item.packingRequired ?? matchingWarehouseTransfer.packingRequired ?? false,
+            }
+          : item;
+        return {
+        ...normalizedItem,
+        displayStatus: isReceiptQualityPassed(normalizedItem)
           ? "approved"
-          : getCanonicalIncomingStatus(item, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(item, transfer))),
+          : getCanonicalIncomingStatus(normalizedItem, matchingWarehouseTransfer),
         displayFarmName: getFarmDisplayName(item),
         displayProductName: getProductDisplayName(item),
         displayOrderNumber: humanIdFallback(
@@ -426,7 +442,8 @@ export default function WarehouseIncomingPage() {
                 ? "ORDER-" + String(item.orderId || item.order_id).slice(-6).toUpperCase()
                 : "RECEIPT-" + String(item.incomingStockId || item.incoming_stock_id || item.id || item._id || "UNKNOWN").slice(-6).toUpperCase()
         ),
-      }))
+      };
+      })
       .filter((item: any) => {
         const partnerName = String(item.deliveryPartnerName || item.pickupTeamName || item.collectionTeamName || item.assignedPartnerName || "").trim().toLowerCase();
         if (selectedPartner !== "all" && partnerName !== selectedPartner) return false;
