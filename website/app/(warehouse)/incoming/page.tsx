@@ -19,8 +19,10 @@ import { isIncomingFromOtherWarehouse } from "../../lib/utils/incoming-warehouse
 
 const statusColors: Record<string, string> = {
   scheduled: "bg-blue-500/10 text-blue-600 border-blue-500/20",
+  partner_assigned: "bg-amber-500/10 text-amber-700 border-amber-500/20",
   ready_for_pickup: "bg-amber-500/10 text-amber-700 border-amber-500/20",
   in_transit: "bg-purple-500/10 text-purple-600 border-purple-500/20",
+  arrived_at_destination: "bg-sky-500/10 text-sky-700 border-sky-500/20",
   received: "bg-green-500/10 text-green-600 border-green-500/20",
   quality_check: "bg-yellow-500/10 text-yellow-600 border-yellow-500/20",
   stored: "bg-green-500/10 text-green-600 border-green-500/20",
@@ -30,8 +32,10 @@ const statusColors: Record<string, string> = {
 
 const statusLabels: Record<string, string> = {
   scheduled: "Awaiting Receipt",
-  ready_for_pickup: "In Transit",
+  ready_for_pickup: "Partner Assigned",
+  partner_assigned: "Partner Assigned",
   in_transit: "In Transit",
+  arrived_at_destination: "Arrived at Destination",
   received: "Received",
   quality_check: "Quality Check Pending",
   stored: "Approved (Quality Passed)",
@@ -87,6 +91,37 @@ const sameIncomingOrder = (left: any, right: any) => {
     .map((value: any) => String(value || "").trim())
     .filter(Boolean);
   return leftKeys.some((key: string) => rightKeys.includes(key));
+};
+
+const normalizeIncomingStatus = (value: any) =>
+  String(value || "").trim().toLowerCase().replace(/[-\\s]+/g, "_");
+
+const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
+  const incomingStatus = normalizeIncomingStatus(item?.status);
+  const quality = normalizeIncomingStatus(item?.qualityCheck || item?.quality_check);
+  const transferStatuses = [
+    transfer?.destinationTransferStatus, transfer?.destination_transfer_status,
+    transfer?.transferStatus, transfer?.transfer_status, transfer?.transferLegStatus,
+    transfer?.warehouseFulfillmentStage, transfer?.status,
+    item?.destinationTransferStatus, item?.destination_transfer_status,
+    item?.transferStatus, item?.transfer_status, item?.transferLegStatus,
+  ].map(normalizeIncomingStatus).filter(Boolean);
+
+  // Receipt and quality decisions are later than transport; never let a stale
+  // transfer status move a shipment backwards after the warehouse received it.
+  if (["rejected", "quality_check", "stored", "approved"].includes(incomingStatus)) return incomingStatus;
+  if (["passed", "approved"].includes(quality)) return "approved";
+  if (["failed", "rejected"].includes(quality)) return "rejected";
+  if (["received", "received_at_destination", "destination_warehouse_received", "destination_received"].includes(incomingStatus)) return "received";
+
+  if (transferStatuses.some((status) => ["received", "received_at_destination", "destination_warehouse_received", "destination_received"].includes(status))) return "received";
+  if (transferStatuses.some((status) => ["arrived", "arrived_at_destination", "destination_arrived", "awaiting_destination_receipt", "destination_warehouse_arrived_pending_receipt"].includes(status))) return "arrived_at_destination";
+  if (transferStatuses.some((status) => ["in_transit", "started", "transfer_in_transit", "destination_warehouse_transfer_in_transit"].includes(status))) return "in_transit";
+  if (transferStatuses.some((status) => ["assigned", "team_assigned", "partner_assigned", "destination_warehouse_transfer_assigned"].includes(status))) return "partner_assigned";
+  if (["arrived_at_destination", "destination_arrived", "awaiting_destination_receipt"].includes(incomingStatus)) return "arrived_at_destination";
+  if (["partner_assigned", "team_assigned", "destination_warehouse_transfer_assigned"].includes(incomingStatus)) return "partner_assigned";
+  if (["ready_for_pickup", "in_transit", "transfer_in_transit"].includes(incomingStatus)) return incomingStatus === "ready_for_pickup" ? "partner_assigned" : "in_transit";
+  return incomingStatus || "scheduled";
 };
 
 const getFarmDisplayName = (item: any) =>
@@ -336,7 +371,9 @@ export default function WarehouseIncomingPage() {
     const readableItems = items
       .map((item: any) => ({
         ...item,
-        displayStatus: isReceiptQualityPassed(item) ? "approved" : String(item.status || "scheduled").toLowerCase(),
+        displayStatus: isReceiptQualityPassed(item)
+          ? "approved"
+          : getCanonicalIncomingStatus(item, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(item, transfer))),
         displayFarmName: getFarmDisplayName(item),
         displayProductName: getProductDisplayName(item),
         displayOrderNumber: humanIdFallback(
@@ -670,7 +707,7 @@ export default function WarehouseIncomingPage() {
             : null;
 
   const selectedPackedFarmer = selectedIncomingRow ? isFarmerPackedIncoming(selectedIncomingRow) : false;
-  const selectedStatus = selectedIncomingRow ? (isReceiptQualityPassed(selectedIncomingRow) ? "approved" : String(selectedIncomingRow.status || "").toLowerCase()) : "";
+  const selectedStatus = selectedIncomingRow ? (isReceiptQualityPassed(selectedIncomingRow) ? "approved" : String(selectedIncomingRow.displayStatus || getCanonicalIncomingStatus(selectedIncomingRow, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(selectedIncomingRow, transfer))) || "").toLowerCase()) : "";
   const selectedPhysicallyArrived = Boolean(selectedIncomingRow?.arrivedWarehouseAt || selectedIncomingRow?.warehouseArrivalConfirmed || String(selectedIncomingRow?.collectionStatus || "").toLowerCase() === "arrived_warehouse");
   const selectedReceiptComplete = selectedIncomingRow ? (
     ["received", "quality_check", "approved", "stored", "rejected"].includes(selectedStatus) ||
@@ -1188,7 +1225,9 @@ export default function WarehouseIncomingPage() {
               <div className="space-y-2">
                 <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Shipment Status</label>
                 {[
+                  { key: "partner_assigned", label: "Partner Assigned" },
                   { key: "in_transit", label: "In Transit" },
+                  { key: "arrived_at_destination", label: "Arrived at Destination" },
                   { key: "received", label: "Received" },
                   { key: "quality_check", label: "Quality Check Pending" },
                   { key: "approved", label: "Approved (Quality Passed)" },
@@ -1239,7 +1278,7 @@ export default function WarehouseIncomingPage() {
               <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="w-10 px-3 py-3"><input aria-label="Select all incoming warehouse transfers" type="checkbox" checked={visibleReceivedWarehouseOrders.length > 0 && visibleReceivedWarehouseOrders.every((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)))} onChange={toggleAllVisibleTransfers} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></th><th className="px-4 py-3 font-semibold">Order</th><th className="px-4 py-3 font-semibold">Products</th><th className="px-4 py-3 font-semibold">Transfer status</th><th className="px-4 py-3 font-semibold">Action</th></tr></thead><tbody className="divide-y">{receivedWarehouseOrders.map((order: any) => { const id = String(order.id || order.orderId || order._id || order.orderNumber); const active = id === String(selectedTransfer?.id || selectedTransfer?.orderId || selectedTransfer?._id || selectedTransfer?.orderNumber); return <tr key={id} onClick={() => setSelectedTransferId(id)} className={cn("cursor-pointer transition-colors hover:bg-slate-50", active && "bg-emerald-50/70", selectedTransferIds.includes(id) && "bg-emerald-50/50")}><td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={"Select transfer " + (order.orderNumber || id)} type="checkbox" checked={selectedTransferIds.includes(id)} onChange={() => toggleTransferSelection(id)} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></td><td className="px-4 py-3 font-semibold text-slate-900">{order.orderNumber || order.displayOrderNumber || "Order reference unavailable"}</td><td className="max-w-[180px] truncate px-4 py-3 text-slate-600">{order.productName || (Array.isArray(order.items) ? order.items.map((item: any) => item.productName || item.name).filter(Boolean).join(", ") : "") || "Packed customer order"}</td><td className="px-4 py-3"><Badge variant="outline">{String(order.transferStatus || order.status || "received").replace(/_/g, " ")}</Badge></td><td className="px-4 py-3 text-xs font-medium text-emerald-700">View operations →</td></tr>; })}</tbody></table></div>
             ) : isLoading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading incoming shipments…</div> :
             incomingList.length === 0 ? <div className="p-10 text-center"><Package className="mx-auto h-9 w-9 text-slate-300" /><p className="mt-3 font-semibold">No incoming shipments found</p><p className="mt-1 text-sm text-muted-foreground">Try changing the filters or search terms.</p></div> :
-            <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="w-10 px-3 py-3"><input aria-label="Select all visible shipments" type="checkbox" checked={incomingList.some((item: any) => canSelectForBatchAction(item)) && incomingList.filter((item: any) => canSelectForBatchAction(item)).every((item: any) => selectedIncomingIds.includes(String(item.id || item._id)))} onChange={toggleAllVisibleIncoming} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></th><th className="px-4 py-3 font-semibold">Order / Shipment</th><th className="px-4 py-3 font-semibold">Farm / Product</th><th className="px-4 py-3 font-semibold">Quantity</th><th className="px-4 py-3 font-semibold">Status</th><th className="px-4 py-3 font-semibold">Expected</th></tr></thead><tbody className="divide-y divide-slate-100">{incomingList.map((item: any) => { const id = String(item.id || item._id); const active = id === String(selectedIncomingRow?.id || selectedIncomingRow?._id); const status = String(item.status || "scheduled").toLowerCase(); return <tr key={id} onClick={() => setSelectedIncomingId(id)} className={cn("cursor-pointer transition-colors hover:bg-slate-50", active && "bg-emerald-50/70", selectedIncomingIds.includes(id) && "bg-emerald-50/50")}><td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={"Select " + item.displayOrderNumber} type="checkbox" checked={selectedIncomingIds.includes(id)} disabled={!canSelectForBatchAction(item)} title={!canSelectForBatchAction(item) ? "No receiving, quality or next-process action is currently available" : "Select this order; its next available process appears in the Operations panel"} onChange={() => toggleIncomingSelection(id)} className="h-4 w-4 rounded border-slate-300 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-40" /></td><td className="px-4 py-3"><p className="font-semibold text-slate-900">{item.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-0.5 text-xs text-slate-500">{isFarmerPackedIncoming(item) ? "Farmer fulfillment" : "Warehouse fulfillment"}</p></td><td className="px-4 py-3"><p className="font-medium text-slate-800">{item.displayFarmName || getFarmDisplayName(item)}</p><p className="mt-0.5 max-w-[190px] truncate text-xs text-slate-500">{item.displayProductName || getProductDisplayName(item)}</p></td><td className="whitespace-nowrap px-4 py-3 font-medium">{item.quantity ?? "—"} {item.unit || "kg"}</td><td className="px-4 py-3"><div className="flex flex-wrap items-center gap-1.5"><Badge variant="outline" className={cn("border", statusColors[status] || "border-slate-200 bg-slate-50 text-slate-700")}>{statusLabels[item.displayStatus || status] || (item.displayStatus || status).replace(/_/g, " ")}</Badge></div></td><td className="whitespace-nowrap px-4 py-3 text-slate-600">{formatDate(item.expectedDate)}</td></tr>; })}</tbody></table></div>}
+            <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="w-10 px-3 py-3"><input aria-label="Select all visible shipments" type="checkbox" checked={incomingList.some((item: any) => canSelectForBatchAction(item)) && incomingList.filter((item: any) => canSelectForBatchAction(item)).every((item: any) => selectedIncomingIds.includes(String(item.id || item._id)))} onChange={toggleAllVisibleIncoming} className="h-4 w-4 rounded border-slate-300 accent-emerald-600" /></th><th className="px-4 py-3 font-semibold">Order / Shipment</th><th className="px-4 py-3 font-semibold">Farm / Product</th><th className="px-4 py-3 font-semibold">Quantity</th><th className="px-4 py-3 font-semibold">Status</th><th className="px-4 py-3 font-semibold">Expected</th></tr></thead><tbody className="divide-y divide-slate-100">{incomingList.map((item: any) => { const id = String(item.id || item._id); const active = id === String(selectedIncomingRow?.id || selectedIncomingRow?._id); const status = String(item.displayStatus || item.status || "scheduled").toLowerCase(); return <tr key={id} onClick={() => setSelectedIncomingId(id)} className={cn("cursor-pointer transition-colors hover:bg-slate-50", active && "bg-emerald-50/70", selectedIncomingIds.includes(id) && "bg-emerald-50/50")}><td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={"Select " + item.displayOrderNumber} type="checkbox" checked={selectedIncomingIds.includes(id)} disabled={!canSelectForBatchAction(item)} title={!canSelectForBatchAction(item) ? "No receiving, quality or next-process action is currently available" : "Select this order; its next available process appears in the Operations panel"} onChange={() => toggleIncomingSelection(id)} className="h-4 w-4 rounded border-slate-300 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-40" /></td><td className="px-4 py-3"><p className="font-semibold text-slate-900">{item.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-0.5 text-xs text-slate-500">{isFarmerPackedIncoming(item) ? "Farmer fulfillment" : "Warehouse fulfillment"}</p></td><td className="px-4 py-3"><p className="font-medium text-slate-800">{item.displayFarmName || getFarmDisplayName(item)}</p><p className="mt-0.5 max-w-[190px] truncate text-xs text-slate-500">{item.displayProductName || getProductDisplayName(item)}</p></td><td className="whitespace-nowrap px-4 py-3 font-medium">{item.quantity ?? "—"} {item.unit || "kg"}</td><td className="px-4 py-3"><div className="flex flex-wrap items-center gap-1.5"><Badge variant="outline" className={cn("border", statusColors[status] || "border-slate-200 bg-slate-50 text-slate-700")}>{statusLabels[item.displayStatus || status] || (item.displayStatus || status).replace(/_/g, " ")}</Badge></div></td><td className="whitespace-nowrap px-4 py-3 text-slate-600">{formatDate(item.expectedDate)}</td></tr>; })}</tbody></table></div>}
           </Card>
           <p className="mt-2 text-xs text-muted-foreground">Select one or more shipments. The Operations panel lists every selection and shows the correct next process for each group.</p>
         </main>
