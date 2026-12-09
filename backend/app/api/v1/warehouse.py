@@ -11445,6 +11445,109 @@ async def get_my_outgoing_stock(
             "packing_completed", "packing_complete", "dispatched",
         } or bool(task.get("verified"))
         eligible_outgoing.append(item)
+    # Destination warehouse transfers are already packed at their source.
+    # After destination receipt AND QC approval, they must enter Fulfillment &
+    # Dispatch for route classification without requiring a second local
+    # packing task or outgoing-stock row.
+    destination_receipts = await incoming_stock_repository.find_many({
+        "$and": [
+            {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"]) ]}},
+            {"sourceMode": "warehouse_to_warehouse_transfer"},
+            {"status": {"$in": ["stored", "approved"]}},
+            {"qualityCheck": {"$in": ["passed", "approved"]}},
+            {"orderId": {"$exists": True, "$nin": [None, ""]}},
+            {"deletedAt": {"$in": [None, False, ""]}},
+        ],
+    }, skip=0, limit=5000, sort=[("updatedAt", -1)])
+    receipts_by_order: Dict[str, List[Dict[str, Any]]] = {}
+    for receipt_row in destination_receipts:
+        receipt_order_id = str(receipt_row.get("orderId") or "")
+        if ObjectId.is_valid(receipt_order_id):
+            receipts_by_order.setdefault(receipt_order_id, []).append(receipt_row)
+
+    existing_dispatch_order_ids = {
+        str(row.get("orderId") or "") for row in eligible_outgoing
+    }
+    for receipt_order_id, receipt_rows in receipts_by_order.items():
+        if receipt_order_id in existing_dispatch_order_ids:
+            continue
+        # All destination receipt lines for this order must be received and QC
+        # approved. A partially inspected multi-product order stays out of dispatch.
+        all_order_receipts = await incoming_stock_repository.find_many({
+            "$and": [
+                {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}},
+                {"orderId": {"$in": [ObjectId(receipt_order_id), receipt_order_id]}},
+                {"sourceMode": "warehouse_to_warehouse_transfer"},
+                {"deletedAt": {"$in": [None, False, ""]}},
+            ],
+        }, skip=0, limit=1000)
+        if not all_order_receipts or any(
+            str(row.get("status") or "").strip().lower() not in {"stored", "approved"}
+            or str(row.get("qualityCheck") or "").strip().lower() not in {"passed", "approved"}
+            for row in all_order_receipts
+        ):
+            continue
+        order = await order_repository.get_by_id(receipt_order_id)
+        if not order or bool(order.get("shortageResolutionRequired")):
+            continue
+        display = await _resolve_dispatch_order_display(order)
+        latest_receipt = max(
+            receipt_rows,
+            key=lambda row: row.get("updatedAt") or row.get("receivedAt") or datetime.min,
+        )
+        source_warehouse_id = str(
+            latest_receipt.get("sourceWarehouseId")
+            or order.get("sourceWarehouseId")
+            or order.get("warehouseId")
+            or ""
+        )
+        source_warehouse = None
+        if ObjectId.is_valid(source_warehouse_id):
+            source_warehouse = await warehouse_repository.get_by_id(source_warehouse_id)
+        route_category = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or "inter_district"
+        )
+        destination_row = {
+            "id": receipt_order_id,
+            "orderId": receipt_order_id,
+            "orderNumber": order.get("orderNumber") or latest_receipt.get("orderNumber"),
+            "status": "quality_approved",
+            "warehouseFulfillmentStage": "quality_approved",
+            "packingStatus": "packed_at_source",
+            "packingVerified": True,
+            "sourceMode": "warehouse_to_warehouse_transfer",
+            "customerName": display["customerName"],
+            "buyerName": display["customerName"],
+            "buyerType": display["buyerType"],
+            "items": display["items"] or order.get("items") or [],
+            "productName": (display["items"] or [{}])[0].get("productName") or "Multiple products",
+            "quantity": sum(float(row.get("quantityReceived") or row.get("quantity") or 0) for row in all_order_receipts),
+            "routeCategory": route_category,
+            "warehouseRouteCategory": order.get("warehouseRouteCategory") or route_category,
+            "sourceWarehouseId": source_warehouse_id,
+            "sourceWarehouseName": (source_warehouse or {}).get("name") or (source_warehouse or {}).get("warehouseName") or order.get("sourceWarehouseName"),
+            "sourceWarehouseDistrict": order.get("sourceWarehouseDistrict") or order.get("sourceDistrict") or (source_warehouse or {}).get("district"),
+            "sourceDistrict": order.get("sourceDistrict") or order.get("sourceWarehouseDistrict") or (source_warehouse or {}).get("district"),
+            "destinationWarehouseId": str(warehouse["_id"]),
+            "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+            "destinationWarehouseDistrict": warehouse.get("district") or order.get("destinationWarehouseDistrict"),
+            "destinationDistrict": order.get("destinationDistrict") or order.get("deliveryDistrict") or order.get("customerDistrict"),
+            "deliveryDistrict": order.get("deliveryDistrict") or order.get("destinationDistrict") or order.get("customerDistrict"),
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress"),
+            "deliveryLocality": order.get("deliveryLocality"),
+            "deliveryDistrictName": order.get("deliveryDistrict") or order.get("destinationDistrict"),
+            "routeDataComplete": order.get("routeDataComplete"),
+            "routeDistanceKm": order.get("routeDistanceKm") or order.get("warehouseToCustomerDistanceKm"),
+            "qualityApprovedAt": max((row.get("qualityCheckedAt") or row.get("updatedAt") or datetime.min) for row in all_order_receipts),
+            "receivedAt": max((row.get("receivedAt") or datetime.min) for row in all_order_receipts),
+            "destinationReceiptIds": [str(row.get("_id") or "") for row in all_order_receipts],
+        }
+        eligible_outgoing.append(destination_row)
+        existing_dispatch_order_ids.add(receipt_order_id)
+
     # Paginate only after filtering. This guarantees that a page containing
     # many ineligible/legacy rows does not suppress later valid dispatch orders.
     total = len(eligible_outgoing)
