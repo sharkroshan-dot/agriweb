@@ -306,13 +306,18 @@ export default function WarehouseIncomingPage() {
     return [...byOrder.values()];
   }, [transferPayload, incomingData]);
   const handleInboundTransferAction = async (order: any, action: "receive" | "hub") => {
-    const id = String(order.id || order.orderId || order._id || "");
-    if (!id) { toast.error("Transfer is missing its order identifier."); return; }
+    // The transfer list row ID can be the manifest ID. Receipt/handoff APIs
+    // operate on the customer order ID, so always prefer the canonical orderId.
+    const id = String(order.orderId || order.order?.id || order.order?._id || order.id || order._id || "");
+    if (!id) { toast.error("Transfer is missing its customer order identifier."); return; }
     const key = id + ":" + action;
     try {
       setTransferActionBusy(key);
       const endpoint = action === "receive" ? "receive-at-destination" : "handoff-local-hub";
-      await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + id + "/" + endpoint);
+      const basePath = action === "receive"
+        ? "/warehouse/me/warehouse-fulfillment-transfers/"
+        : "/warehouse/me/farmer-fulfillment/";
+      await api.post(basePath + id + "/" + endpoint);
       toast.success(action === "receive" ? "Destination warehouse receipt confirmed." : "Order sent to the local hub.");
       await refetch();
     } catch (error: any) { toast.error(error?.message || (action === "receive" ? "Could not confirm destination receipt." : "Could not send order to local hub.")); }
