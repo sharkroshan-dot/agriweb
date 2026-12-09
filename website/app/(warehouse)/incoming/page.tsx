@@ -715,13 +715,13 @@ export default function WarehouseIncomingPage() {
   const handleBatchFarmerReceipt = async () => {
     const eligible = selectedBatchFarmerReceipts;
     if (!eligible.length) { toast.error("Select arrived, packed farmer orders that are awaiting warehouse receipt."); return; }
-    if (!window.confirm("Confirm warehouse receipt for " + eligible.length + " selected packed farmer orders? This records warehouse receipt only. Complete the separate quality inspection after receipt.")) return;
+    if (!window.confirm("Confirm warehouse receipt for " + eligible.length + " selected packed Farmer Fulfillment orders? These orders are already packed and quality-checked at source, so they will proceed directly to Fulfillment & Dispatch.")) return;
     setIsSaving(true);
     let succeeded = 0;
     try {
       for (const item of eligible) {
         const id = String(item.id || item._id);
-        const response = await api.put("/warehouse/me/incoming/" + id + "/receive", undefined, { params: { quantity: Number(item.quantity || 0), usableQuantity: Number(item.quantity || 0), quality_check: "pending", notes: "Batch warehouse receipt confirmed. Awaiting warehouse quality inspection." } });
+        const response = await api.put("/warehouse/me/incoming/" + id + "/receive", undefined, { params: { quantity: Number(item.quantity || 0), usableQuantity: Number(item.quantity || 0), quality_check: "passed", notes: "Packed Farmer Fulfillment receipt confirmed. Source packing and quality checks are already complete; no destination QC required." } });
         const saved = response?.data?.data || response?.data || {};
         const savedStatus = String(saved.status || saved.record?.status || "").toLowerCase();
         if (response?.data?.success === false || !["received", "quality_check", "stored"].includes(savedStatus)) {
@@ -729,7 +729,7 @@ export default function WarehouseIncomingPage() {
         }
         succeeded += 1;
       }
-      toast.success("Warehouse receipt confirmed for " + succeeded + " farmer orders. Quality Check (Approve / Reject) is now the next step in Operations.");
+      toast.success("Warehouse receipt confirmed for " + succeeded + " Farmer Fulfillment order(s). They are now eligible for automatic route classification in Fulfillment & Dispatch.");
       setStatusFilter("all");
       setCurrentPage(1);
       await refetch();
