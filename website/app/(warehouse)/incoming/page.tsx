@@ -621,8 +621,25 @@ export default function WarehouseIncomingPage() {
         : [transfer];
       return rows.some((item: any) => canSelectForBatchReceipt(item));
     });
+
+    // Other-warehouse transfers are already packed at the source. Once
+    // destination receipt is complete, their next step is route classification,
+    // exactly like Farmer Fulfillment. Do not send them through destination QC,
+    // relabeling, repacking, or inventory processing.
     if (!pendingTransfers.length) {
-      toast.error("None of the selected transfers is awaiting destination receipt. Refresh and check their current status.");
+      const dispatchOrderIds = Array.from(new Set(
+        selectedTransferIncomingItems
+          .filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item))
+          .map((item: any) => String(
+            item.orderId || item.order_id || item.order?.id || item.order?._id || ""
+          ).trim())
+          .filter(Boolean)
+      ));
+      if (dispatchOrderIds.length) {
+        window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(dispatchOrderIds.join(","));
+        return;
+      }
+      toast.error("The selected transfers are not awaiting receipt and are not yet eligible for Fulfillment & Dispatch. Refresh and check their status.");
       return;
     }
 
@@ -653,9 +670,10 @@ export default function WarehouseIncomingPage() {
       if (failures.length) {
         toast.error("Destination receipt confirmed for " + succeeded + " of " + pendingTransfers.length + " transfers. " + failures.join(" | "));
       } else {
-        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). Their transfer status has been refreshed.");
+        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). They are already packed; select Continue to Fulfillment & Dispatch for route classification.");
       }
-      setSelectedTransferIds([]);
+      // Keep the selected transfers selected after receipt. The refreshed
+      // status changes the next available action from Receive to Dispatch.
     } finally {
       setIsSaving(false);
     }
@@ -1498,7 +1516,7 @@ export default function WarehouseIncomingPage() {
             <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-violet-900"><Truck className="h-4 w-4" />Received from Other WH</div>
               <p className="mt-2 text-2xl font-bold text-violet-900">{selectedBatchOtherWarehouseItems.length}</p>
-              <p className="text-xs text-violet-800">Transfer receipt and condition verification</p>
+              <p className="text-xs text-violet-800">Already packed: confirm receipt, then continue to Fulfillment &amp; Dispatch. No destination QC.</p>
               <p className="mt-1 text-xs text-violet-800">Declared: {selectedBatchOtherWarehouseItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
             </div>
           </div>
@@ -1533,7 +1551,7 @@ export default function WarehouseIncomingPage() {
             <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Next available process</p>
             <p className="mt-1 font-semibold text-emerald-950">{selectedBatchPrimaryAction?.label || "No action currently available"}</p>
             <p className="mt-1 text-xs leading-5 text-emerald-800">
-              Warehouse Fulfillment uses bulk quantity verification and one bulk quality decision. Farmer and Other Warehouse orders remain packed and follow their own receipt and inspection steps. Completed stages are preserved.
+              Warehouse Fulfillment uses bulk quantity verification and quality approval. Farmer Fulfillment and transfers received from another warehouse are already packed: confirm receipt, then continue directly to Fulfillment &amp; Dispatch without destination QC or repacking.
             </p>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
