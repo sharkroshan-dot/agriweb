@@ -3969,8 +3969,17 @@ async def get_farmer_fulfillment_transfers(
             "orderStatus": order.get("orderStatus"),
             "stage": order_stage,
             "logisticsMode": logistics_mode,
-            "farmerFulfillmentRouteType": order.get("farmerFulfillmentRouteType"),
-            "sourceDistrict": source_district or order.get("sourceDistrict") or order.get("warehouseDistrict") or order.get("farmerDistrict"),
+            # Expose the freshly calculated route, not a stale value persisted
+            # before the order reached its current warehouse.
+            "farmerFulfillmentRouteType": route_type,
+            "sourceDistrict": (
+                order.get("sourceDistrict")
+                or order.get("sourceWarehouseDistrict")
+                or source_district
+                or order.get("warehouseDistrict")
+                or order.get("farmerDistrict")
+            ),
+            "dispatchOriginDistrict": source_district or None,
             "currentWarehouseId": warehouse_id if (is_source_warehouse or is_destination_warehouse) else None,
             "currentWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") if (is_source_warehouse or is_destination_warehouse) else None,
             "currentWarehouseDistrict": str(warehouse.get("district") or warehouse_address.get("district") or warehouse_address.get("city") or "") if (is_source_warehouse or is_destination_warehouse) else None,
