@@ -638,7 +638,23 @@ export default function CheckoutPage() {
     }
 
     const selectedAddress = addresses.find((a) => a.id === addressId);
-    if (selectedAddress && !/^\d{6}$/.test(selectedAddress.zip_code.trim())) {
+    if (!selectedAddress) {
+      toast.error("The selected delivery address could not be found. Please choose or add a valid address.");
+      return;
+    }
+    const requiredAddressFields = [
+      ["House number and street", selectedAddress.address_line1],
+      ["City / locality", selectedAddress.city],
+      ["State", selectedAddress.state],
+      ["6-digit PIN code", selectedAddress.zip_code],
+      ["Country", selectedAddress.country],
+    ] as const;
+    const missingAddressField = requiredAddressFields.find(([, value]) => !String(value || "").trim());
+    if (missingAddressField) {
+      toast.error("Please complete your delivery address: " + missingAddressField[0] + ".");
+      return;
+    }
+    if (!/^\d{6}$/.test(selectedAddress.zip_code.trim())) {
       toast.error("Please select an address with a valid 6-digit PIN code.");
       return;
     }
