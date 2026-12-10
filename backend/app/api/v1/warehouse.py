@@ -12641,6 +12641,27 @@ async def get_my_outgoing_stock(
                 logger.exception("Could not load saved delivery address for order %s", order_id_for_route)
                 saved_address = None
 
+            # Some legacy order records identify the buyer with userId/buyerUserId
+            # while customerId is a separate customer-profile reference. Retry
+            # through the user address service using the exact same address ID;
+            # do not fall back to a different/default address.
+            if not saved_address:
+                try:
+                    saved_addresses = await UserService.get_addresses(customer_id)
+                    saved_address = next(
+                        (
+                            candidate for candidate in (saved_addresses or [])
+                            if isinstance(candidate, dict)
+                            and str(candidate.get("_id") or candidate.get("id") or "") == address_id
+                        ),
+                        None,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not resolve exact saved checkout address for order %s",
+                        order_id_for_route,
+                    )
+
         # Preserve populated checkout snapshot fields, but never let empty
         # legacy snapshot values overwrite the exact saved address.
         resolved_address = dict(saved_address or {})
@@ -12716,9 +12737,21 @@ async def get_my_outgoing_stock(
             or order_for_route.get("logisticsMode") in ("warehouse_to_customer", "warehouse_to_customer_direct", "direct_delivery")
         )
         address_line1 = str(resolved_address.get("addressLine1") or "").strip()
-        address_city = str(resolved_address.get("locality") or resolved_address.get("city") or "").strip()
-        address_state = str(resolved_address.get("state") or "").strip()
-        address_pincode = re.sub(r"\s+", "", str(resolved_address.get("zipCode") or ""))
+        address_city = str(
+            resolved_address.get("locality") or resolved_address.get("city")
+            or resolved_address.get("town") or resolved_address.get("municipality")
+            or resolved_address.get("village") or resolved_address.get("area") or ""
+        ).strip()
+        address_state = str(
+            resolved_address.get("state") or resolved_address.get("stateName")
+            or resolved_address.get("state_name") or ""
+        ).strip()
+        address_pincode = re.sub(r"\s+", "", str(
+            resolved_address.get("zipCode") or resolved_address.get("zip_code")
+            or resolved_address.get("postalCode") or resolved_address.get("postal_code")
+            or resolved_address.get("pincode") or resolved_address.get("pinCode")
+            or resolved_address.get("postal") or ""
+        ))
         has_complete_delivery_address = bool(
             address_line1 and address_city and destination_district
             and address_state and re.fullmatch(r"\d{6}", address_pincode)
@@ -12728,14 +12761,23 @@ async def get_my_outgoing_stock(
             for value in (
                 item.get("destinationTransferStatus"), item.get("transferStatus"),
                 item.get("transferLegStatus"), item.get("warehouseTransferStatus"),
+                item.get("status"),
                 order_for_route.get("destinationTransferStatus"), order_for_route.get("transferStatus"),
                 order_for_route.get("transferLegStatus"), order_for_route.get("warehouseTransferStatus"),
                 order_for_route.get("warehouseFulfillmentStage"), order_for_route.get("fulfillmentStage"),
                 order_for_route.get("status"),
             )
         }
+        destination_is_this_warehouse = (
+            str(item.get("destinationWarehouseId") or order_for_route.get("destinationWarehouseId") or "")
+            == str(warehouse.get("_id") or "")
+        )
         destination_receipt_confirmed = bool(
-            item.get("destinationWarehouseReceivedAt")
+            (destination_is_this_warehouse and transfer_status_values.intersection({
+                "received", "stored", "received_transfer", "received_at_destination",
+                "destination_warehouse_received", "destination_received",
+            }))
+            or item.get("destinationWarehouseReceivedAt")
             or item.get("destinationReceivedAt")
             or item.get("physicalReceiptConfirmed") is True
             or order_for_route.get("destinationWarehouseReceivedAt")
