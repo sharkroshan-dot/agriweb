@@ -492,7 +492,7 @@ class WarehouseRouteCorrectionRequest(BaseModel):
     deliveryLocality: str = Field(..., min_length=2, max_length=120)
     deliveryDistrict: str = Field(..., min_length=2, max_length=120)
     deliveryState: str = Field(..., min_length=2, max_length=120)
-    deliveryPincode: str = Field(..., pattern=r"^\\d{6}$")
+    deliveryPincode: str = Field(..., pattern=r"^\d{6}$")
     # Accepted only for backwards compatibility. The authoritative source
     # district is always read from the assigned warehouse's saved settings.
 
@@ -12589,10 +12589,10 @@ async def get_my_outgoing_stock(
         address_line1 = str(resolved_address.get("addressLine1") or "").strip()
         address_city = str(resolved_address.get("locality") or resolved_address.get("city") or "").strip()
         address_state = str(resolved_address.get("state") or "").strip()
-        address_pincode = re.sub(r"\\s+", "", str(resolved_address.get("zipCode") or ""))
+        address_pincode = re.sub(r"\s+", "", str(resolved_address.get("zipCode") or ""))
         has_complete_delivery_address = bool(
             address_line1 and address_city and destination_district
-            and address_state and re.fullmatch(r"\\d{6}", address_pincode)
+            and address_state and re.fullmatch(r"\d{6}", address_pincode)
         )
         category = (
             classify_farmer_fulfillment_route(
