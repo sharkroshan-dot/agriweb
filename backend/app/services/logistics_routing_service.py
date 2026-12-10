@@ -112,7 +112,15 @@ def classify_farmer_fulfillment_route(
     # Whether direct delivery is configured controls the available action, not
     # the route bucket: a nearby order must remain in Nearby Delivery so staff
     # can resolve partner/configuration issues there instead of misclassifying it.
-    if source and destination and source == destination and route_distance_km is not None:
+    if source and destination and source == destination:
+        # A verified distance <= threshold is the only condition that permits
+        # Nearby Direct Delivery. If coordinates are unavailable, keep the
+        # order in the safe same-district warehouse workflow rather than
+        # incorrectly blocking a complete street/locality/district address in
+        # Route Review. The API still reports missing_coordinates so the UI
+        # does not display or imply a measured distance.
+        if route_distance_km is None:
+            return "same_district"
         return "nearby" if is_nearby else "same_district"
     return "needs_location"
 
