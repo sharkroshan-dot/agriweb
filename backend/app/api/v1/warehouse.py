@@ -3794,13 +3794,11 @@ async def get_farmer_fulfillment_transfers(
         # incorrectly classified as needs_location despite having a route
         # distance. Accept common camelCase/snake_case address aliases.
         destination_district = str(
-            # Explicit district fields must win over city/locality fields.
-            # Legacy address.city can contain a village or locality and must
-            # not silently replace the customer's saved delivery district.
-            order.get("deliveryDistrict")
-            or order.get("destinationDistrict")
-            or order.get("customerDistrict")
-            or (delivery_location.get("district") if isinstance(delivery_location, dict) else "")
+            # The customer's saved delivery-address district is authoritative.
+            # Older orders may retain destinationDistrict from a warehouse
+            # transfer leg (or another earlier route); do not let that stale
+            # value override the actual customer delivery district.
+            (delivery_location.get("district") if isinstance(delivery_location, dict) else "")
             or (delivery_address.get("district") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("districtName") if isinstance(delivery_address, dict) else "")
             or customer_address_nested.get("district")
@@ -3808,6 +3806,9 @@ async def get_farmer_fulfillment_transfers(
             or shipping_address.get("district")
             or shipping_address.get("districtName")
             or shipping_location.get("district")
+            or order.get("deliveryDistrict")
+            or order.get("customerDistrict")
+            or order.get("destinationDistrict")
             or (delivery_address.get("city") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("town") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("municipality") if isinstance(delivery_address, dict) else "")
@@ -4016,6 +4017,7 @@ async def get_farmer_fulfillment_transfers(
             "currentWarehouseDistrict": current_warehouse_district if (is_source_warehouse or is_destination_warehouse) else None,
             "currentWarehouseLocation": _make_json_safe(source_location) if (is_source_warehouse or is_destination_warehouse) else None,
             "destinationDistrict": destination_district or order.get("destinationDistrict") or order.get("customerDistrict"),
+            "deliveryDistrict": destination_district or order.get("deliveryDistrict") or order.get("customerDistrict"),
             "sourceWarehouseId": (warehouse_id if is_allocated_source_warehouse else source_warehouse_id) or None,
             "sourceWarehouseName": order.get("sourceWarehouseName") or (order.get("warehouseName") if is_source_warehouse and not is_allocated_source_warehouse else (warehouse.get("name") or warehouse.get("warehouseName") if is_allocated_source_warehouse else None)),
             "destinationWarehouseId": destination_warehouse_id or None,
