@@ -606,14 +606,23 @@ export default function FulfillmentDispatchPage() {
   const refresh = async () => {
     await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
   };
+  // Local hubs are stored in fulfillment_hubs and exposed by the shared
+  // fulfillment API. The previous /warehouse/me/local-hubs URL is not a
+  // registered endpoint, and fulfillment hubs use isActive/approvalStatus
+  // rather than a generic status="active" field.
   const sameDistrictHubsQuery = useQuery({
     queryKey: ["sameDistrictLocalHubsForDispatch"],
-    queryFn: () => api.get("/warehouse/me/local-hubs"),
+    queryFn: () => api.get("/fulfillment/hubs"),
     enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
     staleTime: 15000,
   });
   const sameDistrictHubs = (sameDistrictHubsQuery.data?.data?.hubs || sameDistrictHubsQuery.data?.hubs || [])
-    .filter((hub: any) => String(hub.status || "").toLowerCase() === "active" && hub.deletedAt == null);
+    .filter((hub: any) =>
+      hub.deletedAt == null &&
+      hub.isLocalFulfillmentHub === true &&
+      hub.isActive === true &&
+      String(hub.approvalStatus || "").toLowerCase() === "approved"
+    );
   const sameDistrictPartnersQuery = useQuery({
     queryKey: ["sameDistrictTransferPartners"],
     queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
@@ -886,7 +895,7 @@ export default function FulfillmentDispatchPage() {
 
                         <div className="rounded-lg border border-slate-200 p-3">
                           <p className="text-xs font-bold text-slate-900">2. Select Destination Local Hub</p>
-                          {sameDistrictHubsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading active Local Hubs…</p> : sameDistrictHubs.length === 0 ? <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">No active Local Hub is configured under this warehouse.</p> : <select value={sameDistrictHubId} onChange={(event) => { setSameDistrictHubId(event.target.value); setSameDistrictRouteConfirmed(false); setSameDistrictStep(2); }} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select destination Local Hub</option>{sameDistrictHubs.map((hub: any) => <option key={String(hub._id || hub.id)} value={String(hub._id || hub.id)}>{hub.name || hub.warehouseName || "Local Hub"}{hub.district ? ` · ${hub.district}` : ""}</option>)}</select>}
+                          {sameDistrictHubsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading approved Local Hubs…</p> : sameDistrictHubsQuery.isError ? <p className="mt-2 rounded-lg bg-rose-50 p-2 text-xs text-rose-800">Could not load Local Hubs. Check the fulfillment API and refresh.</p> : sameDistrictHubs.length === 0 ? <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">No approved and active Local Hub is configured. Approve a Local Hub in the Fulfillment Hub settings before transferring orders.</p> : <select value={sameDistrictHubId} onChange={(event) => { setSameDistrictHubId(event.target.value); setSameDistrictRouteConfirmed(false); setSameDistrictStep(2); }} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select destination Local Hub</option>{sameDistrictHubs.map((hub: any) => <option key={String(hub._id || hub.id)} value={String(hub._id || hub.id)}>{hub.name || hub.warehouseName || "Local Hub"}{hub.district ? ` · ${hub.district}` : ""}</option>)}</select>}
                           {sameDistrictHubId && (() => { const hub = sameDistrictHubs.find((item: any) => String(item._id || item.id) === sameDistrictHubId); const address = typeof hub?.address === "string" ? hub.address : [hub?.address?.address, hub?.address?.addressLine1, hub?.address?.locality, hub?.address?.city, hub?.district, hub?.state].filter(Boolean).join(", "); return <div className="mt-2 rounded-lg bg-sky-50 p-2 text-xs"><b>{hub?.name || "Local Hub"}</b><p className="mt-1 text-slate-600">{address || "Hub address not configured"}</p><p className="mt-1 text-slate-600">Status: {hub?.status || "Unknown"} · District: {hub?.district || "Not configured"}</p></div>; })()}
                           <Button type="button" className="mt-2 w-full" disabled={!sameDistrictHubId || sameDistrictHubsQuery.isLoading} onClick={() => { setSameDistrictStep(3); setSameDistrictError(""); }}>Confirm Destination Hub</Button>
                         </div>
