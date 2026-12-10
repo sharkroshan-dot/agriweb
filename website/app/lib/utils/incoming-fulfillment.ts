@@ -38,16 +38,26 @@ const eventMethods = new Set([
   "event_fulfillment_transfer",
 ]);
 
-const isEventFulfillmentIncoming = (item: IncomingFulfillmentRecord) =>
-  eventMethods.has(normalize(
+const isEventFulfillmentIncoming = (
+  item: IncomingFulfillmentRecord | null | undefined
+): boolean => {
+  if (!item || typeof item !== "object") return false;
+
+  return eventMethods.has(normalize(
     item.fulfillmentMethod || item.fulfillmentType || item.fulfillment_type ||
     item.fulfillmentMode || item.fulfillment_mode
   )) ||
   normalize(item.sourceMode || item.source_mode) === "event_fulfillment_transfer" ||
   normalize(item.collectionType) === "event_fulfillment_transfer" ||
   Boolean(item.eventFulfillmentId || item.eventRequestId || item.eventOrderNumber);
+};
 
-export const isFarmerPackedIncoming = (item: IncomingFulfillmentRecord) => {
+export const isFarmerPackedIncoming = (
+  item: IncomingFulfillmentRecord | null | undefined
+): boolean => {
+  // Dialogs and async list updates can briefly leave the selected row empty.
+  // Treat an absent record as not farmer-packed instead of crashing the page.
+  if (!item || typeof item !== "object") return false;
   if (isEventFulfillmentIncoming(item)) return false;
   const method = normalize(
     item.fulfillmentMethod || item.fulfillmentType || item.fulfillment_type ||
