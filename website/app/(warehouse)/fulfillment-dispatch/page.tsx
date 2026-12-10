@@ -24,35 +24,66 @@ const ROUTES: { key: RouteKey; label: string; description: string }[] = [
 
 const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
 const routeOf = (item: any): RouteKey => {
+  const correction = item.routeCorrection || item.route_correction || {};
+  const deliveryAddress = item.deliveryAddress || item.shippingAddress || item.customerAddress || item.address || {};
+  const nestedAddress = deliveryAddress.address && typeof deliveryAddress.address === "object"
+    ? deliveryAddress.address : {};
+  const location = deliveryAddress.location && typeof deliveryAddress.location === "object"
+    ? deliveryAddress.location : {};
+  const customer = item.customer || item.buyer || {};
+  const customerAddress = customer.address && typeof customer.address === "object" ? customer.address : {};
+  const warehouse = item.currentWarehouse || item.assignedWarehouse || item.warehouse || {};
+  const warehouseAddress = warehouse.address && typeof warehouse.address === "object" ? warehouse.address : {};
   const value = norm(
     item.farmerFulfillmentRouteType ||
     item.warehouseRouteCategory ||
     item.deliveryPartnerRoute ||
     item.deliveryRoute ||
-    item.routeCategory
+    item.routeCategory ||
+    item.route?.category ||
+    item.route?.routeCategory
   );
-  // A received transfer is now operating from the warehouse logged in.
-  // Its old source-warehouse route must never override the current district pair.
-  const isAtDestination = norm(item.currentWarehouseRole) === "destination" ||
-    Boolean(item.receivedAtDestination || item.destinationReceivedAt) ||
+
+  // Receipt changes the operational origin. Prefer the current warehouse's
+  // district and the confirmed customer district saved by route correction.
+  const isAtDestination = norm(item.currentWarehouseRole || correction.currentWarehouseRole) === "destination" ||
+    Boolean(item.receivedAtDestination || item.destinationReceivedAt || correction.receivedAtCurrentWarehouse) ||
     ["received_at_destination", "destination_warehouse_received", "received_at_local_hub"].includes(
       norm(item.warehouseFulfillmentStage || item.transferStatus || item.status)
     );
+
   const sourceDistrict = norm(
-    isAtDestination
-      ? (item.currentWarehouseDistrict || item.dispatchOriginDistrict || item.destinationWarehouseDistrict || item.sourceDistrict || item.sourceWarehouseDistrict)
-      : (item.dispatchOriginDistrict || item.currentWarehouseDistrict || item.sourceDistrict || item.sourceWarehouseDistrict || item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district)
+    correction.operationalSourceDistrict ||
+    correction.currentWarehouseDistrict ||
+    (isAtDestination
+      ? (item.currentWarehouseDistrict || item.dispatchOriginDistrict ||
+        warehouse.district || warehouse.districtName || warehouseAddress.district ||
+        item.destinationWarehouseDistrict || item.sourceDistrict || item.sourceWarehouseDistrict)
+      : (item.dispatchOriginDistrict || item.currentWarehouseDistrict ||
+        warehouse.district || warehouse.districtName || warehouseAddress.district ||
+        item.sourceDistrict || item.sourceWarehouseDistrict ||
+        item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district))
   ).replace(/_district$/, "");
-  // destinationWarehouseDistrict describes the receiving warehouse, not the customer's district.
+
   const destinationDistrict = norm(
+    correction.destinationDistrict ||
     item.deliveryDistrict || item.customerDistrict ||
-    item.deliveryAddress?.district || item.deliveryAddress?.districtName ||
+    deliveryAddress.district || deliveryAddress.districtName ||
+    location.district || nestedAddress.district || nestedAddress.districtName ||
     item.shippingAddress?.district || item.shippingAddress?.districtName ||
-    item.destinationDistrict || item.deliveryAddress?.city || item.customer?.address?.district
+    item.shippingAddress?.address?.district || item.shippingAddress?.location?.district ||
+    item.customerAddress?.district || item.customerAddress?.districtName ||
+    customerAddress.district || customerAddress.districtName ||
+    item.destinationDistrict ||
+    deliveryAddress.city || deliveryAddress.town || deliveryAddress.locality ||
+    nestedAddress.city || nestedAddress.town || nestedAddress.locality ||
+    location.city || location.locality || item.deliveryLocality ||
+    item.deliveryCity || item.customerCity
   ).replace(/_district$/, "");
+
   const distanceValue = Number(
     item.routeDistanceKm ?? item.warehouseToCustomerDistanceKm ??
-    item.calculatedDistanceKm ?? item.distanceKm
+    item.calculatedDistanceKm ?? item.distanceKm ?? item.route?.distanceKm
   );
   const distance = Number.isFinite(distanceValue) && distanceValue >= 0 && distanceValue < 1000
     ? distanceValue : null;
@@ -62,14 +93,34 @@ const routeOf = (item: any): RouteKey => {
   if (sourceDistrict && destinationDistrict) {
     if (sourceDistrict !== destinationDistrict) return "inter_district";
     if (distance !== null) return distance <= threshold ? "nearby" : "same_district";
-    return isAtDestination ? "same_district" : "route_review";
+    // A received order is already at its assigned warehouse. District match
+    // is sufficient to enter the same-district final-mile workflow.
+    if (isAtDestination) return "same_district";
+    // A verified district match still belongs to a route section when the
+    // distance service has no coordinates; do not strand it in Route Review.
+    return "same_district";
   }
-  if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
+
+  if ([ "multi_warehouse", "consolidation" ].includes(value)) return "multi_warehouse";
+  if ([ "needs_location", "location_missing" ].includes(value) && item.routeDataComplete === false) return "needs_location";
+
+  // Legacy orders can have a complete customer address and a persisted
+  // route decision while district aliases are absent from the list payload.
+  const hasUsableAddress = Boolean(
+    (typeof deliveryAddress === "string" && deliveryAddress.trim().length >= 5) ||
+    deliveryAddress.addressLine1 || deliveryAddress.street || deliveryAddress.address ||
+    nestedAddress.addressLine1 || nestedAddress.street
+  );
+  if (hasUsableAddress) {
+    if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
+    if (["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
+    if (["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
+  }
+
   if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) return "needs_location";
-  // Saved route hints are fallback only when current source/customer districts are absent.
-  if (!isAtDestination && ["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
-  if (!isAtDestination && ["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
-  if (!isAtDestination && ["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
+  if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
+  if (["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
+  if (["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
   return "route_review";
 };
 
