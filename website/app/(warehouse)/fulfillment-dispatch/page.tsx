@@ -34,14 +34,19 @@ const routeOf = (item: any): RouteKey => {
   const customerAddress = customer.address && typeof customer.address === "object" ? customer.address : {};
   const warehouse = item.currentWarehouse || item.assignedWarehouse || item.warehouse || {};
   const warehouseAddress = warehouse.address && typeof warehouse.address === "object" ? warehouse.address : {};
+  // The dispatch APIs calculate routeCategory from the current warehouse,
+  // latest saved delivery address and receipt state on every refresh. Legacy
+  // farmerFulfillmentRouteType / warehouseRouteCategory fields can remain
+  // stale (for example "route_review") after an address correction, so they
+  // must never override the fresh route decision.
   const value = norm(
+    item.routeCategory ||
+    item.route?.category ||
+    item.route?.routeCategory ||
     item.farmerFulfillmentRouteType ||
     item.warehouseRouteCategory ||
     item.deliveryPartnerRoute ||
-    item.deliveryRoute ||
-    item.routeCategory ||
-    item.route?.category ||
-    item.route?.routeCategory
+    item.deliveryRoute
   );
 
   // Receipt changes the operational origin. Prefer the current warehouse's
