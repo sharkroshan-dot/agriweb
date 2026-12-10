@@ -3669,50 +3669,77 @@ async def get_farmer_fulfillment_transfers(
             )
         )
         source_point = _coords(source_location)
-        delivery_address = order.get("deliveryAddress") or {}
-        if not isinstance(delivery_address, dict):
-            delivery_address = {}
+        # Build one canonical checkout address BEFORE route classification.
+        # Legacy orders may keep the address snapshot under shippingAddress or
+        # customerAddress, and may reference the saved address with
+        # shippingAddressId / buyerUserId instead of deliveryAddressId /
+        # customerId. The display payload supports those shapes, so routing
+        # must hydrate from the exact same sources rather than classify a
+        # partially empty deliveryAddress and only show the full address later.
+        delivery_address = {}
+        for address_source in (
+            order.get("customerAddress"),
+            order.get("shippingAddress"),
+            order.get("deliveryAddress"),
+        ):
+            if isinstance(address_source, dict):
+                delivery_address.update({
+                    key: value for key, value in address_source.items()
+                    if value is not None and value != "" and value != [] and value != {}
+                })
+        if not delivery_address:
+            raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("address")
+            if isinstance(raw_address, str) and raw_address.strip():
+                delivery_address = {"addressLine1": raw_address.strip()}
 
-        # Older order snapshots can omit location/district even though the
-        # customer's saved address is present in MongoDB's addresses collection.
-        # Hydrate from the referenced, customer-owned address before classifying
-        # the route; never treat a missing snapshot field as missing DB data.
         saved_address = None
-        delivery_address_id = order.get("deliveryAddressId")
-        customer_id = order.get("customerId")
-        if delivery_address_id and customer_id and ObjectId.is_valid(str(delivery_address_id)) and ObjectId.is_valid(str(customer_id)):
+        delivery_address_id = order.get("deliveryAddressId") or order.get("shippingAddressId")
+        customer_id = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if (
+            delivery_address_id and customer_id
+            and ObjectId.is_valid(str(delivery_address_id))
+            and ObjectId.is_valid(str(customer_id))
+        ):
             try:
                 saved_address = await address_repository.get_address_by_id(
                     str(delivery_address_id), str(customer_id)
                 )
             except Exception:
-                saved_address = None
-        if saved_address:
+                logger.exception(
+                    "Could not hydrate saved delivery address before route classification for order %s",
+                    order.get("_id"),
+                )
+        if isinstance(saved_address, dict):
+            # Snapshot values (including a warehouse's explicit correction)
+            # win; the saved customer address fills fields absent from legacy
+            # order snapshots. Keep nested location/address objects available
+            # to the coordinate resolver as well.
+            merged_address = dict(saved_address)
+            merged_address.update(delivery_address)
+            delivery_address = merged_address
+            nested_saved_address = saved_address.get("address")
+            if isinstance(nested_saved_address, dict):
+                delivery_address.setdefault("address", nested_saved_address)
             saved_location = saved_address.get("location")
-            # Prefer an existing order snapshot value, but fill missing legacy
-            # fields from the saved address record.
-            delivery_address = {
-                **saved_address,
-                **delivery_address,
-                "city": (
-                    delivery_address.get("city") or saved_address.get("city")
-                    or saved_address.get("town") or saved_address.get("municipality") or ""
-                ),
-                "district": (
-                    delivery_address.get("district") or delivery_address.get("districtName")
-                    or saved_address.get("district") or saved_address.get("districtName")
-                    or saved_address.get("city") or saved_address.get("town")
-                    or saved_address.get("municipality") or ""
-                ),
-                "state": delivery_address.get("state") or saved_address.get("state") or "",
-                "zipCode": (
-                    delivery_address.get("zipCode") or delivery_address.get("zip_code")
-                    or saved_address.get("zipCode") or saved_address.get("zip_code") or ""
-                ),
-                "location": (
-                    delivery_address.get("location") or saved_location
-                ),
-            }
+            if not delivery_address.get("location") and saved_location:
+                delivery_address["location"] = saved_location
+        delivery_address["district"] = (
+            delivery_address.get("district")
+            or delivery_address.get("districtName")
+            or delivery_address.get("district_name")
+            or delivery_address.get("city")
+            or delivery_address.get("town")
+            or delivery_address.get("locality")
+            or delivery_address.get("municipality")
+            or ""
+        )
+        delivery_address["city"] = (
+            delivery_address.get("city")
+            or delivery_address.get("town")
+            or delivery_address.get("locality")
+            or delivery_address.get("municipality")
+            or ""
+        )
         customer_candidates = [
             delivery_address.get("location"),
             delivery_address,
@@ -3821,11 +3848,14 @@ async def get_farmer_fulfillment_transfers(
         # incorrectly classified as needs_location despite having a route
         # distance. Accept common camelCase/snake_case address aliases.
         destination_district = str(
-            # The customer's saved delivery-address district is authoritative.
-            # Older orders may retain destinationDistrict from a warehouse
-            # transfer leg (or another earlier route); do not let that stale
-            # value override the actual customer delivery district.
-            (delivery_location.get("district") if isinstance(delivery_location, dict) else "")
+            # A confirmed correction for this warehouse is the newest
+            # authoritative customer district. It must beat stale checkout
+            # snapshots and old transfer-leg destinationDistrict values.
+            (
+                route_correction.get("destinationDistrict")
+                if correction_applies_to_current_warehouse else None
+            )
+            or (delivery_location.get("district") if isinstance(delivery_location, dict) else "")
             or (delivery_address.get("district") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("districtName") if isinstance(delivery_address, dict) else "")
             or customer_address_nested.get("district")
@@ -3833,10 +3863,6 @@ async def get_farmer_fulfillment_transfers(
             or shipping_address.get("district")
             or shipping_address.get("districtName")
             or shipping_location.get("district")
-            or (
-                route_correction.get("destinationDistrict")
-                if correction_applies_to_current_warehouse else None
-            )
             or order.get("deliveryDistrict")
             or order.get("customerDistrict")
             or order.get("destinationDistrict")
