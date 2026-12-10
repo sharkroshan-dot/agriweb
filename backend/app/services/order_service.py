@@ -23,6 +23,7 @@ from app.services.delivery_availability_service import get_delivery_service_avai
 delivery_slot_repository = BaseRepository("delivery_slots")
 delivery_slot_booking_repository = BaseRepository("delivery_slot_bookings")
 import httpx
+import re
 import secrets
 import logging
 
@@ -511,6 +512,31 @@ class OrderService:
             )
             if not address:
                 raise AddressNotFoundError(data.deliveryAddressId)
+
+            # The API is the final authority: never create a delivery order
+            # with a partial address, even if a client bypasses checkout UI.
+            address_line1 = str(
+                address.get("address_line1") or address.get("addressLine1")
+                or address.get("streetAddress") or address.get("line1") or ""
+            ).strip()
+            address_city = str(
+                address.get("city") or address.get("locality")
+                or address.get("town") or address.get("municipality") or ""
+            ).strip()
+            address_state = str(address.get("state") or "").strip()
+            address_pincode = re.sub(r"\\s+", "", str(
+                address.get("zip_code") or address.get("zipCode")
+                or address.get("postalCode") or address.get("pincode") or ""
+            ))
+            if not address_line1 or len(address_line1) < 5:
+                raise OrderCreationError("A complete house number and street address is required before placing the order")
+            if not address_city:
+                raise OrderCreationError("Delivery locality or city is required before placing the order")
+            if not address_state:
+                raise OrderCreationError("Delivery state is required before placing the order")
+            if not re.fullmatch(r"\\d{6}", address_pincode):
+                raise OrderCreationError("A valid 6-digit delivery PIN code is required before placing the order")
+
             location = address.get("location")
             if not location:
                 location = await geocode_address(address)
