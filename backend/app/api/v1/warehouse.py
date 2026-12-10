@@ -7159,7 +7159,7 @@ async def receive_farmer_fulfillment_at_destination(
 
         source_id = str(warehouse_transfer.get("sourceWarehouseId") or order.get("sourceWarehouseId") or order.get("warehouseId") or "")
         destination_name = warehouse.get("name") or warehouse.get("warehouseName") or order.get("destinationWarehouseName") or "Destination Warehouse"
-        await order_repository.update({"_id": ObjectId(order_id)}, {
+        receipt_fields = {
             "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
             "destinationWarehouseId": ObjectId(warehouse_id),
             "destinationWarehouseName": destination_name,
@@ -7171,7 +7171,13 @@ async def receive_farmer_fulfillment_at_destination(
             "transferStatus": "destination_warehouse_received",
             "warehouseFulfillmentStage": "destination_warehouse_received",
             "updatedAt": now,
-        })
+        }
+        await order_repository.update({"_id": ObjectId(order_id)}, receipt_fields)
+        # Route classification must receive the newly confirmed destination
+        # context. Previously it was called with the pre-receipt in-memory
+        # order, so it could keep using the original source warehouse district
+        # and stale distance even though MongoDB had already been updated.
+        order.update(receipt_fields)
         route_fields = await _classify_order_at_current_warehouse(order, warehouse)
         await order_repository.update({"_id": ObjectId(order_id)}, {**route_fields, "updatedAt": now})
         order.update(route_fields)
