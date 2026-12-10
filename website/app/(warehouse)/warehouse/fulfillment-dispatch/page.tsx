@@ -107,16 +107,12 @@ function classify(row:any,source:Source):RouteKey {
     );
     const to=orderDestinationDistrict(row);
     if(!from||!to)return "route_review";
-    if(from!==to)return "inter_district";
-    const currentPoint=
-      row.destinationWarehouseLocation
-      ||row.destinationWarehouse?.location
-      ||row.destinationWarehouse?.coordinates
-      ||(destinationRole?row.currentWarehouseLocation:null);
-    const distance=geoDistanceKm(currentPoint,orderDestinationPoint(row));
-    const threshold=Number(row.nearbyThresholdKm??15);
-    if(distance===null)return "route_review";
-    return distance<=threshold?"nearby":"same_district";
+    // A confirmed receipt means this order is already at its destination
+    // district warehouse. Never send it to another warehouse. If the received
+    // warehouse district conflicts with the customer district, stop for review;
+    // otherwise its next leg is always the Local Hub, regardless of distance.
+    if(from!==to)return "route_review";
+    return "same_district";
   }
   if(raw==="multi_warehouse"||raw==="consolidation") return "multi_warehouse";
   if(["nearby","direct","nearby_delivery"].includes(raw)) return "nearby";
