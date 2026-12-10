@@ -109,7 +109,11 @@ function farmerStage(item: any): Stage {
   ].includes(status)) return "in_transfer";
   if ([
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
-  ].includes(status)) return "to_receive";
+  ].includes(status)) {
+    const receiptIsComplete = Boolean(item.physicalReceiptConfirmed) &&
+      (Boolean(item.qualityApproved) || item.qualityCheckRequired === false);
+    return receiptIsComplete ? "to_route" : "to_receive";
+  }
   if ([
     "destination_warehouse_received", "received_at_destination", "received",
   ].includes(status)) return "to_route";
@@ -144,7 +148,11 @@ function warehouseStage(item: any): Stage {
   ].includes(value))) return "to_route";
   if (allTransferStatuses.some((value) => [
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
-  ].includes(value))) return "to_receive";
+  ].includes(value))) {
+    const receiptIsComplete = Boolean(item.physicalReceiptConfirmed) &&
+      (Boolean(item.qualityApproved) || item.qualityCheckRequired === false);
+    return receiptIsComplete ? "to_route" : "to_receive";
+  }
   const transferStatus = allTransferStatuses[0] || "";
   // Partner assignment requires a persisted partner identity. A timestamp or
   // display name left by an old/failed request is not proof of assignment.
@@ -548,7 +556,8 @@ export default function FulfillmentDispatchPage() {
   const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical receipt at the destination" : selectedStages[0] === "partner_assigned" ? "Partner is assigned; wait for departure and track the transfer" : selectedStages[0] === "in_transfer" ? (selectedRouteKey === "same_district" ? "Waiting for the Local Hub to confirm physical receipt" : "Track transfer and confirm destination receipt") : selectedStages[0] === "to_dispatch" ? (selectedRouteKey === "same_district" ? "Local Hub has received the order; publish final delivery from the hub" : "Assign delivery partner and dispatch") : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Confirm destination Local Hub and dispatch" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
   const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
   const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
-  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection;
+  const pendingReceiptSelection = selectedRows.some((row: any) => row.stage === "to_receive");
+  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
   const openSameDistrictTransfer = (row: any) => {
     const key = String(row.source) + ":" + String(row.id);
     setSelectedIds([key]);
@@ -800,7 +809,7 @@ export default function FulfillmentDispatchPage() {
                               <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => openSameDistrictTransfer(row)}>
                                 Transfer to Local Hub
                               </Button>
-                            ) : row.source === "warehouse" && row.stage === "to_receive" ? (
+                            ) : row.stage === "to_receive" ? (
                               <span className="text-xs text-amber-700">Confirm receipt in Incoming Stock first</span>
                             ) : row.stage === "partner_assigned" || row.stage === "in_transfer" ? (
                               <span className="text-xs text-slate-500">Transfer in progress</span>
