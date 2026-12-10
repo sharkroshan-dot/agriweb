@@ -659,10 +659,10 @@ export default function CheckoutPage() {
       return;
     }
     const primaryContact = selectedAddress?.phone_number?.trim() || profilePhone;
-    const primaryContactDigits = primaryContact.replace(/\\D/g, "");
+    const primaryContactDigits = primaryContact.replace(/\D/g, "");
     if (
       !primaryContact ||
-      !/^[+0-9\\s()-]+$/.test(primaryContact) ||
+      !/^[+0-9\s()-]+$/.test(primaryContact) ||
       primaryContactDigits.length < 10 ||
       primaryContactDigits.length > 15
     ) {
