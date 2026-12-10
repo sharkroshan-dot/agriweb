@@ -524,7 +524,7 @@ class OrderService:
                 or address.get("town") or address.get("municipality") or ""
             ).strip()
             address_state = str(address.get("state") or "").strip()
-            address_pincode = re.sub(r"\\s+", "", str(
+            address_pincode = re.sub(r"\s+", "", str(
                 address.get("zip_code") or address.get("zipCode")
                 or address.get("postalCode") or address.get("pincode") or ""
             ))
@@ -534,7 +534,7 @@ class OrderService:
                 raise OrderCreationError("Delivery locality or city is required before placing the order")
             if not address_state:
                 raise OrderCreationError("Delivery state is required before placing the order")
-            if not re.fullmatch(r"\\d{6}", address_pincode):
+            if not re.fullmatch(r"\d{6}", address_pincode):
                 raise OrderCreationError("A valid 6-digit delivery PIN code is required before placing the order")
 
             location = address.get("location")
