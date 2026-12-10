@@ -97,6 +97,52 @@ def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], war
     )
 
 
+def _is_explicit_warehouse_fulfillment(value: Any) -> bool:
+    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return normalized in {
+        "warehouse",
+        "warehouse_fulfillment",
+        "warehouse_fulfillment_bulk",
+    }
+
+
+def _incoming_indicates_warehouse_fulfillment(
+    incoming: Dict[str, Any],
+    collection_job: Optional[Dict[str, Any]],
+) -> bool:
+    collection_job = collection_job or {}
+    return any(
+        _is_explicit_warehouse_fulfillment(value)
+        for value in (
+            incoming.get("fulfillmentMethod"),
+            incoming.get("fulfillmentType"),
+            incoming.get("fulfillment_type"),
+            incoming.get("shipmentType"),
+            incoming.get("sourceMode"),
+            collection_job.get("fulfillmentMethod"),
+            collection_job.get("fulfillmentType"),
+            collection_job.get("sourceMode"),
+        )
+    )
+
+
+def _dispatch_row_identifier(row: Dict[str, Any]) -> str:
+    for key in ("_id", "id", "orderId"):
+        value = row.get(key)
+        if value is not None and str(value).strip():
+            return str(value)
+    raise ValueError("Outgoing dispatch row is missing its identifier")
+
+
+def _address_fields(value: Any) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    nested = value.get("address")
+    if isinstance(nested, dict):
+        return {**value, **nested}
+    return value
+
+
 def _is_outgoing_transfer_ready(row: Dict[str, Any]) -> bool:
     status = str(row.get("status") or "pending").strip().lower().replace("-", "_").replace(" ", "_")
     return status in {
@@ -3011,7 +3057,7 @@ async def get_farmer_fulfillment_transfers(
             linked_order.get("fulfillmentMethod") or linked_order.get("fulfillment_route") or ""
         ).strip().lower()
         linked_logistics = str(linked_order.get("logisticsMode") or "").strip().lower()
-        if linked_method in ("warehouse", "warehouse_fulfillment", "warehouse-fulfillment"):
+        if _is_explicit_warehouse_fulfillment(linked_method):
             continue
         is_destination_receipt = (
             str(transfer_leg.get("destinationWarehouseId") or "") == warehouse_id
@@ -3162,8 +3208,9 @@ async def get_farmer_fulfillment_transfers(
         # incoming-row hints. This endpoint must never pull a warehouse-packed
         # customer order into the farmer transfer workflow just because an old
         # receipt happens to contain pickupRouteId/packingRequired metadata.
-        is_explicit_warehouse_order = linked_method in (
-            "warehouse", "warehouse_fulfillment", "warehouse-fulfillment"
+        is_explicit_warehouse_order = (
+            _is_explicit_warehouse_fulfillment(linked_method)
+            or _incoming_indicates_warehouse_fulfillment(incoming_row, collection_job)
         )
         is_farmer_transfer = not is_explicit_warehouse_order and (
             linked_method in ("farmer", "farm_direct")
@@ -12300,9 +12347,14 @@ async def get_my_outgoing_stock(
             item.update({"routeCategory": "farmer_fulfillment_transfer", "routeDataComplete": False, "routeDecisionReason": "Continue in Farmer Fulfillment Transfers"})
             continue
 
-        address_value = order_for_route.get("deliveryAddress") or order_for_route.get("shippingAddress") or {}
-        address = address_value if isinstance(address_value, dict) else {}
-        shipping = order_for_route.get("shippingAddress") if isinstance(order_for_route.get("shippingAddress"), dict) else {}
+        address_value = order_for_route.get("deliveryAddress") or {}
+        address = (
+            {"addressLine1": address_value}
+            if isinstance(address_value, str)
+            else _address_fields(address_value)
+        )
+        shipping = _address_fields(order_for_route.get("shippingAddress"))
+        customer_address = _address_fields(order_for_route.get("customerAddress"))
         saved_address = None
         customer_id = str(order_for_route.get("customerId") or "")
         address_id = str(order_for_route.get("deliveryAddressId") or order_for_route.get("shippingAddressId") or "")
@@ -12324,26 +12376,40 @@ async def get_my_outgoing_stock(
                 if not saved_address and len(saved_addresses) == 1:
                     saved_address = saved_addresses[0]
 
+        saved_address_fields = _address_fields(saved_address) if saved_address else {}
+        delivery_location_fields = _address_fields(
+            order_for_route.get("deliveryLocation")
+            or order_for_route.get("customerLocation")
+        )
+        resolved_address = {
+            **saved_address_fields,
+            **customer_address,
+            **shipping,
+            **address,
+        }
+
         # Keep the checkout snapshot as highest priority, then fill gaps from
         # saved address records and legacy top-level delivery fields.
         destination_location = _first_location(
-            address.get("location"), address.get("coordinates"), address.get("geoLocation"), address.get("geo_location"), address.get("position"), address,
-            shipping.get("location"), shipping.get("coordinates"), shipping.get("geoLocation"), shipping.get("geo_location"), shipping,
-            saved_address.get("location") if saved_address else None,
-            saved_address.get("coordinates") if saved_address else None,
+            address.get("location"), address.get("deliveryLocation"), address.get("coordinates"), address.get("geoLocation"), address.get("geo_location"), address.get("position"), address,
+            shipping.get("location"), shipping.get("deliveryLocation"), shipping.get("coordinates"), shipping.get("geoLocation"), shipping.get("geo_location"), shipping,
+            customer_address.get("location"), customer_address.get("deliveryLocation"), customer_address.get("coordinates"), customer_address.get("geoLocation"), customer_address.get("geo_location"), customer_address.get("position"), customer_address,
+            saved_address_fields.get("location"),
+            saved_address_fields.get("deliveryLocation"),
+            saved_address_fields.get("coordinates"),
             order_for_route.get("customerLocation"), order_for_route.get("deliveryLocation"),
         )
         destination_district = str(
-            address.get("district") or address.get("districtName") or address.get("district_name")
-            or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
-            or (saved_address or {}).get("district") or (saved_address or {}).get("districtName")
-            or (saved_address or {}).get("district_name")
+            resolved_address.get("district") or resolved_address.get("districtName") or resolved_address.get("district_name")
+            or resolved_address.get("city") or resolved_address.get("town") or resolved_address.get("municipality")
+            or delivery_location_fields.get("district")
+            or delivery_location_fields.get("districtName")
+            or delivery_location_fields.get("district_name")
+            or delivery_location_fields.get("city")
+            or delivery_location_fields.get("town")
             or order_for_route.get("deliveryDistrict") or order_for_route.get("destinationDistrict")
             or order_for_route.get("customerDistrict") or order_for_route.get("district")
-            or address.get("city") or address.get("town") or address.get("municipality")
-            or shipping.get("city") or shipping.get("town")
-            or (saved_address or {}).get("city") or (saved_address or {}).get("town")
-            or (saved_address or {}).get("municipality") or ""
+            or ""
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
         calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
@@ -12381,10 +12447,23 @@ async def get_my_outgoing_stock(
             # a district string. This includes coordinates recovered from a
             # saved customer address when the checkout snapshot is incomplete.
             "deliveryLocation": _make_json_safe(destination_location),
-            "deliveryAddress": _make_json_safe(address or saved_address or {}),
+            "deliveryAddress": _make_json_safe(resolved_address),
+            "currentWarehouseDistrict": source_district or None,
+            "currentWarehouseLocation": _make_json_safe(warehouse_location),
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
         })
+        if str(item.get("sourceMode") or "").strip().lower() == "warehouse_to_warehouse_transfer" or any(
+            state in {
+                "destination_warehouse_received",
+                "destination_warehouse_transfer_received",
+                "received_at_destination",
+                "received_at_warehouse",
+            }
+            for state in _normalized_transfer_statuses(item)
+        ):
+            item["destinationWarehouseDistrict"] = source_district or None
+            item["destinationWarehouseLocation"] = _make_json_safe(warehouse_location)
 
         # Resolve the inter-district destination from the registered physical
         # warehouse district, not the customer address text or a service-area
@@ -12423,7 +12502,7 @@ async def get_my_outgoing_stock(
                     ),
                 })
     for item in outgoing:
-        item["id"] = str(item["_id"])
+        item["id"] = _dispatch_row_identifier(item)
     # MongoDB documents contain ObjectId values in _id/orderId/productId and
     # optional references. Convert every nested value before FastAPI serializes
     # the response; otherwise this endpoint can raise a 500, which browsers

@@ -113,7 +113,9 @@ function classify(row:any,source:Source):RouteKey {
       ||(destinationRole?row.currentWarehouseLocation:null);
     const distance=geoDistanceKm(currentPoint,orderDestinationPoint(row));
     const threshold=Number(row.nearbyThresholdKm??15);
-    if(distance===null)return "route_review";
+    // Without verified coordinates, keep same-district orders on the hub route;
+    // direct nearby delivery cannot be safely confirmed from district alone.
+    if(distance===null)return "same_district";
     return distance<=threshold?"nearby":"same_district";
   }
   if(raw==="multi_warehouse"||raw==="consolidation") return "multi_warehouse";
@@ -129,6 +131,9 @@ function classify(row:any,source:Source):RouteKey {
   const threshold=Number(row.nearbyThresholdKm??15);
   if(hasDistance&&Number.isFinite(distance)&&distance<=threshold) return "nearby";
   if(hasDistance&&Number.isFinite(distance)&&distance>threshold) return "same_district";
+  // A known same-district destination can use the conservative hub route even
+  // when its saved address has no coordinates for the nearby-distance check.
+  if(from===to&&to) return "same_district";
   if(row.routeDataComplete===false) return "route_review";
   if(["needs_location","location_missing","route_review","review_required"].includes(raw)) return "route_review";
   return "route_review";

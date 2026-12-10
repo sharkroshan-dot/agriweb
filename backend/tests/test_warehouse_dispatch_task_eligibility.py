@@ -9,7 +9,11 @@ from app.api.v1 import warehouse as warehouse_api
 from app.api.v1.warehouse import (
     WarehouseRouteCorrectionRequest,
     _is_outgoing_transfer_ready,
+    _is_explicit_warehouse_fulfillment,
     _is_warehouse_dispatch_task,
+    _dispatch_row_identifier,
+    _incoming_indicates_warehouse_fulfillment,
+    _address_fields,
     _normalized_transfer_statuses,
     _preferred_transfer_status,
     _packing_task_fully_dispatched,
@@ -103,6 +107,79 @@ def test_warehouse_dispatch_task_rejects_non_warehouse_orders():
     task = {"orderId": order_id, "warehouseId": warehouse_id}
 
     assert not _is_warehouse_dispatch_task(order, task, str(warehouse_id))
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "warehouse",
+        "warehouse_fulfillment",
+        "warehouse-fulfillment",
+        "warehouse_fulfillment_bulk",
+        "Warehouse Fulfillment Bulk",
+    ],
+)
+def test_explicit_warehouse_fulfillment_aliases_are_not_farmer_transfers(method):
+    assert _is_explicit_warehouse_fulfillment(method)
+
+
+def test_farmer_fulfillment_is_not_classified_as_warehouse_fulfillment():
+    assert not _is_explicit_warehouse_fulfillment("farmer_fulfillment")
+
+
+def test_dispatch_row_identifier_prefers_persisted_database_id():
+    database_id = ObjectId()
+    assert _dispatch_row_identifier({"_id": database_id, "id": "display-id"}) == str(database_id)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({"id": "synthetic-id"}, "synthetic-id"),
+        ({"orderId": "order-id"}, "order-id"),
+    ],
+)
+def test_dispatch_row_identifier_supports_synthetic_rows(row, expected):
+    assert _dispatch_row_identifier(row) == expected
+
+
+def test_dispatch_address_fields_promotes_nested_address_values():
+    assert _address_fields({
+        "address": {
+            "district": "Destination District",
+            "city": "Destination City",
+            "location": {"coordinates": [76.9, 11.0]},
+        },
+        "contactName": "Customer",
+    }) == {
+        "address": {
+            "district": "Destination District",
+            "city": "Destination City",
+            "location": {"coordinates": [76.9, 11.0]},
+        },
+        "district": "Destination District",
+        "city": "Destination City",
+        "location": {"coordinates": [76.9, 11.0]},
+        "contactName": "Customer",
+    }
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["fulfillmentMethod", "fulfillmentType", "fulfillment_type", "shipmentType", "sourceMode"],
+)
+def test_warehouse_incoming_metadata_excludes_order_from_farmer_transfer_feed(field):
+    assert _incoming_indicates_warehouse_fulfillment(
+        {field: "warehouse_fulfillment_bulk"},
+        None,
+    )
+
+
+def test_collection_job_warehouse_metadata_excludes_order_from_farmer_transfer_feed():
+    assert _incoming_indicates_warehouse_fulfillment(
+        {},
+        {"sourceMode": "Warehouse Fulfillment Bulk"},
+    )
 
 
 def test_warehouse_dispatch_task_rejects_farmer_transfer_workflow_without_method():
