@@ -12556,13 +12556,20 @@ async def get_my_outgoing_stock(
                 logger.exception("Could not load saved delivery address for order %s", order_id_for_route)
                 saved_address = None
 
-        # Preserve the immutable checkout snapshot, filling only fields that
-        # older snapshots omitted from the exact saved address referenced by ID.
+        # Preserve populated checkout snapshot fields, but never let empty
+        # legacy snapshot values overwrite the exact saved address.
         resolved_address = dict(saved_address or {})
-        resolved_address.update(address)
+        for key, value in address.items():
+            if value is not None and value != "" and value != [] and value != {}:
+                resolved_address[key] = value
+        nested_address = resolved_address.get("address")
+        if isinstance(nested_address, dict):
+            for key, value in nested_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    resolved_address.setdefault(key, value)
         resolved_address["addressLine1"] = (
             resolved_address.get("addressLine1") or resolved_address.get("address_line1")
-            or resolved_address.get("streetAddress") or resolved_address.get("line1") or ""
+            or resolved_address.get("streetAddress") or resolved_address.get("street") or resolved_address.get("line1") or ""
         )
         resolved_address["addressLine2"] = (
             resolved_address.get("addressLine2") or resolved_address.get("address_line2")
@@ -12571,17 +12578,17 @@ async def get_my_outgoing_stock(
         resolved_address["locality"] = (
             resolved_address.get("locality") or resolved_address.get("area")
             or resolved_address.get("village") or resolved_address.get("town")
-            or resolved_address.get("city") or ""
+            or resolved_address.get("city") or resolved_address.get("municipality") or ""
         )
         resolved_address["city"] = resolved_address.get("city") or resolved_address.get("locality") or ""
         resolved_address["district"] = (
             resolved_address.get("district") or resolved_address.get("districtName")
-            or resolved_address.get("district_name") or resolved_address.get("city") or ""
+            or resolved_address.get("district_name") or resolved_address.get("city") or resolved_address.get("town") or resolved_address.get("municipality") or ""
         )
         resolved_address["state"] = resolved_address.get("state") or ""
         resolved_address["zipCode"] = (
             resolved_address.get("zipCode") or resolved_address.get("zip_code")
-            or resolved_address.get("postalCode") or resolved_address.get("pincode") or ""
+            or resolved_address.get("postalCode") or resolved_address.get("postal_code") or resolved_address.get("pincode") or resolved_address.get("pinCode") or ""
         )
         resolved_address["country"] = resolved_address.get("country") or "India"
 
@@ -12599,6 +12606,19 @@ async def get_my_outgoing_stock(
             or order_for_route.get("customerDistrict") or order_for_route.get("district")
             or resolved_address.get("city") or resolved_address.get("town") or resolved_address.get("municipality")
             or shipping.get("city") or shipping.get("town") or ""
+        ).strip()
+        # Use order-level source district when older warehouse profiles omit it.
+        order_allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
+        order_source_district = str(
+            order_for_route.get("sourceWarehouseDistrict")
+            or order_for_route.get("sourceDistrict")
+            or order_for_route.get("currentWarehouseDistrict")
+            or item.get("sourceWarehouseDistrict")
+            or item.get("sourceDistrict")
+            or next((allocation.get("district") or allocation.get("warehouseDistrict")
+                     for allocation in order_allocations if isinstance(allocation, dict)
+                     and (allocation.get("district") or allocation.get("warehouseDistrict"))), "")
+            or source_district
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
         calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
@@ -12620,7 +12640,7 @@ async def get_my_outgoing_stock(
         )
         category = (
             classify_farmer_fulfillment_route(
-                calculated_distance, threshold, source_district, destination_district,
+                calculated_distance, threshold, order_source_district, destination_district,
                 direct_configured, len(source_ids) > 1,
             )
             if has_complete_delivery_address
@@ -12644,7 +12664,7 @@ async def get_my_outgoing_stock(
             "routeDataComplete": route_data_complete,
             "routeDistanceKm": calculated_distance,
             "nearbyThresholdKm": threshold,
-            "sourceDistrict": source_district or None,
+            "sourceDistrict": order_source_district or None,
             "destinationDistrict": destination_district or None,
             "deliveryDistrict": destination_district or None,
             "customerDistrict": destination_district or None,
