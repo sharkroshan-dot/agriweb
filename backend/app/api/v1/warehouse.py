@@ -491,6 +491,8 @@ class WarehouseRouteCorrectionRequest(BaseModel):
     deliveryAddress: str = Field(..., min_length=5, max_length=500)
     deliveryLocality: str = Field(..., min_length=2, max_length=120)
     deliveryDistrict: str = Field(..., min_length=2, max_length=120)
+    deliveryState: str = Field(..., min_length=2, max_length=120)
+    deliveryPincode: str = Field(..., pattern=r"^\\d{6}$")
     # Accepted only for backwards compatibility. The authoritative source
     # district is always read from the assigned warehouse's saved settings.
 
@@ -12513,46 +12515,66 @@ async def get_my_outgoing_stock(
         address = address_value if isinstance(address_value, dict) else {}
         shipping = order_for_route.get("shippingAddress") if isinstance(order_for_route.get("shippingAddress"), dict) else {}
         saved_address = None
-        customer_id = str(order_for_route.get("customerId") or "")
+        customer_id = str(
+            order_for_route.get("customerId")
+            or order_for_route.get("userId")
+            or order_for_route.get("buyerUserId")
+            or ""
+        )
         address_id = str(order_for_route.get("deliveryAddressId") or order_for_route.get("shippingAddressId") or "")
-        if customer_id and ObjectId.is_valid(customer_id):
-            if address_id and ObjectId.is_valid(address_id):
-                try:
-                    saved_address = await address_repository.get_address_by_id(address_id, customer_id)
-                except Exception:
-                    saved_address = None
-            # The order snapshot may contain a city/district but still omit
-            # coordinates. Resolve a saved address whenever the explicit ID did
-            # not resolve; do not skip lookup just because partial text exists.
-            if not saved_address:
-                try:
-                    saved_addresses = await address_repository.get_user_addresses(customer_id)
-                except Exception:
-                    saved_addresses = []
-                saved_address = next((a for a in saved_addresses if a.get("isDefault") or a.get("is_default")), None)
-                if not saved_address and len(saved_addresses) == 1:
-                    saved_address = saved_addresses[0]
+        if customer_id and ObjectId.is_valid(customer_id) and address_id and ObjectId.is_valid(address_id):
+            try:
+                # Only hydrate the exact address selected at checkout. Never
+                # substitute the customer's current default address for an
+                # older order; that could silently reroute a paid shipment.
+                saved_address = await address_repository.get_address_by_id(address_id, customer_id)
+            except Exception:
+                logger.exception("Could not load saved delivery address for order %s", order_id_for_route)
+                saved_address = None
 
-        # Keep the checkout snapshot as highest priority, then fill gaps from
-        # saved address records and legacy top-level delivery fields.
+        # Preserve the immutable checkout snapshot, filling only fields that
+        # older snapshots omitted from the exact saved address referenced by ID.
+        resolved_address = dict(saved_address or {})
+        resolved_address.update(address)
+        resolved_address["addressLine1"] = (
+            resolved_address.get("addressLine1") or resolved_address.get("address_line1")
+            or resolved_address.get("streetAddress") or resolved_address.get("line1") or ""
+        )
+        resolved_address["addressLine2"] = (
+            resolved_address.get("addressLine2") or resolved_address.get("address_line2")
+            or resolved_address.get("line2") or ""
+        )
+        resolved_address["locality"] = (
+            resolved_address.get("locality") or resolved_address.get("area")
+            or resolved_address.get("village") or resolved_address.get("town")
+            or resolved_address.get("city") or ""
+        )
+        resolved_address["city"] = resolved_address.get("city") or resolved_address.get("locality") or ""
+        resolved_address["district"] = (
+            resolved_address.get("district") or resolved_address.get("districtName")
+            or resolved_address.get("district_name") or resolved_address.get("city") or ""
+        )
+        resolved_address["state"] = resolved_address.get("state") or ""
+        resolved_address["zipCode"] = (
+            resolved_address.get("zipCode") or resolved_address.get("zip_code")
+            or resolved_address.get("postalCode") or resolved_address.get("pincode") or ""
+        )
+        resolved_address["country"] = resolved_address.get("country") or "India"
+
         destination_location = _first_location(
-            address.get("location"), address.get("coordinates"), address.get("geoLocation"), address.get("geo_location"), address.get("position"), address,
+            resolved_address.get("location"), resolved_address.get("coordinates"),
+            resolved_address.get("geoLocation"), resolved_address.get("geo_location"),
+            resolved_address.get("position"), resolved_address,
             shipping.get("location"), shipping.get("coordinates"), shipping.get("geoLocation"), shipping.get("geo_location"), shipping,
-            saved_address.get("location") if saved_address else None,
-            saved_address.get("coordinates") if saved_address else None,
             order_for_route.get("customerLocation"), order_for_route.get("deliveryLocation"),
         )
         destination_district = str(
-            address.get("district") or address.get("districtName") or address.get("district_name")
+            resolved_address.get("district") or resolved_address.get("districtName") or resolved_address.get("district_name")
             or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
-            or (saved_address or {}).get("district") or (saved_address or {}).get("districtName")
-            or (saved_address or {}).get("district_name")
             or order_for_route.get("deliveryDistrict") or order_for_route.get("destinationDistrict")
             or order_for_route.get("customerDistrict") or order_for_route.get("district")
-            or address.get("city") or address.get("town") or address.get("municipality")
-            or shipping.get("city") or shipping.get("town")
-            or (saved_address or {}).get("city") or (saved_address or {}).get("town")
-            or (saved_address or {}).get("municipality") or ""
+            or resolved_address.get("city") or resolved_address.get("town") or resolved_address.get("municipality")
+            or shipping.get("city") or shipping.get("town") or ""
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
         calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
@@ -12564,13 +12586,30 @@ async def get_my_outgoing_stock(
             or order_for_route.get("deliveryMode") in ("direct", "direct_delivery", "warehouse_to_customer")
             or order_for_route.get("logisticsMode") in ("warehouse_to_customer", "warehouse_to_customer_direct", "direct_delivery")
         )
-        category = classify_farmer_fulfillment_route(
-            calculated_distance, threshold, source_district, destination_district,
-            direct_configured, len(source_ids) > 1,
+        address_line1 = str(resolved_address.get("addressLine1") or "").strip()
+        address_city = str(resolved_address.get("locality") or resolved_address.get("city") or "").strip()
+        address_state = str(resolved_address.get("state") or "").strip()
+        address_pincode = re.sub(r"\\s+", "", str(resolved_address.get("zipCode") or ""))
+        has_complete_delivery_address = bool(
+            address_line1 and address_city and destination_district
+            and address_state and re.fullmatch(r"\\d{6}", address_pincode)
         )
-        route_data_complete = category in ("nearby", "same_district", "inter_district", "multi_warehouse")
+        category = (
+            classify_farmer_fulfillment_route(
+                calculated_distance, threshold, source_district, destination_district,
+                direct_configured, len(source_ids) > 1,
+            )
+            if has_complete_delivery_address
+            else "needs_location"
+        )
+        route_data_complete = (
+            has_complete_delivery_address
+            and category in ("nearby", "same_district", "inter_district", "multi_warehouse")
+        )
         reason = (
-            "Customer delivery coordinates or district could not be resolved from the order snapshot or saved address"
+            "Customer delivery address is incomplete. Verify the street address, locality, district, state and 6-digit PIN code."
+            if not has_complete_delivery_address
+            else "Customer delivery coordinates or district could not be resolved from the order snapshot or saved address"
             if category == "needs_location"
             else "Nearby delivery is within the threshold, but direct warehouse-to-customer delivery is not configured"
             if category == "route_review"
@@ -12585,12 +12624,8 @@ async def get_my_outgoing_stock(
             "destinationDistrict": destination_district or None,
             "deliveryDistrict": destination_district or None,
             "customerDistrict": destination_district or None,
-            # Include the resolved customer destination so Fulfillment & Dispatch
-            # can select the nearest active local hub instead of relying only on
-            # a district string. This includes coordinates recovered from a
-            # saved customer address when the checkout snapshot is incomplete.
             "deliveryLocation": _make_json_safe(destination_location),
-            "deliveryAddress": _make_json_safe(address or saved_address or {}),
+            "deliveryAddress": _make_json_safe(resolved_address),
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
         })
@@ -14350,7 +14385,11 @@ async def correct_order_route_details(
     address.update({
         "addressLine1": data.deliveryAddress.strip(),
         "locality": data.deliveryLocality.strip(),
+        "city": data.deliveryLocality.strip(),
         "district": data.deliveryDistrict.strip(),
+        "state": data.deliveryState.strip(),
+        "zipCode": data.deliveryPincode.strip(),
+        "country": address.get("country") or "India",
     })
 
     # Resolve the source district through the shared warehouse-location
