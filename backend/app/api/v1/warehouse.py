@@ -458,14 +458,19 @@ async def _classify_order_at_current_warehouse(
             None if route_category != "needs_location"
             else "Customer delivery district or destination warehouse coordinates are missing."
         ),
-        # sourceDistrict is the operational origin used by the dispatch UI.
-        # Preserve the original source separately for transfer history.
-        "sourceDistrict": current_district or None,
+        # Keep sourceDistrict semantically tied to the original source warehouse.
+        # Dispatch classification uses dispatchOriginDistrict after a transfer.
+        "sourceDistrict": (
+            order.get("sourceDistrict")
+            or order.get("sourceWarehouseDistrict")
+            or None
+        ),
         "sourceWarehouseDistrict": (
             order.get("sourceWarehouseDistrict")
             or order.get("sourceDistrict")
             or None
         ),
+        "dispatchOriginDistrict": current_district or None,
         "currentWarehouseId": warehouse.get("_id"),
         "currentWarehouseName": destination_name,
         "currentWarehouseDistrict": current_district or None,
