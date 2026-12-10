@@ -8075,6 +8075,30 @@ async def handoff_farmer_fulfillment_to_local_hub(
                 status_code=403,
                 detail="Destination receipt is not recorded for this warehouse. Confirm receipt in Incoming Stock before assigning the Local Hub pickup partner.",
             )
+
+        delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+        if not isinstance(delivery_address, dict):
+            delivery_address = {}
+        warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        received_warehouse_district = normalize_collection_district(
+            warehouse.get("district") or warehouse.get("districtName") or warehouse_address.get("district") or ""
+        )
+        customer_delivery_district = normalize_collection_district(
+            delivery_address.get("district") or delivery_address.get("districtName")
+            or order.get("deliveryDistrict") or order.get("destinationDistrict")
+            or order.get("customerDistrict") or ""
+        )
+        if not received_warehouse_district or not customer_delivery_district:
+            raise HTTPException(
+                status_code=409,
+                detail="The destination warehouse district and customer delivery district must both be verified before Local Hub transfer.",
+            )
+        if received_warehouse_district != customer_delivery_district:
+            raise HTTPException(
+                status_code=409,
+                detail="This order was received at a warehouse outside the customer's delivery district. Correct the warehouse assignment before Local Hub transfer; do not send it to another warehouse automatically.",
+            )
+
         # Normalize the order snapshot from the verified receipt before creating
         # the local-hub manifest. The operational receipt is an accepted source
         # because the destination-receipt workflow mirrors its confirmation there.
