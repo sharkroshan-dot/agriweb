@@ -127,9 +127,15 @@ function classify(row:any,source:Source):RouteKey {
   const threshold=Number(row.nearbyThresholdKm??15);
   if(hasDistance&&Number.isFinite(distance)&&distance<=threshold) return "nearby";
   if(hasDistance&&Number.isFinite(distance)&&distance>threshold) return "same_district";
-  if(row.routeDataComplete===false) return "route_review";
-  if(["needs_location","location_missing","route_review","review_required"].includes(raw)) return "route_review";
-  return "route_review";
+  // A complete customer address plus a verified matching district is enough
+  // to route through the district Local Hub. GPS is optional for this leg:
+  // without usable coordinates, do not incorrectly send every order to review.
+  if(["needs_location","location_missing","route_review","review_required"].includes(raw) && row.routeDataComplete===false) {
+    return "same_district";
+  }
+  if(row.routeDataComplete===false) return "same_district";
+  if(["needs_location","location_missing","route_review","review_required"].includes(raw)) return "same_district";
+  return "same_district";
 }
 const statusText=(v:any)=>String(v??"Unknown").replace(/_/g," ");
 const firstText=(...values:any[])=>values.find(v=>v!==null&&v!==undefined&&String(v).trim()!==""&&typeof v!=="object");
@@ -163,10 +169,10 @@ const hasCompleteDeliveryAddress=(x:any)=>{
   const raw=x.deliveryAddress||x.shippingAddress||x.customerAddress||x.deliveryContact?.address||x.address;
   const a=raw&&typeof raw==="object"?raw:{};
   const nested=a.address&&typeof a.address==="object"?a.address:{};
-  const addressLine=firstText(a.addressLine1,a.address_line1,a.streetAddress,a.street,a.line1,nested.addressLine1,nested.address_line1,nested.streetAddress,nested.street,typeof raw==="string"?raw:"");
-  const locality=firstText(a.locality,a.area,a.village,a.town,a.city,a.municipality,nested.locality,nested.city,x.deliveryLocality,x.deliveryCity);
-  const district=firstText(a.district,a.districtName,a.district_name,nested.district,nested.districtName,x.deliveryDistrict,x.customerDistrict,x.destinationDistrict);
-  const state=firstText(a.state,nested.state,x.deliveryState);
+  const addressLine=firstText(a.addressLine1,a.address_line1,a.streetAddress,a.street,a.line1,nested.addressLine1,nested.address_line1,nested.streetAddress,nested.street,x.deliveryAddressLine,x.shippingAddressLine,typeof raw==="string"?raw:"");
+  const locality=firstText(a.locality,a.area,a.village,a.town,a.city,a.municipality,nested.locality,nested.area,nested.village,nested.town,nested.city,nested.municipality,x.deliveryLocality,x.deliveryArea,x.deliveryVillage,x.deliveryTown,x.deliveryCity);
+  const district=firstText(a.district,a.districtName,a.district_name,nested.district,nested.districtName,nested.district_name,x.deliveryDistrict,x.deliveryDistrictName,x.customerDistrict,x.destinationDistrict,x.district);
+  const state=firstText(a.state,nested.state,x.deliveryState,x.state);
   const pincode=String(firstText(
     a.zipCode,a.zip_code,a.postalCode,a.postal_code,a.pincode,a.pinCode,a.zip,
     nested.zipCode,nested.zip_code,nested.postalCode,nested.postal_code,nested.pincode,nested.pinCode,nested.zip,
