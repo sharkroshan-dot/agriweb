@@ -12860,14 +12860,23 @@ async def get_my_outgoing_stock(
             )
             if has_complete_delivery_address and received_warehouse_district and destination_district:
                 order_source_district = received_warehouse_district
-                category = (
-                    "same_district"
-                    if received_warehouse_district.strip().casefold() == destination_district.strip().casefold()
-                    else "needs_location"
-                )
+                normalized_received_district = normalize_collection_district(received_warehouse_district)
+                normalized_customer_district = normalize_collection_district(destination_district)
+                if normalized_received_district and normalized_customer_district:
+                    # A complete address in another district is a valid
+                    # inter-district route, not missing location data. If the
+                    # previous receipt landed at the wrong district warehouse,
+                    # route it onward to the registered warehouse for the
+                    # customer's actual delivery district.
+                    category = (
+                        "same_district"
+                        if normalized_received_district == normalized_customer_district
+                        else "inter_district"
+                    )
                 item.update({
                     "currentWarehouseRole": "destination",
                     "currentWarehouseDistrict": received_warehouse_district,
+                    "dispatchOriginDistrict": received_warehouse_district,
                     "destinationWarehouseDistrict": received_warehouse_district,
                     "physicalReceiptConfirmed": True,
                 })
@@ -12916,7 +12925,7 @@ async def get_my_outgoing_stock(
         # warehouse district, not the customer address text or a service-area
         # fallback. The dispatch UI must show the same warehouse that assignment
         # will use; never silently select an unrelated regional warehouse.
-        if category == "inter_district" and destination_district and not destination_receipt_confirmed:
+        if category == "inter_district" and destination_district:
             resolved_destination = await warehouse_for_district(
                 destination_district,
                 exclude_warehouse_id=str(warehouse["_id"]),
