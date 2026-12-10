@@ -13559,13 +13559,23 @@ async def assign_same_district_local_hub_partner(
         current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or "")
         if current_warehouse_id != warehouse_id and not outgoing_rows:
             raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not currently assigned to this warehouse")
-        order_status = str(order.get("transferStatus") or order.get("warehouseFulfillmentStage") or "").strip().lower()
+        # Destination receipt / packing stage is the authoritative readiness
+        # signal here. transferStatus can still describe the previous
+        # warehouse-to-warehouse leg and must not block the next Local Hub leg.
+        order_status = str(
+            order.get("warehouseFulfillmentStage")
+            or order.get("transferStatus")
+            or order.get("status")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
         if order_status not in {
-            "destination_warehouse_received", "received_at_destination",
-            "received", "ready_for_dispatch", "packed", "quality_approved",
-            "stored", "local_hub_ready", "hub_handoff_pending",
+            "destination_warehouse_received", "destination_warehouse_transfer_received",
+            "received_at_destination", "destination_received", "received",
+            "ready_for_dispatch", "ready_to_dispatch", "packed",
+            "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
+            "destination_warehouse_quality_approved",
         }:
-            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'})")
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'}). Confirm destination receipt and packing readiness, then refresh.")
 
         existing = await transfers.find_one({
             "orderId": ObjectId(order_id), "sourceWarehouseId": ObjectId(warehouse_id),
