@@ -4,7 +4,10 @@ from typing import Any, Dict, Optional, Tuple
 from datetime import datetime
 from bson import ObjectId
 from app.database.mongodb import MongoDB
-from app.services.warehouse_collection_service import ensure_collection_job
+from app.services.warehouse_collection_service import (
+    ensure_collection_job,
+    normalize_collection_district,
+)
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
 
@@ -232,7 +235,6 @@ async def allocate_farmer_fulfillment_warehouses(
     for warehouse in warehouses:
         try:
             from app.repositories.warehouse_repository import warehouse_repository
-from app.services.warehouse_collection_service import normalize_collection_district
             await warehouse_repository.sync_capacity_usage(str(warehouse["_id"]))
             refreshed = await warehouse_repository.get_by_id(str(warehouse["_id"]))
             if refreshed:
