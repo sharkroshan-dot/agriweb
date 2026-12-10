@@ -24,61 +24,52 @@ const ROUTES: { key: RouteKey; label: string; description: string }[] = [
 
 const norm = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
 const routeOf = (item: any): RouteKey => {
-  // Prefer workflow-specific route decisions over the generic persisted
-  // routeCategory. Older orders can retain routeCategory="route_review" even
-  // after their farmer transfer or warehouse route has been resolved.
-  const specificValue = norm(
+  const value = norm(
     item.farmerFulfillmentRouteType ||
     item.warehouseRouteCategory ||
     item.deliveryPartnerRoute ||
-    item.deliveryRoute
+    item.deliveryRoute ||
+    item.routeCategory
   );
-  const value = specificValue || norm(item.routeCategory);
-  if (["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
-  if (["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
-  if (["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
-  if (value === "farmer_fulfillment_transfer") {
-    // This marker confirms the warehouse-transfer workflow, not the geographic
-    // route itself. Resolve the destination from districts below.
-  }
-  if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
-
-  // After an inter-district transfer, classify the final-mile route from
-  // the current/destination warehouse, while retaining the original source
-  // district separately for transfer history and display.
+  // A received transfer is now operating from the warehouse logged in.
+  // Its old source-warehouse route must never override the current district pair.
+  const isAtDestination = norm(item.currentWarehouseRole) === "destination" ||
+    Boolean(item.receivedAtDestination || item.destinationReceivedAt) ||
+    ["received_at_destination", "destination_warehouse_received", "received_at_local_hub"].includes(
+      norm(item.warehouseFulfillmentStage || item.transferStatus || item.status)
+    );
   const sourceDistrict = norm(
     item.dispatchOriginDistrict || item.currentWarehouseDistrict ||
     item.sourceDistrict || item.sourceWarehouseDistrict ||
     item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district
-  );
+  ).replace(/_district$/, "");
+  // destinationWarehouseDistrict describes the receiving warehouse, not the customer's district.
   const destinationDistrict = norm(
-    item.destinationDistrict || item.deliveryDistrict || item.customerDistrict ||
-    item.destinationWarehouseDistrict || item.deliveryAddress?.district ||
-    item.deliveryAddress?.districtName || item.deliveryAddress?.city
-  );
+    item.deliveryDistrict || item.customerDistrict ||
+    item.deliveryAddress?.district || item.deliveryAddress?.districtName ||
+    item.shippingAddress?.district || item.shippingAddress?.districtName ||
+    item.destinationDistrict || item.deliveryAddress?.city
+  ).replace(/_district$/, "");
   const distanceValue = Number(
     item.routeDistanceKm ?? item.warehouseToCustomerDistanceKm ??
     item.calculatedDistanceKm ?? item.distanceKm
   );
-  const distance = Number.isFinite(distanceValue) && distanceValue >= 0 ? distanceValue : null;
+  const distance = Number.isFinite(distanceValue) && distanceValue >= 0 && distanceValue < 1000
+    ? distanceValue : null;
   const thresholdValue = Number(item.nearbyThresholdKm || item.nearbyDeliveryThresholdKm || 15);
   const threshold = Number.isFinite(thresholdValue) && thresholdValue > 0 ? thresholdValue : 15;
 
-  // Prefer actual geographic facts over stale generic "route_review" or
-  // "farmer_fulfillment_transfer" markers. An address being present does not
-  // by itself prove GPS coordinates; district and measured distance are used
-  // only when they are explicitly available.
   if (sourceDistrict && destinationDistrict) {
     if (sourceDistrict !== destinationDistrict) return "inter_district";
     if (distance !== null) return distance <= threshold ? "nearby" : "same_district";
+    return isAtDestination ? "same_district" : "route_review";
   }
-
-  if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) {
-    return "needs_location";
-  }
-  // A stale generic route_review must not override a specific route hint or
-  // verified district pair. Keep review only when no reliable route facts exist.
-  if (norm(item.routeCategory) === "route_review" || value === "route_review" || !value) return "route_review";
+  if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
+  if (["needs_location", "location_missing"].includes(value) || item.routeDataComplete === false) return "needs_location";
+  // Saved route hints are fallback only when current source/customer districts are absent.
+  if (!isAtDestination && ["nearby", "direct", "nearby_delivery"].includes(value)) return "nearby";
+  if (!isAtDestination && ["same_district", "local_hub", "same_district_warehouse"].includes(value)) return "same_district";
+  if (!isAtDestination && ["inter_district", "destination_warehouse", "warehouse_transfer"].includes(value)) return "inter_district";
   return "route_review";
 };
 
@@ -118,7 +109,11 @@ function farmerStage(item: any): Stage {
   ].includes(status)) return "in_transfer";
   if ([
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
-  ].includes(status)) return "to_receive";
+  ].includes(status)) {
+    const receiptIsComplete = Boolean(item.physicalReceiptConfirmed) &&
+      (Boolean(item.qualityApproved) || item.qualityCheckRequired === false);
+    return receiptIsComplete ? "to_route" : "to_receive";
+  }
   if ([
     "destination_warehouse_received", "received_at_destination", "received",
   ].includes(status)) return "to_route";
@@ -138,13 +133,27 @@ function farmerStage(item: any): Stage {
 }
 
 function warehouseStage(item: any): Stage {
-  const transferStatus = norm(
-    item.transferLegStatus ||
-    item.transferLeg?.status ||
-    item.destinationTransferStatus ||
-    item.transferStatus ||
-    item.warehouseFulfillmentStage
-  );
+  const allTransferStatuses = [
+    item.warehouseFulfillmentStage,
+    item.destinationTransferStatus,
+    item.transferStatus,
+    item.transferLegStatus,
+    item.transferLeg?.status,
+    item.status,
+  ].map(norm).filter(Boolean);
+  // The current destination receipt wins over a stale status from the
+  // completed source-to-destination leg.
+  if (allTransferStatuses.some((value) => [
+    "destination_warehouse_received", "received_at_destination", "destination_received",
+  ].includes(value))) return "to_route";
+  if (allTransferStatuses.some((value) => [
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
+  ].includes(value))) {
+    const receiptIsComplete = Boolean(item.physicalReceiptConfirmed) &&
+      (Boolean(item.qualityApproved) || item.qualityCheckRequired === false);
+    return receiptIsComplete ? "to_route" : "to_receive";
+  }
+  const transferStatus = allTransferStatuses[0] || "";
   // Partner assignment requires a persisted partner identity. A timestamp or
   // display name left by an old/failed request is not proof of assignment.
   const partnerIdentity = String(
@@ -547,7 +556,8 @@ export default function FulfillmentDispatchPage() {
   const nextOperation = !selectedRows.length ? "Select orders to see the next operation" : selectedStages.length !== 1 ? "Selected orders have different workflow stages" : selectedStages[0] === "to_receive" ? "Confirm physical receipt at the destination" : selectedStages[0] === "partner_assigned" ? "Partner is assigned; wait for departure and track the transfer" : selectedStages[0] === "in_transfer" ? (selectedRouteKey === "same_district" ? "Waiting for the Local Hub to confirm physical receipt" : "Track transfer and confirm destination receipt") : selectedStages[0] === "to_dispatch" ? (selectedRouteKey === "same_district" ? "Local Hub has received the order; publish final delivery from the hub" : "Assign delivery partner and dispatch") : selectedStages[0] === "delivered" ? "Delivery completed" : selectedStages[0] === "review" ? "Resolve route prerequisites" : selectedRouteKey === "nearby" ? "Assign delivery partner" : selectedRouteKey === "same_district" ? "Confirm destination Local Hub and dispatch" : selectedRouteKey === "inter_district" ? "Dispatch to destination warehouse" : selectedRouteKey === "multi_warehouse" ? "Complete warehouse consolidation" : "Review route details";
   const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
   const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
-  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection;
+  const pendingReceiptSelection = selectedRows.some((row: any) => row.stage === "to_receive");
+  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
   const openSameDistrictTransfer = (row: any) => {
     const key = String(row.source) + ":" + String(row.id);
     setSelectedIds([key]);
@@ -565,7 +575,7 @@ export default function FulfillmentDispatchPage() {
       setTransferDialogOpen(true);
       return;
     }
-    if (selectedRouteKey === "same_district" && selectedSource === "warehouse") {
+    if (selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer")) {
       setSameDistrictWorkflowOpen(true);
       setSameDistrictError("");
       setSameDistrictSuccess("");
@@ -624,7 +634,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictHubsQuery = useQuery({
     queryKey: ["sameDistrictLocalHubsForDispatch"],
     queryFn: () => api.get("/fulfillment/hubs"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer"),
     staleTime: 15000,
   });
   const sameDistrictHubs = (sameDistrictHubsQuery.data?.data?.hubs || sameDistrictHubsQuery.data?.hubs || [])
@@ -637,7 +647,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictPartnersQuery = useQuery({
     queryKey: ["sameDistrictTransferPartners"],
     queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer"),
     staleTime: 15000,
   });
   const sameDistrictPartners = sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [];
@@ -795,10 +805,12 @@ export default function FulfillmentDispatchPage() {
                             </span>
                           </td>
                           <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
-                            {row.source === "warehouse" && row.route === "same_district" && row.stage === "to_route" ? (
+                            {(row.source === "warehouse" || row.source === "farmer") && row.route === "same_district" && row.stage === "to_route" ? (
                               <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => openSameDistrictTransfer(row)}>
                                 Transfer to Local Hub
                               </Button>
+                            ) : row.stage === "to_receive" ? (
+                              <span className="text-xs text-amber-700">Confirm receipt in Incoming Stock first</span>
                             ) : row.stage === "partner_assigned" || row.stage === "in_transfer" ? (
                               <span className="text-xs text-slate-500">Transfer in progress</span>
                             ) : (
