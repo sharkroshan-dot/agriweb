@@ -14717,16 +14717,23 @@ async def correct_order_route_details(
     }, sort=[("updatedAt", -1)])
     if warehouse_transfer_assignment:
         transfer_statuses.add(str(warehouse_transfer_assignment.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_"))
+    is_assigned_destination_warehouse = (
+        str(order.get("destinationWarehouseId") or "") == warehouse_id
+        or str((transfer_leg_assignment or {}).get("destinationWarehouseId") or "") == warehouse_id
+        or str((warehouse_transfer_assignment or {}).get("destinationWarehouseId") or "") == warehouse_id
+    )
+    received_statuses = {
+        "received", "received_at_destination", "destination_warehouse_received",
+    }
     received_at_this_warehouse = bool(
-        warehouse_transfer_assignment and transfer_statuses.intersection({
-            "received", "received_at_destination", "destination_warehouse_received",
-        })
-        or transfer_leg_assignment
-        and str(transfer_leg_assignment.get("destinationWarehouseId") or "") == warehouse_id
-        and transfer_statuses.intersection({
-            "received", "received_at_destination", "destination_warehouse_received",
-        })
-        or any(str(row.get("status") or "").strip().lower() in {"received", "stored", "approved"} for row in incoming_assignment if isinstance(row, dict))
+        is_assigned_destination_warehouse
+        and (
+            transfer_statuses.intersection(received_statuses)
+            or any(
+                str(row.get("status") or "").strip().lower() in {"received", "stored", "approved"}
+                for row in incoming_assignment if isinstance(row, dict)
+            )
+        )
     )
     operational_source_district = source_district if not received_at_this_warehouse else source_district
     now = datetime.utcnow()
