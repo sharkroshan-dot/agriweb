@@ -369,7 +369,35 @@ export default function FulfillmentDispatchPage() {
 const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=String(line.id||line._id||"");const canonicalOrderId=[line.customerOrderId,line.orderMongoId,line.order?._id,line.order?.id,line.orderId].map((value:any)=>String(value||"").trim()).find(isDatabaseId)||String(line.orderId||line.customerOrderId||key);const existing=grouped.get(key);const orderItems=Array.isArray(line.items)&&line.items.length?line.items.map((item:any)=>({...item,quantity:Number(item.quantity??item.expectedQuantity??0)})):[{productId:line.productId,variantId:line.variantId,productName:line.productName||line.name||"Product",quantity:Number(line.quantity||0),unit:line.unit}];if(!existing){grouped.set(key,{...line,id:outgoingId||key,orderId:canonicalOrderId,outgoingIds:outgoingId?[outgoingId]:[],outgoingTransferStatuses:transferStatusCandidates(line),items:orderItems,totalQuantity:orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0)});}else{existing.outgoingTransferStatuses=[...new Set([...(existing.outgoingTransferStatuses||[]),...transferStatusCandidates(line)])];if(outgoingId&&!existing.outgoingIds.includes(outgoingId))existing.outgoingIds.push(outgoingId);if(!existing.orderId||isDatabaseId(canonicalOrderId))existing.orderId=canonicalOrderId;if((!existing.items||!existing.items.length)&&orderItems.length){existing.items=orderItems;existing.totalQuantity=orderItems.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0);}const packingRank=(v:any)=>({ready_for_dispatch:3,ready_to_dispatch:3,packed:2,packing_completed:2,dispatched:1}[norm(v)]||0);if(packingRank(line.packingStatus)>packingRank(existing.packingStatus)){existing.packingStatus=line.packingStatus;existing.dispatchedAt=line.dispatchedAt;}}}const warehouse=[...grouped.values()].map((x:any)=>normalizeWarehouse({...x,id:x.id,orderId:x.orderId,items:x.items,quantity:x.totalQuantity,totalQuantity:x.totalQuantity}));// A customer order may appear in both the farmer-transfer feed and outgoing-stock feed.
   // Render one canonical row per customer order; prefer the warehouse outgoing row
   // because it owns the dispatch actions, while preserving farmer-only transfer rows.
-  const canonical=new Map<string,any>();for(const row of farmer){const key=String(row.orderNumber||row.orderId||row.id);if(!canonical.has(key))canonical.set(key,row);}for(const row of warehouse){const key=String(row.orderNumber||row.orderId||row.id);const existing=canonical.get(key);canonical.set(key,existing?{...existing,...row,source:"warehouse"}:row);}return [...canonical.values()];  },[farmerRows,outgoingRows,consolidationRows]);
+  const canonical=new Map<string,any>();
+  for(const row of farmer){
+    const key=String(row.orderNumber||row.orderId||row.id);
+    if(!canonical.has(key))canonical.set(key,row);
+  }
+  for(const row of warehouse){
+    const key=String(row.orderNumber||row.orderId||row.id);
+    const existing=canonical.get(key);
+    if(!existing){canonical.set(key,row);continue;}
+    // Farmer-transfer and outgoing-stock feeds can contain two snapshots of
+    // the same order. The outgoing snapshot is sometimes older/partial and
+    // must not overwrite a complete checkout address from the transfer feed.
+    const existingHasAddress=hasCompleteDeliveryAddress(existing);
+    const rowHasAddress=hasCompleteDeliveryAddress(row);
+    const addressOwner=rowHasAddress?row:existingHasAddress?existing:null;
+    const merged={...existing,...row,source:"warehouse"};
+    if(addressOwner){
+      for(const field of ["deliveryAddress","shippingAddress","customerAddress","deliveryContact","deliveryAddressLine","shippingAddressLine","deliveryLocality","deliveryArea","deliveryVillage","deliveryTown","deliveryCity","deliveryDistrict","deliveryDistrictName","customerDistrict","destinationDistrict","deliveryState","deliveryPincode","deliveryPinCode","deliveryPostalCode","postalCode"]){
+        if(addressOwner[field]!==undefined&&addressOwner[field]!==null&&addressOwner[field]!=="")merged[field]=addressOwner[field];
+      }
+    }
+    // Recompute from the merged, address-complete record instead of retaining
+    // a routeReview value calculated from the stale duplicate snapshot.
+    const routeInput={...merged,routeCategory:undefined,farmerFulfillmentRouteType:undefined,warehouseRouteCategory:undefined};
+    merged.route=classify(routeInput,"warehouse");
+    merged.routeDistanceKm=orderRouteDistance(merged);
+    canonical.set(key,merged);
+  }
+  return [...canonical.values()];  },[farmerRows,outgoingRows,consolidationRows]);
   const handledOrderIdsRef=useRef("");
   useEffect(()=>{
     const requestedIds=new URLSearchParams(window.location.search).get("orderIds");
