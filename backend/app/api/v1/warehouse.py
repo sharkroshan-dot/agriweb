@@ -12691,7 +12691,20 @@ async def get_my_outgoing_stock(
                     ),
                 })
     for item in outgoing:
-        item["id"] = str(item["_id"])
+        # Rows backed by outgoing_stock have MongoDB _id. Rows synthesized
+        # from a confirmed destination-warehouse receipt intentionally use the
+        # parent order ID as their stable UI ID and do not have an outgoing
+        # stock document at this warehouse. Preserve that ID instead of
+        # indexing item["_id"] and raising KeyError.
+        row_id = item.get("_id") or item.get("id") or item.get("orderId")
+        if row_id:
+            item["id"] = str(row_id)
+        else:
+            logger.warning(
+                "Skipping outgoing response ID for row without _id/id/orderId: %s",
+                item.get("orderNumber") or "unknown order",
+            )
+            item["id"] = ""
     # MongoDB documents contain ObjectId values in _id/orderId/productId and
     # optional references. Convert every nested value before FastAPI serializes
     # the response; otherwise this endpoint can raise a 500, which browsers
