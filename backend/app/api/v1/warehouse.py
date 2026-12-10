@@ -3888,6 +3888,10 @@ async def get_farmer_fulfillment_transfers(
                         if calculated_distance_km is not None and calculated_distance_km <= threshold_km
                         else "same_district"
                     )
+                elif route_correction.get("receivedAtCurrentWarehouse"):
+                    # This warehouse has already received the inter-warehouse
+                    # leg. Do not create another warehouse transfer from here.
+                    route_category = "needs_location"
                 else:
                     route_category = "inter_district"
         route_type = route_category
