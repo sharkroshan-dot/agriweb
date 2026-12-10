@@ -3994,6 +3994,90 @@ async def get_farmer_fulfillment_transfers(
             or (order.get("deliveryAddress") or {}).get("contactName")
             or (order.get("deliveryAddress") or {}).get("name")
         )
+
+        # Return the exact checkout address used by the route classifier.
+        # Older farmer-transfer orders may only store deliveryAddressId and
+        # customerId; returning the raw snapshot alone makes the frontend's
+        # address gate reject an order whose saved address is complete.
+        delivery_address_payload = {}
+        for address_source in (
+            order.get("deliveryAddress"),
+            order.get("shippingAddress"),
+            order.get("customerAddress"),
+        ):
+            if isinstance(address_source, dict):
+                for key, value in address_source.items():
+                    if value is not None and value != "" and value != [] and value != {}:
+                        delivery_address_payload[key] = value
+        address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId")
+        address_owner = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if (
+            address_ref and address_owner
+            and ObjectId.is_valid(str(address_ref))
+            and ObjectId.is_valid(str(address_owner))
+        ):
+            try:
+                saved_delivery_address = await address_repository.get_address_by_id(
+                    str(address_ref), str(address_owner)
+                )
+                if isinstance(saved_delivery_address, dict):
+                    for key, value in saved_delivery_address.items():
+                        if value is not None and value != "" and value != [] and value != {}:
+                            delivery_address_payload.setdefault(key, value)
+            except Exception:
+                logger.exception(
+                    "Could not hydrate saved delivery address for farmer transfer order %s",
+                    order.get("_id"),
+                )
+
+        nested_delivery_address = delivery_address_payload.get("address")
+        if isinstance(nested_delivery_address, dict):
+            for key, value in nested_delivery_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    delivery_address_payload.setdefault(key, value)
+
+        # Canonical aliases consumed by Fulfillment & Dispatch. Preserve the
+        # original fields while exposing normalized values for legacy schemas.
+        delivery_address_payload["addressLine1"] = (
+            delivery_address_payload.get("addressLine1")
+            or delivery_address_payload.get("address_line1")
+            or delivery_address_payload.get("streetAddress")
+            or delivery_address_payload.get("street")
+            or delivery_address_payload.get("line1")
+            or ""
+        )
+        delivery_address_payload["locality"] = (
+            delivery_address_payload.get("locality")
+            or delivery_address_payload.get("area")
+            or delivery_address_payload.get("village")
+            or delivery_address_payload.get("town")
+            or delivery_address_payload.get("city")
+            or delivery_address_payload.get("municipality")
+            or ""
+        )
+        delivery_address_payload["district"] = (
+            delivery_address_payload.get("district")
+            or delivery_address_payload.get("districtName")
+            or delivery_address_payload.get("district_name")
+            or delivery_address_payload.get("city")
+            or delivery_address_payload.get("town")
+            or delivery_address_payload.get("municipality")
+            or ""
+        )
+        delivery_address_payload["state"] = (
+            delivery_address_payload.get("state")
+            or delivery_address_payload.get("stateName")
+            or ""
+        )
+        delivery_address_payload["zipCode"] = (
+            delivery_address_payload.get("zipCode")
+            or delivery_address_payload.get("zip_code")
+            or delivery_address_payload.get("postalCode")
+            or delivery_address_payload.get("postal_code")
+            or delivery_address_payload.get("pincode")
+            or delivery_address_payload.get("pinCode")
+            or ""
+        )
         result.append({
             "id": str(order["_id"]),
             "orderNumber": order.get("orderNumber"),
@@ -4098,7 +4182,8 @@ async def get_farmer_fulfillment_transfers(
             "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
             "farmerId": str(order["farmerId"]) if order.get("farmerId") else None,
             "farmerName": order.get("farmerName"),
-            "deliveryAddress": order.get("deliveryAddress") or {},
+            "deliveryAddress": _make_json_safe(delivery_address_payload),
+            "shippingAddress": _make_json_safe(delivery_address_payload),
             "items": [{
                 "productId": str(x.get("productId")),
                 "variantId": str(x.get("variantId")) if x.get("variantId") else None,
