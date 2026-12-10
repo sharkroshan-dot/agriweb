@@ -174,9 +174,16 @@ const hasCompleteDeliveryAddress=(x:any)=>{
     nested.zipCode,nested.zip_code,nested.postalCode,nested.postal_code,nested.pincode,nested.pinCode,nested.zip,
     x.deliveryPincode,x.deliveryPinCode,x.deliveryPostalCode,x.postalCode
   )||"").replace(/\s/g,"");
-  // Match exactly six numeric digits. The previous over-escaped pattern
-  // matched a literal backslash + "d", incorrectly rejecting every valid PIN.
-  return Boolean(addressLine&&String(addressLine).trim().length>=5&&locality&&district&&state&&/^\d{6}$/.test(pincode));
+  // Route grouping needs a usable street/locality and customer district.
+  // Do not send an otherwise valid checkout address to Route Review only
+  // because legacy order snapshots omitted optional state/PIN aliases.
+  // State and PIN remain mandatory in the explicit address-correction form.
+  return Boolean(
+    addressLine
+    && String(addressLine).trim().length >= 5
+    && locality
+    && district
+  );
 };
 const getDeliveryAddress=(x:any)=>{
   const raw=x.deliveryAddress||x.shippingAddress||x.customerAddress||x.deliveryContact?.address||x.address;
