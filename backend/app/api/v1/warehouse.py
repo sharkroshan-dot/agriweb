@@ -13822,6 +13822,29 @@ async def assign_warehouse_transfer_partners(
         order = await order_repository.get_by_id(order_id)
         if not order:
             raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+
+        # A physically received destination-warehouse order has completed its
+        # inter-district leg. It must continue to Local Hub, never be assigned
+        # to another warehouse transfer partner.
+        received_destination_leg = await legs.find_one({
+            "orderId": ObjectId(order_id),
+            "legType": "warehouse_to_destination_warehouse",
+            "status": "received_at_destination",
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        received_destination_snapshot = (
+            str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+            and bool(order.get("destinationWarehouseReceivedAt"))
+            and str(order.get("transferStatus") or "").strip().lower() in {
+                "destination_warehouse_received", "received_at_destination", "destination_received",
+            }
+        )
+        if received_destination_leg or received_destination_snapshot:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Order {order.get('orderNumber') or order_id} has already been received at its destination district warehouse. Continue with the Local Hub transfer; another warehouse transfer is not allowed.",
+            )
+
         actual_source_id = str(
             order.get("sourceWarehouseId") or order.get("warehouseId")
             or order.get("fulfillmentWarehouseId") or ""
