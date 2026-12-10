@@ -491,10 +491,11 @@ class WarehouseRouteCorrectionRequest(BaseModel):
     deliveryAddress: str = Field(..., min_length=5, max_length=500)
     deliveryLocality: str = Field(..., min_length=2, max_length=120)
     deliveryDistrict: str = Field(..., min_length=2, max_length=120)
-    deliveryState: str = Field(..., min_length=2, max_length=120)
-    deliveryPincode: str = Field(..., pattern=r"^\d{6}$")
-    # Accepted only for backwards compatibility. The authoritative source
-    # district is always read from the assigned warehouse's saved settings.
+    # Older dispatch clients send only the three visible correction fields.
+    # State and PIN are preserved from the saved checkout address when present.
+    deliveryState: Optional[str] = Field(None, min_length=2, max_length=120)
+    deliveryPincode: Optional[str] = Field(None, pattern=r"^\d{6}$")
+    # The authoritative source district is always read from warehouse settings.
 
 
 class WarehouseReceiveRequest(BaseModel):
@@ -14674,7 +14675,7 @@ async def correct_order_route_details(
     if not has_persisted_assignment:
         raise HTTPException(status_code=403, detail="This order is not assigned to your warehouse")
 
-    raw_address = order.get("deliveryAddress")
+    raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("address")
     address = dict(raw_address) if isinstance(raw_address, dict) else (
         {"addressLine1": raw_address} if isinstance(raw_address, str) and raw_address.strip() else {}
     )
@@ -14683,10 +14684,12 @@ async def correct_order_route_details(
         "locality": data.deliveryLocality.strip(),
         "city": data.deliveryLocality.strip(),
         "district": data.deliveryDistrict.strip(),
-        "state": data.deliveryState.strip(),
-        "zipCode": data.deliveryPincode.strip(),
         "country": address.get("country") or "India",
     })
+    if data.deliveryState:
+        address["state"] = data.deliveryState.strip()
+    if data.deliveryPincode:
+        address["zipCode"] = data.deliveryPincode.strip()
 
     # Resolve the source district through the shared warehouse-location
     # helper so current and legacy Warehouse Settings field shapes are handled.
@@ -14696,24 +14699,64 @@ async def correct_order_route_details(
             status_code=409,
             detail="The source warehouse district is missing from Warehouse Settings. Update the warehouse address/district there, then retry.",
         )
+    # A received inter-warehouse transfer is now physically at this
+    # warehouse. Final-mile routing must compare the customer district with
+    # this warehouse's district, not the original source warehouse district.
+    transfer_statuses = {
+        str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for value in (
+            (transfer_leg_assignment or {}).get("status"),
+            (transfer_leg_assignment or {}).get("transferStatus"),
+            *[row.get("status") for row in incoming_assignment if isinstance(row, dict)],
+        )
+    }
+    warehouse_transfer_assignment = await MongoDB.get_collection("warehouse_order_transfers").find_one({
+        "orderId": {"$in": outgoing_order_ids},
+        "destinationWarehouseId": {"$in": outgoing_warehouse_ids},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, sort=[("updatedAt", -1)])
+    if warehouse_transfer_assignment:
+        transfer_statuses.add(str(warehouse_transfer_assignment.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_"))
+    received_at_this_warehouse = bool(
+        warehouse_transfer_assignment and transfer_statuses.intersection({
+            "received", "received_at_destination", "destination_warehouse_received",
+        })
+        or transfer_leg_assignment
+        and str(transfer_leg_assignment.get("destinationWarehouseId") or "") == warehouse_id
+        and transfer_statuses.intersection({
+            "received", "received_at_destination", "destination_warehouse_received",
+        })
+        or any(str(row.get("status") or "").strip().lower() in {"received", "stored", "approved"} for row in incoming_assignment if isinstance(row, dict))
+    )
+    operational_source_district = source_district if not received_at_this_warehouse else source_district
     now = datetime.utcnow()
     destination_district = data.deliveryDistrict.strip()
-    source_norm = re.sub(r"[^a-z0-9]+", " ", source_district.lower()).strip()
+    source_norm = re.sub(r"[^a-z0-9]+", " ", operational_source_district.lower()).strip()
     destination_norm = re.sub(r"[^a-z0-9]+", " ", destination_district.lower()).strip()
-    route_category = "same_district" if source_norm == destination_norm else "inter_district"
+    route_category = "same_district" if source_norm == destination_norm else ("needs_location" if received_at_this_warehouse else "inter_district")
     update = {
         "deliveryAddress": address,
         "deliveryLocality": data.deliveryLocality.strip(),
         "deliveryDistrict": destination_district,
         "destinationDistrict": destination_district,
-        "sourceWarehouseDistrict": source_district,
-        "sourceDistrict": source_district,
+        "sourceWarehouseDistrict": order.get("sourceWarehouseDistrict") or order.get("sourceDistrict") or source_district,
+        "sourceDistrict": order.get("sourceDistrict") or order.get("sourceWarehouseDistrict") or source_district,
+        "dispatchOriginDistrict": source_district,
+        "currentWarehouseId": warehouse_id,
+        "currentWarehouseDistrict": source_district,
+        "currentWarehouseRole": "destination" if received_at_this_warehouse else order.get("currentWarehouseRole") or "source",
+        "destinationWarehouseDistrict": source_district if received_at_this_warehouse else order.get("destinationWarehouseDistrict"),
+        "deliveryDistrict": destination_district,
+        "customerDistrict": destination_district,
         "routeCategory": route_category,
         "warehouseRouteCategory": route_category,
         "farmerFulfillmentRouteType": route_category,
         "farmerFulfillmentRouteCategory": route_category,
-        "routeDataComplete": True,
-        "routeReviewReason": None,
+        "routeDataComplete": route_category != "needs_location",
+        "routeReviewReason": (
+            "Customer delivery district does not match the receiving warehouse district."
+            if route_category == "needs_location" else None
+        ),
         "routeReviewDetails": None,
         "routeIssue": None,
         "routeReviewRequired": False,
@@ -14722,6 +14765,8 @@ async def correct_order_route_details(
             "confirmed": True,
             "warehouseId": warehouse_id,
             "sourceWarehouseDistrict": source_district,
+            "operationalSourceDistrict": operational_source_district,
+            "receivedAtCurrentWarehouse": received_at_this_warehouse,
             "destinationDistrict": destination_district,
             "correctedAt": now,
             "correctedBy": str(current_user["_id"]),
