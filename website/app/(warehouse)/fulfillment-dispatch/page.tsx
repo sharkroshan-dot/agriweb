@@ -562,7 +562,10 @@ export default function FulfillmentDispatchPage() {
   const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
   const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
   const pendingReceiptSelection = selectedRows.some((row: any) => row.stage === "to_receive");
-  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
+  // Farmer and warehouse orders use the same Local Hub transfer endpoint
+  // after receipt, so mixed source types are valid in a same-district batch.
+  const sourceCompatible = selectedSources.length === 1 || selectedRouteKey === "same_district";
+  const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && sourceCompatible && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
   const openSameDistrictTransfer = (row: any) => {
     const key = String(row.source) + ":" + String(row.id);
     setSelectedIds([key]);
@@ -575,15 +578,16 @@ export default function FulfillmentDispatchPage() {
     setSameDistrictWorkflowOpen(true);
   };
   const processSelectedOrders = () => {
-    if (!canProcessSelection || !selectedRouteKey || !selectedSource || !selectedRouteConfig) return;
-    if (selectedRouteKey === "inter_district") {
-      setTransferDialogOpen(true);
-      return;
-    }
-    if (selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer")) {
+    if (!canProcessSelection || !selectedRouteKey || !selectedRouteConfig) return;
+    if (selectedRouteKey === "same_district") {
       setSameDistrictWorkflowOpen(true);
       setSameDistrictError("");
       setSameDistrictSuccess("");
+      return;
+    }
+    if (!selectedSource) return;
+    if (selectedRouteKey === "inter_district") {
+      setTransferDialogOpen(true);
       return;
     }
     const href = selectedSource === "farmer" ? selectedRouteConfig.farmerHref : selectedRouteConfig.warehouseHref;
@@ -784,7 +788,7 @@ export default function FulfillmentDispatchPage() {
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                   <table className="w-full min-w-[760px] text-left text-sm">
                     <thead className="bg-slate-50 text-xs text-slate-600"><tr>
-                      <th className="w-10 px-3 py-3"><input aria-label="Select all visible orders" type="checkbox" checked={filtered.length > 0 && filtered.every((row: any) => selectedIds.includes(row.source + ":" + row.id))} onChange={(e) => toggleAllVisible(e.target.checked)} className="h-4 w-4 accent-emerald-600"/></th>
+                      <th className="w-10 px-3 py-3"><input aria-label="Select all visible orders" type="checkbox" checked={filtered.length > 0 && filtered.every((row: any) => selectedIds.includes(row.source + ":" + row.id))} onChange={(e) => toggleAllVisible(e.target.checked)} className="h-5 w-5 cursor-pointer accent-emerald-600"/></th>
                       <th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Order Type</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Route Type</th><th className="px-3 py-3">Assigned Partner</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Next Action</th>
                     </tr></thead>
                     <tbody className="divide-y divide-slate-100">
@@ -792,7 +796,7 @@ export default function FulfillmentDispatchPage() {
                         const key = row.source + ":" + row.id;
                         const checked = selectedIds.includes(key);
                         return <tr key={key} onClick={() => toggleOrder(key, !checked)} aria-selected={checked} className={`cursor-pointer ${checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}`}>
-                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={`Select order ${row.orderNumber}`} type="checkbox" checked={checked} onChange={(e) => toggleOrder(key, e.target.checked)} className="h-4 w-4 accent-emerald-600"/></td>
+                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input aria-label={`Select order ${row.orderNumber}`} type="checkbox" checked={checked} onChange={(e) => toggleOrder(key, e.target.checked)} className="h-5 w-5 cursor-pointer accent-emerald-600"/></td>
                           <td className="whitespace-nowrap px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td>
                           <td className="px-3 py-3"><Badge className={row.source === "farmer" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{row.source === "farmer" ? "Farmer" : "Warehouse"}</Badge></td>
                           <td className="px-3 py-3"><div className="min-w-[125px]"><p className="font-semibold text-slate-800">{row.customerName}</p><p className="mt-0.5 text-[11px] capitalize text-slate-500">{row.buyerType}</p></div></td><td className="px-3 py-3"><div className="min-w-[120px] max-w-[220px]"><p className="whitespace-normal font-medium leading-5 text-slate-800">{row.itemSummary}</p>{Array.isArray(row.items) && row.items.length > 1 && <p className="mt-0.5 text-[11px] text-slate-500">{row.items.length} products in this order</p>}</div></td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
