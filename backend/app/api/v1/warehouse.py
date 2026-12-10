@@ -346,13 +346,28 @@ async def _classify_order_at_current_warehouse(
     Route classification after destination receipt must use the destination
     warehouse as the new operational origin, not the original source warehouse.
     """
-    raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
-    delivery_address = dict(raw_address) if isinstance(raw_address, dict) else (
-        {"addressLine1": raw_address} if isinstance(raw_address, str) and raw_address.strip() else {}
-    )
+    # Use the same checkout-address sources as the dispatch queue. Older
+    # orders may keep the complete address in customerAddress or reference it
+    # through shippingAddressId rather than deliveryAddressId.
+    delivery_address: Dict[str, Any] = {}
+    for address_source in (
+        order.get("customerAddress"),
+        order.get("shippingAddress"),
+        order.get("deliveryAddress"),
+    ):
+        if isinstance(address_source, dict):
+            delivery_address.update({
+                key: value for key, value in address_source.items()
+                if value is not None and value != "" and value != [] and value != {}
+            })
+    if not delivery_address:
+        raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("customerAddress") or order.get("address")
+        if isinstance(raw_address, str) and raw_address.strip():
+            delivery_address = {"addressLine1": raw_address.strip()}
     shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
+    nested_saved_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
 
-    delivery_address_id = order.get("deliveryAddressId")
+    delivery_address_id = order.get("deliveryAddressId") or order.get("shippingAddressId")
     customer_id = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
     saved_address = None
     if (
@@ -368,10 +383,18 @@ async def _classify_order_at_current_warehouse(
             logger.exception("Could not load saved customer address while classifying order %s", order.get("_id"))
 
     if saved_address:
-        delivery_address = {**saved_address, **delivery_address}
+        merged_address = dict(saved_address)
+        merged_address.update(delivery_address)
+        delivery_address = merged_address
+        nested_saved_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else nested_saved_address
         if not delivery_address.get("location"):
             delivery_address["location"] = saved_address.get("location")
 
+    # Flatten legacy nested address values without overwriting explicit
+    # checkout snapshots or warehouse corrections.
+    for key, value in nested_saved_address.items():
+        if value is not None and value != "" and value != [] and value != {}:
+            delivery_address.setdefault(key, value)
     nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
     current_location = warehouse.get("location") or warehouse.get("coordinates")
     location_candidates = [
@@ -397,9 +420,12 @@ async def _classify_order_at_current_warehouse(
         or delivery_address.get("city")
         or delivery_address.get("town")
         or delivery_address.get("municipality")
+        or delivery_address.get("district_name")
         or nested_address.get("district")
         or nested_address.get("districtName")
+        or nested_address.get("district_name")
         or nested_address.get("city")
+        or nested_address.get("town")
         or shipping_address.get("district")
         or shipping_address.get("districtName")
         or shipping_address.get("city")
