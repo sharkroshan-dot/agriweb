@@ -12646,6 +12646,18 @@ async def get_my_outgoing_stock(
             if has_complete_delivery_address
             else "needs_location"
         )
+        # For a complete address in the same verified district, missing or
+        # unusable coordinates must not force Route Review. The safe route is
+        # the district's Local Hub; only a verified distance <= threshold is
+        # eligible for Nearby Direct Delivery.
+        if (
+            has_complete_delivery_address
+            and category == "needs_location"
+            and order_source_district
+            and destination_district
+            and order_source_district.strip().casefold() == destination_district.strip().casefold()
+        ):
+            category = "same_district"
         route_data_complete = (
             has_complete_delivery_address
             and category in ("nearby", "same_district", "inter_district", "multi_warehouse")
