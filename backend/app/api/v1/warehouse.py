@@ -3771,8 +3771,20 @@ async def get_farmer_fulfillment_transfers(
             bool(route_correction.get("confirmed"))
             and str(route_correction.get("warehouseId") or "") == warehouse_id
         )
+        # routeCorrection.sourceWarehouseDistrict intentionally preserves
+        # the original source warehouse for audit/history. Once this order has
+        # been received here, routing must use the currently logged-in
+        # destination warehouse district saved as operationalSourceDistrict.
+        # Prefer that operational value; never let the original source district
+        # overwrite the receiving warehouse as the final-mile origin.
         corrected_source_district = (
-            route_correction.get("sourceWarehouseDistrict")
+            route_correction.get("operationalSourceDistrict")
+            or (
+                current_warehouse_district
+                if route_correction.get("receivedAtCurrentWarehouse")
+                else None
+            )
+            or route_correction.get("sourceWarehouseDistrict")
             or route_correction.get("sourceDistrict")
         ) if correction_applies_to_current_warehouse else None
         source_district = str(
@@ -3821,6 +3833,10 @@ async def get_farmer_fulfillment_transfers(
             or shipping_address.get("district")
             or shipping_address.get("districtName")
             or shipping_location.get("district")
+            or (
+                route_correction.get("destinationDistrict")
+                if correction_applies_to_current_warehouse else None
+            )
             or order.get("deliveryDistrict")
             or order.get("customerDistrict")
             or order.get("destinationDistrict")
