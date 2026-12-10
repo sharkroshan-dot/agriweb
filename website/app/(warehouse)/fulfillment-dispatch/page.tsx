@@ -548,6 +548,17 @@ export default function FulfillmentDispatchPage() {
   const blockedSelection = selectedRows.some((row: any) => row.route === "needs_location" || row.route === "route_review");
   const completedSelection = selectedRows.some((row: any) => row.stage === "delivered");
   const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && selectedSources.length === 1 && selectedStages.length === 1 && !blockedSelection && !completedSelection;
+  const openSameDistrictTransfer = (row: any) => {
+    const key = String(row.source) + ":" + String(row.id);
+    setSelectedIds([key]);
+    setSameDistrictHubId("");
+    setSameDistrictPartnerId("");
+    setSameDistrictStep(1);
+    setSameDistrictRouteConfirmed(false);
+    setSameDistrictError("");
+    setSameDistrictSuccess("");
+    setSameDistrictWorkflowOpen(true);
+  };
   const processSelectedOrders = () => {
     if (!canProcessSelection || !selectedRouteKey || !selectedSource || !selectedRouteConfig) return;
     if (selectedRouteKey === "inter_district") {
@@ -759,7 +770,7 @@ export default function FulfillmentDispatchPage() {
                   <table className="w-full min-w-[760px] text-left text-sm">
                     <thead className="bg-slate-50 text-xs text-slate-600"><tr>
                       <th className="w-10 px-3 py-3"><input aria-label="Select all visible orders" type="checkbox" checked={filtered.length > 0 && filtered.every((row: any) => selectedIds.includes(row.source + ":" + row.id))} onChange={(e) => toggleAllVisible(e.target.checked)} className="h-4 w-4 accent-emerald-600"/></th>
-                      <th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Order Type</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Route Type</th><th className="px-3 py-3">Assigned Partner</th><th className="px-3 py-3">Status</th>
+                      <th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Order Type</th><th className="px-3 py-3">Customer / Buyer</th><th className="px-3 py-3">Products</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Route Type</th><th className="px-3 py-3">Assigned Partner</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Next Action</th>
                     </tr></thead>
                     <tbody className="divide-y divide-slate-100">
                       {filtered.map((row: any) => {
@@ -782,6 +793,17 @@ export default function FulfillmentDispatchPage() {
                             <span className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold leading-4 whitespace-nowrap ${row.stage === "in_transfer" ? "border-blue-200 bg-blue-50 text-blue-800" : row.stage === "delivered" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : row.stage === "review" ? "border-amber-200 bg-amber-50 text-amber-800" : row.stage === "to_dispatch" ? "border-indigo-200 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
                               {stageMeta[row.stage as Stage].label}
                             </span>
+                          </td>
+                          <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
+                            {row.source === "warehouse" && row.route === "same_district" && row.stage === "to_route" ? (
+                              <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => openSameDistrictTransfer(row)}>
+                                Transfer to Local Hub
+                              </Button>
+                            ) : row.stage === "partner_assigned" || row.stage === "in_transfer" ? (
+                              <span className="text-xs text-slate-500">Transfer in progress</span>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
                           </td>
                         </tr>;
                       })}
@@ -1010,7 +1032,7 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   </>}
                   {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
-                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>Process Selected Orders ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
+                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>{selectedRouteKey === "same_district" && selectedSource === "warehouse" && selectedStages[0] === "to_route" ? "Transfer Selected Orders to Local Hub" : "Process Selected Orders"} ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
                   <p className="text-center text-[11px] leading-4 text-slate-500">Opens the existing route-specific workflow with its backend validations.</p>
                 </>
               )}
