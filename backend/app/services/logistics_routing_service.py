@@ -94,8 +94,13 @@ def classify_farmer_fulfillment_route(
     if is_multi_warehouse:
         return "multi_warehouse"
 
-    source = str(source_district or "").strip().casefold()
-    destination = str(destination_district or "").strip().casefold()
+    # Treat known town/locality aliases as their registered district.
+    # Customer checkout addresses often store the locality (e.g. Manachanallur)
+    # in the city field while warehouse settings store the parent district
+    # (Tiruchirappalli). A literal string comparison incorrectly sent these
+    # complete addresses to Route Review / Inter-District.
+    source = normalize_collection_district(source_district)
+    destination = normalize_collection_district(destination_district)
     is_nearby = route_distance_km is not None and route_distance_km <= threshold_km
 
     if source and destination and source != destination:
@@ -227,6 +232,7 @@ async def allocate_farmer_fulfillment_warehouses(
     for warehouse in warehouses:
         try:
             from app.repositories.warehouse_repository import warehouse_repository
+from app.services.warehouse_collection_service import normalize_collection_district
             await warehouse_repository.sync_capacity_usage(str(warehouse["_id"]))
             refreshed = await warehouse_repository.get_by_id(str(warehouse["_id"]))
             if refreshed:
