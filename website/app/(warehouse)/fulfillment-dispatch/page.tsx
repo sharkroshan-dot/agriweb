@@ -566,7 +566,7 @@ export default function FulfillmentDispatchPage() {
       setTransferDialogOpen(true);
       return;
     }
-    if (selectedRouteKey === "same_district" && selectedSource === "warehouse") {
+    if (selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer")) {
       setSameDistrictWorkflowOpen(true);
       setSameDistrictError("");
       setSameDistrictSuccess("");
@@ -625,7 +625,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictHubsQuery = useQuery({
     queryKey: ["sameDistrictLocalHubsForDispatch"],
     queryFn: () => api.get("/fulfillment/hubs"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer"),
     staleTime: 15000,
   });
   const sameDistrictHubs = (sameDistrictHubsQuery.data?.data?.hubs || sameDistrictHubsQuery.data?.hubs || [])
@@ -638,7 +638,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictPartnersQuery = useQuery({
     queryKey: ["sameDistrictTransferPartners"],
     queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse",
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer"),
     staleTime: 15000,
   });
   const sameDistrictPartners = sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [];
@@ -796,7 +796,7 @@ export default function FulfillmentDispatchPage() {
                             </span>
                           </td>
                           <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
-                            {row.source === "warehouse" && row.route === "same_district" && row.stage === "to_route" ? (
+                            {(row.source === "warehouse" || row.source === "farmer") && row.route === "same_district" && row.stage === "to_route" ? (
                               <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => openSameDistrictTransfer(row)}>
                                 Transfer to Local Hub
                               </Button>
