@@ -39,16 +39,16 @@ const routeOf = (item: any): RouteKey => {
       norm(item.warehouseFulfillmentStage || item.transferStatus || item.status)
     );
   const sourceDistrict = norm(
-    item.dispatchOriginDistrict || item.currentWarehouseDistrict ||
-    item.sourceDistrict || item.sourceWarehouseDistrict ||
-    item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district
+    isAtDestination
+      ? (item.currentWarehouseDistrict || item.dispatchOriginDistrict || item.destinationWarehouseDistrict || item.sourceDistrict || item.sourceWarehouseDistrict)
+      : (item.dispatchOriginDistrict || item.currentWarehouseDistrict || item.sourceDistrict || item.sourceWarehouseDistrict || item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district)
   ).replace(/_district$/, "");
   // destinationWarehouseDistrict describes the receiving warehouse, not the customer's district.
   const destinationDistrict = norm(
     item.deliveryDistrict || item.customerDistrict ||
     item.deliveryAddress?.district || item.deliveryAddress?.districtName ||
     item.shippingAddress?.district || item.shippingAddress?.districtName ||
-    item.destinationDistrict || item.deliveryAddress?.city
+    item.destinationDistrict || item.deliveryAddress?.city || item.customer?.address?.district
   ).replace(/_district$/, "");
   const distanceValue = Number(
     item.routeDistanceKm ?? item.warehouseToCustomerDistanceKm ??
@@ -140,11 +140,16 @@ function warehouseStage(item: any): Stage {
     item.transferLegStatus,
     item.transferLeg?.status,
     item.status,
+    item.orderStatus,
+    item.fulfillmentStatus,
+    item.currentStage,
+    item.stage,
   ].map(norm).filter(Boolean);
   // The current destination receipt wins over a stale status from the
   // completed source-to-destination leg.
   if (allTransferStatuses.some((value) => [
     "destination_warehouse_received", "received_at_destination", "destination_received",
+    "received_at_destination_warehouse",
   ].includes(value))) return "to_route";
   if (allTransferStatuses.some((value) => [
     "destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "arrived",
@@ -1044,7 +1049,7 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   </>}
                   {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
-                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>{selectedRouteKey === "same_district" && selectedSource === "warehouse" && selectedStages[0] === "to_route" ? "Transfer Selected Orders to Local Hub" : "Process Selected Orders"} ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
+                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>{selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer") && selectedStages[0] === "to_route" ? "Transfer Selected Orders to Local Hub" : "Process Selected Orders"} ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
                   <p className="text-center text-[11px] leading-4 text-slate-500">Opens the existing route-specific workflow with its backend validations.</p>
                 </>
               )}
