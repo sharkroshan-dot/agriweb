@@ -43,7 +43,11 @@ const routeOf = (item: any): RouteKey => {
   }
   if (["multi_warehouse", "consolidation"].includes(value)) return "multi_warehouse";
 
+  // After an inter-district transfer, classify the final-mile route from
+  // the current/destination warehouse, while retaining the original source
+  // district separately for transfer history and display.
   const sourceDistrict = norm(
+    item.dispatchOriginDistrict || item.currentWarehouseDistrict ||
     item.sourceDistrict || item.sourceWarehouseDistrict ||
     item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district
   );
