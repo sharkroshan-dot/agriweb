@@ -167,8 +167,14 @@ const hasCompleteDeliveryAddress=(x:any)=>{
   const locality=firstText(a.locality,a.area,a.village,a.town,a.city,a.municipality,nested.locality,nested.city,x.deliveryLocality,x.deliveryCity);
   const district=firstText(a.district,a.districtName,a.district_name,nested.district,nested.districtName,x.deliveryDistrict,x.customerDistrict,x.destinationDistrict);
   const state=firstText(a.state,nested.state,x.deliveryState);
-  const pincode=String(firstText(a.zipCode,a.zip_code,a.postalCode,a.pincode,nested.zipCode,nested.zip_code,x.deliveryPincode)||"").replace(/\s/g,"");
-  return Boolean(addressLine&&String(addressLine).trim().length>=5&&locality&&district&&state&&/^\\d{6}$/.test(pincode));
+  const pincode=String(firstText(
+    a.zipCode,a.zip_code,a.postalCode,a.postal_code,a.pincode,a.pinCode,a.zip,
+    nested.zipCode,nested.zip_code,nested.postalCode,nested.postal_code,nested.pincode,nested.pinCode,nested.zip,
+    x.deliveryPincode,x.deliveryPinCode,x.deliveryPostalCode,x.postalCode
+  )||"").replace(/\s/g,"");
+  // Match exactly six numeric digits. The previous over-escaped pattern
+  // matched a literal backslash + "d", incorrectly rejecting every valid PIN.
+  return Boolean(addressLine&&String(addressLine).trim().length>=5&&locality&&district&&state&&/^\d{6}$/.test(pincode));
 };
 const getDeliveryAddress=(x:any)=>{
   const raw=x.deliveryAddress||x.shippingAddress||x.customerAddress||x.deliveryContact?.address||x.address;
