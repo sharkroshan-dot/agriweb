@@ -336,6 +336,152 @@ async def _resolve_dispatch_order_display(order: Dict[str, Any]) -> Dict[str, An
         "items": enriched_items,
     }
 
+async def _classify_order_at_current_warehouse(
+    order: Dict[str, Any],
+    warehouse: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Reclassify a received order from its current warehouse to the customer.
+
+    The original source warehouse remains available in sourceWarehouse* fields.
+    Route classification after destination receipt must use the destination
+    warehouse as the new operational origin, not the original source warehouse.
+    """
+    raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+    delivery_address = dict(raw_address) if isinstance(raw_address, dict) else (
+        {"addressLine1": raw_address} if isinstance(raw_address, str) and raw_address.strip() else {}
+    )
+    shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
+
+    delivery_address_id = order.get("deliveryAddressId")
+    customer_id = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+    saved_address = None
+    if (
+        delivery_address_id and customer_id
+        and ObjectId.is_valid(str(delivery_address_id))
+        and ObjectId.is_valid(str(customer_id))
+    ):
+        try:
+            saved_address = await address_repository.get_address_by_id(
+                str(delivery_address_id), str(customer_id)
+            )
+        except Exception:
+            logger.exception("Could not load saved customer address while classifying order %s", order.get("_id"))
+
+    if saved_address:
+        delivery_address = {**saved_address, **delivery_address}
+        if not delivery_address.get("location"):
+            delivery_address["location"] = saved_address.get("location")
+
+    nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
+    current_location = warehouse.get("location") or warehouse.get("coordinates")
+    location_candidates = [
+        delivery_address.get("location"),
+        delivery_address.get("coordinates"),
+        nested_address.get("location"),
+        nested_address,
+        delivery_address,
+        order.get("customerLocation"),
+        shipping_address.get("location"),
+        shipping_address,
+    ]
+    customer_location = next(
+        (candidate for candidate in location_candidates
+         if isinstance(candidate, dict) and distance_km(current_location, candidate) is not None),
+        None,
+    )
+    route_distance = distance_km(current_location, customer_location) if customer_location else None
+
+    customer_district = str(
+        delivery_address.get("district")
+        or delivery_address.get("districtName")
+        or delivery_address.get("city")
+        or delivery_address.get("town")
+        or delivery_address.get("municipality")
+        or nested_address.get("district")
+        or nested_address.get("districtName")
+        or nested_address.get("city")
+        or shipping_address.get("district")
+        or shipping_address.get("districtName")
+        or shipping_address.get("city")
+        or order.get("deliveryDistrict")
+        or order.get("destinationDistrict")
+        or order.get("customerDistrict")
+        or ""
+    ).strip()
+    current_district = warehouse_district(warehouse)
+    threshold = float(
+        order.get("nearbyDeliveryThresholdKm")
+        or warehouse.get("nearbyDeliveryThresholdKm")
+        or 15.0
+    )
+
+    allocation_ids = {
+        str(row.get("warehouseId") or row.get("sourceWarehouseId") or "")
+        for row in (order.get("warehouseAllocations") or [])
+        if isinstance(row, dict)
+    } - {""}
+    allocation_ids.update(
+        str(value) for value in (order.get("warehouseIds") or []) if value
+    )
+    is_multi_warehouse = (
+        len(allocation_ids) > 1
+        and str(order.get("consolidationStatus") or "").strip().lower()
+        not in {"consolidated", "completed"}
+    )
+    route_category = classify_farmer_fulfillment_route(
+        route_distance,
+        threshold,
+        current_district,
+        customer_district,
+        True,
+        is_multi_warehouse,
+    )
+    original_route = (
+        order.get("warehouseTransferRouteCategory")
+        or order.get("warehouseRouteCategory")
+        or order.get("routeCategory")
+        or order.get("farmerFulfillmentRouteType")
+    )
+    destination_name = warehouse.get("name") or warehouse.get("warehouseName") or "Destination Warehouse"
+    return {
+        "warehouseTransferRouteCategory": original_route,
+        "routeCategory": route_category,
+        "warehouseRouteCategory": route_category,
+        "farmerFulfillmentRouteType": route_category,
+        "deliveryPartnerRoute": route_category,
+        "routeDistanceKm": route_distance,
+        "warehouseToCustomerDistanceKm": route_distance,
+        "nearbyThresholdKm": threshold,
+        "distanceCalculationStatus": "calculated" if route_distance is not None else "missing_coordinates",
+        "routeDataComplete": route_category != "needs_location",
+        "routeDecisionReason": (
+            None if route_category != "needs_location"
+            else "Customer delivery district or destination warehouse coordinates are missing."
+        ),
+        # sourceDistrict is the operational origin used by the dispatch UI.
+        # Preserve the original source separately for transfer history.
+        "sourceDistrict": current_district or None,
+        "sourceWarehouseDistrict": (
+            order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or None
+        ),
+        "currentWarehouseId": warehouse.get("_id"),
+        "currentWarehouseName": destination_name,
+        "currentWarehouseDistrict": current_district or None,
+        "currentWarehouseRole": "destination",
+        "destinationWarehouseId": warehouse.get("_id"),
+        "destinationWarehouseName": destination_name,
+        "destinationWarehouseDistrict": current_district or None,
+        "destinationWarehouseLocation": current_location,
+        "destinationDistrict": customer_district or None,
+        "deliveryDistrict": customer_district or None,
+        "customerDistrict": customer_district or None,
+        "deliveryAddress": _make_json_safe(delivery_address),
+        "deliveryLocation": _make_json_safe(customer_location),
+    }
+
+
 class WarehouseRouteCorrectionRequest(BaseModel):
     deliveryAddress: str = Field(..., min_length=5, max_length=500)
     deliveryLocality: str = Field(..., min_length=2, max_length=120)
@@ -6978,6 +7124,9 @@ async def receive_farmer_fulfillment_at_destination(
             "warehouseFulfillmentStage": "destination_warehouse_received",
             "updatedAt": now,
         })
+        route_fields = await _classify_order_at_current_warehouse(order, warehouse)
+        await order_repository.update({"_id": ObjectId(order_id)}, {**route_fields, "updatedAt": now})
+        order.update(route_fields)
         # Update only destination-side receipt rows. Keep quality inspection
         # separate; receipt must not silently approve QC or store the goods.
         for collection_name in ("incoming_stock", "warehouse_collections"):
@@ -7070,6 +7219,9 @@ async def receive_farmer_fulfillment_at_destination(
         "warehouseFulfillmentStage": "destination_warehouse_received",
         "updatedAt": now,
     })
+    route_fields = await _classify_order_at_current_warehouse(order, warehouse)
+    await order_repository.update({"_id": ObjectId(order_id)}, {**route_fields, "updatedAt": now})
+    order.update(route_fields)
     for collection_name in ("incoming_stock", "warehouse_collections"):
         operational_collection = MongoDB.get_collection(collection_name)
         await operational_collection.update_many(
@@ -11670,6 +11822,7 @@ async def get_my_outgoing_stock(
             "receivedAt": max((row.get("receivedAt") or row.get("updatedAt") or datetime.min) for row in all_order_receipts),
             "destinationReceiptIds": [str(row.get("_id") or "") for row in all_order_receipts],
         }
+        destination_row.update(await _classify_order_at_current_warehouse(order, warehouse))
         eligible_outgoing.append(destination_row)
         existing_dispatch_order_ids.add(receipt_order_id)
 
@@ -11760,6 +11913,7 @@ async def get_my_outgoing_stock(
             "receivedAt": transfer.get("receivedAtDestination") or transfer.get("updatedAt") or datetime.utcnow(),
             "warehouseTransferId": str(transfer.get("_id") or ""),
         }
+        received_row.update(await _classify_order_at_current_warehouse(order, warehouse))
         matched_rows = [row for row in eligible_outgoing if str(row.get("orderId") or "") == transfer_order_id]
         if matched_rows:
             for row in matched_rows:
@@ -11889,6 +12043,7 @@ async def get_my_outgoing_stock(
             "transferVehicleNumber": leg.get("transferVehicleNumber") or "",
             "transferVehicleType": leg.get("transferVehicleType") or "",
         }
+        leg_row.update(await _classify_order_at_current_warehouse(order, warehouse))
         matching = [
             row for row in eligible_outgoing
             if str(row.get("orderId") or "") == leg_order_id
