@@ -3765,11 +3765,22 @@ async def get_farmer_fulfillment_transfers(
             or warehouse.get("town")
             or ""
         ).strip()
+        route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
+        correction_applies_to_current_warehouse = (
+            bool(route_correction.get("confirmed"))
+            and str(route_correction.get("warehouseId") or "") == warehouse_id
+        )
+        corrected_source_district = (
+            route_correction.get("sourceWarehouseDistrict")
+            or route_correction.get("sourceDistrict")
+        ) if correction_applies_to_current_warehouse else None
         source_district = str(
             (
-                current_warehouse_district
-                if destination_receipt_complete
-                else (
+                corrected_source_district
+                or (
+                    current_warehouse_district
+                    if destination_receipt_complete
+                    else (
                     source_warehouse_doc.get("district")
                     or source_warehouse_address.get("district")
                     or source_warehouse_address.get("districtName")
@@ -3782,6 +3793,7 @@ async def get_farmer_fulfillment_transfers(
                     or (farmer_profile or {}).get("farmDistrict")
                     or order.get("farmerDistrict")
                     or next((line.get("farmDistrict") for line in (order.get("items") or []) if line.get("farmDistrict")), "")
+                    )
                 )
             ) or ""
         ).strip().casefold()
@@ -3863,6 +3875,20 @@ async def get_farmer_fulfillment_transfers(
             direct_delivery_configured,
             is_multi_warehouse_order,
         )
+        # A warehouse manager's successful route correction is authoritative
+        # for this warehouse's queue. Re-running legacy source-warehouse
+        # lookups must not overwrite the corrected district with stale farm or
+        # original-source metadata on the next GET/refetch.
+        if correction_applies_to_current_warehouse and not is_multi_warehouse_order:
+            if source_district and destination_district:
+                if source_district == destination_district:
+                    route_category = (
+                        "nearby"
+                        if calculated_distance_km is not None and calculated_distance_km <= threshold_km
+                        else "same_district"
+                    )
+                else:
+                    route_category = "inter_district"
         route_type = route_category
 
         # A route queue begins only after the source warehouse has physically
@@ -14686,6 +14712,16 @@ async def correct_order_route_details(
         "routeReviewReason": None,
         "routeReviewDetails": None,
         "routeIssue": None,
+        "routeReviewRequired": False,
+        "requiresRouteReview": False,
+        "routeCorrection": {
+            "confirmed": True,
+            "warehouseId": warehouse_id,
+            "sourceWarehouseDistrict": source_district,
+            "destinationDistrict": destination_district,
+            "correctedAt": now,
+            "correctedBy": str(current_user["_id"]),
+        },
         "updatedAt": now,
     }
     result = await order_repository.collection.update_one(
