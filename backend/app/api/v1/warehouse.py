@@ -12778,9 +12778,13 @@ async def get_my_outgoing_stock(
             or resolved_address.get("pincode") or resolved_address.get("pinCode")
             or resolved_address.get("postal") or ""
         ))
+        # Route classification needs a usable street/locality and a verified
+        # delivery district. State and PIN are useful customer/contact metadata,
+        # but legacy checkout addresses may omit them; they must not block a
+        # district-based warehouse route or send an otherwise routable order
+        # to Route Review.
         has_complete_delivery_address = bool(
             address_line1 and address_city and destination_district
-            and address_state and re.fullmatch(r"\d{6}", address_pincode)
         )
         transfer_status_values = {
             str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -12863,7 +12867,7 @@ async def get_my_outgoing_stock(
             and category in ("nearby", "same_district", "inter_district", "multi_warehouse")
         )
         reason = (
-            "Customer delivery address is incomplete. Verify the street address, locality, district, state and 6-digit PIN code."
+            "Customer delivery address is incomplete. Verify the street address, locality and delivery district."
             if not has_complete_delivery_address
             else "Customer delivery coordinates or district could not be resolved from the order snapshot or saved address"
             if category == "needs_location"
