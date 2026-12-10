@@ -472,8 +472,25 @@ export default function FulfillmentDispatchPage() {
         deliveryLocality: correctionLocality.trim(),
         deliveryDistrict: correctionDistrict.trim(),
       });
-      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
-      setCorrectionSuccess("Delivery details saved. Route classification has been refreshed.");
+      const [farmerRefresh, outgoingRefresh] = await Promise.all([
+        farmerQuery.refetch(),
+        outgoingQuery.refetch(),
+      ]);
+      const refreshedFarmerRows = farmerRefresh.data?.data?.transfers || farmerRefresh.data?.transfers || [];
+      const refreshedWarehouseRows = outgoingRefresh.data?.data?.outgoing || outgoingRefresh.data?.outgoing || [];
+      const refreshedOrder = [...refreshedFarmerRows, ...refreshedWarehouseRows].find((row: any) =>
+        String(row.orderId || row.id || "") === String(correctionTarget.orderId)
+      );
+      if (!refreshedOrder || ["route_review", "needs_location"].includes(routeOf(refreshedOrder))) {
+        setCorrectionError(
+          "The address was saved, but the refreshed route is still unresolved. Check the saved customer district and this warehouse's registered district in Warehouse Settings. Dispatch remains blocked until the route is verified."
+        );
+        return;
+      }
+      setSelectedIds((current) => current.filter((id) =>
+        id !== correctionTarget.source + ":" + correctionTarget.id
+      ));
+      setCorrectionSuccess("Delivery details saved and verified. The order has been moved to its route workflow.");
     } catch (error: any) {
       // The API's global validation handler wraps Pydantic errors as:
       // { error: { message: "Validation failed", details: [{ field, message, type }] } }.
