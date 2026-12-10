@@ -13502,6 +13502,163 @@ async def dispatch_ordinary_inter_district_order(
     }, "message": "Destination warehouse and approved transfer partner assigned. The transfer partner must start the trip from Delivery Partner > Warehouse Transfer Routes."}
 
 
+@router.post("/me/local-hubs/{hub_id}/assign-partner")
+async def assign_same_district_local_hub_partner(
+    hub_id: str,
+    data: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign a warehouse-approved transfer partner to move received orders to a Local Hub."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can assign Local Hub transfers")
+    if not ObjectId.is_valid(hub_id):
+        raise HTTPException(status_code=400, detail="Invalid Local Hub ID")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Source warehouse not found")
+    hub = await MongoDB.get_collection("fulfillment_hubs").find_one({
+        "_id": ObjectId(hub_id), "isLocalFulfillmentHub": True,
+        "isActive": True, "approvalStatus": "approved", "deletedAt": None,
+    })
+    if not hub:
+        raise HTTPException(status_code=404, detail="Approved and active Local Hub not found")
+
+    order_ids = data.get("orderIds") or []
+    partner_id = str(data.get("deliveryPartnerId") or "").strip()
+    if not order_ids or not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Select at least one order and an approved transfer partner")
+
+    warehouse_id = str(warehouse["_id"])
+    members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
+    member = next((row for row in members if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+    if not member:
+        raise HTTPException(status_code=403, detail="The selected partner is not an approved member of this warehouse pickup team")
+    partner_profile = await delivery_repository.get_by_id(partner_id)
+    if not partner_profile or partner_profile.get("deletedAt") or not partner_profile.get("isVerified"):
+        raise HTTPException(status_code=409, detail="The selected delivery partner is not verified or active")
+    partner_user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or partner_profile.get("userId") or "")
+    if not ObjectId.is_valid(partner_user_id):
+        raise HTTPException(status_code=409, detail="The selected delivery partner has no valid login account")
+
+    transfers = MongoDB.get_collection("warehouse_order_transfers")
+    outgoing = MongoDB.get_collection("outgoing_stock")
+    now = datetime.utcnow()
+    assignments = []
+    for raw_id in order_ids:
+        order_id = str(raw_id or "").strip()
+        if not ObjectId.is_valid(order_id):
+            raise HTTPException(status_code=400, detail="One or more selected orders has an invalid ID")
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or "")
+        if current_warehouse_id != warehouse_id and not outgoing_rows:
+            raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not currently assigned to this warehouse")
+        order_status = str(order.get("transferStatus") or order.get("warehouseFulfillmentStage") or "").strip().lower()
+        if order_status not in {
+            "destination_warehouse_received", "received_at_destination",
+            "received", "ready_for_dispatch", "packed", "quality_approved",
+            "stored", "local_hub_ready", "hub_handoff_pending",
+        }:
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'})")
+
+        existing = await transfers.find_one({
+            "orderId": ObjectId(order_id), "sourceWarehouseId": ObjectId(warehouse_id),
+            "destinationFacilityType": "local_hub",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1)])
+        if existing and str(existing.get("status") or "").lower() in {"in_transit", "arrived_at_destination", "received_at_destination", "received"}:
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} already has an active or completed Local Hub transfer")
+        transfer_doc = {
+            "orderId": ObjectId(order_id), "orderNumber": order.get("orderNumber") or order_id,
+            "sourceWarehouseId": ObjectId(warehouse_id),
+            "sourceWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Source Warehouse",
+            "destinationWarehouseId": ObjectId(hub_id),
+            "destinationWarehouseName": hub.get("name") or hub.get("hubName") or "Local Hub",
+            "destinationFacilityType": "local_hub", "localHubId": ObjectId(hub_id),
+            "localHubName": hub.get("name") or hub.get("hubName") or "Local Hub",
+            "transferTeamId": ObjectId(partner_id), "transferTeamUserId": ObjectId(partner_user_id),
+            "assignedDeliveryPartnerId": ObjectId(partner_id), "assignedPartnerUserId": ObjectId(partner_user_id),
+            "assignedPartnerName": partner_profile.get("name") or member.get("name") or "Delivery Partner",
+            "transferVehicleNumber": partner_profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
+            "transferVehicleType": partner_profile.get("vehicleType") or member.get("vehicleType") or "",
+            "status": "assigned", "assignedAt": now,
+            "assignedBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
+        }
+        if existing:
+            await transfers.update_one({"_id": existing["_id"]}, {"$set": transfer_doc})
+            transfer_id = str(existing["_id"])
+        else:
+            transfer_doc["createdAt"] = now
+            inserted = await transfers.insert_one(transfer_doc)
+            transfer_id = str(inserted.inserted_id)
+
+        await order_repository.update({"_id": ObjectId(order_id)}, {
+            "localHubId": ObjectId(hub_id), "localHubName": transfer_doc["localHubName"],
+            "destinationFacilityType": "local_hub",
+            "assignedTransferPartnerId": ObjectId(partner_id),
+            "assignedTransferPartnerUserId": ObjectId(partner_user_id),
+            "assignedTransferPartnerName": transfer_doc["assignedPartnerName"],
+            "transferStatus": "local_hub_partner_assigned",
+            "warehouseFulfillmentStage": "local_hub_partner_assigned",
+            "transferAssignedAt": now, "updatedAt": now,
+        })
+        await outgoing.update_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, {"$set": {
+            "destinationWarehouseId": ObjectId(hub_id),
+            "destinationWarehouseName": transfer_doc["localHubName"],
+            "destinationFacilityType": "local_hub",
+            "localHubId": ObjectId(hub_id), "localHubName": transfer_doc["localHubName"],
+            "assignedDeliveryPartnerId": ObjectId(partner_id),
+            "assignedPartnerUserId": ObjectId(partner_user_id),
+            "transferStatus": "local_hub_partner_assigned",
+            "transferId": ObjectId(transfer_id), "updatedAt": now,
+        }})
+        assignments.append({"orderId": order_id, "transferId": transfer_id, "status": "assigned", "localHubName": transfer_doc["localHubName"]})
+
+    return {"success": True, "data": {"assignments": assignments}, "message": f"Transfer partner assigned to {len(assignments)} order(s). The partner can now see them in Delivery Partner > Warehouse Transfer Routes."}
+
+
+@router.post("/me/local-hubs/{hub_id}/orders/{order_id}/dispatch")
+async def authorize_same_district_local_hub_dispatch(
+    hub_id: str,
+    order_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record dispatch authorization without marking the partner's trip as started."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can authorize Local Hub dispatch")
+    if not ObjectId.is_valid(hub_id) or not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid Local Hub or order ID")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    transfers = MongoDB.get_collection("warehouse_order_transfers")
+    transfer = await transfers.find_one({
+        "orderId": ObjectId(order_id),
+        "sourceWarehouseId": ObjectId(str(warehouse["_id"])),
+        "destinationWarehouseId": ObjectId(hub_id),
+        "destinationFacilityType": "local_hub",
+        "status": "assigned",
+        "deletedAt": {"$in": [None, False, ""]},
+    })
+    if not transfer:
+        raise HTTPException(status_code=409, detail="Assign a transfer partner before authorizing this Local Hub transfer")
+    now = datetime.utcnow()
+    await transfers.update_one({"_id": transfer["_id"], "status": "assigned"}, {
+        "$set": {"dispatchAuthorizedAt": now, "dispatchAuthorizedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}
+    })
+    return {"success": True, "data": {"transferId": str(transfer["_id"]), "status": "assigned"}, "message": "Local Hub transfer authorized. The partner must press Start Transfer to begin the journey."}
+
+
 @router.get("/me/warehouse-fulfillment-transfers/available-partners")
 @router.get("/me/farmer-fulfillment-warehouse-transfers/available-partners")
 async def get_warehouse_transfer_partners(current_user: dict = Depends(get_current_user)):
