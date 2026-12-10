@@ -127,14 +127,10 @@ function classify(row:any,source:Source):RouteKey {
   const threshold=Number(row.nearbyThresholdKm??15);
   if(hasDistance&&Number.isFinite(distance)&&distance<=threshold) return "nearby";
   if(hasDistance&&Number.isFinite(distance)&&distance>threshold) return "same_district";
-  // A complete customer address plus a verified matching district is enough
-  // to route through the district Local Hub. GPS is optional for this leg:
-  // without usable coordinates, do not incorrectly send every order to review.
-  if(["needs_location","location_missing","route_review","review_required"].includes(raw) && row.routeDataComplete===false) {
-    return "same_district";
-  }
-  if(row.routeDataComplete===false) return "same_district";
-  if(["needs_location","location_missing","route_review","review_required"].includes(raw)) return "same_district";
+  // Source and customer districts are both known and match, and the
+  // delivery address passed validation above. Use the Local Hub route when
+  // coordinates are absent; GPS is only needed to distinguish Nearby Direct
+  // Delivery from the same-district Local Hub path.
   return "same_district";
 }
 const statusText=(v:any)=>String(v??"Unknown").replace(/_/g," ");
