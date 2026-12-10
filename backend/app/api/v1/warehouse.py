@@ -3897,18 +3897,19 @@ async def get_farmer_fulfillment_transfers(
         # lookups must not overwrite the corrected district with stale farm or
         # original-source metadata on the next GET/refetch.
         if correction_applies_to_current_warehouse and not is_multi_warehouse_order:
-            if source_district and destination_district:
-                if source_district == destination_district:
+            normalized_source_district = normalize_collection_district(source_district)
+            normalized_destination_district = normalize_collection_district(destination_district)
+            if normalized_source_district and normalized_destination_district:
+                if normalized_source_district == normalized_destination_district:
                     route_category = (
                         "nearby"
                         if calculated_distance_km is not None and calculated_distance_km <= threshold_km
                         else "same_district"
                     )
-                elif route_correction.get("receivedAtCurrentWarehouse"):
-                    # This warehouse has already received the inter-warehouse
-                    # leg. Do not create another warehouse transfer from here.
-                    route_category = "needs_location"
                 else:
+                    # A valid customer district that differs from the current
+                    # warehouse is a real inter-district route, not missing data.
+                    # The completed inbound leg is preserved separately.
                     route_category = "inter_district"
         route_type = route_category
 
@@ -14758,9 +14759,12 @@ async def correct_order_route_details(
     operational_source_district = source_district if not received_at_this_warehouse else source_district
     now = datetime.utcnow()
     destination_district = data.deliveryDistrict.strip()
-    source_norm = re.sub(r"[^a-z0-9]+", " ", operational_source_district.lower()).strip()
-    destination_norm = re.sub(r"[^a-z0-9]+", " ", destination_district.lower()).strip()
-    route_category = "same_district" if source_norm == destination_norm else ("needs_location" if received_at_this_warehouse else "inter_district")
+    source_norm = normalize_collection_district(operational_source_district)
+    destination_norm = normalize_collection_district(destination_district)
+    route_category = (
+        "same_district" if source_norm and source_norm == destination_norm
+        else "inter_district"
+    )
     update = {
         "deliveryAddress": address,
         "deliveryLocality": data.deliveryLocality.strip(),
