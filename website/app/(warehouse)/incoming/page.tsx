@@ -16,6 +16,7 @@ import toast from "react-hot-toast";
 import { WarehousePageHeader } from "../../components/warehouse/warehouse-page-header";
 import { QRCodeSVG } from "qrcode.react";
 import { isIncomingFromOtherWarehouse } from "../../lib/utils/incoming-warehouse-transfer";
+import { isFarmerPackedIncoming, requiresIncomingQualityCheck } from "../../lib/utils/incoming-fulfillment";
 
 const statusColors: Record<string, string> = {
   scheduled: "bg-blue-500/10 text-blue-600 border-blue-500/20",
@@ -62,39 +63,6 @@ const getFarmGroupKey = (item: any) =>
     ? "event-fulfillment:"
     : isFarmerPackedIncoming(item) ? "farmer-fulfillment:" : "warehouse-fulfillment:") +
   String(item.farmId || item.farmerId || item.farmName || item.farmerName || item.pickupLocation?.name || item.pickupLocation?.address || "unknown-farm");
-
-const requiresIncomingQualityCheck = (item: any) => {
-  // QC is exclusively for Warehouse Fulfillment bulk stock. Farmer Fulfillment,
-  // inter-warehouse transfers, event fulfillment, and other already-packed
-  // fulfillment types must proceed after receipt without a second QC/packing step.
-  if (!item || isIncomingFromOtherWarehouse(item) || isEventFulfillmentIncoming(item)) return false;
-  const method = String(
-    item.fulfillmentMethod || item.fulfillmentType || item.fulfillment_type ||
-    item.fulfillmentMode || item.fulfillment_mode || ""
-  ).trim().toLowerCase().replace(/[\\s-]+/g, "_");
-  const sourceMode = String(item.sourceMode || item.source_mode || "").trim().toLowerCase();
-  if (["farmer", "farmer_fulfillment", "farmer_fulfillment_transfer", "event_fulfillment", "event_fulfillment_transfer"].includes(method)) return false;
-  if (["farmer_fulfillment", "farmer_fulfillment_transfer", "event_fulfillment_transfer", "warehouse_to_warehouse_transfer"].includes(sourceMode)) return false;
-  if (["warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk"].includes(method)) return true;
-  if (["warehouse_fulfillment", "warehouse_fulfillment_bulk"].includes(sourceMode)) return true;
-  if (item.packingRequired === true || item.packing_required === true) return true;
-  return false;
-};
-
-const isFarmerPackedIncoming = (item: any) => {
-  // The farmer's explicit choice takes precedence over legacy route links.
-  // Warehouse-fulfilled orders also have orderId + pickupRouteId, but they
-  // must go through quality inspection, storage, packing, and shortage checks.
-  const method = String(item?.fulfillmentMethod || "").trim().toLowerCase();
-  if (method === "farmer") return true;
-  if (method === "warehouse") return false;
-  const sourceMode = String(item?.sourceMode || "").trim().toLowerCase();
-  if (sourceMode === "farmer_fulfillment_transfer" || sourceMode === "farmer_fulfillment") return true;
-  if (sourceMode === "warehouse_fulfillment_bulk" || sourceMode === "warehouse_fulfillment") return false;
-  if (item?.packingRequired === false) return true;
-  if (item?.packingRequired === true) return false;
-  return Boolean(item?.orderId && item?.pickupRouteId);
-};
 
 const isCustomerOrderIncoming = (item: any) => Boolean(
   item?.orderId || item?.order_id || item?.order?._id || item?.order?.id ||
