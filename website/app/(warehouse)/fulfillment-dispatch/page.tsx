@@ -102,6 +102,11 @@ const routeOf = (item: any): RouteKey => {
   // Prefer the actual saved delivery-address district. The API's derived
   // routeDestinationDistrict can be stale on older received orders.
   const destinationDistrict = norm(
+    // API recomputes deliveryDistrict from the corrected order record on each
+    // request. Prefer it over legacy address snapshots that may contain only
+    // a city/locality and were previously mistaken for the district.
+    item.deliveryDistrict || item.destinationDistrict || item.customerDistrict ||
+    correction.destinationDistrict ||
     deliveryAddress.district || deliveryAddress.districtName ||
     nestedAddress.district || nestedAddress.districtName ||
     location.district ||
@@ -109,8 +114,6 @@ const routeOf = (item: any): RouteKey => {
     item.shippingAddress?.address?.district || item.shippingAddress?.location?.district ||
     item.customerAddress?.district || item.customerAddress?.districtName ||
     customerAddress.district || customerAddress.districtName ||
-    item.deliveryDistrict || item.customerDistrict ||
-    item.destinationDistrict || correction.destinationDistrict ||
     item.routeDestinationDistrict ||
     deliveryAddress.city || deliveryAddress.town || deliveryAddress.locality ||
     nestedAddress.city || nestedAddress.town || nestedAddress.locality ||
