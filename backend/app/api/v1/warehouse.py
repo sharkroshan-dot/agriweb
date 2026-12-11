@@ -3608,7 +3608,7 @@ async def get_farmer_fulfillment_transfers(
                 try:
                     # GeoJSON coordinate arrays are [longitude, latitude].
                     lon, lat = float(value[0]), float(value[1])
-                    if -90 <= lat <= 90 and -180 <= lon <= 180:
+                    if -90 <= lat <= 90 and -180 <= lon <= 180 and not (abs(lat) < 1e-9 and abs(lon) < 1e-9):
                         return (lat, lon)
                 except (TypeError, ValueError):
                     return None
@@ -3624,7 +3624,7 @@ async def get_farmer_fulfillment_transfers(
             lon = value.get("longitude", value.get("lng", value.get("lon", value.get("long"))))
             try:
                 lat, lon = float(lat), float(lon)
-                if -90 <= lat <= 90 and -180 <= lon <= 180:
+                if -90 <= lat <= 90 and -180 <= lon <= 180 and not (abs(lat) < 1e-9 and abs(lon) < 1e-9):
                     return (lat, lon)
             except (TypeError, ValueError):
                 pass
@@ -3727,6 +3727,29 @@ async def get_farmer_fulfillment_transfers(
             )
         )
         source_point = _coords(source_location)
+        if source_point is None:
+            # A warehouse profile may contain a text address but no GPS, or
+            # the legacy (0, 0) placeholder. Resolve it from Warehouse Settings.
+            source_address_for_geocode = (
+                source_warehouse_doc.get("address")
+                or source_warehouse_doc.get("warehouseAddress")
+                or (warehouse.get("address") if is_source_warehouse or destination_receipt_complete else {})
+                or {}
+            )
+            resolved_source_point = await geocode_address_location(source_address_for_geocode)
+            if resolved_source_point:
+                source_point = _coords(resolved_source_point)
+                if source_point:
+                    source_location = resolved_source_point
+                    source_warehouse_doc["location"] = resolved_source_point
+                    if source_warehouse_doc.get("_id"):
+                        try:
+                            await warehouses_collection.update_one(
+                                {"_id": source_warehouse_doc["_id"]},
+                                {"$set": {"location": resolved_source_point, "updatedAt": datetime.utcnow()}},
+                            )
+                        except Exception:
+                            logger.exception("Could not persist geocoded source warehouse location %s", source_warehouse_doc.get("_id"))
         # Build one canonical checkout address BEFORE route classification.
         # Legacy orders may keep the address snapshot under shippingAddress or
         # customerAddress, and may reference the saved address with
@@ -3798,12 +3821,61 @@ async def get_farmer_fulfillment_transfers(
             or delivery_address.get("municipality")
             or ""
         )
+        # Normalize street and locality aliases before geocoding. The address
+        # shown in Operations may be complete even when older checkout fields
+        # use snake_case or a nested/string "address" value.
+        nested_delivery_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
+        delivery_address["addressLine1"] = (
+            delivery_address.get("addressLine1") or delivery_address.get("address_line1")
+            or delivery_address.get("streetAddress") or delivery_address.get("street")
+            or delivery_address.get("line1")
+            or (delivery_address.get("address") if isinstance(delivery_address.get("address"), str) else "")
+            or delivery_address.get("fullAddress") or delivery_address.get("formattedAddress") or ""
+        )
+        delivery_address["locality"] = (
+            delivery_address.get("locality") or delivery_address.get("area")
+            or delivery_address.get("village") or delivery_address.get("town")
+            or delivery_address.get("city") or delivery_address.get("municipality") or ""
+        )
+        delivery_address["district"] = (
+            delivery_address.get("district") or delivery_address.get("districtName")
+            or delivery_address.get("district_name") or order.get("deliveryDistrict")
+            or order.get("customerDistrict") or order.get("destinationDistrict")
+            or nested_delivery_address.get("district") or nested_delivery_address.get("districtName")
+            or delivery_address.get("city") or delivery_address.get("town") or ""
+        )
         customer_candidates = [
             delivery_address.get("location"),
+            delivery_address.get("coordinates"),
+            nested_delivery_address.get("location"),
+            nested_delivery_address,
             delivery_address,
-            order.get("customerLocation"), order.get("shippingAddress"),
+            order.get("customerLocation"), order.get("deliveryLocation"),
+            order.get("shippingAddress"),
         ]
         customer_point = next((point for value in customer_candidates if (point := _coords(value))), None)
+        if customer_point is None:
+            # Geocode the exact merged checkout snapshot, not the customer's
+            # current default address. Include locality + district + PIN so
+            # a common town name does not resolve to a different district.
+            resolved_customer_point = await geocode_address_location(delivery_address)
+            if resolved_customer_point:
+                customer_point = _coords(resolved_customer_point)
+                if customer_point:
+                    delivery_address["location"] = resolved_customer_point
+                    try:
+                        await order_repository.collection.update_one(
+                            {"_id": order["_id"]},
+                            {"$set": {
+                                "deliveryAddress": delivery_address,
+                                "deliveryLocation": resolved_customer_point,
+                                "deliveryCoordinatesResolvedAt": datetime.utcnow(),
+                                "deliveryCoordinatesSource": resolved_customer_point.get("source") or "address_geocoding",
+                                "updatedAt": datetime.utcnow(),
+                            }},
+                        )
+                    except Exception:
+                        logger.exception("Could not persist geocoded customer address for order %s", order.get("_id"))
 
         # Recompute from the actual source warehouse and customer coordinates when
         # available. Cached distances in legacy orders can represent the farm leg
