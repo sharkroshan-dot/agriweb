@@ -4250,6 +4250,12 @@ async def get_farmer_fulfillment_transfers(
                 for key, value in address_source.items():
                     if value is not None and value != "" and value != [] and value != {}:
                         delivery_address_payload[key] = value
+        # Use the same merged address that was just classified/geocoded above.
+        # Otherwise the route can be corrected in the database while this
+        # response still returns the older coordinate-less checkout snapshot.
+        for key, value in delivery_address.items():
+            if value is not None and value != "" and value != [] and value != {}:
+                delivery_address_payload[key] = value
         address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId")
         address_owner = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
         if (
