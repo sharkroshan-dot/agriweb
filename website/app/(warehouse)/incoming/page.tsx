@@ -543,8 +543,14 @@ export default function WarehouseIncomingPage() {
       ? isReceiptQualityPassed(item) && status !== "rejected"
       : physicallyReceived;
   };
+  const canSelectForFarmerLabelVerification = (item: any) => {
+    if (!isFarmerPackedIncoming(item) || isFarmerLabelVerified(item)) return false;
+    const status = String(item.status || item.displayStatus || "").toLowerCase();
+    const physicallyReceived = Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt) || ["received", "stored", "approved", "completed"].includes(status);
+    return physicallyReceived;
+  };
   const canSelectForBatchAction = (item: any) =>
-    canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForNextProcess(item) ||
+    canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForFarmerLabelVerification(item) || canSelectForNextProcess(item) ||
     String(item.status || "").toLowerCase() === "rejected";
   const allIncomingWarehouseEligible = allIncomingWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
   const allIncomingFarmerEligible = allIncomingFarmerItems.filter((item: any) => canSelectForBatchAction(item));
