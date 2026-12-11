@@ -3441,7 +3441,19 @@ async def get_farmer_fulfillment_transfers(
             or (destination_transfer or {}).get("destinationWarehouseId")
             or ""
         )
-        is_destination_warehouse = bool(destination_warehouse_id and destination_warehouse_id == warehouse_id)
+        # The parent order's current-warehouse receipt fields are authoritative
+        # when older transfer legs are missing or still point at a legacy ID.
+        # This is essential for already-received farmer transfers: the receiving
+        # warehouse, not the original farm/source warehouse, is the origin for
+        # the customer-delivery route.
+        current_warehouse_is_destination = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
+        is_destination_warehouse = bool(
+            (destination_warehouse_id and destination_warehouse_id == warehouse_id)
+            or current_warehouse_is_destination
+        )
         is_allocated_source_warehouse = (
             any(
                 str(allocation.get("warehouseId") or "") == warehouse_id
@@ -3450,7 +3462,10 @@ async def get_farmer_fulfillment_transfers(
             )
             or any(str(assigned_id) == warehouse_id for assigned_id in (order.get("warehouseIds") or []))
         )
-        is_source_warehouse = bool(source_warehouse_id and source_warehouse_id == warehouse_id) or is_allocated_source_warehouse
+        is_source_warehouse = (
+            (bool(source_warehouse_id and source_warehouse_id == warehouse_id) or is_allocated_source_warehouse)
+            and not current_warehouse_is_destination
+        )
         consolidation = {
             "isConsolidationWarehouse": is_consolidation_warehouse,
             "canReceive": False,
