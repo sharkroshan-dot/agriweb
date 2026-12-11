@@ -13251,11 +13251,13 @@ async def get_my_outgoing_stock(
         # final-mile route from this warehouse's district. The order's
         # sourceWarehouseDistrict/sourceDistrict still describe the original
         # dispatch warehouse and must not control the receiving warehouse UI.
-        classification_origin_district = (
-            source_district
-            if is_received_warehouse_transfer or destination_receipt_confirmed
-            else order_source_district
-        )
+        # This endpoint lists outgoing rows owned by the authenticated
+        # warehouse. Therefore that warehouse's registered district is the
+        # operational origin for every row in this response, not just rows
+        # whose legacy receipt flags happen to be populated. Parent order
+        # sourceWarehouseDistrict/sourceDistrict fields describe the original
+        # fulfillment source and may be stale after a warehouse transfer.
+        classification_origin_district = source_district or order_source_district
         category = (
             classify_farmer_fulfillment_route(
                 calculated_distance, threshold, classification_origin_district, destination_district,
