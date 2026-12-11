@@ -12955,7 +12955,24 @@ async def get_my_outgoing_stock(
             item["customerOrderNumber"] = str(customer_order_number)
 
         # Farmer-packed transfers must never be routed from this queue.
-        if str(order_for_route.get("fulfillmentMethod") or "").strip().lower() == "farmer":
+        # Exception: an order explicitly represented by the warehouse-to-warehouse
+        # transfer workflow belongs to this warehouse dispatch queue after receipt,
+        # even if its legacy parent order still says fulfillmentMethod="farmer".
+        # The persisted transfer source mode is the stronger workflow signal here.
+        source_mode = str(
+            item.get("sourceMode") or order_for_route.get("sourceMode")
+            or order_for_route.get("source_mode") or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        is_warehouse_to_warehouse_transfer = source_mode in {
+            "warehouse_to_warehouse_transfer",
+            "warehouse_transfer",
+            "warehouse_fulfillment_transfer",
+        }
+        fulfillment_method = str(
+            order_for_route.get("fulfillmentMethod")
+            or order_for_route.get("fulfillment_method") or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        if fulfillment_method == "farmer" and not is_warehouse_to_warehouse_transfer:
             item.update({"routeCategory": "farmer_fulfillment_transfer", "routeDataComplete": False, "routeDecisionReason": "Continue in Farmer Fulfillment Transfers"})
             continue
 
