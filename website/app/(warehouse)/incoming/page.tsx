@@ -212,7 +212,6 @@ export default function WarehouseIncomingPage() {
   const [qualityNotes, setQualityNotes] = useState("");
   const [showBulkReceiveDialog, setShowBulkReceiveDialog] = useState(false);
   const [showBulkQualityDialog, setShowBulkQualityDialog] = useState(false);
-  const [showUnifiedProcessDialog, setShowUnifiedProcessDialog] = useState(false);
   const [bulkQualityItems, setBulkQualityItems] = useState<any[]>([]);
   const [bulkFarmItems, setBulkFarmItems] = useState<any[]>([]);
   const [bulkMeasuredTotal, setBulkMeasuredTotal] = useState("");
@@ -647,18 +646,12 @@ export default function WarehouseIncomingPage() {
     }
   };
 
-  // All receive entry points use the same grouped workflow dialog.
-  // Keep this as the single entry point so the Operations panel cannot bypass it.
+  // Keep receipt processing in the Operations panel; selecting Receive focuses the selected orders.
   const openUnifiedIncomingProcess = (items: any[]) => {
-    const ids = Array.from(new Set((items || [])
-      .map((item: any) => String(item?.id || item?._id || "").trim())
-      .filter(Boolean)));
-    if (!ids.length) {
-      toast.error("Select at least one eligible incoming shipment.");
-      return;
-    }
+    const ids = Array.from(new Set((items || []).map((item: any) => String(item?.id || item?._id || "").trim()).filter(Boolean)));
+    if (!ids.length) { toast.error("Select at least one eligible incoming shipment."); return; }
     setSelectedIncomingIds(ids);
-    setShowUnifiedProcessDialog(true);
+    setSelectedIncomingId(ids[0]);
   };
 
   const toggleIncomingSelection = (id: string) => {
@@ -708,7 +701,7 @@ export default function WarehouseIncomingPage() {
       await refetch();
     } finally { setIsSaving(false); }
   };
-  const handleBatchQuality = async (qualityCheck: "passed" | "failed", targetItems: any[] = selectedBatchQualityItems) => {
+  const handleBatchQuality = async (qualityCheck: "passed" | "failed", targetItems: any[] = selectedBatchQualityItems, notesOverride?: string) => {
     const eligible = targetItems;
     if (!eligible.length) { toast.error("Select received orders awaiting quality inspection."); return; }
     const decision = qualityCheck === "passed" ? "approve" : "reject";
@@ -722,7 +715,7 @@ export default function WarehouseIncomingPage() {
         await api.put("/warehouse/me/incoming/" + id + "/quality", {
           qualityCheck,
           usableQuantity: Number(item.quantityReceived ?? item.receivedQuantity ?? item.quantity ?? 0),
-          notes: qualityCheck === "failed" ? "Rejected during batch warehouse quality inspection." : "Approved during batch warehouse quality inspection.",
+          notes: (notesOverride || "").trim() || (qualityCheck === "failed" ? "Rejected during batch warehouse quality inspection." : "Approved during batch warehouse quality inspection."),
         });
         succeeded += 1;
         if (qualityCheck === "passed") qualityApprovedItems.push(item);
@@ -903,6 +896,33 @@ export default function WarehouseIncomingPage() {
       await refetch();
     } finally { setIsSaving(false); }
   };
+  const handleInlineBulkReceive = async (items: any[]) => {
+    if (!items.length) return;
+    const declaredTotal = items.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+    const measuredTotal = Number(bulkMeasuredTotal);
+    if (!Number.isFinite(measuredTotal) || measuredTotal <= 0) { toast.error("Enter the actual total bulk weight received."); return; }
+    const mismatch = Math.abs(measuredTotal - declaredTotal) > 0.001;
+    if (mismatch && !bulkReceiveNotes.trim()) { toast.error("Add a note explaining the bulk weight difference before saving."); return; }
+    if (mismatch && !window.confirm("The actual bulk weight differs from the declared total. Record this discrepancy and continue?")) return;
+    setIsSaving(true); let succeeded = 0;
+    try {
+      for (const item of items) {
+        const response = await api.put("/warehouse/me/incoming/" + String(item.id || item._id) + "/receive-bulk-reference", undefined, {
+          params: { declaredTotal, measuredTotal, quality_check: "pending", notes: [bulkReceiveNotes.trim(), `Bulk lot: ${items.length} order references; declared ${declaredTotal} kg; measured ${measuredTotal} kg. Physical receipt recorded; bulk quality inspection is next.`].filter(Boolean).join(" | ") }
+        });
+        const saved = response?.data?.data || response?.data || {};
+        const savedStatus = String(saved.status || saved.record?.status || "").toLowerCase();
+        if (response?.data?.success === false || !["received", "quality_check", "stored"].includes(savedStatus)) throw new Error(response?.data?.message || saved?.message || "The server did not confirm the received status.");
+        succeeded++;
+      }
+      toast.success("Bulk receipt recorded for " + succeeded + " order references. Bulk Quality Inspection is now available in Operations.");
+      setBulkMeasuredTotal(""); setBulkReceiveNotes(""); setStatusFilter("all"); await refetch();
+    } catch (error: any) {
+      toast.error("Bulk receipt saved for " + succeeded + " of " + items.length + " order references. " + (error?.response?.data?.detail || error?.message || "Refresh and review the affected orders."));
+      setStatusFilter("all"); await refetch();
+    } finally { setIsSaving(false); }
+  };
+
   const handleScheduleIncoming = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
@@ -1401,52 +1421,27 @@ export default function WarehouseIncomingPage() {
                 <Button type="button" variant="outline" className="w-full" onClick={() => setSelectedTransferIds([])}>Clear selection</Button>
               </div> : fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openReceiveDialog(receivableItems[0])}><Package className="mr-2 h-4 w-4" />Receive Warehouse Transfer{receivableItems.length > 1 ? " (" + receivableItems.length + " lines)" : ""}</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
               selectedIncomingIds.length > 0 ? <>
-                <div className="space-y-1"><p className="text-sm font-semibold text-slate-900">{selectedBatchItems.length} selected shipments</p><p className="text-xs text-muted-foreground">Every selected order is listed below. Actions are grouped by workflow stage and fulfillment type, so each order receives the correct next action.</p></div>
-                <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-2">
-                  {selectedBatchItems.map((item: any) => {
-                    const id = String(item.id || item._id);
-                    const status = String(item.status || "").toLowerCase();
-                    const qualityPassed = isReceiptQualityPassed(item);
-                    const qualityPending = canSelectForBatchQuality(item);
-                    const canReceive = canSelectForBatchReceipt(item);
-                    return <div key={id} className="rounded-md bg-slate-50 px-3 py-2">
-                      <div className="flex items-start justify-between gap-2"><p className="text-xs font-semibold text-slate-900">{item.displayOrderNumber || item.orderNumber || id}</p><button type="button" aria-label={"Remove " + (item.displayOrderNumber || "selected order")} className="text-xs text-slate-500 hover:text-red-600" onClick={() => setSelectedIncomingIds((current) => current.filter((value) => value !== id))}>Remove</button></div>
-                      <p className="mt-1 text-xs text-slate-600">{item.displayProductName || getProductDisplayName(item)} · {isFarmerPackedIncoming(item) ? "Farmer" : "Warehouse"} fulfillment</p>
-                      <div className="mt-1 flex flex-wrap gap-1"><Badge variant="outline" className="text-[10px]">{statusLabels[item.displayStatus || status] || (item.displayStatus || status).replace(/_/g, " ") || "Unknown"}</Badge><Badge variant="outline" className="text-[10px]">{qualityPassed ? "QC Passed" : qualityPending ? "QC Pending" : canReceive ? "Awaiting Receipt" : String(item.qualityCheck || "QC not completed").toUpperCase()}</Badge></div>
-                    </div>;
-                  })}
+                <div className="space-y-1"><p className="text-sm font-semibold text-slate-900">{selectedBatchItems.length} selected shipments</p><p className="text-xs text-muted-foreground">Complete each next step here in Operations. Selected orders are grouped by fulfillment type.</p></div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2"><p className="text-[11px] font-semibold text-emerald-900">Warehouse</p><p className="text-xl font-bold text-emerald-900">{selectedBatchWarehouseGroupItems.length}</p><p className="text-[10px] text-emerald-800">Bulk receive + QC</p></div>
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-2"><p className="text-[11px] font-semibold text-blue-900">Farmer</p><p className="text-xl font-bold text-blue-900">{selectedBatchFarmerGroupItems.length}</p><p className="text-[10px] text-blue-800">Receive only</p></div>
+                  <div className="rounded-lg border border-violet-200 bg-violet-50 p-2"><p className="text-[11px] font-semibold text-violet-900">Other WH</p><p className="text-xl font-bold text-violet-900">{selectedBatchOtherWarehouseItems.length}</p><p className="text-[10px] text-violet-800">Receive only</p></div>
+                </div>
+                <div className="max-h-44 space-y-2 overflow-y-auto rounded-lg border p-2">
+                  {selectedBatchItems.map((item: any) => { const id=String(item.id||item._id); const status=String(item.displayStatus||item.status||"").toLowerCase(); const other=selectedBatchOtherWarehouseItems.includes(item); const farmer=selectedBatchFarmerGroupItems.includes(item); return <div key={id} className="rounded-md bg-slate-50 px-3 py-2"><div className="flex items-start justify-between gap-2"><p className="text-xs font-semibold">{item.displayOrderNumber||item.orderNumber||id}</p><button type="button" className="text-xs text-slate-500 hover:text-red-600" onClick={()=>setSelectedIncomingIds(current=>current.filter(value=>value!==id))}>Remove</button></div><p className="mt-1 text-xs text-slate-600">{item.displayProductName||getProductDisplayName(item)} · {Number(item.quantity||0)} {item.unit||"kg"}</p><div className="mt-1 flex flex-wrap gap-1"><Badge variant="outline" className="text-[10px]">{other?"Other Warehouse":farmer?"Farmer Fulfillment":"Warehouse Fulfillment"}</Badge><Badge variant="outline" className="text-[10px]">{statusLabels[status]||status.replace(/_/g," ")||"Status unavailable"}</Badge></div></div>; })}
                 </div>
                 <div className="space-y-3 border-t pt-3">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Next process</p>
-                  <div className="rounded-lg border bg-slate-50 p-3">
-                    <p className="text-sm font-semibold text-slate-900">{selectedBatchItems.length} selected orders</p>
-                    <p className="mt-1 text-xs leading-5 text-slate-600">
-                      {selectedBatchFarmerReceipts.length > 0
-                        ? selectedBatchFarmerReceipts.length + " farmer order(s) are awaiting physical receipt."
-                        : selectedWarehouseReceiptGroups.length > 0
-                          ? selectedBatchWarehouseReceipts.length + " warehouse order(s) are awaiting physical receipt."
-                          : selectedBatchQualityItems.length > 0
-                            ? selectedBatchQualityItems.length + " received order(s) are awaiting quality approval."
-                            : selectedBatchApprovedDispatch.length > 0
-                              ? selectedBatchApprovedDispatch.length + " quality-approved customer order(s) are ready for route classification."
-                              : selectedBatchApprovedStock.length > 0
-                                ? selectedBatchApprovedStock.length + " approved inventory shipment(s) are ready for Order Packing."
-                                : selectedBatchRejected.length > 0
-                                  ? selectedBatchRejected.length + " rejected order(s) are on hold."
-                                  : "No action is currently available."}
-                    </p>
-                    {selectedBatchRejected.length > 0 && <p className="mt-2 text-xs text-red-700">{selectedBatchRejected.length} rejected order(s) will remain on hold and will not be advanced.</p>}
-                  </div>
-                  {selectedBatchPrimaryAction ? (
-                    <Button type="button" className="w-full" disabled={isSaving} onClick={() => setShowUnifiedProcessDialog(true)}>
-                      <Route className="mr-2 h-4 w-4" />
-                      {isSaving ? "Processing selected orders…" : selectedBatchPrimaryAction.label + " (" + selectedBatchPrimaryAction.count + ")"}
-                    </Button>
-                  ) : (
-                    <p className="rounded-md bg-slate-50 p-3 text-xs text-slate-600">No next action is available for these selected shipments. Review their current status.</p>
-                  )}
-                  <p className="text-xs leading-5 text-muted-foreground">One primary action is shown at a time. The batch advances through receipt, quality approval, then Fulfillment &amp; Dispatch route classification. Orders at later stages remain selected for the next step.</p>
-                </div>              </> : !selectedIncomingRow ? <p className="text-sm text-muted-foreground">Select a shipment from the table to view its operations.</p> : <>
+                  <div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current workflow step</p><p className="mt-1 text-sm font-semibold">{selectedBatchPrimaryAction?.label||"No next action available"}</p><p className="mt-1 text-xs leading-5 text-slate-600">{selectedBatchFarmerReceipts.length>0?"Farmer orders are already packed. Confirm receipt; no destination QC or repacking is required.":selectedWarehouseReceiptGroups.length>0?"Receive the total bulk quantity for the warehouse lot. Bulk quality inspection follows receipt.":selectedBatchQualityItems.length>0?"Inspect the warehouse bulk lot and record one quality decision for the selected warehouse orders.":selectedBatchLabelItems.length>0?"Approved warehouse orders are ready for individual customer labels.":selectedBatchApprovedDispatch.length>0?"Packed orders are ready for route classification in Fulfillment & Dispatch.":selectedBatchApprovedStock.length>0?"Approved warehouse stock is ready for Order Packing.":selectedBatchRejected.length>0?"Rejected orders remain on hold.":"Review the selected order statuses."}</p></div>
+                  {selectedBatchFarmerReceipts.length>0 && <Button type="button" className="w-full" disabled={isSaving} onClick={()=>void handleBatchFarmerReceipt()}><Package className="mr-2 h-4 w-4"/>{isSaving?"Receiving…":"Confirm Receipt ("+selectedBatchFarmerReceipts.length+")"}</Button>}
+                  {selectedWarehouseReceiptGroups.length>0 && <>{selectedWarehouseReceiptGroups.length>1&&<p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">Different farm/product lots must be weighed and received separately.</p>}{selectedWarehouseReceiptGroups.map((group:any,index:number)=>{const declared=group.items.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0);return <form key={group.key||index} className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3" onSubmit={event=>{event.preventDefault();void handleInlineBulkReceive(group.items);}}><div><p className="text-sm font-semibold text-emerald-950">Bulk Receiving · {group.farmName||getFarmDisplayName(group.items[0]||{})}</p><p className="text-xs text-emerald-800">{group.items.length} order references · Expected {declared.toLocaleString()} kg</p></div><div><label className="text-xs font-medium">Actual bulk quantity received (kg)</label><Input type="number" min="0.01" step="0.01" value={bulkMeasuredTotal} onChange={event=>setBulkMeasuredTotal(event.target.value)} placeholder={String(declared)} required/></div><div><label className="text-xs font-medium">Discrepancy notes (required if weight differs)</label><Input value={bulkReceiveNotes} onChange={event=>setBulkReceiveNotes(event.target.value)} placeholder="Explain any shortage or excess"/></div><Button type="submit" className="w-full" disabled={isSaving}>{isSaving?"Saving receipt…":"Confirm Bulk Receipt"}</Button></form>;})}</>}
+                  {selectedBatchQualityItems.length>0 && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3"><p className="text-sm font-semibold text-amber-950">Bulk Quality Inspection</p><p className="text-xs text-amber-900">{selectedBatchQualityItems.length} warehouse order references · inspect the received lot as one bulk batch.</p><div className="grid grid-cols-2 gap-2 text-xs"><div className="rounded bg-white p-2">Freshness / colour<br/><strong>Inspect bulk lot</strong></div><div className="rounded bg-white p-2">Damage / spoilage<br/><strong>Inspect bulk lot</strong></div><div className="rounded bg-white p-2">Size / uniformity<br/><strong>Inspect bulk lot</strong></div><div className="rounded bg-white p-2">Overall quality<br/><strong>Record decision</strong></div></div><Input value={qualityNotes} onChange={event=>setQualityNotes(event.target.value)} placeholder="Bulk quality inspection remarks"/><div className="grid grid-cols-2 gap-2"><Button type="button" variant="destructive" disabled={isSaving} onClick={()=>void handleBatchQuality("failed",selectedBatchQualityItems,qualityNotes)}>Reject / Hold</Button><Button type="button" disabled={isSaving} onClick={()=>void handleBatchQuality("passed",selectedBatchQualityItems,qualityNotes)}>Approve Bulk Quality</Button></div></div>}
+                  {selectedBatchLabelItems.length>0 && <Button type="button" className="w-full" disabled={isSaving} onClick={()=>void processSelectedIncoming()}><Package className="mr-2 h-4 w-4"/>Print Labels ({selectedBatchLabelItems.length})</Button>}
+                  {selectedBatchApprovedDispatch.length>0 && <Button type="button" className="w-full" onClick={()=>void processSelectedIncoming()}><Route className="mr-2 h-4 w-4"/>Go to Fulfillment &amp; Dispatch ({selectedBatchApprovedDispatch.length})</Button>}
+                  {selectedBatchApprovedStock.length>0 && <Button type="button" className="w-full" onClick={()=>void processSelectedIncoming()}><ArrowRight className="mr-2 h-4 w-4"/>Go to Order Packing ({selectedBatchApprovedStock.length})</Button>}
+                  {selectedBatchRejected.length>0 && <p className="rounded-md bg-red-50 p-3 text-xs text-red-700">{selectedBatchRejected.length} rejected order(s) are on hold.</p>}
+                  {!selectedBatchPrimaryAction&&<p className="rounded-md bg-slate-50 p-3 text-xs text-slate-600">No next action is available for these selected shipments.</p>}
+                </div>
+              </> : !selectedIncomingRow ? <p className="text-sm text-muted-foreground">Select a shipment from the table to view its operations.</p> : <>
                 <div><p className="text-xs text-muted-foreground">Selected shipment</p><p className="mt-1 break-words font-semibold text-slate-900">{selectedIncomingRow.displayOrderNumber || "Order reference unavailable"}</p><div className="mt-2 flex flex-wrap items-center gap-2"><Badge variant="outline" className={isFarmerPackedIncoming(selectedIncomingRow) ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{isFarmerPackedIncoming(selectedIncomingRow) ? "Farmer Fulfillment" : "Warehouse Fulfillment"}</Badge><Badge variant="outline" className={cn("border", statusColors[selectedStatus] || "border-slate-200")}>{statusLabels[selectedStatus] || selectedStatus.replace(/_/g, " ") || "Status unavailable"}</Badge></div><p className="mt-2 text-sm text-muted-foreground">{selectedIncomingRow.displayProductName || getProductDisplayName(selectedIncomingRow)} · {selectedIncomingRow.displayFarmName || getFarmDisplayName(selectedIncomingRow)}</p></div>
                 <div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><div className="mt-1 flex flex-wrap items-center gap-2"><Badge variant="outline" className={cn("border", statusColors[selectedStatus] || "border-slate-200")}>{statusLabels[selectedStatus] || selectedStatus.replace(/_/g, " ")}</Badge>{selectedIncomingRow.qualityCheck && <Badge variant="outline">QC: {String(selectedIncomingRow.qualityCheck).toUpperCase()}</Badge>}</div><p className="mt-2 text-xs leading-5 text-slate-600">{!selectedPhysicallyArrived && !selectedReceiptComplete ? "Waiting for the delivery partner to confirm physical arrival at this warehouse." : selectedPackedFarmer ? (selectedReceiptComplete ? "The sealed order is received. It is already packed and can continue without another quality check." : "Count the sealed packets and confirm the physical receipt.") : selectedStatus === "quality_check" ? "Receipt recorded. Complete the quality inspection before the next process." : selectedReceiptComplete && selectedQualityPassed ? "Receipt and quality requirements are complete. Continue to the appropriate fulfillment process." : selectedReceiptComplete ? "Receipt recorded. Resolve the quality or quantity hold before continuing." : "Shipment is in the receiving workflow."}</p></div>
                 <div className="space-y-1 text-sm"><div className="flex justify-between gap-2"><span className="text-muted-foreground">Declared quantity</span><span className="font-medium">{selectedIncomingRow.quantity ?? "—"} {selectedIncomingRow.unit || "kg"}</span></div><div className="flex justify-between gap-2"><span className="text-muted-foreground">Received quantity</span><span className="font-medium">{selectedIncomingRow.quantityReceived ?? selectedIncomingRow.receivedQuantity ?? "—"} {selectedIncomingRow.unit || "kg"}</span></div><div className="flex justify-between gap-2"><span className="text-muted-foreground">Expected date</span><span className="font-medium">{formatDate(selectedIncomingRow.expectedDate)}</span></div></div>
@@ -1469,77 +1464,6 @@ export default function WarehouseIncomingPage() {
           </Card>
         </aside>
       </div>
-
-      <Dialog open={showUnifiedProcessDialog} onOpenChange={setShowUnifiedProcessDialog}>
-        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>Process Incoming Orders ({selectedBatchItems.length})</DialogTitle>
-            <DialogDescription>
-              Review the selected shipments. AgriConnect groups them by fulfillment type and advances each group using its own receiving and quality workflow.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900"><Warehouse className="h-4 w-4" />Warehouse Fulfillment</div>
-              <p className="mt-2 text-2xl font-bold text-emerald-900">{selectedBatchWarehouseGroupItems.length}</p>
-              <p className="text-xs text-emerald-800">Bulk stock receiving and bulk quality check</p>
-              <p className="mt-1 text-xs text-emerald-800">Declared: {selectedBatchWarehouseGroupItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
-            </div>
-            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-blue-900"><Package className="h-4 w-4" />Farmer Fulfillment</div>
-              <p className="mt-2 text-2xl font-bold text-blue-900">{selectedBatchFarmerGroupItems.length}</p>
-              <p className="text-xs text-blue-800">Already-packed order receipt and order-wise inspection</p>
-              <p className="mt-1 text-xs text-blue-800">Declared: {selectedBatchFarmerGroupItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
-            </div>
-            <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-violet-900"><Truck className="h-4 w-4" />Received from Other WH</div>
-              <p className="mt-2 text-2xl font-bold text-violet-900">{selectedBatchOtherWarehouseItems.length}</p>
-              <p className="text-xs text-violet-800">Already packed: confirm receipt, then continue to Fulfillment &amp; Dispatch. No destination QC.</p>
-              <p className="mt-1 text-xs text-violet-800">Declared: {selectedBatchOtherWarehouseItems.reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0).toLocaleString()} kg</p>
-            </div>
-          </div>
-          <div className="rounded-xl border">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-3">
-              <div><p className="font-semibold">Selected shipment details</p><p className="text-xs text-muted-foreground">{selectedBatchItems.length} selected · {selectedBatchTotalQuantity.toLocaleString()} kg total declared quantity</p></div>
-              <Badge variant="outline">Grouped automatically</Badge>
-            </div>
-            <div className="max-h-64 divide-y overflow-y-auto">
-              {selectedBatchItems.map((item: any) => {
-                const isOtherWarehouse = selectedBatchOtherWarehouseItems.includes(item);
-                const isFarmer = selectedBatchFarmerGroupItems.includes(item);
-                const groupLabel = isOtherWarehouse ? "Other Warehouse" : isFarmer ? "Farmer Fulfillment" : "Warehouse Fulfillment";
-                const groupClass = isOtherWarehouse ? "border-violet-200 bg-violet-50 text-violet-800" : isFarmer ? "border-blue-200 bg-blue-50 text-blue-800" : "border-emerald-200 bg-emerald-50 text-emerald-800";
-                return (
-                  <div key={String(item.id || item._id)} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold">{item.displayOrderNumber || item.orderNumber || item.id || item._id}</p>
-                      <p className="text-xs text-muted-foreground">{item.displayProductName || getProductDisplayName(item)} · {item.displayFarmName || getFarmDisplayName(item)} · {Number(item.quantity || 0)} {item.unit || "kg"}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className={groupClass}>{groupLabel}</Badge>
-                      <Badge variant="outline" className={cn("border", statusColors[item.displayStatus || item.status] || "border-slate-200")}>{statusLabels[item.displayStatus || item.status] || String(item.displayStatus || item.status || "Status unavailable").replace(/_/g, " ")}</Badge>
-                    </div>
-                  </div>
-                );
-              })}
-              {!selectedBatchItems.length && <p className="p-5 text-center text-sm text-muted-foreground">Select one or more shipments from the table first.</p>}
-            </div>
-          </div>
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Next available process</p>
-            <p className="mt-1 font-semibold text-emerald-950">{selectedBatchPrimaryAction?.label || "No action currently available"}</p>
-            <p className="mt-1 text-xs leading-5 text-emerald-800">
-              Warehouse Fulfillment uses bulk quantity verification and quality approval. Farmer Fulfillment and transfers received from another warehouse are already packed: confirm receipt, then continue directly to Fulfillment &amp; Dispatch without destination QC or repacking.
-            </p>
-          </div>
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setShowUnifiedProcessDialog(false)}>Back to shipments</Button>
-            <Button type="button" disabled={isSaving || !selectedBatchPrimaryAction} onClick={() => { setShowUnifiedProcessDialog(false); void processSelectedIncoming(); }}>
-              <Route className="mr-2 h-4 w-4" />Continue to next process
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={showBulkQualityDialog} onOpenChange={setShowBulkQualityDialog}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
