@@ -77,23 +77,31 @@ const routeOf = (item: any): RouteKey => {
   // district is the operational origin. Persisted routeOriginDistrict and
   // dispatchOriginDistrict are snapshots and may still describe the previous
   // source warehouse, so they must not take precedence over the live value.
+  // routeOriginDistrict is recomputed by the backend from the authenticated
+  // warehouse Settings on every request. Prefer it over historical
+  // currentWarehouseDistrict / sourceWarehouseDistrict snapshots, especially
+  // after an inter-warehouse receipt changes the operational origin.
   const sourceDistrict = norm(
-    isAtDestination
+    item.routeOriginDistrict ||
+    (isAtDestination
       ? (item.currentWarehouseDistrict || warehouse.district || warehouse.districtName ||
         warehouseAddress.district || item.destinationWarehouseDistrict ||
-        item.dispatchOriginDistrict || item.routeOriginDistrict ||
+        item.dispatchOriginDistrict ||
         correction.currentWarehouseDistrict || correction.operationalSourceDistrict)
       : (item.currentWarehouseDistrict || warehouse.district || warehouse.districtName ||
-        warehouseAddress.district || item.dispatchOriginDistrict || item.routeOriginDistrict ||
+        warehouseAddress.district || item.dispatchOriginDistrict ||
         correction.operationalSourceDistrict || correction.currentWarehouseDistrict ||
         item.sourceDistrict || item.sourceWarehouseDistrict ||
-        item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district)
+        item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district))
   ).replace(/_district$/, "");
 
   // The customer's saved checkout address is the destination-of-record.
   // Route destination fields are derived snapshots and can be stale after an
   // address correction, so prefer the actual address district over them.
+  // routeDestinationDistrict is computed from the merged checkout/saved
+  // address by the backend. It must win over legacy parent-order snapshots.
   const destinationDistrict = norm(
+    item.routeDestinationDistrict ||
     deliveryAddress.district || deliveryAddress.districtName ||
     nestedAddress.district || nestedAddress.districtName ||
     location.district ||
@@ -102,7 +110,7 @@ const routeOf = (item: any): RouteKey => {
     item.customerAddress?.district || item.customerAddress?.districtName ||
     customerAddress.district || customerAddress.districtName ||
     item.deliveryDistrict || item.customerDistrict ||
-    item.destinationDistrict || item.routeDestinationDistrict ||
+    item.destinationDistrict ||
     correction.destinationDistrict ||
     deliveryAddress.city || deliveryAddress.town || deliveryAddress.locality ||
     nestedAddress.city || nestedAddress.town || nestedAddress.locality ||
