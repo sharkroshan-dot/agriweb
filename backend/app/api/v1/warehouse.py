@@ -12810,8 +12810,13 @@ async def get_my_outgoing_stock(
                     )
 
         # Preserve populated checkout snapshot fields, but never let empty
-        # legacy snapshot values overwrite the exact saved address.
+        # legacy snapshot values overwrite the exact saved address. Older
+        # orders may store their only customer address in shippingAddress.
         resolved_address = dict(saved_address or {})
+        for key, value in shipping.items():
+            if resolved_address.get(key) in (None, "", [], {}):
+                if value is not None and value != "" and value != [] and value != {}:
+                    resolved_address[key] = value
         for key, value in address.items():
             if value is not None and value != "" and value != [] and value != {}:
                 resolved_address[key] = value
