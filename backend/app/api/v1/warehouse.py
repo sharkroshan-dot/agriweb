@@ -3727,9 +3727,33 @@ async def get_farmer_fulfillment_transfers(
             or order.get("status")
             or ""
         ).strip().lower().replace("-", "_").replace(" ", "_")
-        order_is_at_this_destination = (
+        current_warehouse_role = str(
+            order.get("currentWarehouseRole") or ""
+        ).strip().lower()
+        current_warehouse_matches_order = (
             str(order.get("currentWarehouseId") or "") == warehouse_id
-            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
+        # Older receipt workflows persisted currentWarehouseId and a
+        # ready_for_dispatch/received stage but omitted currentWarehouseRole.
+        # Treat that legacy shape as a destination receipt only when the role
+        # is absent/unknown. An explicit source role must never be promoted.
+        order_is_at_this_destination = (
+            current_warehouse_matches_order
+            and (
+                current_warehouse_role == "destination"
+                or (
+                    current_warehouse_role not in {"source", "origin"}
+                    and current_warehouse_receipt_status in {
+                        "received_at_destination",
+                        "destination_warehouse_received",
+                        "ready_for_dispatch",
+                        "destination_received",
+                        "received_transfer",
+                    }
+                )
+                or order.get("destinationWarehouseReceivedAt") is not None
+                or order.get("physicalReceiptConfirmed") is True
+            )
         )
         destination_receipt_complete = (
             (
@@ -3737,19 +3761,7 @@ async def get_farmer_fulfillment_transfers(
                 and str((destination_transfer or {}).get("status") or "").strip().lower()
                 in ("received_at_destination", "destination_warehouse_received", "received")
             )
-            or (
-                order_is_at_this_destination
-                and (
-                    current_warehouse_receipt_status in {
-                        "received_at_destination",
-                        "destination_warehouse_received",
-                        "ready_for_dispatch",
-                        "destination_received",
-                    }
-                    or order.get("destinationWarehouseReceivedAt") is not None
-                    or order.get("physicalReceiptConfirmed") is True
-                )
-            )
+            or order_is_at_this_destination
         )
         if destination_receipt_complete:
             source_warehouse_doc = warehouse
