@@ -39,15 +39,27 @@ const routeOf = (item: any): RouteKey => {
   // farmerFulfillmentRouteType / warehouseRouteCategory fields can remain
   // stale (for example "route_review") after an address correction, so they
   // must never override the fresh route decision.
-  const value = norm(
-    item.routeCategory ||
-    item.route?.category ||
-    item.route?.routeCategory ||
-    item.farmerFulfillmentRouteType ||
-    item.warehouseRouteCategory ||
-    item.deliveryPartnerRoute ||
-    item.deliveryRoute
-  );
+  // Some legacy farmer-transfer payloads use routeCategory as a workflow
+  // marker ("farmer_fulfillment_transfer") rather than a route decision.
+  // Select the first actual route value instead of letting that marker hide
+  // farmerFulfillmentRouteType / warehouseRouteCategory.
+  const routeCandidates = [
+    item.routeCategory,
+    item.route?.category,
+    item.route?.routeCategory,
+    item.farmerFulfillmentRouteType,
+    item.warehouseRouteCategory,
+    item.deliveryPartnerRoute,
+    item.deliveryRoute,
+  ].map(norm);
+  const validRouteValues = new Set([
+    "nearby", "direct", "nearby_delivery",
+    "same_district", "same_district_delivery", "same_district_warehouse", "local_hub",
+    "inter_district", "destination_warehouse", "warehouse_transfer",
+    "multi_warehouse", "consolidation",
+    "needs_location", "location_missing", "route_review",
+  ]);
+  const value = routeCandidates.find((candidate) => validRouteValues.has(candidate)) || "";
 
   // Receipt changes the operational origin. Prefer the current warehouse's
   // district and the confirmed customer district saved by route correction.
