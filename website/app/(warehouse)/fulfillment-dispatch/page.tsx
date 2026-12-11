@@ -69,21 +69,28 @@ const routeOf = (item: any): RouteKey => {
       norm(item.warehouseFulfillmentStage || item.transferStatus || item.status)
     );
 
+  // The live warehouse record returned by the API is authoritative.
+  // routeCorrection is a historical snapshot and may contain the district
+  // from an earlier/incorrect correction. Never let that snapshot override
+  // the current warehouse district after a physical destination receipt.
   const sourceDistrict = norm(
-    correction.operationalSourceDistrict ||
-    correction.currentWarehouseDistrict ||
-    (isAtDestination
-      ? (item.currentWarehouseDistrict || item.dispatchOriginDistrict ||
-        warehouse.district || warehouse.districtName || warehouseAddress.district ||
-        item.destinationWarehouseDistrict || item.sourceDistrict || item.sourceWarehouseDistrict)
-      : (item.dispatchOriginDistrict || item.currentWarehouseDistrict ||
-        warehouse.district || warehouse.districtName || warehouseAddress.district ||
-        item.sourceDistrict || item.sourceWarehouseDistrict ||
-        item.sourceWarehouse?.district || item.sourceWarehouse?.address?.district))
+    isAtDestination
+      ? (item.routeOriginDistrict || item.currentWarehouseDistrict ||
+        item.dispatchOriginDistrict || warehouse.district || warehouse.districtName ||
+        warehouseAddress.district || correction.operationalSourceDistrict ||
+        correction.currentWarehouseDistrict || item.destinationWarehouseDistrict)
+      : (item.routeOriginDistrict || item.dispatchOriginDistrict ||
+        item.currentWarehouseDistrict || warehouse.district || warehouse.districtName ||
+        warehouseAddress.district || correction.operationalSourceDistrict ||
+        correction.currentWarehouseDistrict || item.sourceDistrict ||
+        item.sourceWarehouseDistrict || item.sourceWarehouse?.district ||
+        item.sourceWarehouse?.address?.district)
   ).replace(/_district$/, "");
 
+  // Prefer the current API's delivery/customer district and actual checkout
+  // address over routeCorrection, which is only an audit snapshot.
   const destinationDistrict = norm(
-    correction.destinationDistrict ||
+    item.routeDestinationDistrict ||
     item.deliveryDistrict || item.customerDistrict ||
     deliveryAddress.district || deliveryAddress.districtName ||
     location.district || nestedAddress.district || nestedAddress.districtName ||
@@ -91,7 +98,7 @@ const routeOf = (item: any): RouteKey => {
     item.shippingAddress?.address?.district || item.shippingAddress?.location?.district ||
     item.customerAddress?.district || item.customerAddress?.districtName ||
     customerAddress.district || customerAddress.districtName ||
-    item.destinationDistrict ||
+    item.destinationDistrict || correction.destinationDistrict ||
     deliveryAddress.city || deliveryAddress.town || deliveryAddress.locality ||
     nestedAddress.city || nestedAddress.town || nestedAddress.locality ||
     location.city || location.locality || item.deliveryLocality ||

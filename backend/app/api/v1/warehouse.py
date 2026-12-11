@@ -528,6 +528,13 @@ async def _classify_order_at_current_warehouse(
             or order.get("sourceDistrict")
             or None
         ),
+        # Explicit route-comparison fields are consumed by the dispatch UI.
+        # They are computed from this authenticated warehouse's Settings and
+        # the merged customer checkout address, not stale source/destination
+        # snapshots on the order or transfer leg.
+        "routeOriginDistrict": normalize_collection_district(current_district) or None,
+        "routeDestinationDistrict": normalize_collection_district(customer_district) or None,
+        "routeClassificationBasis": "current_warehouse_settings_vs_customer_delivery_address",
         "dispatchOriginDistrict": current_district or None,
         "currentWarehouseId": warehouse.get("_id"),
         "currentWarehouseName": destination_name,
@@ -3720,9 +3727,33 @@ async def get_farmer_fulfillment_transfers(
             or order.get("status")
             or ""
         ).strip().lower().replace("-", "_").replace(" ", "_")
-        order_is_at_this_destination = (
+        current_warehouse_role = str(
+            order.get("currentWarehouseRole") or ""
+        ).strip().lower()
+        current_warehouse_matches_order = (
             str(order.get("currentWarehouseId") or "") == warehouse_id
-            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
+        # Older receipt workflows persisted currentWarehouseId and a
+        # ready_for_dispatch/received stage but omitted currentWarehouseRole.
+        # Treat that legacy shape as a destination receipt only when the role
+        # is absent/unknown. An explicit source role must never be promoted.
+        order_is_at_this_destination = (
+            current_warehouse_matches_order
+            and (
+                current_warehouse_role == "destination"
+                or (
+                    current_warehouse_role not in {"source", "origin"}
+                    and current_warehouse_receipt_status in {
+                        "received_at_destination",
+                        "destination_warehouse_received",
+                        "ready_for_dispatch",
+                        "destination_received",
+                        "received_transfer",
+                    }
+                )
+                or order.get("destinationWarehouseReceivedAt") is not None
+                or order.get("physicalReceiptConfirmed") is True
+            )
         )
         destination_receipt_complete = (
             (
@@ -3730,19 +3761,7 @@ async def get_farmer_fulfillment_transfers(
                 and str((destination_transfer or {}).get("status") or "").strip().lower()
                 in ("received_at_destination", "destination_warehouse_received", "received")
             )
-            or (
-                order_is_at_this_destination
-                and (
-                    current_warehouse_receipt_status in {
-                        "received_at_destination",
-                        "destination_warehouse_received",
-                        "ready_for_dispatch",
-                        "destination_received",
-                    }
-                    or order.get("destinationWarehouseReceivedAt") is not None
-                    or order.get("physicalReceiptConfirmed") is True
-                )
-            )
+            or order_is_at_this_destination
         )
         if destination_receipt_complete:
             source_warehouse_doc = warehouse
@@ -3971,19 +3990,29 @@ async def get_farmer_fulfillment_transfers(
         # destination warehouse district saved as operationalSourceDistrict.
         # Prefer that operational value; never let the original source district
         # overwrite the receiving warehouse as the final-mile origin.
+        # Once physical receipt is confirmed at this warehouse, its live
+        # Warehouse Settings district is the operational route origin. A
+        # previous routeCorrection snapshot may contain an old/incorrect
+        # operationalSourceDistrict; it is audit history, not a replacement
+        # for the currently registered warehouse location.
         corrected_source_district = (
-            route_correction.get("operationalSourceDistrict")
-            or (
+            (
                 current_warehouse_district
-                if route_correction.get("receivedAtCurrentWarehouse")
-                else None
+                or route_correction.get("operationalSourceDistrict")
+                or route_correction.get("currentWarehouseDistrict")
             )
-            or route_correction.get("sourceWarehouseDistrict")
-            or route_correction.get("sourceDistrict")
+            if destination_receipt_complete
+            else (
+                route_correction.get("operationalSourceDistrict")
+                or route_correction.get("sourceWarehouseDistrict")
+                or route_correction.get("sourceDistrict")
+            )
         ) if correction_applies_to_current_warehouse else None
         source_district = str(
             (
-                corrected_source_district
+                current_warehouse_district
+                if destination_receipt_complete and current_warehouse_district
+                else corrected_source_district
                 or (
                     current_warehouse_district
                     if destination_receipt_complete
