@@ -93,12 +93,26 @@ async def geocode_address_location(address: Any) -> Optional[Dict[str, Any]]:
                 if value is not None and str(value).strip():
                     return str(value).strip()
         return ""
+    locality = pick("locality", "city", "town", "village")
+    district = pick("district", "districtName", "district_name")
+    city_query = ", ".join(
+        value for value in (locality, district)
+        if value and value.casefold() not in {
+            part.casefold() for part in (locality, district) if part
+        }
+    )
+    # Include both locality and district in the geocoder query. Older checkout
+    # records often put the locality in "city" and keep the actual district in
+    # a separate field; using only the first value can geocode to the wrong
+    # town or return an unusable city-centre fallback.
+    if not city_query:
+        city_query = locality or district
     query = {
         "address_line1": pick("addressLine1", "address_line1", "street", "address"),
         "address_line2": pick("addressLine2", "address_line2", "landmark"),
-        "city": pick("locality", "city", "town", "village", "district", "districtName"),
+        "city": city_query,
         "state": pick("state", "stateName"),
-        "zip_code": pick("zipCode", "zip_code", "pincode", "postalCode"),
+        "zip_code": pick("zipCode", "zip_code", "pincode", "postalCode", "postal_code"),
         "country": pick("country") or "India",
     }
     if not any(query.values()):
