@@ -13141,17 +13141,17 @@ async def get_my_outgoing_stock(
         # writes it together with deliveryAddress. Never infer a district from
         # city/locality because that can silently turn a Krishnagiri delivery
         # into a Perambalur same-district route.
+        saved_address_district = (
+            saved_address.get("district") or saved_address.get("districtName")
+            or saved_address.get("district_name") or ""
+        ) if isinstance(saved_address, dict) else ""
         destination_district = str(
             order_for_route.get("deliveryDistrict")
             or order_for_route.get("destinationDistrict")
             or order_for_route.get("customerDistrict")
             or address.get("district") or address.get("districtName") or address.get("district_name")
             or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
-            or (saved_address or {}).get("district") if isinstance(saved_address, dict) else
-            order_for_route.get("deliveryDistrict") or order_for_route.get("destinationDistrict")
-            or order_for_route.get("customerDistrict")
-            or address.get("district") or address.get("districtName") or address.get("district_name")
-            or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
+            or saved_address_district
             or resolved_address.get("district") or ""
         ).strip()
         # Use order-level source district when older warehouse profiles omit it.
