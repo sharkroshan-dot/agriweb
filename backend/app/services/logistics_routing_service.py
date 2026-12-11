@@ -96,7 +96,7 @@ async def geocode_address_location(address: Any) -> Optional[Dict[str, Any]]:
     query = {
         "address_line1": pick("addressLine1", "address_line1", "street", "address"),
         "address_line2": pick("addressLine2", "address_line2", "landmark"),
-        "city": pick("locality", "city", "town", "village"),
+        "city": pick("locality", "city", "town", "village", "district", "districtName"),
         "state": pick("state", "stateName"),
         "zip_code": pick("zipCode", "zip_code", "pincode", "postalCode"),
         "country": pick("country") or "India",
