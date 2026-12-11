@@ -563,10 +563,16 @@ export default function WarehouseIncomingPage() {
     !selectedBatchOtherWarehouseItems.includes(item) && isFarmerPackedIncoming(item)
   );
   const selectedBatchWarehouseReceipts = batchEligibleItems.filter((item: any) =>
-    !selectedBatchOtherWarehouseItems.includes(item) && !isFarmerPackedIncoming(item)
+    !selectedBatchOtherWarehouseItems.includes(item) &&
+    !isFarmerPackedIncoming(item) &&
+    requiresIncomingQualityCheck(item)
   );
+  // Bulk QC is exclusive to warehouse-fulfillment stock. Farmer-packed,
+  // inter-warehouse and event-transfer records must never enter this stage.
   const selectedBatchQualityItems = selectedBatchItems.filter((item: any) =>
-    !selectedBatchOtherWarehouseItems.includes(item) && canSelectForBatchQuality(item)
+    requiresIncomingQualityCheck(item) &&
+    !selectedBatchOtherWarehouseItems.includes(item) &&
+    canSelectForBatchQuality(item)
   );
   const selectedBatchApprovedOtherWarehouse = selectedBatchItems.filter((item: any) =>
     selectedBatchOtherWarehouseItems.includes(item) && canSelectForNextProcess(item) && isCustomerOrderIncoming(item)
@@ -575,7 +581,9 @@ export default function WarehouseIncomingPage() {
     !selectedBatchOtherWarehouseItems.includes(item) && canSelectForNextProcess(item) && isFarmerPackedIncoming(item)
   );
   const selectedBatchApprovedWarehouse = selectedBatchItems.filter((item: any) =>
-    !selectedBatchOtherWarehouseItems.includes(item) && !isFarmerPackedIncoming(item) && canSelectForNextProcess(item)
+    requiresIncomingQualityCheck(item) &&
+    !selectedBatchOtherWarehouseItems.includes(item) &&
+    canSelectForNextProcess(item)
   );
   // Packed farmer and inter-warehouse orders continue directly to route classification.
   // Warehouse-fulfilled customer orders continue only after bulk receipt, QC and labels.
