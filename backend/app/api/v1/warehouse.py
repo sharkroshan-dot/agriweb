@@ -3441,7 +3441,19 @@ async def get_farmer_fulfillment_transfers(
             or (destination_transfer or {}).get("destinationWarehouseId")
             or ""
         )
-        is_destination_warehouse = bool(destination_warehouse_id and destination_warehouse_id == warehouse_id)
+        # The parent order's current-warehouse receipt fields are authoritative
+        # when older transfer legs are missing or still point at a legacy ID.
+        # This is essential for already-received farmer transfers: the receiving
+        # warehouse, not the original farm/source warehouse, is the origin for
+        # the customer-delivery route.
+        current_warehouse_is_destination = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
+        is_destination_warehouse = bool(
+            (destination_warehouse_id and destination_warehouse_id == warehouse_id)
+            or current_warehouse_is_destination
+        )
         is_allocated_source_warehouse = (
             any(
                 str(allocation.get("warehouseId") or "") == warehouse_id
@@ -3450,7 +3462,10 @@ async def get_farmer_fulfillment_transfers(
             )
             or any(str(assigned_id) == warehouse_id for assigned_id in (order.get("warehouseIds") or []))
         )
-        is_source_warehouse = bool(source_warehouse_id and source_warehouse_id == warehouse_id) or is_allocated_source_warehouse
+        is_source_warehouse = (
+            (bool(source_warehouse_id and source_warehouse_id == warehouse_id) or is_allocated_source_warehouse)
+            and not current_warehouse_is_destination
+        )
         consolidation = {
             "isConsolidationWarehouse": is_consolidation_warehouse,
             "canReceive": False,
@@ -3691,29 +3706,51 @@ async def get_farmer_fulfillment_transfers(
         # the operational origin for the next customer-delivery leg. Preserve
         # sourceWarehouseId/sourceWarehouseName for audit, but calculate route
         # distance and district from the warehouse currently handling the order.
+        # The current warehouse becomes the operational origin after a
+        # confirmed destination receipt. Older transfer records do not always
+        # have a matching destination leg / destinationWarehouseId, even though
+        # the parent order already records the current warehouse and role.
+        # Trust that parent-order receipt evidence when the current warehouse
+        # ID matches this authenticated warehouse; otherwise a valid customer
+        # district is compared against the original source/farm district and
+        # the order is incorrectly sent to Route Review.
+        current_warehouse_receipt_status = str(
+            order.get("transferStatus")
+            or order.get("warehouseFulfillmentStage")
+            or order.get("status")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        order_is_at_this_destination = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
         destination_receipt_complete = (
-            is_destination_warehouse
-            and (
-                str((destination_transfer or {}).get("status") or "").strip().lower()
-                in ("received_at_destination", "destination_warehouse_received")
-                or (
-                    str(order.get("currentWarehouseId") or "") == warehouse_id
-                    and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
-                    and (
-                        str(order.get("transferStatus") or "").strip().lower()
-                        == "destination_warehouse_received"
-                        or order.get("destinationWarehouseReceivedAt") is not None
-                    )
+            (
+                is_destination_warehouse
+                and str((destination_transfer or {}).get("status") or "").strip().lower()
+                in ("received_at_destination", "destination_warehouse_received", "received")
+            )
+            or (
+                order_is_at_this_destination
+                and (
+                    current_warehouse_receipt_status in {
+                        "received_at_destination",
+                        "destination_warehouse_received",
+                        "ready_for_dispatch",
+                        "destination_received",
+                    }
+                    or order.get("destinationWarehouseReceivedAt") is not None
+                    or order.get("physicalReceiptConfirmed") is True
                 )
             )
         )
-        if is_destination_warehouse and destination_receipt_complete:
+        if destination_receipt_complete:
             source_warehouse_doc = warehouse
         source_warehouse_address_value = source_warehouse_doc.get("address")
         source_warehouse_address = source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else {}
         source_location = (
             (warehouse.get("location") or warehouse.get("coordinates") or source_warehouse_address.get("location") or source_warehouse_address.get("coordinates"))
-            if is_destination_warehouse and destination_receipt_complete else
+            if destination_receipt_complete else
             (
                 order.get("sourceWarehouseLocation")
                 or source_warehouse_doc.get("location")
@@ -4213,6 +4250,12 @@ async def get_farmer_fulfillment_transfers(
                 for key, value in address_source.items():
                     if value is not None and value != "" and value != [] and value != {}:
                         delivery_address_payload[key] = value
+        # Use the same merged address that was just classified/geocoded above.
+        # Otherwise the route can be corrected in the database while this
+        # response still returns the older coordinate-less checkout snapshot.
+        for key, value in delivery_address.items():
+            if value is not None and value != "" and value != [] and value != {}:
+                delivery_address_payload[key] = value
         address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId")
         address_owner = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
         if (
