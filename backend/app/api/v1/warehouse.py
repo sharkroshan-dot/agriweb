@@ -13347,6 +13347,12 @@ async def get_my_outgoing_stock(
             "routeDataComplete": route_data_complete,
             "routeDistanceKm": calculated_distance,
             "nearbyThresholdKm": threshold,
+            # Publish the authenticated warehouse as the current operational
+            # warehouse for every row in this queue. The browser must not fall
+            # back to the original source warehouse after destination receipt.
+            "currentWarehouseId": str(warehouse.get("_id") or ""),
+            "currentWarehouseDistrict": source_district or None,
+            "currentWarehouseRole": "destination" if destination_receipt_confirmed else "source",
             "sourceDistrict": order_source_district or None,
             "routeOriginDistrict": normalize_collection_district(classification_origin_district) or None,
             "routeDestinationDistrict": normalize_collection_district(destination_district) or None,
