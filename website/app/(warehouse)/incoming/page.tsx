@@ -70,13 +70,20 @@ const isCustomerOrderIncoming = (item: any) => Boolean(
 );
 
 const sameIncomingOrder = (left: any, right: any) => {
-  const leftKeys = [left?.orderId, left?.orderNumber, left?.id, left?._id]
-    .map((value: any) => String(value || "").trim())
+  // Match customer orders only. Generic Mongo/incoming-row IDs are not
+  // interchangeable with transfer document IDs and can falsely classify
+  // unrelated Warehouse Fulfillment rows as Other Warehouse transfers.
+  const orderKeys = (item: any) => [
+    item?.orderId, item?.order_id, item?.customerOrderId, item?.customer_order_id,
+    item?.order?.id, item?.order?._id, item?.order?.orderId, item?.order?.order_id,
+    item?.orderNumber, item?.order_number, item?.order?.orderNumber, item?.order?.order_number,
+  ]
+    .map((value: any) => String(value || "").trim().toLowerCase())
     .filter(Boolean);
-  const rightKeys = [right?.orderId, right?.orderNumber, right?.id, right?._id]
-    .map((value: any) => String(value || "").trim())
-    .filter(Boolean);
-  return leftKeys.some((key: string) => rightKeys.includes(key));
+  const leftKeys = orderKeys(left);
+  const rightKeys = orderKeys(right);
+  return leftKeys.length > 0 && rightKeys.length > 0 &&
+    leftKeys.some((key: string) => rightKeys.includes(key));
 };
 
 const normalizeIncomingStatus = (value: any) =>
