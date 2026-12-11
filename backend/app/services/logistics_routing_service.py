@@ -56,21 +56,60 @@ def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
 
 
 def _point(value: Any) -> Optional[Tuple[float, float]]:
+    """Return validated (latitude, longitude); reject placeholder/null-island points."""
     if not isinstance(value, dict):
         return None
     coords = value.get("coordinates")
-    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
-        try:
-            return float(coords[1]), float(coords[0])
-        except (TypeError, ValueError):
-            return None
-    lat = value.get("lat", value.get("latitude"))
-    lng = value.get("lng", value.get("lon", value.get("longitude")))
-    if lat is None or lng is None:
+    try:
+        if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+            lat, lng = float(coords[1]), float(coords[0])
+        else:
+            lat = value.get("lat", value.get("latitude"))
+            lng = value.get("lng", value.get("lon", value.get("longitude")))
+            if lat is None or lng is None:
+                return None
+            lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return None
+    # MongoDB / legacy forms sometimes use (0, 0) to mean "not geocoded".
+    if abs(lat) < 1e-9 and abs(lng) < 1e-9:
+        return None
+    return lat, lng
+
+
+async def geocode_address_location(address: Any) -> Optional[Dict[str, Any]]:
+    """Resolve a text address to a GeoJSON point using the shared geocoder."""
+    if isinstance(address, str):
+        address = {"address_line1": address}
+    if not isinstance(address, dict):
+        return None
+    nested = address.get("address") if isinstance(address.get("address"), dict) else {}
+    def pick(*keys):
+        for source in (address, nested):
+            for key in keys:
+                value = source.get(key)
+                if value is not None and str(value).strip():
+                    return str(value).strip()
+        return ""
+    query = {
+        "address_line1": pick("addressLine1", "address_line1", "street", "address"),
+        "address_line2": pick("addressLine2", "address_line2", "landmark"),
+        "city": pick("locality", "city", "town", "village"),
+        "state": pick("state", "stateName"),
+        "zip_code": pick("zipCode", "zip_code", "pincode", "postalCode"),
+        "country": pick("country") or "India",
+    }
+    if not any(query.values()):
         return None
     try:
-        return float(lat), float(lng)
-    except (TypeError, ValueError):
+        from app.services.order_service import geocode_address
+        point = await geocode_address(query)
+        if not point or _point(point) is None:
+            return None
+        return point
+    except Exception:
         return None
 
 
