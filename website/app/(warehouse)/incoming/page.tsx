@@ -511,9 +511,6 @@ export default function WarehouseIncomingPage() {
   const allIncomingQuantity = incomingList.reduce((sum: number, item: any) =>
     sum + Number(item.quantity ?? item.declaredQuantity ?? 0), 0
   );
-  const allIncomingWarehouseEligible = allIncomingWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
-  const allIncomingFarmerEligible = allIncomingFarmerItems.filter((item: any) => canSelectForBatchAction(item));
-  const allIncomingOtherEligible = allIncomingOtherWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
   const canSelectForBatchReceipt = (item: any) => {
     const status = String(item.status || "").toLowerCase();
     const arrived = Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
@@ -542,6 +539,9 @@ export default function WarehouseIncomingPage() {
   const canSelectForBatchAction = (item: any) =>
     canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForNextProcess(item) ||
     String(item.status || "").toLowerCase() === "rejected";
+  const allIncomingWarehouseEligible = allIncomingWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
+  const allIncomingFarmerEligible = allIncomingFarmerItems.filter((item: any) => canSelectForBatchAction(item));
+  const allIncomingOtherEligible = allIncomingOtherWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
   const selectedTransferRows = visibleReceivedWarehouseOrders.filter((item: any) => selectedTransferIds.includes(String(item.id || item.orderId || item._id || item.orderNumber)));
   const selectedTransferIncomingItems = selectedTransferRows.flatMap((transfer: any) => Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer]);
   const selectedTransferReceivableItems = selectedTransferIncomingItems.filter(canSelectForBatchReceipt);
