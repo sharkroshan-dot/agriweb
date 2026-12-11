@@ -210,6 +210,9 @@ export default function WarehouseIncomingPage() {
   const [selectedIncomingIds, setSelectedIncomingIds] = useState<string[]>([]);
   const [operationsView, setOperationsView] = useState<"groups" | "progress">("groups");
   const [selectedTransferId, setSelectedTransferId] = useState<string | null>(null);
+  const [transferReceiptStep, setTransferReceiptStep] = useState<"idle" | "review" | "verify_labels" | "ready_dispatch">("idle");
+  const [transferReceiptFlowIds, setTransferReceiptFlowIds] = useState<string[]>([]);
+  const [transferLabelsConfirmed, setTransferLabelsConfirmed] = useState(false);
   const [qualityNotes, setQualityNotes] = useState("");
   const [showBulkReceiveDialog, setShowBulkReceiveDialog] = useState(false);
   const [showBulkQualityDialog, setShowBulkQualityDialog] = useState(false);
@@ -608,48 +611,53 @@ export default function WarehouseIncomingPage() {
       ? current.filter((id) => !eligibleIds.includes(id))
       : Array.from(new Set([...current, ...eligibleIds])));
   };
-  const processSelectedTransfers = async () => {
-    if (!selectedTransferRows.length) {
+  const beginTransferReceipt = (transfers: any[]) => {
+    const rows = (transfers || []).filter(Boolean);
+    if (!rows.length) {
       toast.error("Select at least one incoming warehouse transfer.");
       return;
     }
-
-    // Use the exact same destination-receipt workflow as the single-transfer action.
-    // These rows represent transfer orders, not ordinary incoming_stock receipt rows.
-    const pendingTransfers = selectedTransferRows.filter((transfer: any) => {
-      const rows = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length
-        ? transfer.incomingItems
-        : [transfer];
-      return rows.some((item: any) => canSelectForBatchReceipt(item));
-    });
-
-    // Other-warehouse transfers are already packed at the source. Once
-    // destination receipt is complete, their next step is route classification,
-    // exactly like Farmer Fulfillment. Do not send them through destination QC,
-    // relabeling, repacking, or inventory processing.
-    if (!pendingTransfers.length) {
-      const dispatchOrderIds = Array.from(new Set(
-        selectedTransferIncomingItems
-          .filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item))
-          .map((item: any) => String(
-            item.orderId || item.order_id || item.order?.id || item.order?._id || ""
-          ).trim())
-          .filter(Boolean)
-      ));
-      if (dispatchOrderIds.length) {
-        window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(dispatchOrderIds.join(","));
-        return;
-      }
-      toast.error("The selected transfers are not awaiting receipt and are not yet eligible for Fulfillment & Dispatch. Refresh and check their status.");
+    const ids = rows.map((transfer: any) => String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim()).filter(Boolean);
+    if (!ids.length) {
+      toast.error("The selected transfer does not have a usable transfer ID.");
       return;
     }
+    const pending = rows.some((transfer: any) => {
+      const items = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer];
+      return items.some((item: any) => canSelectForBatchReceipt(item));
+    });
+    setTransferReceiptFlowIds(ids);
+    setTransferLabelsConfirmed(false);
+    setTransferReceiptStep(pending ? "review" : "verify_labels");
+  };
 
+  const processSelectedTransfers = async () => {
+    const rows = selectedTransferRows.length ? selectedTransferRows : selectedTransfer ? [selectedTransfer] : [];
+    beginTransferReceipt(rows);
+  };
+
+  const confirmSelectedTransferReceipt = async () => {
+    const rows = visibleReceivedWarehouseOrders.filter((transfer: any) =>
+      transferReceiptFlowIds.includes(String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim())
+    );
+    if (!rows.length) {
+      toast.error("The selected transfers could not be reloaded. Refresh the page and select them again.");
+      return;
+    }
+    const pending = rows.filter((transfer: any) => {
+      const items = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer];
+      return items.some((item: any) => canSelectForBatchReceipt(item));
+    });
+    if (!pending.length) {
+      setTransferReceiptStep("verify_labels");
+      return;
+    }
     setIsSaving(true);
     let succeeded = 0;
     const failures: string[] = [];
     try {
-      for (const transfer of pendingTransfers) {
-        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "");
+      for (const transfer of pending) {
+        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "").trim();
         const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || orderId || "Unknown order");
         if (!orderId) {
           failures.push(orderLabel + ": missing transfer order ID");
@@ -666,18 +674,40 @@ export default function WarehouseIncomingPage() {
           failures.push(orderLabel + ": " + (error?.response?.data?.detail || error?.message || "Receipt failed"));
         }
       }
-
       await Promise.all([refetch(), refetchTransfers()]);
       if (failures.length) {
-        toast.error("Destination receipt confirmed for " + succeeded + " of " + pendingTransfers.length + " transfers. " + failures.join(" | "));
+        toast.error("Transfer receipt confirmed for " + succeeded + " of " + pending.length + ". " + failures.join(" | "));
+        if (succeeded > 0) setTransferReceiptStep("verify_labels");
       } else {
-        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). They are already packed and will appear automatically in Fulfillment & Dispatch for route classification.");
+        toast.success("Physical receipt confirmed for " + succeeded + " transfer(s). Continue to label verification.");
+        setTransferReceiptStep("verify_labels");
       }
-      // Keep the selected transfers selected after receipt. The refreshed
-      // status changes the next available action from Receive to Dispatch.
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const confirmTransferLabelsAndContinue = () => {
+    if (!transferLabelsConfirmed) {
+      toast.error("Confirm that the existing package labels are present and readable before continuing.");
+      return;
+    }
+    setTransferReceiptStep("ready_dispatch");
+    toast.success("Label verification recorded for this session. Transfers are ready for route classification.");
+  };
+
+  const continueTransfersToDispatch = () => {
+    const rows = visibleReceivedWarehouseOrders.filter((transfer: any) =>
+      transferReceiptFlowIds.includes(String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim())
+    );
+    const orderIds = Array.from(new Set(rows.map((transfer: any) =>
+      String(transfer.orderId || transfer.order_id || transfer.order?.id || transfer.order?._id || "").trim()
+    ).filter(Boolean)));
+    if (!orderIds.length) {
+      toast.error("No customer order IDs are available for Fulfillment & Dispatch.");
+      return;
+    }
+    window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(orderIds.join(","));
   };
 
   // Keep receipt processing in the Operations panel; selecting Receive focuses the selected orders.
@@ -1491,7 +1521,19 @@ export default function WarehouseIncomingPage() {
                 <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-2">{selectedTransferRows.map((transfer: any) => <div key={String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber)} className="rounded-md bg-slate-50 px-3 py-2"><p className="text-xs font-semibold">{transfer.orderNumber || transfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-xs text-muted-foreground">{transfer.productName || "Packed customer order"} · {String(transfer.transferStatus || transfer.status || "received").replace(/_/g, " ")}</p></div>)}</div>
                 {selectedTransferPrimaryAction ? <Button type="button" className="w-full" disabled={isSaving} onClick={processSelectedTransfers}><Route className="mr-2 h-4 w-4" />{isSaving ? "Processing selected transfers…" : selectedTransferPrimaryAction.label + " (" + selectedTransferPrimaryAction.count + ")"}</Button> : <p className="rounded-lg border bg-slate-50 p-3 text-xs text-muted-foreground">No bulk action is available. Review the selected transfer's current status.</p>}
                 <Button type="button" variant="outline" className="w-full" onClick={() => setSelectedTransferIds([])}>Clear selection</Button>
-              </div> : fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openReceiveDialog(receivableItems[0])}><Package className="mr-2 h-4 w-4" />Receive Warehouse Transfer{receivableItems.length > 1 ? " (" + receivableItems.length + " lines)" : ""}</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
+              </div> : fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>
+                  {transferReceiptStep !== "idle" && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3">
+                    <div><p className="text-sm font-semibold text-violet-950">Other-Warehouse Transfer Workflow</p><p className="text-xs text-violet-800">{transferReceiptFlowIds.length} selected transfer(s) · Already packed at source warehouse.</p></div>
+                    <ol className="space-y-2 text-xs">
+                      <li className={cn("rounded-md p-2",transferReceiptStep==="review"?"bg-white font-semibold text-violet-950":"text-slate-600")}>1. Receive Transfer — review and confirm physical arrival</li>
+                      <li className={cn("rounded-md p-2",transferReceiptStep==="verify_labels"?"bg-white font-semibold text-violet-950":transferReceiptStep==="ready_dispatch"?"text-emerald-700":"text-slate-500")}>2. Verify / Print Labels — confirm existing package labels</li>
+                      <li className={cn("rounded-md p-2",transferReceiptStep==="ready_dispatch"?"bg-white font-semibold text-emerald-800":"text-slate-500")}>3. Complete Transfer Receipt — continue to Fulfillment &amp; Dispatch</li>
+                    </ol>
+                    {transferReceiptStep==="review" && <><div className="rounded-md border bg-white p-2 text-xs text-slate-700">Confirm that the listed packed shipment has physically arrived at this destination warehouse. This action updates the saved destination-receipt status.</div><Button type="button" className="w-full" disabled={isSaving} onClick={()=>void confirmSelectedTransferReceipt()}>{isSaving?"Confirming receipt…":"Confirm Transfer Receipt"}</Button></>}
+                    {transferReceiptStep==="verify_labels" && <><div className="rounded-md border bg-white p-2 text-xs text-slate-700">These orders were packed at the source warehouse. Check that each package has its correct, readable customer label. Do not run quality inspection or repack.</div><label className="flex items-start gap-2 rounded-md border bg-white p-2 text-xs"><input type="checkbox" checked={transferLabelsConfirmed} onChange={event=>setTransferLabelsConfirmed(event.target.checked)} className="mt-0.5"/>I verified that the existing labels are attached and readable for all selected transfers.</label><Button type="button" className="w-full" disabled={!transferLabelsConfirmed} onClick={confirmTransferLabelsAndContinue}>Confirm Label Verification</Button></>}
+                    {transferReceiptStep==="ready_dispatch" && <><div className="rounded-md border border-emerald-200 bg-white p-2 text-xs text-emerald-800">Transfer receipt and label verification are complete. No destination QC or repacking is required.</div><Button type="button" className="w-full" onClick={continueTransfersToDispatch}><Route className="mr-2 h-4 w-4"/>Complete Transfer Receipt &amp; Go to Fulfillment &amp; Dispatch</Button></>}
+                    <Button type="button" variant="outline" className="w-full" onClick={()=>{setTransferReceiptStep("idle");setTransferReceiptFlowIds([]);setTransferLabelsConfirmed(false);}}>Close workflow</Button>
+                  </div>}{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => beginTransferReceipt([selectedTransfer])}><Package className="mr-2 h-4 w-4" />Receive Transfer</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
               selectedIncomingIds.length > 0 ? <>
                 <div className="space-y-3">
                   <div className="rounded-t-lg bg-emerald-700 px-3 py-2 text-white">
