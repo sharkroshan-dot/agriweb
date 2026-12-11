@@ -12810,8 +12810,13 @@ async def get_my_outgoing_stock(
                     )
 
         # Preserve populated checkout snapshot fields, but never let empty
-        # legacy snapshot values overwrite the exact saved address.
+        # legacy snapshot values overwrite the exact saved address. Older
+        # orders may store their only customer address in shippingAddress.
         resolved_address = dict(saved_address or {})
+        for key, value in shipping.items():
+            if resolved_address.get(key) in (None, "", [], {}):
+                if value is not None and value != "" and value != [] and value != {}:
+                    resolved_address[key] = value
         for key, value in address.items():
             if value is not None and value != "" and value != [] and value != {}:
                 resolved_address[key] = value
@@ -12852,6 +12857,73 @@ async def get_my_outgoing_stock(
             shipping.get("location"), shipping.get("coordinates"), shipping.get("geoLocation"), shipping.get("geo_location"), shipping,
             order_for_route.get("customerLocation"), order_for_route.get("deliveryLocation"),
         )
+
+        # Legacy orders can have a complete customer address but no usable
+        # GeoJSON point. Resolve the address automatically before classifying
+        # the route so those orders do not remain stuck in Route Review.
+        # Include the district in the geocoder query because many Indian
+        # checkout addresses store only the village/locality in the city field.
+        if not destination_location:
+            geocode_address = dict(resolved_address)
+            locality_for_geocode = str(
+                resolved_address.get("locality") or resolved_address.get("city")
+                or resolved_address.get("town") or resolved_address.get("village") or ""
+            ).strip()
+            district_for_geocode = str(
+                resolved_address.get("district") or resolved_address.get("districtName")
+                or resolved_address.get("district_name") or ""
+            ).strip()
+            address_line2_for_geocode = str(resolved_address.get("addressLine2") or "").strip()
+            geocode_parts = [
+                part for part in (address_line2_for_geocode, district_for_geocode)
+                if part and part.casefold() not in {
+                    locality_for_geocode.casefold(),
+                    address_line2_for_geocode.casefold(),
+                }
+            ]
+            if geocode_parts:
+                geocode_address["addressLine2"] = ", ".join(
+                    dict.fromkeys([address_line2_for_geocode, *geocode_parts])
+                ).strip(", ")
+            try:
+                resolved_point = await geocode_address_location(geocode_address)
+            except Exception:
+                logger.exception("Could not geocode delivery address for order %s", order_id_for_route)
+                resolved_point = None
+
+            if resolved_point and distance_km(resolved_point, resolved_point) is not None:
+                destination_location = resolved_point
+                resolved_address["location"] = resolved_point
+                # Persist on the parent order, not just the response object.
+                # This makes subsequent dispatch, transfer and delivery APIs
+                # reuse the same resolved coordinates instead of geocoding again.
+                persisted_address = dict(
+                    order_for_route.get("deliveryAddress")
+                    if isinstance(order_for_route.get("deliveryAddress"), dict)
+                    else order_for_route.get("shippingAddress")
+                    if isinstance(order_for_route.get("shippingAddress"), dict)
+                    else {}
+                )
+                persisted_address.update(resolved_address)
+                persisted_address["location"] = resolved_point
+                await order_repository.collection.update_one(
+                    {"_id": order_for_route["_id"], "deletedAt": None},
+                    {"$set": {
+                        "deliveryAddress": persisted_address,
+                        "deliveryLocation": resolved_point,
+                        "deliveryCoordinatesResolvedAt": datetime.utcnow(),
+                        "deliveryCoordinatesSource": resolved_point.get("source") or "address_geocoding",
+                        "updatedAt": datetime.utcnow(),
+                    }},
+                )
+                order_for_route["deliveryAddress"] = persisted_address
+                order_for_route["deliveryLocation"] = resolved_point
+            else:
+                logger.info(
+                    "Delivery address geocoding did not return a valid point for order %s",
+                    order_id_for_route,
+                )
+
         destination_district = str(
             resolved_address.get("district") or resolved_address.get("districtName") or resolved_address.get("district_name")
             or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
@@ -12874,7 +12946,18 @@ async def get_my_outgoing_stock(
             or source_district
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
-        calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
+        # A city-centre fallback is useful as a map pin, but it is not a
+        # verified street-level point. Never use it to make the 15 km Nearby
+        # Direct Delivery decision; district routing remains available.
+        approximate_delivery_point = (
+            isinstance(destination_location, dict)
+            and str(destination_location.get("source") or "").strip().lower() == "city-centre-fallback"
+        )
+        calculated_distance = (
+            distance_km(warehouse_location, destination_location)
+            if warehouse_location and destination_location and not approximate_delivery_point
+            else None
+        )
         allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
         source_ids = {str(x.get("warehouseId") or x.get("sourceWarehouseId")) for x in allocations if isinstance(x, dict) and (x.get("warehouseId") or x.get("sourceWarehouseId"))}
         direct_configured = bool(
@@ -13015,6 +13098,7 @@ async def get_my_outgoing_stock(
             "deliveryDistrict": destination_district or None,
             "customerDistrict": destination_district or None,
             "deliveryLocation": _make_json_safe(destination_location),
+            "deliveryCoordinatesApproximate": approximate_delivery_point,
             "deliveryAddress": _make_json_safe(resolved_address),
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
