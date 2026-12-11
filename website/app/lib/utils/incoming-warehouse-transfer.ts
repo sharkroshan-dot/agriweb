@@ -2,6 +2,8 @@ const normalize=(value:any)=>String(value??"").trim().toLowerCase().replace(/[\s
 
 export const isIncomingFromOtherWarehouse=(item:any)=>{
   const sourceMode=normalize(item?.sourceMode||item?.source_mode);
-  return sourceMode==="warehouse_to_warehouse_transfer"||
-    Boolean(item?.warehouseTransferId||item?.warehouse_transfer_id);
+  // A transfer ID can be present on ordinary warehouse-fulfillment records
+  // for internal bookkeeping. Classify as Other Warehouse only when the
+  // source mode explicitly identifies a warehouse-to-warehouse transfer.
+  return sourceMode==="warehouse_to_warehouse_transfer";
 };
