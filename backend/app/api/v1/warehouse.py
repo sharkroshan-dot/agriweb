@@ -12809,20 +12809,36 @@ async def get_my_outgoing_stock(
                         order_id_for_route,
                     )
 
-        # Preserve populated checkout snapshot fields, but never let empty
-        # legacy snapshot values overwrite the exact saved address.
-        resolved_address = dict(saved_address or {})
-        for key, value in address.items():
-            if value is not None and value != "" and value != [] and value != {}:
-                resolved_address[key] = value
+        # Merge every address snapshot available on the order. Legacy
+        # checkout records may have a partial deliveryAddress while the
+        # complete street/locality/district is still in shippingAddress or
+        # customerAddress. Non-empty checkout values take precedence.
+        resolved_address: Dict[str, Any] = {}
+        address_sources = (
+            shipping,
+            order_for_route.get("customerAddress") if isinstance(order_for_route.get("customerAddress"), dict) else {},
+            saved_address if isinstance(saved_address, dict) else {},
+            address,
+        )
+        for source_address in address_sources:
+            for key, value in source_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    resolved_address[key] = value
         nested_address = resolved_address.get("address")
         if isinstance(nested_address, dict):
             for key, value in nested_address.items():
                 if value is not None and value != "" and value != [] and value != {}:
                     resolved_address.setdefault(key, value)
+        nested_address_text = (
+            resolved_address.get("address")
+            if isinstance(resolved_address.get("address"), str)
+            else ""
+        )
         resolved_address["addressLine1"] = (
             resolved_address.get("addressLine1") or resolved_address.get("address_line1")
-            or resolved_address.get("streetAddress") or resolved_address.get("street") or resolved_address.get("line1") or ""
+            or resolved_address.get("streetAddress") or resolved_address.get("street")
+            or resolved_address.get("line1") or resolved_address.get("fullAddress")
+            or resolved_address.get("formattedAddress") or nested_address_text or ""
         )
         resolved_address["addressLine2"] = (
             resolved_address.get("addressLine2") or resolved_address.get("address_line2")
@@ -12852,6 +12868,57 @@ async def get_my_outgoing_stock(
             shipping.get("location"), shipping.get("coordinates"), shipping.get("geoLocation"), shipping.get("geo_location"), shipping,
             order_for_route.get("customerLocation"), order_for_route.get("deliveryLocation"),
         )
+
+        # Resolve missing/placeholder GPS from the best merged checkout
+        # address. A successful point is persisted so every later dispatch
+        # refresh reads the same coordinates instead of repeating geocoding.
+        if not destination_location:
+            geocode_input = dict(resolved_address)
+            locality = str(
+                resolved_address.get("locality") or resolved_address.get("city")
+                or resolved_address.get("town") or resolved_address.get("village")
+                or resolved_address.get("area") or ""
+            ).strip()
+            district_for_geocode = str(
+                resolved_address.get("district") or resolved_address.get("districtName")
+                or resolved_address.get("district_name") or order_for_route.get("deliveryDistrict")
+                or order_for_route.get("destinationDistrict") or ""
+            ).strip()
+            if district_for_geocode and district_for_geocode.casefold() != locality.casefold():
+                geocode_input["locality"] = ", ".join(
+                    value for value in (locality, district_for_geocode) if value
+                )
+            try:
+                resolved_point = await geocode_address_location(geocode_input)
+            except Exception:
+                logger.exception("Delivery address geocoding failed for order %s", order_id_for_route)
+                resolved_point = None
+            if resolved_point and distance_km(resolved_point, resolved_point) is not None:
+                destination_location = resolved_point
+                resolved_address["location"] = resolved_point
+                persisted_address = dict(
+                    order_for_route.get("deliveryAddress")
+                    if isinstance(order_for_route.get("deliveryAddress"), dict)
+                    else {}
+                )
+                persisted_address.update(resolved_address)
+                persisted_address["location"] = resolved_point
+                try:
+                    await order_repository.collection.update_one(
+                        {"_id": order_for_route["_id"]},
+                        {"$set": {
+                            "deliveryAddress": persisted_address,
+                            "deliveryLocation": resolved_point,
+                            "deliveryCoordinatesResolvedAt": datetime.utcnow(),
+                            "deliveryCoordinatesSource": resolved_point.get("source") or "address_geocoding",
+                            "updatedAt": datetime.utcnow(),
+                        }},
+                    )
+                    order_for_route["deliveryAddress"] = persisted_address
+                    order_for_route["deliveryLocation"] = resolved_point
+                except Exception:
+                    logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_route)
+
         destination_district = str(
             resolved_address.get("district") or resolved_address.get("districtName") or resolved_address.get("district_name")
             or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
@@ -12874,7 +12941,17 @@ async def get_my_outgoing_stock(
             or source_district
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
-        calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
+        # A city-centre fallback is suitable for displaying a map pin but
+        # is not street-level evidence for the Nearby (15 km) decision.
+        approximate_delivery_point = (
+            isinstance(destination_location, dict)
+            and str(destination_location.get("source") or "").strip().lower() == "city-centre-fallback"
+        )
+        calculated_distance = (
+            distance_km(warehouse_location, destination_location)
+            if warehouse_location and destination_location and not approximate_delivery_point
+            else None
+        )
         allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
         source_ids = {str(x.get("warehouseId") or x.get("sourceWarehouseId")) for x in allocations if isinstance(x, dict) and (x.get("warehouseId") or x.get("sourceWarehouseId"))}
         direct_configured = bool(
@@ -13015,6 +13092,7 @@ async def get_my_outgoing_stock(
             "deliveryDistrict": destination_district or None,
             "customerDistrict": destination_district or None,
             "deliveryLocation": _make_json_safe(destination_location),
+            "deliveryCoordinatesApproximate": approximate_delivery_point,
             "deliveryAddress": _make_json_safe(resolved_address),
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
