@@ -28,7 +28,7 @@ from app.schemas.warehouse import (
 )
 from app.services.warehouse_service import WarehouseService
 from app.services.user_service import UserService
-from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, nearest_local_hub, warehouse_district, warehouse_for_district
+from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, geocode_address_location, nearest_local_hub, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
 from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN, JOB_ACCEPTED
 from app.repositories.delivery_assignment_repository import delivery_assignment_repository
@@ -367,6 +367,23 @@ async def _classify_order_at_current_warehouse(
     shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
     nested_saved_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
 
+    # Warehouse Settings may contain a text address but no coordinates (or a
+    # legacy [0, 0] placeholder). Resolve it before calculating route distance.
+    current_location = warehouse.get("location") or warehouse.get("coordinates")
+    if distance_km({"lat": 1, "lng": 1}, current_location or {}) is None:
+        warehouse_address = warehouse.get("address") or warehouse.get("warehouseAddress") or {}
+        resolved_warehouse_point = await geocode_address_location(warehouse_address)
+        if resolved_warehouse_point:
+            current_location = resolved_warehouse_point
+            warehouse["location"] = resolved_warehouse_point
+            try:
+                await MongoDB.get_collection("warehouses").update_one(
+                    {"_id": warehouse.get("_id")},
+                    {"$set": {"location": resolved_warehouse_point, "updatedAt": datetime.utcnow()}},
+                )
+            except Exception:
+                logger.exception("Could not persist geocoded warehouse location %s", warehouse.get("_id"))
+
     delivery_address_id = order.get("deliveryAddressId") or order.get("shippingAddressId")
     customer_id = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
     saved_address = None
@@ -395,8 +412,23 @@ async def _classify_order_at_current_warehouse(
     for key, value in nested_saved_address.items():
         if value is not None and value != "" and value != [] and value != {}:
             delivery_address.setdefault(key, value)
+
+    # Geocode after merging checkout and saved-address data so the richest
+    # available address is used. Persist the resolved point on the order.
+    if distance_km({"lat": 1, "lng": 1}, delivery_address.get("location") or delivery_address.get("coordinates") or {}) is None:
+        resolved_customer_point = await geocode_address_location(delivery_address)
+        if resolved_customer_point:
+            delivery_address["location"] = resolved_customer_point
+            order_id_for_geocode = order.get("_id")
+            if order_id_for_geocode:
+                try:
+                    await order_repository.collection.update_one(
+                        {"_id": order_id_for_geocode},
+                        {"$set": {"deliveryAddress.location": resolved_customer_point, "updatedAt": datetime.utcnow()}},
+                    )
+                except Exception:
+                    logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_geocode)
     nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
-    current_location = warehouse.get("location") or warehouse.get("coordinates")
     location_candidates = [
         delivery_address.get("location"),
         delivery_address.get("coordinates"),
@@ -8910,6 +8942,21 @@ async def update_my_warehouse(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Failed to update warehouse"
         )
+
+    # Warehouse Settings: automatically resolve the saved text address when
+    # coordinates are missing, malformed, out of range, or [0, 0].
+    saved_location = updated.get("location") or updated.get("coordinates")
+    if distance_km({"lat": 1, "lng": 1}, saved_location or {}) is None:
+        resolved_location = await geocode_address_location(
+            updated.get("address") or updated.get("warehouseAddress") or {}
+        )
+        if resolved_location:
+            await MongoDB.get_collection("warehouses").update_one(
+                {"_id": updated["_id"]},
+                {"$set": {"location": resolved_location, "updatedAt": datetime.utcnow()}},
+            )
+            updated["location"] = resolved_location
+
     updated["id"] = str(updated["_id"])
     return updated
 
@@ -14772,6 +14819,13 @@ async def correct_order_route_details(
         address["state"] = data.deliveryState.strip()
     if data.deliveryPincode:
         address["zipCode"] = data.deliveryPincode.strip()
+
+    # Route correction must save coordinates together with the corrected text
+    # address so later classification and routing do not depend on repeated lookups.
+    if distance_km({"lat": 1, "lng": 1}, address.get("location") or address.get("coordinates") or {}) is None:
+        resolved_point = await geocode_address_location(address)
+        if resolved_point:
+            address["location"] = resolved_point
 
     # Resolve the source district through the shared warehouse-location
     # helper so current and legacy Warehouse Settings field shapes are handled.
