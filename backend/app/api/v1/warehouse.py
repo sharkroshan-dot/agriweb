@@ -367,22 +367,6 @@ async def _classify_order_at_current_warehouse(
     shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
     nested_saved_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
 
-    # Geocode customer delivery addresses on demand. A complete text address
-    # remains routable even when older records have no saved coordinates.
-    if distance_km({"lat": 1, "lng": 1}, delivery_address.get("location") or delivery_address.get("coordinates") or {}) is None:
-        resolved_customer_point = await geocode_address_location(delivery_address)
-        if resolved_customer_point:
-            delivery_address["location"] = resolved_customer_point
-            order_id_for_geocode = order.get("_id")
-            if order_id_for_geocode:
-                try:
-                    await order_repository.collection.update_one(
-                        {"_id": order_id_for_geocode},
-                        {"$set": {"deliveryAddress.location": resolved_customer_point, "updatedAt": datetime.utcnow()}},
-                    )
-                except Exception:
-                    logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_geocode)
-
     # Warehouse Settings may contain a text address but no coordinates (or a
     # legacy [0, 0] placeholder). Resolve it before calculating route distance.
     current_location = warehouse.get("location") or warehouse.get("coordinates")
@@ -428,6 +412,22 @@ async def _classify_order_at_current_warehouse(
     for key, value in nested_saved_address.items():
         if value is not None and value != "" and value != [] and value != {}:
             delivery_address.setdefault(key, value)
+
+    # Geocode after merging checkout and saved-address data so the richest
+    # available address is used. Persist the resolved point on the order.
+    if distance_km({"lat": 1, "lng": 1}, delivery_address.get("location") or delivery_address.get("coordinates") or {}) is None:
+        resolved_customer_point = await geocode_address_location(delivery_address)
+        if resolved_customer_point:
+            delivery_address["location"] = resolved_customer_point
+            order_id_for_geocode = order.get("_id")
+            if order_id_for_geocode:
+                try:
+                    await order_repository.collection.update_one(
+                        {"_id": order_id_for_geocode},
+                        {"$set": {"deliveryAddress.location": resolved_customer_point, "updatedAt": datetime.utcnow()}},
+                    )
+                except Exception:
+                    logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_geocode)
     nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
     location_candidates = [
         delivery_address.get("location"),
@@ -14800,16 +14800,17 @@ async def correct_order_route_details(
         "district": data.deliveryDistrict.strip(),
         "country": address.get("country") or "India",
     })
+    if data.deliveryState:
+        address["state"] = data.deliveryState.strip()
+    if data.deliveryPincode:
+        address["zipCode"] = data.deliveryPincode.strip()
+
     # Route correction must save coordinates together with the corrected text
     # address so later classification and routing do not depend on repeated lookups.
     if distance_km({"lat": 1, "lng": 1}, address.get("location") or address.get("coordinates") or {}) is None:
         resolved_point = await geocode_address_location(address)
         if resolved_point:
             address["location"] = resolved_point
-    if data.deliveryState:
-        address["state"] = data.deliveryState.strip()
-    if data.deliveryPincode:
-        address["zipCode"] = data.deliveryPincode.strip()
 
     # Resolve the source district through the shared warehouse-location
     # helper so current and legacy Warehouse Settings field shapes are handled.
