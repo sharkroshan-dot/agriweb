@@ -3691,29 +3691,51 @@ async def get_farmer_fulfillment_transfers(
         # the operational origin for the next customer-delivery leg. Preserve
         # sourceWarehouseId/sourceWarehouseName for audit, but calculate route
         # distance and district from the warehouse currently handling the order.
+        # The current warehouse becomes the operational origin after a
+        # confirmed destination receipt. Older transfer records do not always
+        # have a matching destination leg / destinationWarehouseId, even though
+        # the parent order already records the current warehouse and role.
+        # Trust that parent-order receipt evidence when the current warehouse
+        # ID matches this authenticated warehouse; otherwise a valid customer
+        # district is compared against the original source/farm district and
+        # the order is incorrectly sent to Route Review.
+        current_warehouse_receipt_status = str(
+            order.get("transferStatus")
+            or order.get("warehouseFulfillmentStage")
+            or order.get("status")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        order_is_at_this_destination = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
         destination_receipt_complete = (
-            is_destination_warehouse
-            and (
-                str((destination_transfer or {}).get("status") or "").strip().lower()
-                in ("received_at_destination", "destination_warehouse_received")
-                or (
-                    str(order.get("currentWarehouseId") or "") == warehouse_id
-                    and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
-                    and (
-                        str(order.get("transferStatus") or "").strip().lower()
-                        == "destination_warehouse_received"
-                        or order.get("destinationWarehouseReceivedAt") is not None
-                    )
+            (
+                is_destination_warehouse
+                and str((destination_transfer or {}).get("status") or "").strip().lower()
+                in ("received_at_destination", "destination_warehouse_received", "received")
+            )
+            or (
+                order_is_at_this_destination
+                and (
+                    current_warehouse_receipt_status in {
+                        "received_at_destination",
+                        "destination_warehouse_received",
+                        "ready_for_dispatch",
+                        "destination_received",
+                    }
+                    or order.get("destinationWarehouseReceivedAt") is not None
+                    or order.get("physicalReceiptConfirmed") is True
                 )
             )
         )
-        if is_destination_warehouse and destination_receipt_complete:
+        if destination_receipt_complete:
             source_warehouse_doc = warehouse
         source_warehouse_address_value = source_warehouse_doc.get("address")
         source_warehouse_address = source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else {}
         source_location = (
             (warehouse.get("location") or warehouse.get("coordinates") or source_warehouse_address.get("location") or source_warehouse_address.get("coordinates"))
-            if is_destination_warehouse and destination_receipt_complete else
+            if destination_receipt_complete else
             (
                 order.get("sourceWarehouseLocation")
                 or source_warehouse_doc.get("location")
