@@ -4445,6 +4445,41 @@ async def get_farmer_fulfillment_transfers(
                 "dispatchDate": x.get("dispatchDate"),
             } for x in outgoing],
         })
+        if route_category == "inter_district" and destination_district:
+            # Keep a valid inter-district customer route in the Inter-District
+            # section even when its destination warehouse is not configured.
+            # Warehouse availability is an assignment blocker, not an address
+            # or GPS failure, and must not turn the route into Route Review.
+            next_destination_warehouse = await warehouse_for_district(
+                destination_district,
+                exclude_warehouse_id=warehouse_id,
+                allow_regional_fallback=False,
+                physical_district_only=True,
+            )
+            if next_destination_warehouse:
+                result[-1].update({
+                    "destinationWarehouseId": str(next_destination_warehouse.get("_id") or ""),
+                    "destinationWarehouseName": next_destination_warehouse.get("name") or next_destination_warehouse.get("warehouseName") or "Destination Warehouse",
+                    "destinationWarehouseDistrict": warehouse_district(next_destination_warehouse) or destination_district,
+                    "destinationWarehouseResolutionStatus": "verified",
+                    "routeDecisionReason": None,
+                })
+            else:
+                result[-1].update({
+                    "destinationWarehouseId": None,
+                    "destinationWarehouseName": None,
+                    "destinationWarehouseDistrict": destination_district,
+                    "destinationWarehouseResolutionStatus": "not_found_or_ambiguous",
+                    "routeDataComplete": True,
+                    "routeDecisionReason": (
+                        f"No unique active warehouse is registered in {destination_district}. "
+                        "The customer address is valid, but Warehouse Settings must be corrected before transfer assignment."
+                    ),
+                })
+        elif route_category == "needs_location":
+            result[-1]["routeDecisionReason"] = (
+                "Customer delivery address or district is incomplete. Verify the saved checkout address."
+            )
     # Keep failed/unfinished warehouse assignment visible instead of treating
     # a persisted long-distance decision as if no order existed. These are
     # informational rows only; they do not get collection-team actions until a
