@@ -528,6 +528,13 @@ async def _classify_order_at_current_warehouse(
             or order.get("sourceDistrict")
             or None
         ),
+        # Explicit route-comparison fields are consumed by the dispatch UI.
+        # They are computed from this authenticated warehouse's Settings and
+        # the merged customer checkout address, not stale source/destination
+        # snapshots on the order or transfer leg.
+        "routeOriginDistrict": normalize_collection_district(current_district) or None,
+        "routeDestinationDistrict": normalize_collection_district(customer_district) or None,
+        "routeClassificationBasis": "current_warehouse_settings_vs_customer_delivery_address",
         "dispatchOriginDistrict": current_district or None,
         "currentWarehouseId": warehouse.get("_id"),
         "currentWarehouseName": destination_name,
