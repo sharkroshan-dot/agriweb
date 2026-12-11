@@ -13065,9 +13065,12 @@ async def get_my_outgoing_stock(
             or resolved_address.get("city") or resolved_address.get("municipality") or ""
         )
         resolved_address["city"] = resolved_address.get("city") or resolved_address.get("locality") or ""
+        # Keep district separate from locality/city. A town name is not
+        # proof of the administrative district and previously masked the
+        # corrected order.deliveryDistrict (e.g. Krishnagiri) during routing.
         resolved_address["district"] = (
             resolved_address.get("district") or resolved_address.get("districtName")
-            or resolved_address.get("district_name") or resolved_address.get("city") or resolved_address.get("town") or resolved_address.get("municipality") or ""
+            or resolved_address.get("district_name") or ""
         )
         resolved_address["state"] = resolved_address.get("state") or ""
         resolved_address["zipCode"] = (
@@ -13134,13 +13137,22 @@ async def get_my_outgoing_stock(
                 except Exception:
                     logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_route)
 
+        # Explicit order-level delivery district is canonical: route correction
+        # writes it together with deliveryAddress. Never infer a district from
+        # city/locality because that can silently turn a Krishnagiri delivery
+        # into a Perambalur same-district route.
         destination_district = str(
-            resolved_address.get("district") or resolved_address.get("districtName") or resolved_address.get("district_name")
+            order_for_route.get("deliveryDistrict")
+            or order_for_route.get("destinationDistrict")
+            or order_for_route.get("customerDistrict")
+            or address.get("district") or address.get("districtName") or address.get("district_name")
             or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
-            or order_for_route.get("deliveryDistrict") or order_for_route.get("destinationDistrict")
-            or order_for_route.get("customerDistrict") or order_for_route.get("district")
-            or resolved_address.get("city") or resolved_address.get("town") or resolved_address.get("municipality")
-            or shipping.get("city") or shipping.get("town") or ""
+            or (saved_address or {}).get("district") if isinstance(saved_address, dict) else
+            order_for_route.get("deliveryDistrict") or order_for_route.get("destinationDistrict")
+            or order_for_route.get("customerDistrict")
+            or address.get("district") or address.get("districtName") or address.get("district_name")
+            or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
+            or resolved_address.get("district") or ""
         ).strip()
         # Use order-level source district when older warehouse profiles omit it.
         order_allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
