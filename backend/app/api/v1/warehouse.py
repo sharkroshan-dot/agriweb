@@ -4291,9 +4291,22 @@ async def get_farmer_fulfillment_transfers(
             "orderStatus": order.get("orderStatus"),
             "stage": order_stage,
             "logisticsMode": logistics_mode,
-            # Expose the freshly calculated route, not a stale value persisted
-            # before the order reached its current warehouse.
+            # Expose one canonical, freshly calculated route decision under
+            # the same fields consumed by Fulfillment & Dispatch. Older
+            # responses only returned farmerFulfillmentRouteType, while some
+            # clients preferred a stale/missing routeCategory field.
+            "routeCategory": route_type,
+            "warehouseRouteCategory": route_type,
             "farmerFulfillmentRouteType": route_type,
+            "routeDataComplete": route_category != "needs_location" or is_multi_warehouse_order,
+            "routeDistanceKm": calculated_distance_km,
+            "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
+            "deliveryLocation": _make_json_safe(delivery_address.get("location") or ({"type": "Point", "coordinates": [customer_point[1], customer_point[0]]} if customer_point else None)),
+            "routeDecisionReason": (
+                "Customer address or delivery district is incomplete. Verify the saved checkout address."
+                if route_category == "needs_location"
+                else None
+            ),
             "sourceDistrict": (
                 order.get("sourceDistrict")
                 or order.get("sourceWarehouseDistrict")
