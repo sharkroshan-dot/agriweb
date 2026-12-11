@@ -13209,11 +13209,27 @@ async def get_my_outgoing_stock(
             str(item.get("destinationWarehouseId") or order_for_route.get("destinationWarehouseId") or "")
             == str(warehouse.get("_id") or "")
         )
+        received_transfer_states = {
+            "received", "stored", "received_transfer", "received_at_destination",
+            "destination_warehouse_received", "destination_received",
+            "received_at_warehouse",
+        }
+        # The received warehouse-transfer row is authoritative for physical
+        # receipt. Parent orders can retain the original farmer fulfillment
+        # status and stale source-warehouse fields, so do not depend on those
+        # legacy parent fields to recognize the receiving warehouse.
+        is_received_warehouse_transfer = bool(
+            source_mode in {
+                "warehouse_to_warehouse_transfer",
+                "warehouse_transfer",
+                "warehouse_fulfillment_transfer",
+            }
+            and destination_is_this_warehouse
+            and transfer_status_values.intersection(received_transfer_states)
+        )
         destination_receipt_confirmed = bool(
-            (destination_is_this_warehouse and transfer_status_values.intersection({
-                "received", "stored", "received_transfer", "received_at_destination",
-                "destination_warehouse_received", "destination_received",
-            }))
+            is_received_warehouse_transfer
+            or (destination_is_this_warehouse and transfer_status_values.intersection(received_transfer_states))
             or item.get("destinationWarehouseReceivedAt")
             or item.get("destinationReceivedAt")
             or item.get("physicalReceiptConfirmed") is True
@@ -13225,9 +13241,18 @@ async def get_my_outgoing_stock(
                 "received_at_warehouse", "destination_received",
             })
         )
+        # Once a warehouse-to-warehouse shipment is received, classify the
+        # final-mile route from this warehouse's district. The order's
+        # sourceWarehouseDistrict/sourceDistrict still describe the original
+        # dispatch warehouse and must not control the receiving warehouse UI.
+        classification_origin_district = (
+            source_district
+            if is_received_warehouse_transfer or destination_receipt_confirmed
+            else order_source_district
+        )
         category = (
             classify_farmer_fulfillment_route(
-                calculated_distance, threshold, order_source_district, destination_district,
+                calculated_distance, threshold, classification_origin_district, destination_district,
                 direct_configured, len(source_ids) > 1,
             )
             if has_complete_delivery_address
@@ -13292,11 +13317,25 @@ async def get_my_outgoing_stock(
             else None
         )
         item.update({
+            # Keep every route-category field consumed by legacy/current UI
+            # clients synchronized so an old same_district value cannot win.
             "routeCategory": category,
+            "warehouseRouteCategory": category,
+            "farmerFulfillmentRouteType": category,
+            "farmerFulfillmentRouteCategory": category,
+            "deliveryPartnerRoute": category,
             "routeDataComplete": route_data_complete,
             "routeDistanceKm": calculated_distance,
             "nearbyThresholdKm": threshold,
             "sourceDistrict": order_source_district or None,
+            "routeOriginDistrict": normalize_collection_district(classification_origin_district) or None,
+            "routeDestinationDistrict": normalize_collection_district(destination_district) or None,
+            "routeClassificationBasis": (
+                "receiving_warehouse_settings_vs_customer_delivery_address"
+                if destination_receipt_confirmed
+                else "assigned_warehouse_settings_vs_customer_delivery_address"
+            ),
+            "dispatchOriginDistrict": classification_origin_district or None,
             "destinationDistrict": destination_district or None,
             "deliveryDistrict": destination_district or None,
             "customerDistrict": destination_district or None,
