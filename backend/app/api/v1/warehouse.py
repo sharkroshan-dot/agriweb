@@ -12941,7 +12941,18 @@ async def get_my_outgoing_stock(
             or source_district
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
-        calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
+        # A city-centre fallback is useful as a map pin, but it is not a
+        # verified street-level point. Never use it to make the 15 km Nearby
+        # Direct Delivery decision; district routing remains available.
+        approximate_delivery_point = (
+            isinstance(destination_location, dict)
+            and str(destination_location.get("source") or "").strip().lower() == "city-centre-fallback"
+        )
+        calculated_distance = (
+            distance_km(warehouse_location, destination_location)
+            if warehouse_location and destination_location and not approximate_delivery_point
+            else None
+        )
         allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
         source_ids = {str(x.get("warehouseId") or x.get("sourceWarehouseId")) for x in allocations if isinstance(x, dict) and (x.get("warehouseId") or x.get("sourceWarehouseId"))}
         direct_configured = bool(
@@ -13082,6 +13093,7 @@ async def get_my_outgoing_stock(
             "deliveryDistrict": destination_district or None,
             "customerDistrict": destination_district or None,
             "deliveryLocation": _make_json_safe(destination_location),
+            "deliveryCoordinatesApproximate": approximate_delivery_point,
             "deliveryAddress": _make_json_safe(resolved_address),
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
