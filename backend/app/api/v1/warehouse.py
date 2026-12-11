@@ -8942,6 +8942,21 @@ async def update_my_warehouse(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Failed to update warehouse"
         )
+
+    # Warehouse Settings: automatically resolve the saved text address when
+    # coordinates are missing, malformed, out of range, or [0, 0].
+    saved_location = updated.get("location") or updated.get("coordinates")
+    if distance_km({"lat": 1, "lng": 1}, saved_location or {}) is None:
+        resolved_location = await geocode_address_location(
+            updated.get("address") or updated.get("warehouseAddress") or {}
+        )
+        if resolved_location:
+            await MongoDB.get_collection("warehouses").update_one(
+                {"_id": updated["_id"]},
+                {"$set": {"location": resolved_location, "updatedAt": datetime.utcnow()}},
+            )
+            updated["location"] = resolved_location
+
     updated["id"] = str(updated["_id"])
     return updated
 
