@@ -12685,6 +12685,12 @@ async def get_my_outgoing_stock(
             "transferVehicleNumber": destination_transfer.get("transferVehicleNumber") or "",
             "transferVehicleType": destination_transfer.get("transferVehicleType") or "",
         }
+        # This collection is the authoritative destination-receipt source for
+        # warehouse fulfillment transfers. Recompute the route directly from
+        # the authenticated receiving warehouse and the customer's saved
+        # checkout address before merging with any outgoing-stock row. Never
+        # let an old parent-order routeCategory overwrite this decision.
+        transfer_row.update(await _classify_order_at_current_warehouse(order, warehouse))
         matching_rows = [
             row for row in eligible_outgoing
             if str(row.get("orderId") or "") == transfer_order_id
