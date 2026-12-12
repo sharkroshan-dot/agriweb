@@ -225,8 +225,8 @@ export default function FarmerOrdersPage() {
       const labels: Record<string, string> = {
         confirm: "confirmed",
         process: "processing started",
-        farmer_fulfillment: "set to Farmer Fulfillment",
-        warehouse_fulfillment: "set to Warehouse Fulfillment",
+        farmer_fulfillment: "advanced to Processing (manual packing is still required)",
+        warehouse_fulfillment: "processed through Ready for Warehouse Pickup",
         warehouse_ready_for_pickup: "marked Ready for Warehouse Pickup",
       };
       toast.success(
@@ -493,15 +493,6 @@ export default function FarmerOrdersPage() {
             </Button>
             <Button size="sm" variant="outline" className="h-10 justify-start whitespace-normal text-left" onClick={() => handleBulkWorkflowAction("process")}>
               <Package className="mr-2 h-4 w-4 shrink-0 text-blue-700" />Process All
-            </Button>
-            <Button size="sm" variant="outline" className="h-10 justify-start whitespace-normal text-left" onClick={() => handleBulkWorkflowAction("farmer_fulfillment")}>
-              <UserCheck className="mr-2 h-4 w-4 shrink-0 text-emerald-700" />Farmer Fulfillment All
-            </Button>
-            <Button size="sm" variant="outline" className="h-10 justify-start whitespace-normal text-left" onClick={() => handleBulkWorkflowAction("warehouse_fulfillment")}>
-              <Store className="mr-2 h-4 w-4 shrink-0 text-blue-700" />Warehouse Fulfillment All
-            </Button>
-            <Button size="sm" variant="outline" className="h-10 justify-start whitespace-normal text-left" onClick={() => handleBulkWorkflowAction("warehouse_ready_for_pickup")} disabled={bulkRunning || bulkActionRunning !== null || orderList.length === 0}>
-              <Truck className="mr-2 h-4 w-4 shrink-0 text-amber-700" />{bulkActionRunning === "warehouse_ready_for_pickup" ? "Updating Warehouse Pickup…" : "Warehouse Ready for Pickup All"}
             </Button>
             <Button size="sm" variant="outline" className="h-10 justify-start whitespace-normal text-left" onClick={() => setShowBulkSummary((current) => !current)}>
               <ShoppingBag className="mr-2 h-4 w-4 shrink-0 text-slate-600" />Bulk Summary
