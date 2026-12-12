@@ -994,8 +994,10 @@ export default function FarmerOrdersPage() {
                           )}
 
                           <div className="mt-4 flex flex-wrap gap-1.5">
-                            {order.fulfillmentMethod === "farmer" ? <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700"><UserCheck className="mr-1 h-3 w-3" />Farmer fulfillment</Badge> : null}
-                            {order.fulfillmentMethod === "warehouse" ? <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-700"><Store className="mr-1 h-3 w-3" />Warehouse fulfillment</Badge> : null}
+                            {/* A fulfillment route is not classified at the initial Pending stage.
+                                Show a route badge only after an explicit route selection is saved. */}
+                            {order.fulfillmentRouteSelected === true && order.fulfillmentMethod === "farmer" ? <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700"><UserCheck className="mr-1 h-3 w-3" />Farmer fulfillment</Badge> : null}
+                            {order.fulfillmentRouteSelected === true && order.fulfillmentMethod === "warehouse" ? <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-700"><Store className="mr-1 h-3 w-3" />Warehouse fulfillment</Badge> : null}
                             {order.deliveryPartnerRoute === "long_distance" ? <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">Long distance transfer</Badge> : null}
                             {order.deliveryPartnerRoute === "nearby" ? <Badge variant="outline" className="border-green-200 bg-green-50 text-green-700">Nearby delivery</Badge> : null}
                           </div>
