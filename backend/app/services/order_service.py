@@ -1202,7 +1202,8 @@ class OrderService:
             return None
         
         # Check permissions based on role and status transition
-        current_status = order.get("orderStatus")
+        # Support legacy order documents that stored the canonical status in `status`.
+        current_status = order.get("orderStatus") or order.get("status")
         new_status = data.status
         
         # Validate status transition
