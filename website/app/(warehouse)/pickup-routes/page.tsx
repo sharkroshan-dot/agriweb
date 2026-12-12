@@ -173,7 +173,7 @@ export default function PickupRoutesPage() {
   const [expandedTaluks, setExpandedTaluks] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [collectionType, setCollectionType] = useState("all");
-  const [datePeriod, setDatePeriod] = useState<"all" | "today" | "yesterday" | "week" | "month">("all");
+  const [datePeriod, setDatePeriod] = useState<"all" | "today" | "yesterday" | "week" | "month">("all"); // Show the full pickup backlog by default; date filters are opt-in.
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [teamId, setTeamId] = useState("");
