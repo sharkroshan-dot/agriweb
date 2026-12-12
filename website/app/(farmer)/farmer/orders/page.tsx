@@ -218,7 +218,7 @@ export default function FarmerOrdersPage() {
         await availabilityQuery.refetch();
         return;
       }
-      const response = await api.post("/orders/farmer/bulk-advance", { action });
+      const response = await api.post("/orders/farmer/bulk-advance", { action }, { timeoutMs: 120000 });
       const result = response?.data || response;
       const processed = Number(result?.processedOrders || 0);
       const skipped = Number(result?.skippedOrders || 0);
