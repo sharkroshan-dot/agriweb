@@ -295,6 +295,11 @@ class OrderRepository(BaseRepository):
                 status_entry["location"] = location
             
             update_data = {
+                # Keep both status aliases synchronized. The Farmer Orders UI
+                # reads `status` first while APIs and services historically
+                # read `orderStatus`; divergent values caused Pending orders
+                # to be displayed as Pending but skipped by bulk processing.
+                "status": status,
                 "orderStatus": status,
                 "updatedAt": datetime.utcnow()
             }
