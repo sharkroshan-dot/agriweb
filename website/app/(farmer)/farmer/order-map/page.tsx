@@ -1271,104 +1271,105 @@ export default function FarmerOrderMapPage() {
                 {mapQuery.isFetching ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1.5 h-4 w-4" />}
                 Refresh
               </Button>
+              <Button size="sm" variant="outline" onClick={() => { setPlanningMode("auto"); setMapFilterMode("all"); setSelectedRouteIds([]); setSelectedStopId(null); setRouteMatches([]); }}>
+                <ListChecks className="mr-1.5 h-4 w-4" /> All Orders
+              </Button>
             </div>
           </div>
 
-          <div className="mt-6 rounded-2xl border border-emerald-300 bg-white p-4 shadow-sm sm:p-6">
-            <div className="mb-5 flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-lg font-bold text-white">1</span>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">Select Delivery Planning Mode</h2>
-                  <Badge className="border-emerald-200 bg-emerald-100 text-emerald-800">Required</Badge>
-                </div>
-                <p className="mt-1 text-sm text-slate-600">Choose how you want to handle packed customer-delivery orders. You can select orders for self-delivery or let AgriConnect route them automatically.</p>
+          <div className="mt-5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Select Delivery Planning Mode</h2>
+                <p className="text-sm text-slate-500">Choose one mode. Only its planning controls and processing action will be displayed.</p>
               </div>
-            </div>
-
-            <div className="grid gap-3 lg:grid-cols-3">
-              <button type="button" onClick={() => { setPlanningMode("radius"); selectSelfDeliveryMethod("radius"); }}
-                className={`rounded-xl border-2 p-4 text-left transition ${planningMode === "radius" ? "border-emerald-500 bg-emerald-50/70 shadow-sm" : "border-slate-200 bg-white hover:border-emerald-200"}`}>
-                <div className="flex items-center gap-3">
-                  <span className={`flex h-5 w-5 items-center justify-center rounded-full border-2 ${planningMode === "radius" ? "border-emerald-600" : "border-slate-300"}`}>{planningMode === "radius" && <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />}</span>
-                  <Crosshair className="h-6 w-6 text-emerald-700" />
-                  <span className="font-semibold text-slate-900">Radius Based</span>
-                  {planningMode === "radius" && <Badge className="ml-auto bg-emerald-100 text-emerald-800">Selected</Badge>}
-                </div>
-                <p className="mt-3 pl-8 text-sm leading-5 text-slate-600">Find orders within a distance from your farm and choose which ones you can deliver yourself.</p>
-              </button>
-              <button type="button" onClick={() => { setPlanningMode("route"); selectSelfDeliveryMethod("route"); }}
-                className={`rounded-xl border-2 p-4 text-left transition ${planningMode === "route" ? "border-emerald-500 bg-emerald-50/70 shadow-sm" : "border-slate-200 bg-white hover:border-emerald-200"}`}>
-                <div className="flex items-center gap-3">
-                  <span className={`flex h-5 w-5 items-center justify-center rounded-full border-2 ${planningMode === "route" ? "border-emerald-600" : "border-slate-300"}`}>{planningMode === "route" && <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />}</span>
-                  <Route className="h-6 w-6 text-slate-600" />
-                  <span className="font-semibold text-slate-900">Route Based</span>
-                  {planningMode === "route" && <Badge className="ml-auto bg-emerald-100 text-emerald-800">Selected</Badge>}
-                </div>
-                <p className="mt-3 pl-8 text-sm leading-5 text-slate-600">Choose a start and destination, then select packed orders along your road route.</p>
-              </button>
-              <button type="button" onClick={() => { setPlanningMode("auto"); setSelfDeliveryMethod("radius"); setMapFilterMode("all"); setSelectedRouteIds([]); setSelectedStopId(null); setRouteMatches([]); }}
-                className={`rounded-xl border-2 p-4 text-left transition ${planningMode === "auto" ? "border-emerald-500 bg-emerald-50/70 shadow-sm" : "border-slate-200 bg-white hover:border-emerald-200"}`}>
-                <div className="flex items-center gap-3">
-                  <span className={`flex h-5 w-5 items-center justify-center rounded-full border-2 ${planningMode === "auto" ? "border-emerald-600" : "border-slate-300"}`}>{planningMode === "auto" && <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />}</span>
-                  <Layers className="h-6 w-6 text-slate-700" />
-                  <span className="font-semibold text-slate-900">All Orders (Auto)</span>
-                  {planningMode === "auto" && <Badge className="ml-auto bg-emerald-100 text-emerald-800">Selected</Badge>}
-                </div>
-                <p className="mt-3 pl-8 text-sm leading-5 text-slate-600">Skip manual selection and automatically classify every eligible packed delivery order.</p>
-              </button>
+              <div className="grid grid-cols-3 gap-2">
+                <Button size="sm" variant={planningMode === "radius" ? "default" : "outline"} className={planningMode === "radius" ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => { setPlanningMode("radius"); selectSelfDeliveryMethod("radius"); }}>
+                  <Crosshair className="mr-1.5 h-4 w-4" /> Radius Based
+                </Button>
+                <Button size="sm" variant={planningMode === "route" ? "default" : "outline"} className={planningMode === "route" ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => { setPlanningMode("route"); selectSelfDeliveryMethod("route"); }}>
+                  <Route className="mr-1.5 h-4 w-4" /> Route Based
+                </Button>
+                <Button size="sm" variant={planningMode === "auto" ? "default" : "outline"} className={planningMode === "auto" ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => { setPlanningMode("auto"); setSelfDeliveryMethod("radius"); setMapFilterMode("all"); setSelectedRouteIds([]); setSelectedStopId(null); setRouteMatches([]); }}>
+                  <Layers className="mr-1.5 h-4 w-4" /> All Orders (Auto)
+                </Button>
+              </div>
             </div>
 
             {planningMode === "radius" && (
-              <div className="mt-5 flex flex-wrap items-center gap-3">
-                <label className="text-sm font-semibold text-slate-800" htmlFor="farmer-delivery-radius">Delivery Radius</label>
-                <div className="flex items-center gap-2">
+              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-semibold text-slate-900">Radius Based Delivery Planning</h3>
+                    <p className="text-xs text-slate-600">Select packed orders within your chosen radius for Farmer Self-Delivery.</p>
+                  </div>
+                  <Badge className="bg-emerald-100 text-emerald-800">Active mode</Badge>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <label className="text-sm font-semibold text-slate-700" htmlFor="farmer-delivery-radius">Delivery Radius</label>
                   <Input id="farmer-delivery-radius" type="number" min={MIN_RADIUS_KM} max={MAX_RADIUS_KM} step="0.1" inputMode="decimal" value={radiusKm}
                     onChange={(e) => handleManualRadiusChange(e.target.value)}
                     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyManualRadius(); } }}
-                    className="h-10 w-28 bg-white" />
+                    className="h-9 w-24 bg-white" />
                   <span className="text-sm text-slate-500">km</span>
-                  <Button size="sm" onClick={applyManualRadius} disabled={!Number.isFinite(radiusKm) || radiusKm < MIN_RADIUS_KM || radiusKm > MAX_RADIUS_KM}>Apply Radius</Button>
-                </div>
-                <div className="flex flex-wrap gap-1">
+                  <Button size="sm" onClick={applyManualRadius} disabled={!Number.isFinite(radiusKm) || radiusKm < MIN_RADIUS_KM || radiusKm > MAX_RADIUS_KM}>Apply</Button>
+                  <span className="mx-1 hidden h-6 w-px bg-emerald-200 sm:block" />
                   {RADIUS_OPTIONS.map((distance) => <Button key={distance} size="sm" variant={mapFilterMode === "radius" && radiusKm === distance ? "default" : "outline"} onClick={() => applyRadiusFilter(distance)}>{distance} km</Button>)}
+                  <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-800">Nearby threshold: 0–15 km</Badge>
+                  <Button size="sm" variant="outline" onClick={selectVisibleOrdersForSelfDelivery} disabled={!deliveryInsideOrders.some((stop) => !isPickup(stop) && !isDone(stop) && stop?.assignment === "unassigned")}>
+                    <ListChecks className="mr-1.5 h-4 w-4" /> Select Visible Orders
+                  </Button>
                 </div>
-                <div className="flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800"><Info className="h-4 w-4 shrink-0" /> Nearby threshold: 0–15 km</div>
-              </div>
-            )}
-            {planningMode === "route" && (
-              <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50/60 p-3 text-sm text-blue-900">
-                Set your start and destination in the Route Planner panel below, then choose the orders along that route. Other eligible orders will still be classified automatically.
-              </div>
-            )}
-            {planningMode === "auto" && (
-              <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50/60 p-3 text-sm text-blue-900">
-                All eligible packed customer-delivery orders will be automatically classified. No orders will be assigned to Farmer Self-Delivery in this mode.
+                <div className="mt-3 flex flex-col gap-3 rounded-lg border border-emerald-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-sm text-slate-600">{deliveryInsideOrders.length} orders in radius · {selectedRouteIds.length} selected for self-delivery. Remaining eligible orders will be automatically classified after confirmation.</p>
+                  <Button className="shrink-0 bg-emerald-700 hover:bg-emerald-800" onClick={() => { setProcessAllConfirmOpen(true); }} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
+                    <UserCheck className="mr-2 h-4 w-4" /> Process Selected Orders
+                  </Button>
+                </div>
               </div>
             )}
 
-            <div className="mt-5 flex flex-col gap-4 rounded-xl border border-emerald-100 bg-emerald-50/80 p-4 lg:flex-row lg:items-center lg:justify-between">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 font-semibold text-slate-900"><CheckCircle className="h-5 w-5 text-emerald-700" /> What happens next?</div>
-                <ul className="mt-2 space-y-1.5 text-sm text-slate-700">
-                  {planningMode === "auto" ? (
-                    <li className="flex gap-2"><CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" /> All eligible packed orders → automatic route classification.</li>
-                  ) : (
-                    <>
-                      <li className="flex gap-2"><CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" /> Selected orders → Farmer Self-Delivery.</li>
-                      <li className="flex gap-2"><CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" /> Remaining orders → automatic classification (Nearby / Same-District / Inter-District).</li>
-                    </>
-                  )}
-                  <li className="flex gap-2"><CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" /> Missing or invalid delivery address → Route Review; not dispatched.</li>
-                </ul>
-                <p className="mt-2 text-xs text-slate-500">{routeCandidates.length} eligible packed delivery orders · {selectedRouteIds.length} selected for self-delivery · {planningMode === "auto" ? routeCandidates.length : remainingAutomaticOrders.length} for automatic routing · {unlocated.length} require location review</p>
+            {planningMode === "route" && (
+              <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-semibold text-slate-900">Route Based Delivery Planning</h3>
+                    <p className="text-xs text-slate-600">Choose a start and destination, find orders along the road route, and select orders for self-delivery.</p>
+                  </div>
+                  <Badge className="bg-blue-100 text-blue-800">Active mode</Badge>
+                </div>
+                <p className="mt-3 text-sm text-slate-600">Use the route planner below to choose your start and destination, then select orders along your route. Remaining eligible orders will be automatically classified.</p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white p-3">
+                  <p className="text-sm text-slate-600">{routeMatches.length} orders found along route · {selectedRouteIds.length} selected for self-delivery.</p>
+                  <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
+                    <UserCheck className="mr-2 h-4 w-4" /> Process Selected Orders
+                  </Button>
+                </div>
               </div>
-              <Button size="lg" className="h-12 shrink-0 bg-emerald-700 px-6 text-base font-semibold hover:bg-emerald-800"
-                onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
-                {deliverSelectedMutation.isPending ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Navigation className="mr-2 h-5 w-5" />}
-                Process All Packed Orders
-              </Button>
-            </div>
+            )}
+
+            {planningMode === "auto" && (
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-semibold text-slate-900">All Orders – Automatic Processing</h3>
+                    <p className="text-xs text-slate-600">No manual order selection. All eligible packed customer-delivery orders are classified by the backend routing rules.</p>
+                  </div>
+                  <Badge className="bg-amber-100 text-amber-800">Active mode</Badge>
+                </div>
+                <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                  <SummaryStat label="Eligible packed orders" value={String(routeCandidates.length)} />
+                  <SummaryStat label="Automatic route classification" value={String(remainingAutomaticOrders.length)} tone="blue" />
+                  <SummaryStat label="Require route review" value={String(unlocated.length)} tone="amber" />
+                </div>
+                <div className="mt-3 flex flex-col gap-3 rounded-lg border border-amber-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-sm text-slate-600">Nearby / Same-District / Inter-District routes are assigned automatically. Orders with missing or invalid addresses remain in Route Review.</p>
+                  <Button className="shrink-0 bg-emerald-700 hover:bg-emerald-800" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
+                    <RefreshCw className="mr-2 h-4 w-4" /> Process All Packed Orders
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -1532,7 +1533,7 @@ export default function FarmerOrderMapPage() {
       )}
 
 
-      {selfDeliveryMethod === "route" && (
+      {planningMode === "route" && (
 <Card className="border-blue-200 bg-blue-50/30">
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -1732,7 +1733,7 @@ export default function FarmerOrderMapPage() {
       </Card>
       )}
 
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(240px,0.78fr)_minmax(0,1.45fr)_minmax(290px,0.9fr)]">
+      <div className={`grid items-start gap-4 xl:grid-cols-[minmax(240px,0.78fr)_minmax(0,1.45fr)_minmax(290px,0.9fr)] ${planningMode === "auto" ? "opacity-95" : ""}`}>
         <Card className="border-slate-200 shadow-sm">
           <CardHeader className="border-b bg-white py-3">
             <div className="flex items-center justify-between gap-2">
@@ -2272,15 +2273,15 @@ export default function FarmerOrderMapPage() {
       <Dialog open={processAllConfirmOpen} onOpenChange={setProcessAllConfirmOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Process All Packed Orders?</DialogTitle>
+            <DialogTitle>{planningMode === "auto" ? "Process All Packed Orders?" : "Process Selected Orders?"}</DialogTitle>
             <DialogDescription>
-              Review the delivery plan before processing. Selected orders will be assigned to Farmer Self-Delivery. Every other eligible packed customer-delivery order will be classified automatically by the backend routing rules.
+              {planningMode === "auto" ? "All eligible packed customer-delivery orders will be automatically classified. No orders will be assigned to Farmer Self-Delivery." : "Selected orders will be assigned to Farmer Self-Delivery. Every remaining eligible packed customer-delivery order will be classified automatically by the backend routing rules."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
             <SummaryStat label="Packed orders eligible" value={String(routeCandidates.length)} />
-            <SummaryStat label="Farmer Self-Delivery" value={String(selectedRouteIds.length)} tone="emerald" />
-            <SummaryStat label="Automatic routing" value={String(remainingAutomaticOrders.length)} tone="orange" />
+            {planningMode !== "auto" && <SummaryStat label="Farmer Self-Delivery" value={String(selectedRouteIds.length)} tone="emerald" />}
+            <SummaryStat label="Automatic routing" value={String(planningMode === "auto" ? routeCandidates.length : remainingAutomaticOrders.length)} tone="orange" />
             <SummaryStat label="Needs address / route review" value={String(unlocated.length)} tone="amber" />
           </div>
           <p className="text-xs text-muted-foreground">
