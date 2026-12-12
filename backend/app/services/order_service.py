@@ -1883,9 +1883,23 @@ class OrderService:
         processed: List[Dict[str, Any]] = []
         skipped: List[Dict[str, Any]] = []
         already_done: List[Dict[str, Any]] = []
+        ignored: List[Dict[str, Any]] = []
 
         def value(raw: Any) -> str:
             return str(getattr(raw, "value", raw) or "").strip().lower()
+
+        def normalize_route(order: Dict[str, Any]) -> str:
+            raw = value(
+                order.get("fulfillmentMethod")
+                or order.get("fulfillment_route")
+                or order.get("fulfillmentType")
+                or "farm_direct"
+            ).replace("-", "_").replace(" ", "_")
+            if raw in {"farmer", "farm", "farm_direct", "farmer_fulfillment", "direct_from_farmer"}:
+                return FulfillmentMethod.FARM_DIRECT.value
+            if raw in {"warehouse", "warehouse_fulfillment", "warehouse_route"}:
+                return FulfillmentMethod.WAREHOUSE.value
+            return raw
 
         for order in orders:
             oid = str(order.get("_id") or order.get("id") or "").strip()
@@ -1895,13 +1909,17 @@ class OrderService:
                 continue
 
             status = value(order.get("orderStatus") or order.get("status") or "pending")
-            route = value(order.get("fulfillmentMethod") or order.get("fulfillment_route"))
+            route = normalize_route(order)
             warehouse_stage = value(order.get("warehouseFulfillmentStage"))
             collection_status = value(order.get("warehouseCollectionStatus"))
 
             try:
+                # Cancelled/refunded/rejected orders and orders belonging to the
+                # other fulfillment route are not candidates for this button.
+                # Keep them out of the failure count: they were never meant to
+                # be processed by this action.
                 if status in {OrderStatus.CANCELLED.value, OrderStatus.REFUNDED.value, "rejected"}:
-                    skipped.append({"orderId": oid, "orderNumber": order_number, "reason": f"Order is {status} and cannot be bulk processed."})
+                    ignored.append({"orderId": oid, "orderNumber": order_number, "reason": f"Terminal order status: {status}."})
                     continue
 
                 if action in {"farmer_fulfillment", "warehouse_fulfillment", "warehouse_ready_for_pickup"}:
@@ -1910,11 +1928,11 @@ class OrderService:
                         if action == "farmer_fulfillment"
                         else FulfillmentMethod.WAREHOUSE.value
                     )
-                    if route not in ({expected_route, "farm_direct"} if expected_route == FulfillmentMethod.FARM_DIRECT.value else {expected_route}):
-                        skipped.append({
+                    if route != expected_route:
+                        ignored.append({
                             "orderId": oid,
                             "orderNumber": order_number,
-                            "reason": "Order fulfillment type does not match this button.",
+                            "reason": "Belongs to the other fulfillment workflow.",
                         })
                         continue
 
@@ -1953,7 +1971,7 @@ class OrderService:
                         already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Already in Processing; manual packing is next."})
                         continue
                     if status not in {OrderStatus.PENDING.value, OrderStatus.CONFIRMED.value}:
-                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": f"Farmer Fulfillment requires Pending or Confirmed status; current status is {status}."})
+                        ignored.append({"orderId": oid, "orderNumber": order_number, "reason": f"Not awaiting Farmer Fulfillment processing (current status: {status})."})
                         continue
 
                     if status == OrderStatus.PENDING.value:
@@ -1983,7 +2001,7 @@ class OrderService:
                         continue
 
                     if status not in {OrderStatus.PENDING.value, OrderStatus.CONFIRMED.value, OrderStatus.PROCESSING.value}:
-                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": f"Warehouse Fulfillment requires Pending, Confirmed or Processing status; current status is {status}."})
+                        ignored.append({"orderId": oid, "orderNumber": order_number, "reason": f"Not awaiting warehouse pickup preparation (current status: {status})."})
                         continue
 
                     if status == OrderStatus.PENDING.value:
@@ -2032,9 +2050,11 @@ class OrderService:
             "processedOrders": len(processed),
             "skippedOrders": len(skipped),
             "alreadyProcessedOrders": len(already_done),
+            "ignoredOrders": len(ignored),
             "processed": processed,
             "skipped": skipped,
             "alreadyProcessed": already_done,
+            "ignored": ignored,
         }
 
     @staticmethod

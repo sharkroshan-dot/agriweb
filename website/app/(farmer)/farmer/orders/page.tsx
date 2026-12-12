@@ -223,6 +223,7 @@ export default function FarmerOrdersPage() {
       const processed = Number(result?.processedOrders || 0);
       const skipped = Number(result?.skippedOrders || 0);
       const alreadyProcessed = Number(result?.alreadyProcessedOrders || 0);
+      const ignored = Number(result?.ignoredOrders || 0);
       const labels: Record<string, string> = {
         confirm: "confirmed",
         process: "moved to Processing",
@@ -254,9 +255,16 @@ export default function FarmerOrdersPage() {
       }
 
       if (processed === 0 && skipped === 0 && alreadyProcessed === 0) {
-        toast("No eligible orders were found for this fulfillment workflow.", { duration: 5000 });
+        toast(
+          ignored > 0
+            ? ignored + " unrelated, cancelled or non-actionable order(s) were safely left unchanged."
+            : "No eligible orders were found for this fulfillment workflow.",
+          { duration: 6000 },
+        );
       } else if (processed === 0 && alreadyProcessed > 0 && skipped === 0) {
-        toast("All matching orders have already reached their next workflow stage.", { duration: 6000 });
+        toast("All matching orders have already reached their next workflow stage." + (ignored ? " " + ignored + " unrelated order(s) were left unchanged." : ""), { duration: 6000 });
+      } else if (processed > 0 && ignored > 0) {
+        toast(ignored + " unrelated, cancelled or non-actionable order(s) were left unchanged.", { duration: 6000 });
       }
 
       await refetch();
