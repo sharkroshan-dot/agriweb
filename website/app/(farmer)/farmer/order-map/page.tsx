@@ -1271,7 +1271,7 @@ export default function FarmerOrderMapPage() {
                 {mapQuery.isFetching ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1.5 h-4 w-4" />}
                 Refresh
               </Button>
-              <Button size="sm" variant="outline" onClick={() => { setPlanningMode("auto"); setMapFilterMode("all"); setSelectedRouteIds([]); setSelectedStopId(null); setRouteMatches([]); }}>
+              <Button size="sm" variant="outline" onClick={showAllMapOrders}>
                 <ListChecks className="mr-1.5 h-4 w-4" /> All Orders
               </Button>
             </div>
