@@ -1903,12 +1903,17 @@ class OrderService:
             # fulfillmentMethod, so infer warehouse routing from their
             # persisted warehouse assignment/collection workflow instead of
             # silently treating every legacy order as farmer-direct.
+            # A raw method value on a fresh Pending order is not a route
+            # decision. Only trust it after the route-selection flag is true.
+            # This prevents legacy/default "farmer" values from sending every
+            # new order into Farmer Fulfillment before the workflow is selected.
+            route_selected = order.get("fulfillmentRouteSelected") is True
             raw_value = (
                 order.get("fulfillmentMethod")
                 or order.get("fulfillment_route")
                 or order.get("fulfillmentType")
                 or order.get("fulfillment_mode")
-            )
+            ) if route_selected else None
             raw = value(raw_value).replace("-", "_").replace(" ", "_")
             if raw in {"warehouse", "warehouse_fulfillment", "warehouse_route", "warehouse_delivery"}:
                 return FulfillmentMethod.WAREHOUSE.value
