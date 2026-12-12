@@ -262,7 +262,7 @@ export default function FarmerOrdersPage() {
           { duration: 6000 },
         );
       } else if (processed === 0 && alreadyProcessed > 0 && skipped === 0) {
-        toast("All matching orders have already reached their next workflow stage." + (ignored ? " " + ignored + " unrelated order(s) were left unchanged." : ""), { duration: 6000 });
+        toast("No new orders needed processing. " + alreadyProcessed + " matching order(s) were already at or beyond the next stage." + (ignored ? " " + ignored + " order(s) belonged to the other fulfillment route and were left unchanged." : ""), { duration: 8000 });
       } else if (processed > 0 && ignored > 0) {
         toast(ignored + " unrelated, cancelled or non-actionable order(s) were left unchanged.", { duration: 6000 });
       }
