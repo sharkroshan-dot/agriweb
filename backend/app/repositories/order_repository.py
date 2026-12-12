@@ -254,6 +254,18 @@ class OrderRepository(BaseRepository):
             logger.error(f"Error getting nearby ready orders: {str(e)}")
             return []
     
+    async def set_fulfillment_method(self, order_id: str, fulfillment_method: str) -> bool:
+        """Persist a normalized fulfillment route for a legacy order."""
+        try:
+            result = await self.collection.update_one(
+                {"_id": ObjectId(order_id), "deletedAt": None},
+                {"$set": {"fulfillmentMethod": fulfillment_method, "updatedAt": datetime.utcnow()}},
+            )
+            return result.matched_count == 1
+        except Exception as exc:
+            logger.error("Could not normalize fulfillment route for order %s: %s", order_id, exc)
+            return False
+
     async def update_order_status(
         self,
         order_id: str,
