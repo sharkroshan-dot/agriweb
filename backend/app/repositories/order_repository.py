@@ -259,7 +259,12 @@ class OrderRepository(BaseRepository):
         try:
             result = await self.collection.update_one(
                 {"_id": ObjectId(order_id), "deletedAt": None},
-                {"$set": {"fulfillmentMethod": fulfillment_method, "updatedAt": datetime.utcnow()}},
+                {"$set": {
+                    "fulfillmentMethod": fulfillment_method,
+                    "fulfillmentRouteSelected": True,
+                    "fulfillmentRouteVersion": 1,
+                    "updatedAt": datetime.utcnow(),
+                }},
             )
             return result.matched_count == 1
         except Exception as exc:
