@@ -222,18 +222,43 @@ export default function FarmerOrdersPage() {
       const result = response?.data || response;
       const processed = Number(result?.processedOrders || 0);
       const skipped = Number(result?.skippedOrders || 0);
+      const alreadyProcessed = Number(result?.alreadyProcessedOrders || 0);
       const labels: Record<string, string> = {
         confirm: "confirmed",
-        process: "processing started",
-        farmer_fulfillment: "advanced to Processing (manual packing is still required)",
-        warehouse_fulfillment: "processed through Ready for Warehouse Pickup",
-        warehouse_ready_for_pickup: "marked Ready for Warehouse Pickup",
+        process: "moved to Processing",
+        farmer_fulfillment: "moved to Processing; manual packing is next",
+        warehouse_fulfillment: "sent to the warehouse pickup workflow",
+        warehouse_ready_for_pickup: "sent to the warehouse pickup workflow",
       };
-      toast.success(
-        processed
-          ? processed + " order" + (processed === 1 ? "" : "s") + " " + labels[action] + (skipped ? " · " + skipped + " skipped" : "")
-          : "No orders are ready for " + (labels[action] || action),
-      );
+
+      if (processed > 0) {
+        toast.success(
+          processed + " order" + (processed === 1 ? "" : "s") + " " + labels[action],
+          { duration: 5000 },
+        );
+      }
+
+      const skippedItems = Array.isArray(result?.skipped) ? result.skipped : [];
+      const skippedReasons = [...new Set(
+        skippedItems
+          .map((item: any) => String(item?.reason || "").trim())
+          .filter(Boolean),
+      )];
+      if (skipped > 0) {
+        const preview = skippedReasons.slice(0, 2).join(" · ");
+        toast.error(
+          skipped + " order" + (skipped === 1 ? "" : "s") + " could not be processed" +
+          (preview ? ": " + preview : ". Open the order details and check its status."),
+          { duration: 9000 },
+        );
+      }
+
+      if (processed === 0 && skipped === 0 && alreadyProcessed === 0) {
+        toast("No eligible orders were found for this fulfillment workflow.", { duration: 5000 });
+      } else if (processed === 0 && alreadyProcessed > 0 && skipped === 0) {
+        toast("All matching orders have already reached their next workflow stage.", { duration: 6000 });
+      }
+
       await refetch();
       await availabilityQuery.refetch();
     } catch (error: any) {

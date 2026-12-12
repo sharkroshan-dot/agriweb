@@ -1868,156 +1868,174 @@ class OrderService:
 
     @staticmethod
     async def bulk_advance_farmer_orders(farmer_id: str, action: str) -> Dict[str, Any]:
-        """Apply exactly one farmer workflow step to all eligible orders."""
-        action = str(action).strip().lower()
-        orders = await order_repository.get_by_farmer(farmer_id, 0, 500, None)
-        processed, skipped = [], []
+        """Run the selected fulfillment workflow for every eligible farmer order.
+
+        Farmer Fulfillment stops at Processing so the farmer can pack manually.
+        Warehouse Fulfillment creates the warehouse collection handoff after
+        Processing; warehouse staff own all receiving, QC and packing stages.
+        Each order is isolated so one invalid order cannot stop the batch.
+        """
+        action = str(action or "").strip().lower()
+        if action not in {"confirm", "process", "farmer_fulfillment", "warehouse_fulfillment", "warehouse_ready_for_pickup"}:
+            raise ValueError("Unsupported bulk fulfillment action")
+
+        orders = await order_repository.get_by_farmer(farmer_id, 0, 500, None) or []
+        processed: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, Any]] = []
+        already_done: List[Dict[str, Any]] = []
+
+        def value(raw: Any) -> str:
+            return str(getattr(raw, "value", raw) or "").strip().lower()
 
         for order in orders:
-            oid = str(order["_id"])
-            status = str(order.get("orderStatus") or "pending")
-            route = str(order.get("fulfillmentMethod") or "")
-            stage = str(order.get("fulfillmentStage") or FulfillmentStage.PENDING.value)
+            oid = str(order.get("_id") or order.get("id") or "").strip()
+            order_number = order.get("orderNumber") or oid
+            if not oid:
+                skipped.append({"orderId": None, "orderNumber": order_number, "reason": "Order is missing its ID."})
+                continue
+
+            status = value(order.get("orderStatus") or order.get("status") or "pending")
+            route = value(order.get("fulfillmentMethod") or order.get("fulfillment_route"))
+            warehouse_stage = value(order.get("warehouseFulfillmentStage"))
+            collection_status = value(order.get("warehouseCollectionStatus"))
+
             try:
-                updated = None
-                if action == "confirm" and status == OrderStatus.PENDING.value:
-                    updated = await OrderService.update_order_status(
-                        oid, farmer_id, "farmer",
-                        OrderStatusUpdate(status=OrderStatus.CONFIRMED)
-                    )
-                elif action == "process" and status == OrderStatus.CONFIRMED.value:
-                    updated = await OrderService.update_order_status(
-                        oid, farmer_id, "farmer",
-                        OrderStatusUpdate(status=OrderStatus.PROCESSING)
-                    )
-                elif action in ("farmer_fulfillment", "warehouse_fulfillment"):
-                    # These buttons run the already-selected fulfillment route.
-                    # They must never change fulfillmentMethod: that decision was
-                    # made when the customer placed the order / route was assigned.
+                if status in {OrderStatus.CANCELLED.value, OrderStatus.REFUNDED.value, "rejected"}:
+                    skipped.append({"orderId": oid, "orderNumber": order_number, "reason": f"Order is {status} and cannot be bulk processed."})
+                    continue
+
+                if action in {"farmer_fulfillment", "warehouse_fulfillment", "warehouse_ready_for_pickup"}:
                     expected_route = (
                         FulfillmentMethod.FARM_DIRECT.value
                         if action == "farmer_fulfillment"
                         else FulfillmentMethod.WAREHOUSE.value
                     )
-                    if route != expected_route:
+                    if route not in ({expected_route, "farm_direct"} if expected_route == FulfillmentMethod.FARM_DIRECT.value else {expected_route}):
                         skipped.append({
                             "orderId": oid,
-                            "orderNumber": order.get("orderNumber"),
-                            "reason": (
-                                "Order is not assigned to Farmer Fulfillment"
-                                if action == "farmer_fulfillment"
-                                else "Order is not assigned to Warehouse Fulfillment"
-                            ),
+                            "orderNumber": order_number,
+                            "reason": "Order fulfillment type does not match this button.",
                         })
                         continue
 
-                    # Warehouse fulfillment must have a valid destination
-                    # warehouse before advancing any status.
-                    if action == "warehouse_fulfillment":
-                        warehouse_id = await OrderService.get_farmer_warehouse(
-                            farmer_id,
-                            str(order.get("warehouseId") or "") or None,
-                        )
-                        if not warehouse_id:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "No active warehouse is linked to this farmer.",
-                            })
-                            continue
+                # The standalone confirm/process controls remain single-stage
+                # actions. The two fulfillment buttons run both stages.
+                if action == "confirm":
+                    if status != OrderStatus.PENDING.value:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Not pending; no change needed."})
+                        continue
+                    updated = await OrderService.update_order_status(
+                        oid, farmer_id, "farmer",
+                        OrderStatusUpdate(status=OrderStatus.CONFIRMED),
+                    )
+                    if not updated:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Order confirmation was rejected. Check stock availability and order ownership."})
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "confirmed"})
+                    continue
 
-                    # Automatically complete the farmer-owned Confirm -> Processing
-                    # stages. Packing is deliberately excluded for both routes:
-                    # Farmer Fulfillment packing remains manual; Warehouse
-                    # Fulfillment packing belongs to the warehouse packing team.
+                if action == "process":
+                    if status != OrderStatus.CONFIRMED.value:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Order is not waiting for the Processing step."})
+                        continue
+                    updated = await OrderService.update_order_status(
+                        oid, farmer_id, "farmer",
+                        OrderStatusUpdate(status=OrderStatus.PROCESSING),
+                    )
+                    if not updated:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Could not move the confirmed order into Processing."})
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "processing"})
+                    continue
+
+                if action == "farmer_fulfillment":
+                    if status == OrderStatus.PROCESSING.value:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Already in Processing; manual packing is next."})
+                        continue
+                    if status not in {OrderStatus.PENDING.value, OrderStatus.CONFIRMED.value}:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": f"Farmer Fulfillment requires Pending or Confirmed status; current status is {status}."})
+                        continue
+
                     if status == OrderStatus.PENDING.value:
                         confirmed = await OrderService.update_order_status(
                             oid, farmer_id, "farmer",
                             OrderStatusUpdate(status=OrderStatus.CONFIRMED),
                         )
                         if not confirmed:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "Could not confirm order",
-                            })
+                            skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Could not confirm order. Check stock availability and order ownership."})
+                            continue
+
+                    started = await OrderService.update_order_status(
+                        oid, farmer_id, "farmer",
+                        OrderStatusUpdate(status=OrderStatus.PROCESSING),
+                    )
+                    if not started:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Order was confirmed but could not be moved into Processing."})
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "processing", "nextStep": "Manual packing in Packing & Checking"})
+                    continue
+
+                if action in {"warehouse_fulfillment", "warehouse_ready_for_pickup"}:
+                    if warehouse_stage in {"pickup_requested", "collection_team_assigned", "collection_en_route", "collection_arrived", "collected", "collection_departed", "received"} or collection_status in {
+                        "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm", "collected", "departed_farm", "arrived_warehouse"
+                    }:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": "ready_for_pickup", "message": "Warehouse pickup has already been requested."})
+                        continue
+
+                    if status not in {OrderStatus.PENDING.value, OrderStatus.CONFIRMED.value, OrderStatus.PROCESSING.value}:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": f"Warehouse Fulfillment requires Pending, Confirmed or Processing status; current status is {status}."})
+                        continue
+
+                    if status == OrderStatus.PENDING.value:
+                        confirmed = await OrderService.update_order_status(
+                            oid, farmer_id, "farmer",
+                            OrderStatusUpdate(status=OrderStatus.CONFIRMED),
+                        )
+                        if not confirmed:
+                            skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Could not confirm order. Check stock availability and order ownership."})
                             continue
                         status = OrderStatus.CONFIRMED.value
 
                     if status == OrderStatus.CONFIRMED.value:
-                        updated = await OrderService.update_order_status(
+                        started = await OrderService.update_order_status(
                             oid, farmer_id, "farmer",
                             OrderStatusUpdate(status=OrderStatus.PROCESSING),
                         )
-                        if not updated:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "Could not move confirmed order into Processing",
-                            })
+                        if not started:
+                            skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Order was confirmed but could not be moved into Processing."})
                             continue
-                    elif status == OrderStatus.PROCESSING.value:
-                        # Idempotent retry: do not repeat the status transition.
-                        updated = order
-                    else:
+
+                    # Create the collection request only after the order is
+                    # persisted as Processing. Do not report success unless the
+                    # warehouse handoff was actually created/reconciled.
+                    pickup_ready = await OrderService.mark_warehouse_ready_for_pickup(oid, farmer_id)
+                    if not pickup_ready:
+                        refreshed = await order_repository.get_by_id(oid) or {}
+                        current_stage = value(refreshed.get("warehouseFulfillmentStage"))
                         skipped.append({
                             "orderId": oid,
-                            "orderNumber": order.get("orderNumber"),
-                            "reason": "Order must be Pending, Confirmed, or Processing",
+                            "orderNumber": order_number,
+                            "reason": "Order reached Processing, but warehouse pickup could not be created. Check the farmer's active warehouse, farm address/location, order items and incoming-stock/collection records.",
+                            "currentStatus": value(refreshed.get("orderStatus")) or "processing",
+                            "warehouseStage": current_stage or None,
                         })
                         continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "ready_for_pickup", "nextStep": "Warehouse collection and warehouse-team packing"})
+                    continue
 
-                    if action == "warehouse_fulfillment":
-                        # Publish the warehouse collection handoff only after the
-                        # order is Processing. This creates/reconciles the farm
-                        # collection work; warehouse staff own all later packing.
-                        pickup_ready = await OrderService.mark_warehouse_ready_for_pickup(
-                            oid, farmer_id
-                        )
-                        if not pickup_ready:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "Order reached Processing, but warehouse pickup could not be prepared. Check the linked warehouse, farm location, and incoming-stock record.",
-                            })
-                            continue
-                        updated = pickup_ready
-                    # Farmer Fulfillment intentionally stops at Processing.
-                    # The farmer must manually pack it in Packing & Checking.
-                elif action == "warehouse_ready_for_pickup":
-                    # Bulk action for warehouse fulfillment: only publish orders
-                    # that already have the warehouse route and a prepared
-                    # incoming-stock record. The per-order service remains the
-                    # single source of truth for eligibility and idempotency.
-                    if (
-                        route == FulfillmentMethod.WAREHOUSE.value
-                        and status == OrderStatus.PROCESSING.value
-                    ):
-                        updated = await OrderService.mark_warehouse_ready_for_pickup(
-                            oid, farmer_id
-                        )
-                        if not updated:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "No scheduled warehouse incoming-stock record is ready to publish, or the order is not eligible.",
-                            })
-                            continue
-                elif action == "pack" and route == FulfillmentMethod.FARM_DIRECT.value and status == OrderStatus.PROCESSING.value and stage == FulfillmentStage.PENDING.value:
-                    # Actual packing quantities must be entered through the final
-                    # packing endpoint; never auto-claim the ordered quantity.
-                    skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": "Actual packed quantities require the packing form"})
-                elif action == "dispatch" and route == FulfillmentMethod.FARM_DIRECT.value and status == OrderStatus.PROCESSING.value and stage == FulfillmentStage.PACKED.value:
-                    skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": "Dispatch is selected in the Farmer Order Map after delivery decision"})
-                if updated:
-                    processed.append({"orderId": oid, "orderNumber": order.get("orderNumber")})
-                else:
-                    skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": "Not eligible for this step"})
             except Exception as exc:
-                logger.warning("Bulk farmer action failed for %s: %s", oid, exc)
-                skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": str(exc)})
+                logger.exception("Bulk fulfillment action %s failed for order %s", action, oid)
+                skipped.append({"orderId": oid, "orderNumber": order_number, "reason": str(exc) or "Unexpected processing error."})
 
-        return {"action": action, "processedOrders": len(processed), "skippedOrders": len(skipped), "processed": processed, "skipped": skipped}
+        return {
+            "action": action,
+            "processedOrders": len(processed),
+            "skippedOrders": len(skipped),
+            "alreadyProcessedOrders": len(already_done),
+            "processed": processed,
+            "skipped": skipped,
+            "alreadyProcessed": already_done,
+        }
 
     @staticmethod
     async def bulk_run_farmer_workflow(farmer_id: str) -> Dict[str, Any]:
