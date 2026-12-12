@@ -48,6 +48,8 @@ export interface ApiRequestOptions {
   params?: Record<string, string | number | boolean | undefined>;
   headers?: HeadersInit;
   body?: unknown;
+  /** Optional per-request timeout override for long-running bulk workflows. */
+  timeoutMs?: number;
 }
 
 function humanizeApiValidationError(fieldValue: unknown, messageValue: unknown): string {
@@ -155,7 +157,7 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
   let response: Response;
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), Math.max(1000, options.timeoutMs ?? 15000));
     try {
       response = await fetch(url, {
         method,
