@@ -1203,7 +1203,8 @@ class OrderService:
         
         # Check permissions based on role and status transition
         # Support legacy order documents that stored the canonical status in `status`.
-        current_status = order.get("orderStatus") or order.get("status")
+        # Keep transition validation aligned with the Farmer Orders UI and legacy status alias.
+        current_status = order.get("status") or order.get("orderStatus")
         new_status = data.status
         
         # Validate status transition
@@ -1927,7 +1928,10 @@ class OrderService:
                 skipped.append({"orderId": None, "orderNumber": order_number, "reason": "Order is missing its ID."})
                 continue
 
-            status = value(order.get("orderStatus") or order.get("status") or "pending")
+            # Match the Farmer Orders UI, which displays `status` before `orderStatus`.
+            # Older records can contain conflicting aliases; using orderStatus first
+            # made a visibly Pending order look Processing/Completed to this workflow.
+            status = value(order.get("status") or order.get("orderStatus") or "pending")
             route = normalize_route(order)
             if status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"}:
                 # A Pending order has not entered either fulfillment workflow
