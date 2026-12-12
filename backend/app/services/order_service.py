@@ -1890,17 +1890,32 @@ class OrderService:
             return str(getattr(raw, "value", raw) or "").strip().lower()
 
         def normalize_route(order: Dict[str, Any]) -> str:
-            raw = value(
+            # Explicit checkout route always wins. Older orders may have no
+            # fulfillmentMethod, so infer warehouse routing from their
+            # persisted warehouse assignment/collection workflow instead of
+            # silently treating every legacy order as farmer-direct.
+            raw_value = (
                 order.get("fulfillmentMethod")
                 or order.get("fulfillment_route")
                 or order.get("fulfillmentType")
-                or "farm_direct"
-            ).replace("-", "_").replace(" ", "_")
-            if raw in {"farmer", "farm", "farm_direct", "farmer_fulfillment", "direct_from_farmer"}:
-                return FulfillmentMethod.FARM_DIRECT.value
-            if raw in {"warehouse", "warehouse_fulfillment", "warehouse_route"}:
+                or order.get("fulfillment_mode")
+            )
+            raw = value(raw_value).replace("-", "_").replace(" ", "_")
+            if raw in {"warehouse", "warehouse_fulfillment", "warehouse_route", "warehouse_delivery"}:
                 return FulfillmentMethod.WAREHOUSE.value
-            return raw
+            if raw in {"farmer", "farm", "farm_direct", "farmer_fulfillment", "direct_from_farmer", "farmer_direct"}:
+                return FulfillmentMethod.FARM_DIRECT.value
+            warehouse_signals = (
+                order.get("warehouseId")
+                or order.get("sourceWarehouseId")
+                or order.get("warehouseSelection")
+                or order.get("warehouseFulfillmentStage")
+                or order.get("warehouseCollectionStatus")
+                or order.get("warehousePickup")
+            )
+            if warehouse_signals:
+                return FulfillmentMethod.WAREHOUSE.value
+            return FulfillmentMethod.FARM_DIRECT.value
 
         for order in orders:
             oid = str(order.get("_id") or order.get("id") or "").strip()
@@ -1911,6 +1926,13 @@ class OrderService:
 
             status = value(order.get("orderStatus") or order.get("status") or "pending")
             route = normalize_route(order)
+            if route in {FulfillmentMethod.FARM_DIRECT.value, FulfillmentMethod.WAREHOUSE.value}:
+                stored_route = value(order.get("fulfillmentMethod"))
+                if not stored_route:
+                    # Persist the inferred route so subsequent status guards
+                    # and warehouse handoff creation use the same decision.
+                    if await order_repository.set_fulfillment_method(oid, route):
+                        order["fulfillmentMethod"] = route
             warehouse_stage = value(order.get("warehouseFulfillmentStage"))
             collection_status = value(order.get("warehouseCollectionStatus"))
 
