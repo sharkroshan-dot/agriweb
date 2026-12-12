@@ -230,16 +230,19 @@ export default function PickupRoutesPage() {
     const identityOf = (job: Job) => {
       const eventId = String(job.eventFulfillmentId || "").trim();
       if (eventId) return "event:" + eventId;
-      const incomingId = String(job.incomingStockId || job.incomingId || "").trim();
-      if (incomingId) return "incoming:" + incomingId;
+
+      // A single customer order can have multiple incoming-stock/collection
+      // documents due to legacy reconciliation. Those document IDs must not
+      // make the same order line appear more than once in Pickup Routes.
       const orderId = String(job.orderId || job.b2bOrderId || job.originalOrderId || "").trim();
       const productId = String(job.productId || "").trim();
       const variantId = String(job.variantId || "").trim();
-      const batchId = String(job.batchId || "").trim();
-      const collectionTypeValue = String(job.collectionType || "bulk_harvest").trim().toLowerCase();
-      if (orderId && (productId || variantId || batchId)) {
-        return ["order-line", orderId, productId, variantId, batchId, collectionTypeValue].join(":");
+      if (orderId) {
+        return ["order-line", orderId, productId || "no-product", variantId || "no-variant"].join(":");
       }
+
+      const incomingId = String(job.incomingStockId || job.incomingId || "").trim();
+      if (incomingId) return "incoming:" + incomingId;
       return "job:" + idOf(job);
     };
     const unique = new Map<string, Job>();
