@@ -395,12 +395,28 @@ export default function FarmerOrdersPage() {
     });
   }, [orders]);
 
-  const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
+  const normalizedSearch = searchQuery.trim().toLocaleLowerCase().replace(/[_-]+/g, " ").replace(/\\s+/g, " ");
+  const searchableStatuses = [
+    { value: "pending", label: "pending", aliases: ["pending"] },
+    { value: "confirmed", label: "confirmed", aliases: ["confirmed"] },
+    { value: "processing", label: "processing", aliases: ["processing", "in process"] },
+    { value: "ready_for_delivery", label: "ready for delivery", aliases: ["ready for delivery", "ready delivery"] },
+    { value: "ready_for_pickup", label: "ready for pickup", aliases: ["ready for pickup", "ready pickup"] },
+    { value: "dispatched", label: "dispatched", aliases: ["dispatched", "dispatch"] },
+    { value: "in_transit", label: "in transit", aliases: ["in transit", "transit"] },
+    { value: "delivered", label: "delivered", aliases: ["delivered", "delivery completed"] },
+    { value: "cancelled", label: "cancelled", aliases: ["cancelled", "canceled"] },
+  ];
+  const statusSearchMatch = searchableStatuses.find((item) => item.aliases.includes(normalizedSearch));
   const filteredOrderList = useMemo(() => orderList.filter((order: any) => {
     const status = getDisplayStatus(order);
-    const matchesStatus = statusFilter === "all" || status === statusFilter;
+    // Typing an exact status name in the search box searches all orders in that status,
+    // independently of the currently selected status tab.
+    const matchesStatus = statusSearchMatch
+      ? status === statusSearchMatch.value
+      : statusFilter === "all" || status === statusFilter;
     if (!matchesStatus) return false;
-    if (!normalizedSearch) return true;
+    if (!normalizedSearch || statusSearchMatch) return true;
     const searchableValues = [
       order.orderNumber,
       order.id,
@@ -412,7 +428,7 @@ export default function FarmerOrdersPage() {
       ...(Array.isArray(order.items) ? order.items.flatMap((item: any) => [item.productName, item.name, item.productId]) : []),
     ];
     return searchableValues.some((value) => String(value || "").toLocaleLowerCase().includes(normalizedSearch));
-  }), [orderList, statusFilter, normalizedSearch]);
+  }), [orderList, statusFilter, normalizedSearch, statusSearchMatch]);
 
   const orderStats = useMemo(() => {
     const count = (predicate: (order: any, status: string) => boolean) =>
@@ -421,6 +437,7 @@ export default function FarmerOrdersPage() {
       total: orderList.length,
       pending: count((_order, status) => status === "pending"),
       processing: count((_order, status) => status === "processing"),
+      readyForDelivery: count((_order, status) => status === "ready_for_delivery"),
       readyForPickup: count((_order, status) => status === "ready_for_pickup"),
       inTransit: count((_order, status) => status === "dispatched" || status === "in_transit"),
       delivered: count((_order, status) => status === "delivered" || status === "picked_up"),
@@ -558,10 +575,19 @@ export default function FarmerOrdersPage() {
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search order number, customer or product..."
+                placeholder="Search order ID, customer, product or status (e.g. Ready for Delivery)..."
                 aria-label="Search orders"
                 className="h-11 w-full rounded-lg border border-slate-200 bg-white pl-10 pr-4 text-sm text-slate-900 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
               />
+              {statusSearchMatch && (
+                <div className="absolute left-0 right-0 top-full z-20 mt-1 rounded-lg border border-emerald-200 bg-white p-3 text-sm shadow-lg">
+                  <span className="text-slate-500">Filtering by order status</span>
+                  <div className="mt-1 flex items-center justify-between gap-2 font-semibold text-emerald-800">
+                    <span>{statusSearchMatch.label.replace(/\\b\\w/g, (letter) => letter.toUpperCase())}</span>
+                    <span>{orderList.filter((order: any) => getDisplayStatus(order) === statusSearchMatch.value).length} orders</span>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -588,6 +614,7 @@ export default function FarmerOrdersPage() {
               { value: "pending", label: "Pending", count: orderStats.pending },
               { value: "confirmed", label: "Confirmed", count: orderStats.confirmed },
               { value: "processing", label: "Processing", count: orderStats.processing },
+              { value: "ready_for_delivery", label: "Ready for Delivery", count: orderStats.readyForDelivery },
               { value: "ready_for_pickup", label: "Ready for pickup", count: orderStats.readyForPickup },
               { value: "dispatched", label: "Dispatched", count: orderList.filter((order: any) => getDisplayStatus(order) === "dispatched").length },
               { value: "in_transit", label: "In transit", count: orderStats.inTransit },
@@ -612,7 +639,7 @@ export default function FarmerOrdersPage() {
             ))}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
-            <span>Showing {filteredOrderList.length} of {orderList.length} orders</span>
+            <span>Showing {filteredOrderList.length} of {orderList.length} orders{statusSearchMatch ? ` · Status: ${statusSearchMatch.label}` : ""}</span>
             <span>Orders refresh automatically every 15 seconds</span>
           </div>
         </CardContent>
