@@ -1330,210 +1330,6 @@ export default function FarmerOrderMapPage() {
             )}
 
             {planningMode === "route" && (
-              <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-semibold text-slate-900">Route Based Delivery Planning</h3>
-                    <p className="text-xs text-slate-600">Choose a start and destination, find orders along the road route, and select orders for self-delivery.</p>
-                  </div>
-                  <Badge className="bg-blue-100 text-blue-800">Active mode</Badge>
-                </div>
-                <p className="mt-3 text-sm text-slate-600">Use the route planner below to choose your start and destination, then select orders along your route. Remaining eligible orders will be automatically classified.</p>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white p-3">
-                  <p className="text-sm text-slate-600">{routeMatches.length} orders found along route · {selectedRouteIds.length} selected for self-delivery.</p>
-                  <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
-                    <UserCheck className="mr-2 h-4 w-4" /> Process Selected Orders
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {planningMode === "auto" && (
-              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-semibold text-slate-900">All Orders – Automatic Processing</h3>
-                    <p className="text-xs text-slate-600">No manual order selection. All eligible packed customer-delivery orders are classified by the backend routing rules.</p>
-                  </div>
-                  <Badge className="bg-amber-100 text-amber-800">Active mode</Badge>
-                </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                  <SummaryStat label="Eligible packed orders" value={String(routeCandidates.length)} />
-                  <SummaryStat label="Automatic route classification" value={String(remainingAutomaticOrders.length)} tone="blue" />
-                  <SummaryStat label="Require route review" value={String(unlocated.length)} tone="amber" />
-                </div>
-                <div className="mt-3 flex flex-col gap-3 rounded-lg border border-amber-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-sm text-slate-600">Nearby / Same-District / Inter-District routes are assigned automatically. Orders with missing or invalid addresses remain in Route Review.</p>
-                  <Button className="shrink-0 bg-emerald-700 hover:bg-emerald-800" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
-                    <RefreshCw className="mr-2 h-4 w-4" /> Process All Packed Orders
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-      {lastPlanResult && (
-        <Card className="border-emerald-200 bg-emerald-50/60">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base text-emerald-900">Delivery Plan Confirmed</CardTitle>
-            <CardDescription className="text-emerald-800">
-              Selected orders were assigned to Farmer Self Delivery. Every other eligible packed delivery order was evaluated for automatic distance routing; review any pending or skipped orders below.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <SummaryStat label="Self Delivery" value={String(lastPlanResult.selfCount)} tone="emerald" />
-              <SummaryStat label="Automatic Routes Decided" value={String(lastPlanResult.automaticCount ?? lastPlanResult.partnerCount)} tone="blue" />
-              <SummaryStat label="Nearby → Partner" value={String(lastPlanResult.automaticNearbyCount ?? lastPlanResult.nearbyCount)} tone="blue" />
-              <SummaryStat label="Long Distance → Warehouse" value={String(lastPlanResult.automaticLongDistanceCount ?? lastPlanResult.longDistanceCount)} tone="violet" />
-              <SummaryStat label="Waiting for Resources" value={String(lastPlanResult.pendingResources?.length ?? 0)} tone="orange" />
-            </div>
-            {lastPlanResult.routingValidationVersion !== "farmer-packing-v2" && (
-              <p className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">
-                <strong>Backend version mismatch.</strong> The delivery API did not return the current packing-validation marker. The website and backend may be running different code versions. Pull the latest branch and restart/redeploy the FastAPI backend before testing this workflow again.
-              </p>
-            )}
-            {lastPlanResult.pendingResources?.length > 0 && (
-              <p className="mt-3 rounded-lg border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">
-                {lastPlanResult.pendingResources.length} order{lastPlanResult.pendingResources.length === 1 ? " is" : "s are"} classified for partner delivery, but a required warehouse/local hub is not available yet. These orders are pending handoff, not ready for final delivery.
-              </p>
-            )}
-            {lastPlanResult.skipped?.length > 0 && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <p className="font-semibold">{lastPlanResult.skipped.length} order action{lastPlanResult.skipped.length === 1 ? "" : "s"} need attention.</p>
-                <ul className="mt-1 list-disc pl-4">
-                  {lastPlanResult.skipped.slice(0, 8).map((item: any) => (
-                    <li key={String(item.orderId)}>
-                      <span>{String(item.orderNumber || item.orderId || "Order")}: {String(item.reason || "Could not complete automatically")}</span>
-                      {(item.fulfillmentStage !== undefined || item.packingComplete !== undefined || item.orderStatus !== undefined) && (
-                        <span className="mt-1 block font-mono text-[11px] text-amber-800">
-                          Current state: stage={String(item.fulfillmentStage ?? "unknown")} · packingComplete={String(item.packingComplete ?? "unset")} · status={String(item.orderStatus ?? "unknown")}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {confirmedOrderIds.length > 0 && (
-        <Card className="border-blue-200 bg-blue-50/50 shadow-sm">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-blue-950">
-              <CheckCircle className="h-5 w-5 text-emerald-600" />
-              Orders Confirmed
-            </CardTitle>
-            <CardDescription className="text-blue-800">
-              {confirmedOrderIds.length} order{confirmedOrderIds.length === 1 ? "" : "s"} confirmed for delivery planning. Continue to Smart Route to review the route and start the next delivery step. The Delivery Calendar remains a separate date-based schedule view.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap items-center gap-2">
-            <Badge variant="success" className="gap-1.5"><CalendarDays className="h-3.5 w-3.5" />Delivery schedule updated</Badge>
-            <Button className="bg-emerald-600 hover:bg-emerald-700" onClick={() => { window.location.href = `/farmer/smart-route?orderIds=${encodeURIComponent(confirmedOrderIds.join(","))}`; }}>
-              <Sparkles className="mr-1.5 h-4 w-4" />Continue to Smart Route
-            </Button>
-          </CardContent>
-        </Card>
-      )}
-
-      {(activeJobs.length > 0 || stuckJobs.length > 0) && (
-        <Card>
-          <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Truck className="h-5 w-5 text-blue-600" />
-                Delivery Marketplace
-              </CardTitle>
-              <CardDescription>
-                Jobs opened for delivery partners. The first eligible partner to accept wins —
-                atomic claim means two partners can never take the same order.
-              </CardDescription>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant="warning" className="gap-1.5">
-                <Timer className="h-3.5 w-3.5" /> {waitingForPartner} waiting
-              </Badge>
-              {stuckJobs.length > 0 && (
-                <Badge variant="destructive" className="gap-1.5">
-                  <AlertTriangle className="h-3.5 w-3.5" /> {stuckJobs.length} expired
-                </Badge>
-              )}
-            </div>
-          </CardHeader>
-          <CardContent className="max-h-[360px] space-y-3 overflow-y-auto">
-            {[...activeJobs, ...stuckJobs].map((job) => {
-              const isStuck = job.status === "no_partner_found" || job.status === "expired";
-              const isAccepted = job.status === "accepted";
-              return (
-                <div key={job.id} className="rounded-lg border p-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold">#{job.orderNumber || "Order"}</p>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        {job.distanceKm != null ? `${job.distanceKm} km` : "—"} · {job.weightKg ?? 0} kg ·{" "}
-                        {formatPrice(job.earnings)} earnings · {job.eligibleCount ?? 0} partner
-                        {(job.eligibleCount ?? 0) === 1 ? "" : "s"} notified
-                      </p>
-                      {isAccepted && job.partnerName && (
-                        <p className="mt-1 text-xs font-medium text-emerald-700">
-                          Partner: {job.partnerName}
-                          {job.partnerPhone ? ` · ${job.partnerPhone}` : ""}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {!isAccepted && !isStuck && <JobCountdown expiresAt={job.expiresAt} />}
-                      {isAccepted && <Badge variant="success">Partner Assigned</Badge>}
-                      {isStuck && <Badge variant="destructive">No Partner Found</Badge>}
-                    </div>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {isStuck && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={extendJobMutation.isPending}
-                          onClick={() => extendJobMutation.mutate({ orderId: job.orderId })}
-                        >
-                          <Timer className="mr-1 h-3.5 w-3.5" /> Reopen for Partners
-                        </Button>
-                      </>
-                    )}
-                    {job.status === "open" && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={extendJobMutation.isPending}
-                          onClick={() => extendJobMutation.mutate({ orderId: job.orderId })}
-                        >
-                          <Timer className="mr-1 h-3.5 w-3.5" /> Extend 2h
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={closeJobMutation.isPending}
-                          onClick={() => closeJobMutation.mutate(job.orderId)}
-                        >
-                          Close
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      )}
-
-
-      {planningMode === "route" && (
 <Card className="border-blue-200 bg-blue-50/30">
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -1731,7 +1527,193 @@ export default function FarmerOrderMapPage() {
           )}
         </CardContent>
       </Card>
+            )}
+
+            {planningMode === "auto" && (
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-semibold text-slate-900">All Orders – Automatic Processing</h3>
+                    <p className="text-xs text-slate-600">No manual order selection. All eligible packed customer-delivery orders are classified by the backend routing rules.</p>
+                  </div>
+                  <Badge className="bg-amber-100 text-amber-800">Active mode</Badge>
+                </div>
+                <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                  <SummaryStat label="Eligible packed orders" value={String(routeCandidates.length)} />
+                  <SummaryStat label="Automatic route classification" value={String(remainingAutomaticOrders.length)} tone="blue" />
+                  <SummaryStat label="Require route review" value={String(unlocated.length)} tone="amber" />
+                </div>
+                <div className="mt-3 flex flex-col gap-3 rounded-lg border border-amber-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-sm text-slate-600">Nearby / Same-District / Inter-District routes are assigned automatically. Orders with missing or invalid addresses remain in Route Review.</p>
+                  <Button className="shrink-0 bg-emerald-700 hover:bg-emerald-800" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
+                    <RefreshCw className="mr-2 h-4 w-4" /> Process All Packed Orders
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+      {lastPlanResult && (
+        <Card className="border-emerald-200 bg-emerald-50/60">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base text-emerald-900">Delivery Plan Confirmed</CardTitle>
+            <CardDescription className="text-emerald-800">
+              Selected orders were assigned to Farmer Self Delivery. Every other eligible packed delivery order was evaluated for automatic distance routing; review any pending or skipped orders below.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <SummaryStat label="Self Delivery" value={String(lastPlanResult.selfCount)} tone="emerald" />
+              <SummaryStat label="Automatic Routes Decided" value={String(lastPlanResult.automaticCount ?? lastPlanResult.partnerCount)} tone="blue" />
+              <SummaryStat label="Nearby → Partner" value={String(lastPlanResult.automaticNearbyCount ?? lastPlanResult.nearbyCount)} tone="blue" />
+              <SummaryStat label="Long Distance → Warehouse" value={String(lastPlanResult.automaticLongDistanceCount ?? lastPlanResult.longDistanceCount)} tone="violet" />
+              <SummaryStat label="Waiting for Resources" value={String(lastPlanResult.pendingResources?.length ?? 0)} tone="orange" />
+            </div>
+            {lastPlanResult.routingValidationVersion !== "farmer-packing-v2" && (
+              <p className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+                <strong>Backend version mismatch.</strong> The delivery API did not return the current packing-validation marker. The website and backend may be running different code versions. Pull the latest branch and restart/redeploy the FastAPI backend before testing this workflow again.
+              </p>
+            )}
+            {lastPlanResult.pendingResources?.length > 0 && (
+              <p className="mt-3 rounded-lg border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">
+                {lastPlanResult.pendingResources.length} order{lastPlanResult.pendingResources.length === 1 ? " is" : "s are"} classified for partner delivery, but a required warehouse/local hub is not available yet. These orders are pending handoff, not ready for final delivery.
+              </p>
+            )}
+            {lastPlanResult.skipped?.length > 0 && (
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <p className="font-semibold">{lastPlanResult.skipped.length} order action{lastPlanResult.skipped.length === 1 ? "" : "s"} need attention.</p>
+                <ul className="mt-1 list-disc pl-4">
+                  {lastPlanResult.skipped.slice(0, 8).map((item: any) => (
+                    <li key={String(item.orderId)}>
+                      <span>{String(item.orderNumber || item.orderId || "Order")}: {String(item.reason || "Could not complete automatically")}</span>
+                      {(item.fulfillmentStage !== undefined || item.packingComplete !== undefined || item.orderStatus !== undefined) && (
+                        <span className="mt-1 block font-mono text-[11px] text-amber-800">
+                          Current state: stage={String(item.fulfillmentStage ?? "unknown")} · packingComplete={String(item.packingComplete ?? "unset")} · status={String(item.orderStatus ?? "unknown")}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
+
+      {confirmedOrderIds.length > 0 && (
+        <Card className="border-blue-200 bg-blue-50/50 shadow-sm">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-blue-950">
+              <CheckCircle className="h-5 w-5 text-emerald-600" />
+              Orders Confirmed
+            </CardTitle>
+            <CardDescription className="text-blue-800">
+              {confirmedOrderIds.length} order{confirmedOrderIds.length === 1 ? "" : "s"} confirmed for delivery planning. Continue to Smart Route to review the route and start the next delivery step. The Delivery Calendar remains a separate date-based schedule view.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center gap-2">
+            <Badge variant="success" className="gap-1.5"><CalendarDays className="h-3.5 w-3.5" />Delivery schedule updated</Badge>
+            <Button className="bg-emerald-600 hover:bg-emerald-700" onClick={() => { window.location.href = `/farmer/smart-route?orderIds=${encodeURIComponent(confirmedOrderIds.join(","))}`; }}>
+              <Sparkles className="mr-1.5 h-4 w-4" />Continue to Smart Route
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {(activeJobs.length > 0 || stuckJobs.length > 0) && (
+        <Card>
+          <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Truck className="h-5 w-5 text-blue-600" />
+                Delivery Marketplace
+              </CardTitle>
+              <CardDescription>
+                Jobs opened for delivery partners. The first eligible partner to accept wins —
+                atomic claim means two partners can never take the same order.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant="warning" className="gap-1.5">
+                <Timer className="h-3.5 w-3.5" /> {waitingForPartner} waiting
+              </Badge>
+              {stuckJobs.length > 0 && (
+                <Badge variant="destructive" className="gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5" /> {stuckJobs.length} expired
+                </Badge>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="max-h-[360px] space-y-3 overflow-y-auto">
+            {[...activeJobs, ...stuckJobs].map((job) => {
+              const isStuck = job.status === "no_partner_found" || job.status === "expired";
+              const isAccepted = job.status === "accepted";
+              return (
+                <div key={job.id} className="rounded-lg border p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">#{job.orderNumber || "Order"}</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {job.distanceKm != null ? `${job.distanceKm} km` : "—"} · {job.weightKg ?? 0} kg ·{" "}
+                        {formatPrice(job.earnings)} earnings · {job.eligibleCount ?? 0} partner
+                        {(job.eligibleCount ?? 0) === 1 ? "" : "s"} notified
+                      </p>
+                      {isAccepted && job.partnerName && (
+                        <p className="mt-1 text-xs font-medium text-emerald-700">
+                          Partner: {job.partnerName}
+                          {job.partnerPhone ? ` · ${job.partnerPhone}` : ""}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {!isAccepted && !isStuck && <JobCountdown expiresAt={job.expiresAt} />}
+                      {isAccepted && <Badge variant="success">Partner Assigned</Badge>}
+                      {isStuck && <Badge variant="destructive">No Partner Found</Badge>}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {isStuck && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={extendJobMutation.isPending}
+                          onClick={() => extendJobMutation.mutate({ orderId: job.orderId })}
+                        >
+                          <Timer className="mr-1 h-3.5 w-3.5" /> Reopen for Partners
+                        </Button>
+                      </>
+                    )}
+                    {job.status === "open" && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={extendJobMutation.isPending}
+                          onClick={() => extendJobMutation.mutate({ orderId: job.orderId })}
+                        >
+                          <Timer className="mr-1 h-3.5 w-3.5" /> Extend 2h
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={closeJobMutation.isPending}
+                          onClick={() => closeJobMutation.mutate(job.orderId)}
+                        >
+                          Close
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
+
+
 
       <div className={`grid items-start gap-4 xl:grid-cols-[minmax(240px,0.78fr)_minmax(0,1.45fr)_minmax(290px,0.9fr)] ${planningMode === "auto" ? "opacity-95" : ""}`}>
         <Card className="border-slate-200 shadow-sm">
