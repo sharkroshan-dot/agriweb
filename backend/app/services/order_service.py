@@ -1915,7 +1915,10 @@ class OrderService:
             )
             if warehouse_signals:
                 return FulfillmentMethod.WAREHOUSE.value
-            return FulfillmentMethod.FARM_DIRECT.value
+            # A missing route is not proof of Farmer Fulfillment. The selected
+            # bulk button can explicitly choose the route for a still-pending
+            # order; confirmed/processing legacy orders must not be guessed.
+            return ""
 
         for order in orders:
             oid = str(order.get("_id") or order.get("id") or "").strip()
@@ -1926,11 +1929,34 @@ class OrderService:
 
             status = value(order.get("orderStatus") or order.get("status") or "pending")
             route = normalize_route(order)
-            if route in {FulfillmentMethod.FARM_DIRECT.value, FulfillmentMethod.WAREHOUSE.value}:
+            if not route and status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"}:
+                # The farmer is explicitly choosing the route by clicking one
+                # of these two workflow buttons. For pending orders that do
+                # not yet have a persisted route, use that explicit choice
+                # rather than defaulting every legacy order to Farmer or
+                # incorrectly counting it as the opposite fulfillment type.
+                route = (
+                    FulfillmentMethod.FARM_DIRECT.value
+                    if action == "farmer_fulfillment"
+                    else FulfillmentMethod.WAREHOUSE.value
+                )
+                if await order_repository.set_fulfillment_method(oid, route):
+                    order["fulfillmentMethod"] = route
+                    order["fulfillmentRouteSelected"] = True
+                    order["fulfillmentRouteVersion"] = 1
+                else:
+                    skipped.append({
+                        "orderId": oid,
+                        "orderNumber": order_number,
+                        "reason": "Could not save the fulfillment route selected by the bulk action.",
+                    })
+                    continue
+            elif route in {FulfillmentMethod.FARM_DIRECT.value, FulfillmentMethod.WAREHOUSE.value}:
                 stored_route = value(order.get("fulfillmentMethod"))
                 if not stored_route:
-                    # Persist the inferred route so subsequent status guards
-                    # and warehouse handoff creation use the same decision.
+                    # Persist a route inferred from an existing warehouse
+                    # assignment/workflow record so later status guards use
+                    # the same decision.
                     if await order_repository.set_fulfillment_method(oid, route):
                         order["fulfillmentMethod"] = route
             warehouse_stage = value(order.get("warehouseFulfillmentStage"))
