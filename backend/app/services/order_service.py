@@ -1890,15 +1890,29 @@ class OrderService:
                         oid, farmer_id, "farmer",
                         OrderStatusUpdate(status=OrderStatus.PROCESSING)
                     )
-                elif action in ("farmer_fulfillment", "warehouse_fulfillment") and status in (
-                    OrderStatus.CONFIRMED.value,
-                    OrderStatus.PROCESSING.value,
-                ):
-                    method = FulfillmentMethod.FARM_DIRECT if action == "farmer_fulfillment" else FulfillmentMethod.WAREHOUSE
-                    # The bulk fulfillment button is a single user intent: move
-                    # confirmed orders into processing when necessary, then set
-                    # the selected fulfillment route. Preflight warehouse config
-                    # before changing status to avoid stranded partial updates.
+                elif action in ("farmer_fulfillment", "warehouse_fulfillment"):
+                    # These buttons run the already-selected fulfillment route.
+                    # They must never change fulfillmentMethod: that decision was
+                    # made when the customer placed the order / route was assigned.
+                    expected_route = (
+                        FulfillmentMethod.FARM_DIRECT.value
+                        if action == "farmer_fulfillment"
+                        else FulfillmentMethod.WAREHOUSE.value
+                    )
+                    if route != expected_route:
+                        skipped.append({
+                            "orderId": oid,
+                            "orderNumber": order.get("orderNumber"),
+                            "reason": (
+                                "Order is not assigned to Farmer Fulfillment"
+                                if action == "farmer_fulfillment"
+                                else "Order is not assigned to Warehouse Fulfillment"
+                            ),
+                        })
+                        continue
+
+                    # Warehouse fulfillment must have a valid destination
+                    # warehouse before advancing any status.
                     if action == "warehouse_fulfillment":
                         warehouse_id = await OrderService.get_farmer_warehouse(
                             farmer_id,
@@ -1908,29 +1922,68 @@ class OrderService:
                             skipped.append({
                                 "orderId": oid,
                                 "orderNumber": order.get("orderNumber"),
-                                "reason": "No active warehouse is linked to this farmer. Link the farmer to a warehouse or configure the warehouse manager/user association.",
-                            })
-                            continue
-                    # Route selection must also run for orders that are
-                    # already Processing. Previously, the bulk action only called
-                    # set_fulfillment_route inside the Confirmed branch, so valid
-                    # Processing orders were incorrectly reported as "not ready".
-                    if status == OrderStatus.CONFIRMED.value:
-                        moved_to_processing = await OrderService.update_order_status(
-                            oid, farmer_id, "farmer",
-                            OrderStatusUpdate(status=OrderStatus.PROCESSING),
-                        )
-                        if not moved_to_processing:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "Could not move confirmed order into processing",
+                                "reason": "No active warehouse is linked to this farmer.",
                             })
                             continue
 
-                    updated = await OrderService.set_fulfillment_route(
-                        oid, farmer_id, "farmer", method
-                    )
+                    # Automatically complete the farmer-owned Confirm -> Processing
+                    # stages. Packing is deliberately excluded for both routes:
+                    # Farmer Fulfillment packing remains manual; Warehouse
+                    # Fulfillment packing belongs to the warehouse packing team.
+                    if status == OrderStatus.PENDING.value:
+                        confirmed = await OrderService.update_order_status(
+                            oid, farmer_id, "farmer",
+                            OrderStatusUpdate(status=OrderStatus.CONFIRMED),
+                        )
+                        if not confirmed:
+                            skipped.append({
+                                "orderId": oid,
+                                "orderNumber": order.get("orderNumber"),
+                                "reason": "Could not confirm order",
+                            })
+                            continue
+                        status = OrderStatus.CONFIRMED.value
+
+                    if status == OrderStatus.CONFIRMED.value:
+                        updated = await OrderService.update_order_status(
+                            oid, farmer_id, "farmer",
+                            OrderStatusUpdate(status=OrderStatus.PROCESSING),
+                        )
+                        if not updated:
+                            skipped.append({
+                                "orderId": oid,
+                                "orderNumber": order.get("orderNumber"),
+                                "reason": "Could not move confirmed order into Processing",
+                            })
+                            continue
+                    elif status == OrderStatus.PROCESSING.value:
+                        # Idempotent retry: do not repeat the status transition.
+                        updated = order
+                    else:
+                        skipped.append({
+                            "orderId": oid,
+                            "orderNumber": order.get("orderNumber"),
+                            "reason": "Order must be Pending, Confirmed, or Processing",
+                        })
+                        continue
+
+                    if action == "warehouse_fulfillment":
+                        # Publish the warehouse collection handoff only after the
+                        # order is Processing. This creates/reconciles the farm
+                        # collection work; warehouse staff own all later packing.
+                        pickup_ready = await OrderService.mark_warehouse_ready_for_pickup(
+                            oid, farmer_id
+                        )
+                        if not pickup_ready:
+                            skipped.append({
+                                "orderId": oid,
+                                "orderNumber": order.get("orderNumber"),
+                                "reason": "Order reached Processing, but warehouse pickup could not be prepared. Check the linked warehouse, farm location, and incoming-stock record.",
+                            })
+                            continue
+                        updated = pickup_ready
+                    # Farmer Fulfillment intentionally stops at Processing.
+                    # The farmer must manually pack it in Packing & Checking.
                 elif action == "warehouse_ready_for_pickup":
                     # Bulk action for warehouse fulfillment: only publish orders
                     # that already have the warehouse route and a prepared
