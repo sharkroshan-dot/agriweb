@@ -1203,7 +1203,8 @@ class OrderService:
         
         # Check permissions based on role and status transition
         # Support legacy order documents that stored the canonical status in `status`.
-        current_status = order.get("orderStatus") or order.get("status")
+        # Keep transition validation aligned with the Farmer Orders UI and legacy status alias.
+        current_status = order.get("status") or order.get("orderStatus")
         new_status = data.status
         
         # Validate status transition
@@ -1927,38 +1928,34 @@ class OrderService:
                 skipped.append({"orderId": None, "orderNumber": order_number, "reason": "Order is missing its ID."})
                 continue
 
-            status = value(order.get("orderStatus") or order.get("status") or "pending")
+            # Match the Farmer Orders UI, which displays `status` before `orderStatus`.
+            # Older records can contain conflicting aliases; using orderStatus first
+            # made a visibly Pending order look Processing/Completed to this workflow.
+            status = value(order.get("status") or order.get("orderStatus") or "pending")
             route = normalize_route(order)
-            if not route and status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"}:
-                # The farmer is explicitly choosing the route by clicking one
-                # of these two workflow buttons. For pending orders that do
-                # not yet have a persisted route, use that explicit choice
-                # rather than defaulting every legacy order to Farmer or
-                # incorrectly counting it as the opposite fulfillment type.
-                route = (
+            if status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"} and not route:
+                # The checkout-selected fulfillment route is authoritative.
+                # Only legacy Pending orders with no route at all may inherit
+                # the route explicitly selected by this bulk action. Never
+                # overwrite an existing Farmer/Warehouse choice.
+                selected_route = (
                     FulfillmentMethod.FARM_DIRECT.value
                     if action == "farmer_fulfillment"
                     else FulfillmentMethod.WAREHOUSE.value
                 )
-                if await order_repository.set_fulfillment_method(oid, route):
-                    order["fulfillmentMethod"] = route
+                if await order_repository.set_fulfillment_method(oid, selected_route):
+                    order["fulfillmentMethod"] = selected_route
                     order["fulfillmentRouteSelected"] = True
                     order["fulfillmentRouteVersion"] = 1
+                    order["fulfillmentRouteSelectionSource"] = "farmer_bulk_workflow_missing_legacy_route"
+                    route = selected_route
                 else:
                     skipped.append({
                         "orderId": oid,
                         "orderNumber": order_number,
-                        "reason": "Could not save the fulfillment route selected by the bulk action.",
+                        "reason": "Could not save a fulfillment route for this Pending order.",
                     })
                     continue
-            elif route in {FulfillmentMethod.FARM_DIRECT.value, FulfillmentMethod.WAREHOUSE.value}:
-                stored_route = value(order.get("fulfillmentMethod"))
-                if not stored_route:
-                    # Persist a route inferred from an existing warehouse
-                    # assignment/workflow record so later status guards use
-                    # the same decision.
-                    if await order_repository.set_fulfillment_method(oid, route):
-                        order["fulfillmentMethod"] = route
             warehouse_stage = value(order.get("warehouseFulfillmentStage"))
             collection_status = value(order.get("warehouseCollectionStatus"))
 
