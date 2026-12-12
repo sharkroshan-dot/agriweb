@@ -1325,8 +1325,16 @@ class OrderService:
         # Prevent pickup orders from becoming ready_for_delivery
         if new_status == OrderStatus.READY_FOR_DELIVERY and order.get("deliveryType") == DeliveryType.PICKUP.value:
             return None
-        # Prevent delivery orders from becoming ready_for_pickup
-        if new_status == OrderStatus.READY_FOR_PICKUP and order.get("deliveryType") != DeliveryType.PICKUP.value:
+        # Warehouse Fulfillment uses Ready for Pickup to mean the farmer has
+        # prepared the order for warehouse collection. This is distinct from a
+        # customer pickup order, so warehouse-routed delivery orders are allowed
+        # to reach this status after their collection jobs are successfully made.
+        is_warehouse_fulfillment = fulfillment_method == FulfillmentMethod.WAREHOUSE.value
+        if (
+            new_status == OrderStatus.READY_FOR_PICKUP
+            and order.get("deliveryType") != DeliveryType.PICKUP.value
+            and not is_warehouse_fulfillment
+        ):
             return None
         
         committed_inventory: List[tuple[str, float, Optional[str]]] = []
@@ -2082,6 +2090,20 @@ class OrderService:
                             "reason": "Order reached Processing, but warehouse pickup could not be created. Check the farmer's active warehouse, farm address/location, order items and incoming-stock/collection records.",
                             "currentStatus": value(refreshed.get("orderStatus")) or "processing",
                             "warehouseStage": current_stage or None,
+                        })
+                        continue
+                    # Advance the order status only after collection jobs exist.
+                    ready_status = await OrderService.update_order_status(
+                        oid, farmer_id, "farmer",
+                        OrderStatusUpdate(status=OrderStatus.READY_FOR_PICKUP),
+                    )
+                    if not ready_status:
+                        skipped.append({
+                            "orderId": oid,
+                            "orderNumber": order_number,
+                            "reason": "Warehouse collection was created, but the order status could not be advanced to Ready for Pickup.",
+                            "currentStatus": "processing",
+                            "warehouseStage": "pickup_requested",
                         })
                         continue
                     processed.append({"orderId": oid, "orderNumber": order_number, "status": "ready_for_pickup", "nextStep": "Warehouse collection and warehouse-team packing"})
