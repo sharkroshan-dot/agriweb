@@ -596,7 +596,8 @@ export default function FarmerOrderMapPage() {
     (selfDeliveryMethod === "radius"
       ? mapFilterMode === "radius"
       : mapFilterMode === "route" && Boolean(routeDestination));
-  const canConfirmDeliveryPlan = selectedRouteIds.length > 0 || emptyScopeAutomaticFallback;
+  // Allow processing with zero self-delivery selections: the backend will classify every eligible packed order automatically. When selections exist, those orders become self-delivery and all remaining eligible orders are auto-routed.
+  const canConfirmDeliveryPlan = selectedRouteIds.length > 0 || remainingAutomaticOrders.length > 0;
 
   const mapOrders = useMemo(() => {
     if (mapFilterMode === "radius") {
@@ -1338,7 +1339,7 @@ export default function FarmerOrderMapPage() {
                   </Button>
                   <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={deliverSelected} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
                     {deliverSelectedMutation.isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : emptyScopeAutomaticFallback ? <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> : <UserCheck className="mr-1.5 h-3.5 w-3.5" />}
-                    {emptyScopeAutomaticFallback ? "Process All Remaining Orders" : "Confirm Selection"}
+                    "Process All Packed Orders"
                   </Button>
                 </>
               )}
@@ -2129,7 +2130,7 @@ export default function FarmerOrderMapPage() {
                     {remainingAutomaticOrders.length} remaining order{remainingAutomaticOrders.length === 1 ? "" : "s"} will be automatic
                   </p>
                   <p className="mt-1 text-xs text-orange-700">
-                    This is every eligible packed customer-delivery order you have not selected for self-delivery — both inside and outside the current radius/route filter. Confirming selection starts automatic distance-based processing for all of them.
+                    This is every eligible packed customer-delivery order you have not selected for self-delivery — both inside and outside the current radius/route filter. Processing starts automatic distance-based classification for all of them.
                   </p>
                 </div>
                 {remainingAutomaticOrders.map((stop) => {
@@ -2172,7 +2173,7 @@ export default function FarmerOrderMapPage() {
                       {remainingAutomaticOrders.length} remaining packed order{remainingAutomaticOrders.length === 1 ? "" : "s"} will be processed automatically.
                     </p>
                     <p className="mt-2 text-xs leading-5 text-orange-700">
-                      After you click <strong>Confirm Selection</strong>, you do not need to select these orders or give any additional permission.
+                      After you click <strong>Process All Packed Orders</strong>, selected orders go to Farmer Self-Delivery and every remaining eligible packed order is classified automatically.
                       The system will automatically continue the delivery workflow.
                     </p>
                     <div className="mt-5 space-y-2 text-left">
