@@ -1929,28 +1929,36 @@ class OrderService:
 
             status = value(order.get("orderStatus") or order.get("status") or "pending")
             route = normalize_route(order)
-            if not route and status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"}:
-                # The farmer is explicitly choosing the route by clicking one
-                # of these two workflow buttons. For pending orders that do
-                # not yet have a persisted route, use that explicit choice
-                # rather than defaulting every legacy order to Farmer or
-                # incorrectly counting it as the opposite fulfillment type.
-                route = (
+            if status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"}:
+                # A Pending order has not entered either fulfillment workflow
+                # yet. The farmer's explicit bulk-button choice is authoritative
+                # at this stage, including legacy Pending orders that were
+                # previously assigned the wrong default route by older code.
+                # Once an order is Confirmed/Processing, its saved route is
+                # immutable here and the other button must leave it untouched.
+                selected_route = (
                     FulfillmentMethod.FARM_DIRECT.value
                     if action == "farmer_fulfillment"
                     else FulfillmentMethod.WAREHOUSE.value
                 )
-                if await order_repository.set_fulfillment_method(oid, route):
-                    order["fulfillmentMethod"] = route
-                    order["fulfillmentRouteSelected"] = True
-                    order["fulfillmentRouteVersion"] = 1
+                if route != selected_route:
+                    previous_route = route or None
+                    if await order_repository.set_fulfillment_method(oid, selected_route):
+                        order["fulfillmentMethod"] = selected_route
+                        order["fulfillmentRouteSelected"] = True
+                        order["fulfillmentRouteVersion"] = 1
+                        order["fulfillmentRouteSelectionSource"] = "farmer_bulk_workflow"
+                        order["previousFulfillmentMethod"] = previous_route
+                        route = selected_route
+                    else:
+                        skipped.append({
+                            "orderId": oid,
+                            "orderNumber": order_number,
+                            "reason": "Could not save the fulfillment route selected for this Pending order.",
+                        })
+                        continue
                 else:
-                    skipped.append({
-                        "orderId": oid,
-                        "orderNumber": order_number,
-                        "reason": "Could not save the fulfillment route selected by the bulk action.",
-                    })
-                    continue
+                    route = selected_route
             elif route in {FulfillmentMethod.FARM_DIRECT.value, FulfillmentMethod.WAREHOUSE.value}:
                 stored_route = value(order.get("fulfillmentMethod"))
                 if not stored_route:
