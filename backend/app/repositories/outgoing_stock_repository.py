@@ -33,7 +33,8 @@ class OutgoingStockRepository(BaseRepository):
         skip: int = 0,
         limit: int = 100
     ) -> List[Dict[str, Any]]:
-        filter = {"warehouseId": ObjectId(warehouse_id), "deletedAt": None}
+        warehouse_values = [ObjectId(warehouse_id), warehouse_id] if ObjectId.is_valid(warehouse_id) else [warehouse_id]
+        filter = {"warehouseId": {"$in": warehouse_values}, "deletedAt": None}
         if status:
             filter["status"] = status
 
@@ -52,16 +53,21 @@ class OutgoingStockRepository(BaseRepository):
         warehouse_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
+            def id_values(value: str) -> List[Any]:
+                return [ObjectId(value), value] if ObjectId.is_valid(value) else [value]
+
             query = {
-                "orderId": ObjectId(order_id),
-                "productId": ObjectId(product_id),
+                "orderId": {"$in": id_values(order_id)},
+                "productId": {"$in": id_values(product_id)},
                 "deletedAt": None,
             }
-            query["variantId"] = ObjectId(variant_id) if variant_id else None
+            query["variantId"] = (
+                {"$in": id_values(variant_id)} if variant_id else {"$in": [None, ""]}
+            )
             # Outgoing records are warehouse-scoped. A matching record created
             # for another warehouse must not suppress this warehouse's record.
-            if warehouse_id and ObjectId.is_valid(warehouse_id):
-                query["warehouseId"] = ObjectId(warehouse_id)
+            if warehouse_id:
+                query["warehouseId"] = {"$in": id_values(warehouse_id)}
             return await self.find_one(query)
         except Exception as e:
             logger.error(f"Error getting outgoing stock by order: {str(e)}")

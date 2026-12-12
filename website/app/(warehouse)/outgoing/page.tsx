@@ -26,7 +26,7 @@ const categoryOf = (item: any): RouteKey => {
   return (ROUTES.some((r) => r.key === category) ? category : "needs_location") as RouteKey;
 };
 const routeReady = (item: any) => ["nearby", "same_district", "inter_district", "multi_warehouse"].includes(categoryOf(item)) && item?.routeDataComplete !== false && item?.routeDistanceKm != null;
-const statusLabel = (status: string) => status === "pending" ? "Ready for Dispatch" : status === "packed" ? "Packed" : status === "dispatched" ? "Dispatched" : status || "Unknown";
+const statusLabel = (status: string) => ({ pending: "Ready for Dispatch", packed: "Packed", dispatched: "Dispatched", in_transit: "In Transit", arrived_at_destination: "Arrived at Destination" } as Record<string, string>)[String(status || "").toLowerCase()] || status || "Unknown";
 const normalizePlace = (value: any) => {
   const place = String(value ?? "").trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
   const aliases: Record<string, string> = {
@@ -135,7 +135,7 @@ export default function WarehouseOutgoingPage() {
     queryFn: () => api.get("/warehouse/me/outgoing", { params: { status: statusFilter !== "all" ? statusFilter : undefined, limit: 100 } }),
     refetchInterval: 20000,
   });
-  const allOutgoing = data?.data?.outgoing || [];
+  const allOutgoing = useMemo(() => data?.data?.outgoing || [], [data]);
   const outgoing = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return allOutgoing.filter((item: any) => !q || [item.orderId, item.productId, item.productName, item.batchNumber, item.deliveryPartnerId, item.sourceDistrict, item.destinationDistrict].filter(Boolean).some((v) => String(v).toLowerCase().includes(q)));
@@ -154,8 +154,17 @@ export default function WarehouseOutgoingPage() {
     let succeeded = 0; const failed: string[] = [];
     for (const item of eligible) {
       try {
-        if (!item.orderId) throw new Error("Missing customer order");
-        const response = await api.get("/warehouse/me/orders/" + item.orderId + "/fulfillment-check");
+        // Prefer the canonical MongoDB order ID. Some legacy outgoing
+        // payloads expose the readable ORD-... number in orderId; the backend
+        // fulfillment-check endpoint also accepts that reference for backwards
+        // compatibility, so never send the outgoing-row ID by mistake.
+        const canonicalOrderId = [
+          item.customerOrderId, item.orderMongoId, item.order?._id, item.order?.id,
+          item.orderId,
+        ].map((value: any) => String(value || "").trim()).find((value: string) => /^[a-f0-9]{24}$/i.test(value));
+        const orderReference = canonicalOrderId || String(item.orderId || item.orderNumber || item.customerOrderNumber || "").trim();
+        if (!orderReference) throw new Error("Missing customer order ID / order number");
+        const response = await api.get("/warehouse/me/orders/" + encodeURIComponent(orderReference) + "/fulfillment-check");
         const audit = response?.data || response;
         if (!audit?.readyForDispatch) throw new Error("Packing not verified");
         if (section === "inter_district") {
@@ -227,7 +236,7 @@ export default function WarehouseOutgoingPage() {
     } catch (e: any) { toast.error(e?.message || "Could not process shipment"); }
   };
 
-  return <div className="mx-auto w-full max-w-[1500px] space-y-5 pb-8">
+  return <div className="warehouse-outgoing-page mx-auto w-full max-w-[1500px] space-y-5 pb-8">
     <div className="flex flex-col gap-4 rounded-xl border bg-card p-5 shadow-sm lg:flex-row lg:items-center lg:justify-between">
       <div className="flex min-w-0 items-start gap-3">
         <div className="rounded-xl bg-primary/10 p-3 text-primary"><Truck className="h-6 w-6"/></div>
@@ -245,7 +254,7 @@ export default function WarehouseOutgoingPage() {
 
     <Card className="rounded-xl border-primary/15 bg-primary/[0.025]"><CardContent className="flex items-start gap-3 p-4"><div className="rounded-lg bg-primary/10 p-2 text-primary"><Route className="h-5 w-5"/></div><div className="min-w-0 text-sm"><p className="font-semibold">Automatic route classification</p><p className="mt-1 leading-6 text-muted-foreground">Routes use source location, customer address, district and the 15 km threshold. Same-district shipments are matched to an eligible local hub. Orders with missing or ambiguous location data remain visible for correction; Farmer Fulfillment uses its separate transfer workflow.</p></div></CardContent></Card>
 
-    <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:items-center"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="h-10 pl-9" placeholder="Search order ID, product, district or partner…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)}/></div><Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger className="h-10 w-full sm:w-[220px]"><SelectValue placeholder="Filter status"/></SelectTrigger><SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="pending">Ready for Dispatch</SelectItem><SelectItem value="packed">Packed</SelectItem><SelectItem value="dispatched">Dispatched</SelectItem></SelectContent></Select></div>
+    <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:items-center"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="h-10 pl-9" placeholder="Search order ID, product, district or partner…" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)}/></div><Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger className="h-10 w-full sm:w-[220px]"><SelectValue placeholder="Filter status"/></SelectTrigger><SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="pending">Ready for Dispatch</SelectItem><SelectItem value="packed">Packed</SelectItem><SelectItem value="dispatched">Dispatched</SelectItem><SelectItem value="in_transit">In Transit</SelectItem><SelectItem value="arrived_at_destination">Arrived at Destination</SelectItem></SelectContent></Select></div>
 
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {ROUTES.map((route) => <button key={route.key} type="button" onClick={() => setActiveSection(route.key)} className={"min-h-[126px] rounded-xl border bg-card p-4 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md " + (activeSection === route.key ? "border-primary bg-primary/[0.035] ring-2 ring-primary/15" : "border-border/80 hover:border-primary/40")}>
@@ -256,7 +265,7 @@ export default function WarehouseOutgoingPage() {
     <div className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between"><div className="flex min-w-0 items-start gap-3"><div className="rounded-lg bg-primary/10 p-2.5 text-primary"><Warehouse className="h-5 w-5"/></div><div className="min-w-0"><h2 className="text-lg font-bold leading-6">{ROUTES.find((r) => r.key === activeSection)?.title}</h2><p className="mt-1 text-sm text-muted-foreground">{ROUTES.find((r) => r.key === activeSection)?.next}</p><div className="mt-2 flex flex-wrap gap-2"><Badge variant="secondary">{grouped[activeSection].length} total</Badge><Badge variant="outline">{grouped[activeSection].filter((item: any) => ["pending","packed"].includes(String(item.status))).length} awaiting dispatch</Badge></div></div></div><Button onClick={() => processSection(activeSection)} disabled={isLoading || grouped[activeSection].length === 0} className="shrink-0"><Send className="mr-2 h-4 w-4"/>{activeSection === "route_review" || activeSection === "needs_location" ? "Review orders" : activeSection === "farmer_fulfillment_transfer" ? "Open transfer workflow" : activeSection === "multi_warehouse" ? "Open consolidation" : "Process all orders"}<ArrowRight className="ml-2 h-4 w-4"/></Button></div>
 
     {isLoading ? <div className="grid gap-3 lg:grid-cols-2">{[1,2,3,4].map((n) => <div key={n} className="h-56 animate-pulse rounded-xl bg-muted"/>)}</div> : grouped[activeSection].length === 0 ? <Card className="rounded-xl border-dashed"><CardContent className="p-10 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-muted"><MapPin className="h-7 w-7 text-muted-foreground"/></div><h3 className="mt-4 font-semibold">No shipments in this section</h3><p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">Orders appear here when they match this route. If an order is missing, check its packing status, delivery address, coordinates and route classification.</p><Button variant="outline" className="mt-4" onClick={() => refetch()} disabled={isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh shipments</Button></CardContent></Card> : <div className="grid items-start gap-4 xl:grid-cols-2">{grouped[activeSection].map((item: any) => <Card key={item.id} className="min-w-0 overflow-hidden rounded-xl border-border/80 shadow-sm transition-shadow hover:shadow-md"><CardContent className="space-y-4 p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Customer order</p><h3 className="mt-1 break-all text-base font-bold leading-6">{item.orderNumber || item.orderId || "Dispatch order"}</h3></div><div className="flex flex-wrap gap-2"><Badge className={item.status === "dispatched" ? "bg-emerald-100 text-emerald-800" : item.status === "packed" ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-800"}>{statusLabel(item.status)}</Badge></div></div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Customer order</p><h3 className="mt-1 break-all text-base font-bold leading-6">{item.orderNumber || item.orderId || "Dispatch order"}</h3></div><div className="flex flex-wrap gap-2"><Badge className={["dispatched", "arrived_at_destination"].includes(String(item.status).toLowerCase()) ? "bg-emerald-100 text-emerald-800" : item.status === "in_transit" ? "bg-sky-100 text-sky-800" : item.status === "packed" ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-800"}>{statusLabel(item.status)}</Badge></div></div>
       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2.5"><PackageCheck className="h-4 w-4 shrink-0 text-primary"/><span className="min-w-0 break-words text-sm font-medium">{item.productName || item.productId || "Order package"}</span><span className="ml-auto shrink-0 text-sm text-muted-foreground">{item.quantity ?? 0} units</span></div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-lg border p-3"><p className="text-xs font-medium text-muted-foreground">Routing distance</p><p className="mt-1 text-lg font-semibold">{item.routeDistanceKm == null ? "Not calculated" : Number(item.routeDistanceKm).toFixed(1) + " km"}</p><p className="mt-1 text-xs text-muted-foreground">Threshold: {item.nearbyThresholdKm ?? 15} km</p></div>

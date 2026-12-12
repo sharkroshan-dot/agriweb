@@ -20,13 +20,15 @@ from app.core.config import settings
 from app.repositories.reservation_repository import reservation_repository
 from app.repositories.base_repository import BaseRepository
 from app.services.delivery_availability_service import get_delivery_service_availability, estimate_fastest_eligibility
+delivery_slot_repository = BaseRepository("delivery_slots")
+delivery_slot_booking_repository = BaseRepository("delivery_slot_bookings")
 import httpx
+import re
 import secrets
 import logging
 
 logger = logging.getLogger(__name__)
 harvest_preorder_repository = BaseRepository("harvest_preorders")
-
 # Approximate city-centre fallback for legacy orders that contain only text
 # addresses. This keeps radius filtering usable when public geocoders throttle
 # requests or are unavailable. New addresses should still save exact GeoJSON.
@@ -440,6 +442,7 @@ class OrderService:
                 "productId": ObjectId(item.productId),
                 "variantId": ObjectId(item.variantId) if item.variantId else None,
                 "productName": product["name"],
+                "productImage": next((url for url in (product.get("images") or []) if isinstance(url, str) and url.strip()), None) or product.get("image") or product.get("imageUrl"),
                 "quantity": item.quantity,
                 "unitPrice": effective_unit_price,
                 "batchId": str(product.get("batchId")) if product.get("batchId") else None,
@@ -465,6 +468,40 @@ class OrderService:
         if not farmer_id:
             raise OrderCreationError("No farmer associated with the products in this order")
         
+        selected_delivery_slot = None
+        if data.deliverySlotId:
+            if not ObjectId.is_valid(str(data.deliverySlotId)):
+                raise OrderCreationError("Invalid delivery slot selection.")
+            selected_delivery_slot = await delivery_slot_repository.get_by_id(str(data.deliverySlotId))
+            if not selected_delivery_slot or str(selected_delivery_slot.get("farmerId")) != str(farmer_id):
+                raise OrderCreationError("Selected delivery slot is not available for this farmer.")
+            if selected_delivery_slot.get("status") != "open":
+                raise OrderCreationError("Selected delivery slot is no longer open.")
+            cutoff = selected_delivery_slot.get("cutoffTime")
+            if cutoff and cutoff < datetime.utcnow():
+                raise OrderCreationError("The booking cutoff for this delivery slot has passed.")
+            requested_capacity_kg = round(sum(float(item.quantity or 0) for item in data.items), 3)
+            if requested_capacity_kg <= 0:
+                raise OrderCreationError("Order quantity must be greater than zero to reserve a delivery slot.")
+            active_slot_bookings = await delivery_slot_booking_repository.find_many({
+                "slotId": ObjectId(data.deliverySlotId),
+                "status": {"$in": ["joined", "order_linked"]},
+                "deletedAt": None,
+            }, limit=10000)
+            booked_capacity_kg = sum(float(booking.get("capacityKg", 0) or 0) for booking in active_slot_bookings)
+            max_capacity_kg = float(selected_delivery_slot.get("maxCapacityKg", 0) or 0)
+            if max_capacity_kg <= 0 or booked_capacity_kg + requested_capacity_kg > max_capacity_kg + 1e-9:
+                remaining_kg = max(0.0, max_capacity_kg - booked_capacity_kg)
+                raise OrderCreationError(
+                    f"DELIVERY_SLOT_CAPACITY|{remaining_kg:g}|{requested_capacity_kg:g}"
+                )
+            # The selected, farmer-published slot is authoritative for the
+            # delivery date. Checkout already filters slots by the customer's
+            # selected India-local date; comparing two independently serialized
+            # midnight timestamps here can introduce a UTC/local-day mismatch.
+            # Persist the actual slot date below instead of rejecting a valid
+            # slot because the redundant requestedDeliveryDate shifted zones.
+
         delivery_address = None
         if data.deliveryType == DeliveryType.DELIVERY:
             if not data.deliveryAddressId:
@@ -475,6 +512,31 @@ class OrderService:
             )
             if not address:
                 raise AddressNotFoundError(data.deliveryAddressId)
+
+            # The API is the final authority: never create a delivery order
+            # with a partial address, even if a client bypasses checkout UI.
+            address_line1 = str(
+                address.get("address_line1") or address.get("addressLine1")
+                or address.get("streetAddress") or address.get("line1") or ""
+            ).strip()
+            address_city = str(
+                address.get("city") or address.get("locality")
+                or address.get("town") or address.get("municipality") or ""
+            ).strip()
+            address_state = str(address.get("state") or "").strip()
+            address_pincode = re.sub(r"\s+", "", str(
+                address.get("zip_code") or address.get("zipCode")
+                or address.get("postalCode") or address.get("pincode") or ""
+            ))
+            if not address_line1 or len(address_line1) < 5:
+                raise OrderCreationError("A complete house number and street address is required before placing the order")
+            if not address_city:
+                raise OrderCreationError("Delivery locality or city is required before placing the order")
+            if not address_state:
+                raise OrderCreationError("Delivery state is required before placing the order")
+            if not re.fullmatch(r"\d{6}", address_pincode):
+                raise OrderCreationError("A valid 6-digit delivery PIN code is required before placing the order")
+
             location = address.get("location")
             if not location:
                 location = await geocode_address(address)
@@ -490,10 +552,12 @@ class OrderService:
                 "state": address.get("state", ""),
                 "zipCode": address.get("zip_code") or address.get("zipCode", ""),
                 "country": address.get("country", ""),
+                "phoneNumber": address.get("phone_number") or address.get("phoneNumber") or "",
+                "alternativePhoneNumber": address.get("alternative_phone_number") or address.get("alternativePhoneNumber") or "",
                 "location": location
             }
         
-        discount = 0
+        coupon_discount = 0
         if data.couponCode:
             coupon = await coupon_repository.get_by_code(data.couponCode)
             if coupon and coupon.get("status") == "active":
@@ -503,10 +567,35 @@ class OrderService:
                     subtotal
                 )
                 if is_valid:
-                    discount = await coupon_repository.calculate_discount(
+                    coupon_discount = await coupon_repository.calculate_discount(
                         data.couponCode,
                         subtotal
                     )
+
+        redeem_points = int(data.redeemPoints or 0)
+        points_discount = 0
+        if redeem_points:
+            from app.api.v1.loyalty import _get_account, POINTS_PER_RS_REWARD, MAX_REDEEM_POINTS
+            if redeem_points > MAX_REDEEM_POINTS:
+                raise OrderCreationError(f"Maximum {MAX_REDEEM_POINTS} AgriPoints can be used per order.")
+            if redeem_points % POINTS_PER_RS_REWARD != 0:
+                raise OrderCreationError(
+                    f"AgriPoints must be redeemed in multiples of {POINTS_PER_RS_REWARD} (100 points = ₹1)."
+                )
+            loyalty_account = await _get_account(customer_id)
+            available_points = int(loyalty_account.get("balance") or 0)
+            if redeem_points > available_points:
+                raise OrderCreationError(
+                    f"Insufficient AgriPoints. You have {available_points} points available."
+                )
+            points_discount = redeem_points // POINTS_PER_RS_REWARD
+            eligible_amount = max(0, subtotal - coupon_discount)
+            if points_discount > eligible_amount:
+                raise OrderCreationError(
+                    f"AgriPoints discount cannot exceed the eligible product amount of ₹{eligible_amount:.2f}."
+                )
+
+        discount = coupon_discount + points_discount
         
         is_pickup = data.deliveryType == DeliveryType.PICKUP
         delivery_charge = 0
@@ -608,6 +697,12 @@ class OrderService:
             effective_requested_delivery_date = next_available
             effective_delivery_time_slot = "next_available"
 
+        if selected_delivery_slot:
+            # A farmer-published slot is an explicit delivery commitment and
+            # takes precedence over generic partner next-service suggestions.
+            effective_requested_delivery_date = selected_delivery_slot.get("date")
+            effective_delivery_time_slot = selected_delivery_slot.get("startTime")
+
         order_data = {
             "customerId": ObjectId(customer_id),
             "idempotencyKey": data.idempotencyKey,
@@ -624,6 +719,9 @@ class OrderService:
             "platformFee": platform_fee,
             "platformCommission": platform_commission,
             "discount": discount,
+            "couponDiscount": coupon_discount,
+            "pointsRedeemed": redeem_points,
+            "pointsDiscount": points_discount,
             "totalAmount": total_amount,
             "paymentMethod": data.paymentMethod.value,
             "paymentStatus": PaymentStatus.PENDING.value,
@@ -639,7 +737,9 @@ class OrderService:
             "pickupDate": data.pickupDate,
             "pickupTimeSlot": data.pickupTimeSlot,
             "requestedDeliveryDate": effective_requested_delivery_date,
-            "deliveryTimeSlot": effective_delivery_time_slot,
+            "deliveryTimeSlot": (selected_delivery_slot.get("startTime") if selected_delivery_slot else effective_delivery_time_slot),
+            "deliverySlotId": ObjectId(data.deliverySlotId) if data.deliverySlotId else None,
+            "deliverySlotArea": selected_delivery_slot.get("area") if selected_delivery_slot else None,
             "deliverySpeed": delivery_speed,
             "deliveryAvailabilityStatus": (delivery_availability or {}).get("status"),
             "deliveryAvailabilityMessage": (delivery_availability or {}).get("message"),
@@ -703,7 +803,73 @@ class OrderService:
                     logger.exception("Failed to release checkout reservation for %s", product_id)
             raise OrderCreationError("Failed to save order to database")
 
-        if data.couponCode and discount > 0:
+        if selected_delivery_slot:
+            # Link the confirmed checkout record to the published delivery batch.
+            # Booking rows are tied to the order, so repeated checkout retries do not
+            # create an unrelated customer-only slot reservation.
+            existing_booking = await delivery_slot_booking_repository.find_one({
+                "slotId": ObjectId(data.deliverySlotId),
+                "customerId": ObjectId(customer_id),
+                "status": {"$in": ["joined", "order_linked"]},
+                "deletedAt": None,
+            })
+            if existing_booking:
+                await delivery_slot_booking_repository.update(
+                    {"_id": existing_booking["_id"]},
+                    {"orderId": ObjectId(order_id), "status": "order_linked", "capacityKg": requested_capacity_kg},
+                )
+            else:
+                await delivery_slot_booking_repository.create({
+                    "slotId": ObjectId(data.deliverySlotId),
+                    "orderId": ObjectId(order_id),
+                    "farmerId": ObjectId(farmer_id),
+                    "customerId": ObjectId(customer_id),
+                    "status": "order_linked",
+                    "capacityKg": requested_capacity_kg,
+                    "deliveryFee": selected_delivery_slot.get("deliveryFee", 0),
+                })
+            await delivery_slot_repository.update(
+                {"_id": ObjectId(data.deliverySlotId)},
+                {"lastBookingAt": datetime.utcnow()},
+            )
+
+        if redeem_points:
+            try:
+                from app.api.v1.loyalty import redeem_points_for_order
+                await redeem_points_for_order(customer_id, redeem_points, order_id)
+                await order_repository.update(
+                    {"_id": ObjectId(order_id)},
+                    {"loyaltyRedemptionStatus": "redeemed", "updatedAt": datetime.utcnow()},
+                )
+            except Exception as exc:
+                # Do not leave an order active when its AgriPoints discount was not debited.
+                try:
+                    await order_repository.update(
+                        {"_id": ObjectId(order_id)},
+                        {"orderStatus": OrderStatus.CANCELLED.value, "loyaltyRedemptionStatus": "failed", "updatedAt": datetime.utcnow()},
+                    )
+                except Exception:
+                    logger.exception("Could not cancel order after AgriPoints redemption failure: %s", order_id)
+                for product_id, quantity, inventory_id in reserved_items:
+                    try:
+                        await inventory_repository.atomic_release(product_id, quantity, inventory_id=inventory_id)
+                    except Exception:
+                        logger.exception("Could not release inventory after AgriPoints redemption failure: %s", product_id)
+                try:
+                    from app.api.v1.loyalty import refund_order_points
+                    await refund_order_points(customer_id, order_id)
+                except Exception:
+                    logger.exception("Could not reverse AgriPoints debit after checkout failure for order %s", order_id)
+                try:
+                    await delivery_slot_booking_repository.update(
+                        {"orderId": ObjectId(order_id), "status": "order_linked"},
+                        {"status": "cancelled", "updatedAt": datetime.utcnow()},
+                    )
+                except Exception:
+                    logger.exception("Could not release delivery-slot booking after AgriPoints failure for order %s", order_id)
+                raise OrderCreationError(str(exc))
+
+        if data.couponCode and coupon_discount > 0:
             try:
                 await coupon_repository.record_usage(data.couponCode, customer_id)
             except Exception as exc:
@@ -840,9 +1006,22 @@ class OrderService:
                     "phone": partner.get("phone")
                 }
         
-        # Convert ObjectId fields to strings for response serialization
+        # Convert ObjectId fields to strings and hydrate product images for
+        # legacy orders whose item snapshot predates productImage support.
         order["id"] = str(order["_id"])
         for item in order.get("items", []):
+            product_id = str(item.get("productId")) if item.get("productId") else None
+            if product_id and not (item.get("productImage") or item.get("image") or item.get("imageUrl")):
+                try:
+                    product = await product_repository.get_by_id(product_id)
+                    if product:
+                        images = product.get("images") or []
+                        item["productImage"] = next(
+                            (url for url in images if isinstance(url, str) and url.strip()),
+                            None,
+                        ) or product.get("image") or product.get("imageUrl")
+                except Exception:
+                    logger.warning("Could not resolve product image for order item %s", product_id)
             if isinstance(item.get("productId"), ObjectId):
                 item["productId"] = str(item["productId"])
             if item.get("variantId") and isinstance(item["variantId"], ObjectId):
@@ -892,8 +1071,8 @@ class OrderService:
             )
             and not order.get("deliveryVerificationCode")
         ):
-            from app.core.security import SecurityService
-            code = SecurityService.generate_otp(6)
+            from app.core.security import Security
+            code = Security.generate_otp(6)
             token = secrets.token_urlsafe(32)
             issued_at = datetime.utcnow()
             try:
@@ -1023,7 +1202,9 @@ class OrderService:
             return None
         
         # Check permissions based on role and status transition
-        current_status = order.get("orderStatus")
+        # Support legacy order documents that stored the canonical status in `status`.
+        # Keep transition validation aligned with the Farmer Orders UI and legacy status alias.
+        current_status = order.get("status") or order.get("orderStatus")
         new_status = data.status
         
         # Validate status transition
@@ -1144,8 +1325,16 @@ class OrderService:
         # Prevent pickup orders from becoming ready_for_delivery
         if new_status == OrderStatus.READY_FOR_DELIVERY and order.get("deliveryType") == DeliveryType.PICKUP.value:
             return None
-        # Prevent delivery orders from becoming ready_for_pickup
-        if new_status == OrderStatus.READY_FOR_PICKUP and order.get("deliveryType") != DeliveryType.PICKUP.value:
+        # Warehouse Fulfillment uses Ready for Pickup to mean the farmer has
+        # prepared the order for warehouse collection. This is distinct from a
+        # customer pickup order, so warehouse-routed delivery orders are allowed
+        # to reach this status after their collection jobs are successfully made.
+        is_warehouse_fulfillment = fulfillment_method == FulfillmentMethod.WAREHOUSE.value
+        if (
+            new_status == OrderStatus.READY_FOR_PICKUP
+            and order.get("deliveryType") != DeliveryType.PICKUP.value
+            and not is_warehouse_fulfillment
+        ):
             return None
         
         committed_inventory: List[tuple[str, float, Optional[str]]] = []
@@ -1219,21 +1408,49 @@ class OrderService:
                 except Exception:
                     logger.exception("Failed to update product stock projection for %s", product_id)
 
-        # Every time the farmer starts Processing, require an explicit
-        # fulfillment-route choice. This also repairs legacy orders that were
-        # previously auto-defaulted to Farmer Fulfillment.
+        # Only initialize the route-selection step for a genuinely untouched
+        # order. A status retry/replay must never erase fulfillment progress,
+        # packing work, an assigned partner, or a warehouse transfer already
+        # recorded on the order.
         if role == "farmer" and new_status == OrderStatus.PROCESSING:
-            await order_repository.update(
-                {"_id": order["_id"]},
-                {
-                    "fulfillmentMethod": None,
-                    "fulfillmentRouteSelected": False,
-                    "fulfillmentRouteVersion": 0,
-                    "deliveryResponsibility": None,
-                    "fulfillmentStage": FulfillmentStage.PENDING.value,
-                    "updatedAt": datetime.utcnow(),
-                },
-            )
+            fulfillment_stage = str(order.get("fulfillmentStage") or "").strip().lower()
+            warehouse_stage = str(
+                order.get("warehouseFulfillmentStage")
+                or order.get("warehouseStage")
+                or ""
+            ).strip().lower()
+            has_fulfillment_progress = any((
+                fulfillment_stage not in ("", FulfillmentStage.PENDING.value),
+                warehouse_stage not in ("", "pending"),
+                bool(order.get("fulfillmentRouteSelected")),
+                bool(order.get("packingStarted") or order.get("packing_started")),
+                bool(order.get("packingComplete") or order.get("packing_complete")),
+                bool(order.get("packingCompletedAt") or order.get("packing_completed_at")),
+                bool(order.get("deliveryDecision")),
+                bool(order.get("deliveryPartnerId") or order.get("deliveryPartnerJobId")),
+                bool(order.get("deliveryAssignmentId")),
+                bool(order.get("transferStatus") or order.get("warehouseTransferId")),
+                bool(order.get("warehouseTransferStatus")),
+            ))
+            if not has_fulfillment_progress:
+                await order_repository.update(
+                    {"_id": order["_id"]},
+                    {
+                        "fulfillmentMethod": None,
+                        "fulfillmentRouteSelected": False,
+                        "fulfillmentRouteVersion": 0,
+                        "deliveryResponsibility": None,
+                        "fulfillmentStage": FulfillmentStage.PENDING.value,
+                        "updatedAt": datetime.utcnow(),
+                    },
+                )
+
+        if success and new_status in (OrderStatus.CANCELLED, OrderStatus.REFUNDED) and int(order.get("pointsRedeemed") or 0) > 0:
+            try:
+                from app.api.v1.loyalty import refund_order_points
+                await refund_order_points(str(order.get("customerId")), order_id)
+            except Exception:
+                logger.exception("Failed to restore AgriPoints for cancelled/refunded order %s", order_id)
 
         # Notify the roles affected by every authoritative status transition.
         # The actor is excluded so the user who made the change is not spammed.
@@ -1274,8 +1491,8 @@ class OrderService:
                 logger.warning(f"Failed to send ready notification: {e}")
         elif new_status == OrderStatus.READY_FOR_PICKUP and is_pickup:
             try:
-                from app.core.security import SecurityService
-                code = SecurityService.generate_otp(6)
+                from app.core.security import Security
+                code = Security.generate_otp(6)
                 await order_repository.update_order_field(order_id, "pickupCode", code)
             except Exception as e:
                 logger.warning(f"Failed to generate pickup code: {e}")
@@ -1316,6 +1533,14 @@ class OrderService:
             except Exception as e:
                 logger.warning(f"Failed to send in-transit notification: {e}")
         elif new_status == OrderStatus.DELIVERED and not is_pickup:
+            # Award AgriPoints only after the order has successfully reached
+            # Delivered. The loyalty service is idempotent per order.
+            try:
+                from app.api.v1.loyalty import award_points_for_delivered_order
+                delivered_order = await order_repository.get_by_id(order_id) or order
+                await award_points_for_delivered_order(delivered_order)
+            except Exception:
+                logger.exception("Failed to award AgriPoints for delivered order %s", order_id)
             if order.get("preorderId"):
                 await harvest_preorder_repository.update(
                     {"_id": ObjectId(order["preorderId"])},
@@ -1352,6 +1577,13 @@ class OrderService:
             except Exception as e:
                 logger.warning(f"Failed to send completed notification: {e}")
         elif new_status == OrderStatus.PICKED_UP and is_pickup:
+            # Farm pickup completion is also an eligible loyalty event.
+            try:
+                from app.api.v1.loyalty import award_points_for_delivered_order
+                completed_order = await order_repository.get_by_id(order_id) or order
+                await award_points_for_delivered_order(completed_order)
+            except Exception:
+                logger.exception("Failed to award AgriPoints for picked-up order %s", order_id)
             if order.get("preorderId"):
                 await harvest_preorder_repository.update(
                     {"_id": ObjectId(order["preorderId"])},
@@ -1646,103 +1878,257 @@ class OrderService:
 
     @staticmethod
     async def bulk_advance_farmer_orders(farmer_id: str, action: str) -> Dict[str, Any]:
-        """Apply exactly one farmer workflow step to all eligible orders."""
-        action = str(action).strip().lower()
-        orders = await order_repository.get_by_farmer(farmer_id, 0, 500, None)
-        processed, skipped = [], []
+        """Run the selected fulfillment workflow for every eligible farmer order.
+
+        Farmer Fulfillment stops at Processing so the farmer can pack manually.
+        Warehouse Fulfillment creates the warehouse collection handoff after
+        Processing; warehouse staff own all receiving, QC and packing stages.
+        Each order is isolated so one invalid order cannot stop the batch.
+        """
+        action = str(action or "").strip().lower()
+        if action not in {"confirm", "process", "farmer_fulfillment", "warehouse_fulfillment", "warehouse_ready_for_pickup"}:
+            raise ValueError("Unsupported bulk fulfillment action")
+
+        orders = await order_repository.get_by_farmer(farmer_id, 0, 500, None) or []
+        processed: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, Any]] = []
+        already_done: List[Dict[str, Any]] = []
+        ignored: List[Dict[str, Any]] = []
+
+        def value(raw: Any) -> str:
+            return str(getattr(raw, "value", raw) or "").strip().lower()
+
+        def normalize_route(order: Dict[str, Any]) -> str:
+            # Explicit checkout route always wins. Older orders may have no
+            # fulfillmentMethod, so infer warehouse routing from their
+            # persisted warehouse assignment/collection workflow instead of
+            # silently treating every legacy order as farmer-direct.
+            # A raw method value on a fresh Pending order is not a route
+            # decision. Only trust it after the route-selection flag is true.
+            # This prevents legacy/default "farmer" values from sending every
+            # new order into Farmer Fulfillment before the workflow is selected.
+            route_selected = order.get("fulfillmentRouteSelected") is True
+            raw_value = (
+                order.get("fulfillmentMethod")
+                or order.get("fulfillment_route")
+                or order.get("fulfillmentType")
+                or order.get("fulfillment_mode")
+            ) if route_selected else None
+            raw = value(raw_value).replace("-", "_").replace(" ", "_")
+            if raw in {"warehouse", "warehouse_fulfillment", "warehouse_route", "warehouse_delivery"}:
+                return FulfillmentMethod.WAREHOUSE.value
+            if raw in {"farmer", "farm", "farm_direct", "farmer_fulfillment", "direct_from_farmer", "farmer_direct"}:
+                return FulfillmentMethod.FARM_DIRECT.value
+            warehouse_signals = (
+                order.get("warehouseId")
+                or order.get("sourceWarehouseId")
+                or order.get("warehouseSelection")
+                or order.get("warehouseFulfillmentStage")
+                or order.get("warehouseCollectionStatus")
+                or order.get("warehousePickup")
+            )
+            if warehouse_signals:
+                return FulfillmentMethod.WAREHOUSE.value
+            # A missing route is not proof of Farmer Fulfillment. The selected
+            # bulk button can explicitly choose the route for a still-pending
+            # order; confirmed/processing legacy orders must not be guessed.
+            return ""
 
         for order in orders:
-            oid = str(order["_id"])
-            status = str(order.get("orderStatus") or "pending")
-            route = str(order.get("fulfillmentMethod") or "")
-            stage = str(order.get("fulfillmentStage") or FulfillmentStage.PENDING.value)
+            oid = str(order.get("_id") or order.get("id") or "").strip()
+            order_number = order.get("orderNumber") or oid
+            if not oid:
+                skipped.append({"orderId": None, "orderNumber": order_number, "reason": "Order is missing its ID."})
+                continue
+
+            # Match the Farmer Orders UI, which displays `status` before `orderStatus`.
+            # Older records can contain conflicting aliases; using orderStatus first
+            # made a visibly Pending order look Processing/Completed to this workflow.
+            status = value(order.get("status") or order.get("orderStatus") or "pending")
+            route = normalize_route(order)
+            if status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"} and not route:
+                # The checkout-selected fulfillment route is authoritative.
+                # Only legacy Pending orders with no route at all may inherit
+                # the route explicitly selected by this bulk action. Never
+                # overwrite an existing Farmer/Warehouse choice.
+                selected_route = (
+                    FulfillmentMethod.FARM_DIRECT.value
+                    if action == "farmer_fulfillment"
+                    else FulfillmentMethod.WAREHOUSE.value
+                )
+                if await order_repository.set_fulfillment_method(oid, selected_route):
+                    order["fulfillmentMethod"] = selected_route
+                    order["fulfillmentRouteSelected"] = True
+                    order["fulfillmentRouteVersion"] = 1
+                    order["fulfillmentRouteSelectionSource"] = "farmer_bulk_workflow_missing_legacy_route"
+                    route = selected_route
+                else:
+                    skipped.append({
+                        "orderId": oid,
+                        "orderNumber": order_number,
+                        "reason": "Could not save a fulfillment route for this Pending order.",
+                    })
+                    continue
+            warehouse_stage = value(order.get("warehouseFulfillmentStage"))
+            collection_status = value(order.get("warehouseCollectionStatus"))
+
             try:
-                updated = None
-                if action == "confirm" and status == OrderStatus.PENDING.value:
+                # Cancelled/refunded/rejected orders and orders belonging to the
+                # other fulfillment route are not candidates for this button.
+                # Keep them out of the failure count: they were never meant to
+                # be processed by this action.
+                if status in {OrderStatus.CANCELLED.value, OrderStatus.REFUNDED.value, "rejected"}:
+                    ignored.append({"orderId": oid, "orderNumber": order_number, "reason": f"Terminal order status: {status}."})
+                    continue
+
+                if action in {"farmer_fulfillment", "warehouse_fulfillment", "warehouse_ready_for_pickup"}:
+                    expected_route = (
+                        FulfillmentMethod.FARM_DIRECT.value
+                        if action == "farmer_fulfillment"
+                        else FulfillmentMethod.WAREHOUSE.value
+                    )
+                    if route != expected_route:
+                        ignored.append({
+                            "orderId": oid,
+                            "orderNumber": order_number,
+                            "reason": "Belongs to the other fulfillment workflow.",
+                        })
+                        continue
+
+                # The standalone confirm/process controls remain single-stage
+                # actions. The two fulfillment buttons run both stages.
+                if action == "confirm":
+                    if status != OrderStatus.PENDING.value:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Not pending; no change needed."})
+                        continue
                     updated = await OrderService.update_order_status(
                         oid, farmer_id, "farmer",
-                        OrderStatusUpdate(status=OrderStatus.CONFIRMED)
+                        OrderStatusUpdate(status=OrderStatus.CONFIRMED),
                     )
-                elif action == "process" and status == OrderStatus.CONFIRMED.value:
+                    if not updated:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Order confirmation was rejected. Check stock availability and order ownership."})
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "confirmed"})
+                    continue
+
+                if action == "process":
+                    if status != OrderStatus.CONFIRMED.value:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Order is not waiting for the Processing step."})
+                        continue
                     updated = await OrderService.update_order_status(
                         oid, farmer_id, "farmer",
-                        OrderStatusUpdate(status=OrderStatus.PROCESSING)
+                        OrderStatusUpdate(status=OrderStatus.PROCESSING),
                     )
-                elif action in ("farmer_fulfillment", "warehouse_fulfillment") and status in (
-                    OrderStatus.CONFIRMED.value,
-                    OrderStatus.PROCESSING.value,
-                ):
-                    method = FulfillmentMethod.FARM_DIRECT if action == "farmer_fulfillment" else FulfillmentMethod.WAREHOUSE
-                    # The bulk fulfillment button is a single user intent: move
-                    # confirmed orders into processing when necessary, then set
-                    # the selected fulfillment route. Preflight warehouse config
-                    # before changing status to avoid stranded partial updates.
-                    if action == "warehouse_fulfillment":
-                        warehouse_id = await OrderService.get_farmer_warehouse(
-                            farmer_id,
-                            str(order.get("warehouseId") or "") or None,
+                    if not updated:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Could not move the confirmed order into Processing."})
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "processing"})
+                    continue
+
+                if action == "farmer_fulfillment":
+                    if status == OrderStatus.PROCESSING.value:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": status, "message": "Already in Processing; manual packing is next."})
+                        continue
+                    if status not in {OrderStatus.PENDING.value, OrderStatus.CONFIRMED.value}:
+                        ignored.append({"orderId": oid, "orderNumber": order_number, "reason": f"Not awaiting Farmer Fulfillment processing (current status: {status})."})
+                        continue
+
+                    if status == OrderStatus.PENDING.value:
+                        confirmed = await OrderService.update_order_status(
+                            oid, farmer_id, "farmer",
+                            OrderStatusUpdate(status=OrderStatus.CONFIRMED),
                         )
-                        if not warehouse_id:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "No active warehouse is linked to this farmer. Link the farmer to a warehouse or configure the warehouse manager/user association.",
-                            })
+                        if not confirmed:
+                            skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Could not confirm order. Check stock availability and order ownership."})
                             continue
-                    # Route selection must also run for orders that are
-                    # already Processing. Previously, the bulk action only called
-                    # set_fulfillment_route inside the Confirmed branch, so valid
-                    # Processing orders were incorrectly reported as "not ready".
+
+                    started = await OrderService.update_order_status(
+                        oid, farmer_id, "farmer",
+                        OrderStatusUpdate(status=OrderStatus.PROCESSING),
+                    )
+                    if not started:
+                        skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Order was confirmed but could not be moved into Processing."})
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "processing", "nextStep": "Manual packing in Packing & Checking"})
+                    continue
+
+                if action in {"warehouse_fulfillment", "warehouse_ready_for_pickup"}:
+                    if warehouse_stage in {"pickup_requested", "collection_team_assigned", "collection_en_route", "collection_arrived", "collected", "collection_departed", "received"} or collection_status in {
+                        "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm", "collected", "departed_farm", "arrived_warehouse"
+                    }:
+                        already_done.append({"orderId": oid, "orderNumber": order_number, "status": "ready_for_pickup", "message": "Warehouse pickup has already been requested."})
+                        continue
+
+                    if status not in {OrderStatus.PENDING.value, OrderStatus.CONFIRMED.value, OrderStatus.PROCESSING.value}:
+                        ignored.append({"orderId": oid, "orderNumber": order_number, "reason": f"Not awaiting warehouse pickup preparation (current status: {status})."})
+                        continue
+
+                    if status == OrderStatus.PENDING.value:
+                        confirmed = await OrderService.update_order_status(
+                            oid, farmer_id, "farmer",
+                            OrderStatusUpdate(status=OrderStatus.CONFIRMED),
+                        )
+                        if not confirmed:
+                            skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Could not confirm order. Check stock availability and order ownership."})
+                            continue
+                        status = OrderStatus.CONFIRMED.value
+
                     if status == OrderStatus.CONFIRMED.value:
-                        moved_to_processing = await OrderService.update_order_status(
+                        started = await OrderService.update_order_status(
                             oid, farmer_id, "farmer",
                             OrderStatusUpdate(status=OrderStatus.PROCESSING),
                         )
-                        if not moved_to_processing:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "Could not move confirmed order into processing",
-                            })
+                        if not started:
+                            skipped.append({"orderId": oid, "orderNumber": order_number, "reason": "Order was confirmed but could not be moved into Processing."})
                             continue
 
-                    updated = await OrderService.set_fulfillment_route(
-                        oid, farmer_id, "farmer", method
+                    # Create the collection request only after the order is
+                    # persisted as Processing. Do not report success unless the
+                    # warehouse handoff was actually created/reconciled.
+                    pickup_ready = await OrderService.mark_warehouse_ready_for_pickup(oid, farmer_id)
+                    if not pickup_ready:
+                        refreshed = await order_repository.get_by_id(oid) or {}
+                        current_stage = value(refreshed.get("warehouseFulfillmentStage"))
+                        skipped.append({
+                            "orderId": oid,
+                            "orderNumber": order_number,
+                            "reason": "Order reached Processing, but warehouse pickup could not be created. Check the farmer's active warehouse, farm address/location, order items and incoming-stock/collection records.",
+                            "currentStatus": value(refreshed.get("orderStatus")) or "processing",
+                            "warehouseStage": current_stage or None,
+                        })
+                        continue
+                    # Advance the order status only after collection jobs exist.
+                    ready_status = await OrderService.update_order_status(
+                        oid, farmer_id, "farmer",
+                        OrderStatusUpdate(status=OrderStatus.READY_FOR_PICKUP),
                     )
-                elif action == "warehouse_ready_for_pickup":
-                    # Bulk action for warehouse fulfillment: only publish orders
-                    # that already have the warehouse route and a prepared
-                    # incoming-stock record. The per-order service remains the
-                    # single source of truth for eligibility and idempotency.
-                    if (
-                        route == FulfillmentMethod.WAREHOUSE.value
-                        and status == OrderStatus.PROCESSING.value
-                    ):
-                        updated = await OrderService.mark_warehouse_ready_for_pickup(
-                            oid, farmer_id
-                        )
-                        if not updated:
-                            skipped.append({
-                                "orderId": oid,
-                                "orderNumber": order.get("orderNumber"),
-                                "reason": "No scheduled warehouse incoming-stock record is ready to publish, or the order is not eligible.",
-                            })
-                            continue
-                elif action == "pack" and route == FulfillmentMethod.FARM_DIRECT.value and status == OrderStatus.PROCESSING.value and stage == FulfillmentStage.PENDING.value:
-                    # Actual packing quantities must be entered through the final
-                    # packing endpoint; never auto-claim the ordered quantity.
-                    skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": "Actual packed quantities require the packing form"})
-                elif action == "dispatch" and route == FulfillmentMethod.FARM_DIRECT.value and status == OrderStatus.PROCESSING.value and stage == FulfillmentStage.PACKED.value:
-                    skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": "Dispatch is selected in the Farmer Order Map after delivery decision"})
-                if updated:
-                    processed.append({"orderId": oid, "orderNumber": order.get("orderNumber")})
-                else:
-                    skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": "Not eligible for this step"})
-            except Exception as exc:
-                logger.warning("Bulk farmer action failed for %s: %s", oid, exc)
-                skipped.append({"orderId": oid, "orderNumber": order.get("orderNumber"), "reason": str(exc)})
+                    if not ready_status:
+                        skipped.append({
+                            "orderId": oid,
+                            "orderNumber": order_number,
+                            "reason": "Warehouse collection was created, but the order status could not be advanced to Ready for Pickup.",
+                            "currentStatus": "processing",
+                            "warehouseStage": "pickup_requested",
+                        })
+                        continue
+                    processed.append({"orderId": oid, "orderNumber": order_number, "status": "ready_for_pickup", "nextStep": "Warehouse collection and warehouse-team packing"})
+                    continue
 
-        return {"action": action, "processedOrders": len(processed), "skippedOrders": len(skipped), "processed": processed, "skipped": skipped}
+            except Exception as exc:
+                logger.exception("Bulk fulfillment action %s failed for order %s", action, oid)
+                skipped.append({"orderId": oid, "orderNumber": order_number, "reason": str(exc) or "Unexpected processing error."})
+
+        return {
+            "action": action,
+            "processedOrders": len(processed),
+            "skippedOrders": len(skipped),
+            "alreadyProcessedOrders": len(already_done),
+            "ignoredOrders": len(ignored),
+            "processed": processed,
+            "skipped": skipped,
+            "alreadyProcessed": already_done,
+            "ignored": ignored,
+        }
 
     @staticmethod
     async def bulk_run_farmer_workflow(farmer_id: str) -> Dict[str, Any]:

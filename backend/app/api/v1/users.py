@@ -17,6 +17,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _has_valid_address_coordinates(location) -> bool:
+    """Reject missing, malformed, out-of-range and (0, 0) placeholder points."""
+    if not isinstance(location, dict) or location.get("type") != "Point":
+        return False
+    coords = location.get("coordinates")
+    if not isinstance(coords, (list, tuple)) or len(coords) < 2:
+        return False
+    try:
+        lng, lat = float(coords[0]), float(coords[1])
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return (
+        -90 <= lat <= 90
+        and -180 <= lng <= 180
+        and not (abs(lat) < 1e-9 and abs(lng) < 1e-9)
+    )
+
+
 async def _geocode_address_data(address_data) -> Optional[dict]:
     """Geocode a manually-typed address so every saved address carries real
     coordinates (street-level via Nominatim/Photon, city-centre as fallback).
@@ -175,17 +193,18 @@ async def create_address(
     """
     user_id = str(current_user["_id"])
     
-    # Validate location if provided
-    if address_data.location:
-        if not isinstance(address_data.location, dict) or \
-           address_data.location.get("type") != "Point" or \
-           not address_data.location.get("coordinates"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid location format. Must be GeoJSON Point"
-            )
-    
-    if not address_data.location:
+    # Validate supplied GeoJSON shape, then geocode whenever coordinates
+    # are absent or are the legacy (0, 0) placeholder.
+    if address_data.location and (
+        not isinstance(address_data.location, dict)
+        or address_data.location.get("type") != "Point"
+        or not address_data.location.get("coordinates")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid location format. Must be GeoJSON Point"
+        )
+    if not _has_valid_address_coordinates(address_data.location):
         address_data.location = await _geocode_address_data(address_data)
     
     try:
@@ -220,7 +239,7 @@ async def update_address(
     """
     user_id = str(current_user["_id"])
     
-    if not address_data.location:
+    if not _has_valid_address_coordinates(address_data.location):
         address_data.location = await _geocode_address_data(address_data)
     
     address = await UserService.update_address(user_id, address_id, address_data)

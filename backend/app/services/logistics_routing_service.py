@@ -4,9 +4,38 @@ from typing import Any, Dict, Optional, Tuple
 from datetime import datetime
 from bson import ObjectId
 from app.database.mongodb import MongoDB
-from app.services.warehouse_collection_service import ensure_collection_job
+from app.services.warehouse_collection_service import (
+    ensure_collection_job,
+    normalize_collection_district,
+)
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
+
+
+def warehouse_district(warehouse: Dict[str, Any]) -> str:
+    """Resolve the registered district across supported warehouse field shapes."""
+    address = warehouse.get("address") or warehouse.get("warehouseAddress") or {}
+    location = warehouse.get("location") or warehouse.get("coordinates") or {}
+    address = address if isinstance(address, dict) else {}
+    location = location if isinstance(location, dict) else {}
+    for value in (
+        warehouse.get("district"),
+        warehouse.get("districtName"),
+        warehouse.get("district_name"),
+        address.get("district"),
+        address.get("districtName"),
+        address.get("district_name"),
+        address.get("city"),
+        address.get("town"),
+        location.get("district"),
+        location.get("districtName"),
+        location.get("district_name"),
+        warehouse.get("city"),
+        warehouse.get("town"),
+    ):
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
 
 
 def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
@@ -27,21 +56,71 @@ def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
 
 
 def _point(value: Any) -> Optional[Tuple[float, float]]:
+    """Return validated (latitude, longitude); reject placeholder/null-island points."""
     if not isinstance(value, dict):
         return None
     coords = value.get("coordinates")
-    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
-        try:
-            return float(coords[1]), float(coords[0])
-        except (TypeError, ValueError):
-            return None
-    lat = value.get("lat", value.get("latitude"))
-    lng = value.get("lng", value.get("lon", value.get("longitude")))
-    if lat is None or lng is None:
+    try:
+        if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+            lat, lng = float(coords[1]), float(coords[0])
+        else:
+            lat = value.get("lat", value.get("latitude"))
+            lng = value.get("lng", value.get("lon", value.get("longitude")))
+            if lat is None or lng is None:
+                return None
+            lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return None
+    # MongoDB / legacy forms sometimes use (0, 0) to mean "not geocoded".
+    if abs(lat) < 1e-9 and abs(lng) < 1e-9:
+        return None
+    return lat, lng
+
+
+async def geocode_address_location(address: Any) -> Optional[Dict[str, Any]]:
+    """Resolve a text address to a GeoJSON point using the shared geocoder."""
+    if isinstance(address, str):
+        address = {"address_line1": address}
+    if not isinstance(address, dict):
+        return None
+    nested = address.get("address") if isinstance(address.get("address"), dict) else {}
+    def pick(*keys):
+        for source in (address, nested):
+            for key in keys:
+                value = source.get(key)
+                if value is not None and str(value).strip():
+                    return str(value).strip()
+        return ""
+    locality = pick("locality", "city", "town", "village")
+    district = pick("district", "districtName", "district_name")
+    city_parts = []
+    for value in (locality, district):
+        if value and value.casefold() not in {part.casefold() for part in city_parts}:
+            city_parts.append(value)
+    city_query = ", ".join(city_parts)
+    # Include both locality and district in the geocoder query. Older checkout
+    # records often put the locality in "city" and keep the actual district in
+    # a separate field; using only the first value can geocode to the wrong
+    # town or return an unusable city-centre fallback.
+    query = {
+        "address_line1": pick("addressLine1", "address_line1", "street", "address"),
+        "address_line2": pick("addressLine2", "address_line2", "landmark"),
+        "city": city_query,
+        "state": pick("state", "stateName"),
+        "zip_code": pick("zipCode", "zip_code", "pincode", "postalCode", "postal_code"),
+        "country": pick("country") or "India",
+    }
+    if not any(query.values()):
         return None
     try:
-        return float(lat), float(lng)
-    except (TypeError, ValueError):
+        from app.services.order_service import geocode_address
+        point = await geocode_address(query)
+        if not point or _point(point) is None:
+            return None
+        return point
+    except Exception:
         return None
 
 
@@ -64,21 +143,70 @@ def classify_farmer_fulfillment_route(
     direct_delivery_configured: bool,
     is_multi_warehouse: bool = False,
 ) -> str:
-    """Classify a packed farmer order using distance, district, and delivery mode."""
+    """Classify a packed farmer order by district first, then the nearby-distance threshold."""
     if is_multi_warehouse:
         return "multi_warehouse"
 
-    source = str(source_district or "").strip().casefold()
-    destination = str(destination_district or "").strip().casefold()
+    # Treat known town/locality aliases as their registered district.
+    # Customer checkout addresses often store the locality (e.g. Manachanallur)
+    # in the city field while warehouse settings store the parent district
+    # (Tiruchirappalli). A literal string comparison incorrectly sent these
+    # complete addresses to Route Review / Inter-District.
+    source = normalize_collection_district(source_district)
+    destination = normalize_collection_district(destination_district)
     is_nearby = route_distance_km is not None and route_distance_km <= threshold_km
 
     if source and destination and source != destination:
         return "inter_district"
-    if is_nearby and direct_delivery_configured:
-        return "nearby"
-    if source and destination and source == destination and route_distance_km is not None:
-        return "same_district" if route_distance_km > threshold_km else "route_review"
+    # Route classification is determined by verified distance and district.
+    # Whether direct delivery is configured controls the available action, not
+    # the route bucket: a nearby order must remain in Nearby Delivery so staff
+    # can resolve partner/configuration issues there instead of misclassifying it.
+    if source and destination and source == destination:
+        # A verified distance <= threshold is the only condition that permits
+        # Nearby Direct Delivery. If coordinates are unavailable, keep the
+        # order in the safe same-district warehouse workflow rather than
+        # incorrectly blocking a complete street/locality/district address in
+        # Route Review. The API still reports missing_coordinates so the UI
+        # does not display or imply a measured distance.
+        if route_distance_km is None:
+            return "same_district"
+        return "nearby" if is_nearby else "same_district"
     return "needs_location"
+
+
+def farmer_receipts_quality_approved(receipts: list[Dict[str, Any]]) -> bool:
+    """Require a complete physical receipt and an explicit passing QC result per line."""
+    if not receipts:
+        return False
+
+    approved_values = {"passed", "pass", "approved", "accepted", "good", "ok"}
+    for row in receipts:
+        status = str(row.get("status") or "").strip().lower()
+        quality = str(row.get("qualityCheck") or row.get("quality_check") or row.get("qualityStatus") or "").strip().lower()
+        if status not in {"received", "stored"} or quality not in approved_values:
+            return False
+
+        expected_value = next(
+            (row.get(key) for key in ("quantity", "expectedQuantity", "plannedQuantity", "declaredQuantity") if row.get(key) is not None),
+            0,
+        )
+        received_value = next(
+            (row.get(key) for key in (
+                "quantityReceived", "receivedQuantity", "actualQuantityReceived",
+                "actualReceivedQuantity", "receivedQty", "usableQuantity",
+            ) if row.get(key) is not None),
+            expected_value,
+        )
+        try:
+            expected = float(expected_value or 0)
+            received = float(received_value or 0)
+        except (TypeError, ValueError):
+            return False
+        if expected < 0 or received + 1e-9 < expected:
+            return False
+
+    return True
 
 
 async def nearest_warehouse(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -563,6 +691,29 @@ def _warehouse_serves_district(warehouse: Dict[str, Any], district: str) -> bool
     return False
 
 
+def _warehouse_physically_in_district(warehouse: Dict[str, Any], district: str) -> bool:
+    """Match the warehouse's registered physical district, never service-area coverage."""
+    normalized = _normalized_district(district)
+    if not normalized:
+        return False
+    address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+    location = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    fields = (
+        warehouse.get("district"), warehouse.get("districtName"), warehouse.get("district_name"),
+        warehouse.get("city"), warehouse.get("cityName"), warehouse.get("city_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        address.get("city"), address.get("cityName"), address.get("city_name"),
+        location.get("district"), location.get("districtName"), location.get("district_name"),
+        location.get("city"), location.get("cityName"), location.get("city_name"),
+        nested_address.get("district"), nested_address.get("districtName"), nested_address.get("district_name"),
+        nested_address.get("city"), nested_location.get("district"), nested_location.get("districtName"),
+        nested_location.get("district_name"), nested_location.get("city"),
+    )
+    return any(_normalized_district(value) == normalized for value in fields if value)
+
+
 def _warehouse_available_capacity(warehouse: Dict[str, Any]) -> Optional[float]:
     def _number(*values):
         for value in values:
@@ -600,6 +751,8 @@ async def warehouse_for_district(
     required_capacity: float = 0,
     exclude_warehouse_id: Optional[str] = None,
     allow_capacity_override: bool = False,
+    allow_regional_fallback: bool = True,
+    physical_district_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Find an active warehouse serving a district with enough available capacity.
 
@@ -640,7 +793,7 @@ async def warehouse_for_district(
         doc_id = str(doc.get("_id") or "")
         if exclude_warehouse_id and doc_id == str(exclude_warehouse_id):
             continue
-        if not _is_active(doc) or not _warehouse_serves_district(doc, normalized):
+        if not _is_active(doc) or not (_warehouse_physically_in_district(doc, normalized) if physical_district_only else _warehouse_serves_district(doc, normalized)):
             continue
 
         try:
@@ -669,6 +822,10 @@ async def warehouse_for_district(
 
     matches.sort(key=lambda item: str(item.get("name") or item.get("warehouseName") or item.get("_id") or ""))
     if matches:
+        # A strict district must map to one physical warehouse. Never silently
+        # choose between duplicate active records for the same district.
+        if physical_district_only and len(matches) > 1:
+            return None
         return matches[0]
 
     # Do not dead-end an already received, sealed customer order merely because
@@ -676,6 +833,12 @@ async def warehouse_for_district(
     # settings. Fall back to another active warehouse with sufficient capacity;
     # annotate the selected record so the caller/UI can disclose that it is a
     # regional fallback and staff can confirm the destination before dispatch.
+    # Strict routing is used by inter-district transfers: never silently send
+    # an order to a warehouse outside the customer's delivery district.
+    if not allow_regional_fallback:
+        return None
+
+    # Optional regional fallback for legacy workflows that explicitly permit it.
     fallback_matches = []
     over_capacity_fallback_matches = []
     for doc in docs:

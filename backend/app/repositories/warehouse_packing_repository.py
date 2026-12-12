@@ -17,20 +17,26 @@ class WarehousePackingRepository(BaseRepository):
             return None
 
     async def get_by_warehouse(self, warehouse_id: str, status: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
-        query = {"warehouseId": ObjectId(warehouse_id), "deletedAt": None}
+        # Older packing tasks may have stored Mongo IDs as strings while newer
+        # tasks use BSON ObjectIds. Read both representations so completed tasks
+        # are not silently omitted from the dispatch reconciliation queue.
+        warehouse_values = [ObjectId(warehouse_id), warehouse_id] if ObjectId.is_valid(warehouse_id) else [warehouse_id]
+        query = {"warehouseId": {"$in": warehouse_values}, "deletedAt": None}
         if status and status != "all":
             query["status"] = status
         return await self.find_many(query, skip=0, limit=limit, sort=[("createdAt", 1)])
 
     async def get_by_order(self, order_id: str) -> Optional[Dict[str, Any]]:
         try:
-            return await self.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
+            order_values = [ObjectId(order_id), order_id] if ObjectId.is_valid(order_id) else [order_id]
+            return await self.find_one({"orderId": {"$in": order_values}, "deletedAt": None})
         except Exception:
             return None
 
     async def get_by_order_all(self, order_id: str) -> List[Dict[str, Any]]:
         try:
-            return await self.find_many({"orderId": ObjectId(order_id), "deletedAt": None}, skip=0, limit=1000)
+            order_values = [ObjectId(order_id), order_id] if ObjectId.is_valid(order_id) else [order_id]
+            return await self.find_many({"orderId": {"$in": order_values}, "deletedAt": None}, skip=0, limit=1000)
         except Exception:
             return []
 

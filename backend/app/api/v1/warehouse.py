@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 import math
+import re
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 from bson import ObjectId
@@ -13,6 +14,7 @@ from app.repositories.delivery_repository import delivery_repository
 from app.repositories.order_repository import order_repository
 from app.repositories.address_repository import address_repository
 from app.repositories.product_repository import product_repository
+from app.repositories.customer_repository import customer_repository
 from app.repositories.outgoing_stock_repository import outgoing_stock_repository
 from app.repositories.incoming_stock_repository import incoming_stock_repository
 from app.schemas.warehouse import (
@@ -26,9 +28,10 @@ from app.schemas.warehouse import (
 )
 from app.services.warehouse_service import WarehouseService
 from app.services.user_service import UserService
-from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, nearest_local_hub, warehouse_for_district
+from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, geocode_address_location, nearest_local_hub, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
-from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN
+from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN, JOB_ACCEPTED
+from app.repositories.delivery_assignment_repository import delivery_assignment_repository
 from app.repositories.warehouse_packing_repository import warehouse_packing_repository
 from app.schemas.warehouse_packing import PackingTeamAssignment, PackingCompleteRequest, PackingVerifyRequest
 from app.repositories.warehouse_collection_repository import warehouse_collection_repository
@@ -37,12 +40,14 @@ from app.services.warehouse_collection_service import (
     farmer_collection_district,
     serialize_collection,
     warehouse_collection_districts,
+    normalize_collection_district,
 )
 from app.repositories.warehouse_pickup_team_repository import warehouse_pickup_team_repository
 from app.repositories.warehouse_pickup_route_repository import warehouse_pickup_route_repository
 from app.services.warehouse_pickup_route_service import build_smart_routes, serialize_route, assign_route, enrich_pickup_route_display
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
+from app.schemas.delivery import DeliveryStatus
 import logging
 
 logger = logging.getLogger(__name__)
@@ -59,6 +64,505 @@ def _make_json_safe(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     return value
+
+
+def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], warehouse_id: str) -> bool:
+    fulfillment_method = str(
+        order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower()
+    # Farmer-to-warehouse shipments are already packed by the farmer and must
+    # continue through the transfer workflow, even when legacy orders lack a
+    # fulfillmentMethod marker or have an unrelated packing-task record.
+    if fulfillment_method in {
+        "farmer", "farmer_fulfillment", "farmer_fulfilled",
+        "farmer_fulfillment_transfer", "farmer_to_warehouse",
+        "farmer_to_warehouse_fulfillment",
+    } or logistics_mode.startswith("farmer_to_"):
+        return False
+    # A completed task in warehouse_packing_tasks is the authoritative
+    # evidence that this warehouse performed the warehouse packing workflow.
+    # Accept legacy warehouse fulfillment aliases after excluding farmer transfers.
+    # Do not require a particular fulfillmentMethod label here. Older
+    # customer orders use several legacy values (and some have no value at all),
+    # while the warehouse-owned packing task is the authoritative record that
+    # this order entered and completed this warehouse's packing workflow.
+    # This avoids hiding correctly packed customer orders because a legacy enum differs.
+    order_id = str(order.get("_id") or order.get("id") or "")
+    task_order_id = str(task.get("orderId") or "")
+    task_warehouse_id = str(task.get("warehouseId") or "")
+    return (
+        task_order_id == order_id
+        and task_warehouse_id == str(warehouse_id)
+    )
+
+
+def _is_outgoing_transfer_ready(row: Dict[str, Any]) -> bool:
+    status = str(row.get("status") or "pending").strip().lower().replace("-", "_").replace(" ", "_")
+    return status in {
+        "pending",
+        "packed",
+        "verified",
+        "quality_approved",
+        "qc_passed",
+        "ready_for_dispatch",
+        "ready_to_dispatch",
+        "to_route",
+        "ready_for_transfer",
+        "received_transfer",
+        "stored",
+        "consolidated",
+        "consolidation_portions_received",
+        "packing_complete",
+        "packing_completed",
+        "dispatched",
+        "destination_warehouse_transfer_assigned",
+        "partner_assigned",
+        "team_assigned",
+    }
+
+
+def _normalized_transfer_statuses(*records: Dict[str, Any]) -> set:
+    return {
+        str(record.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for record in records
+        for field in (
+            "destinationTransferStatus",
+            "destination_transfer_status",
+            "transferStatus",
+            "transfer_status",
+            "transferLegStatus",
+            "warehouseFulfillmentStage",
+            "status",
+        )
+        if record.get(field)
+    }
+
+
+def _preferred_transfer_status(*records: Dict[str, Any]) -> str:
+    statuses = _normalized_transfer_statuses(*records)
+    if statuses.intersection({
+        "received",
+        "received_at_destination",
+        "destination_warehouse_received",
+        "destination_received",
+    }):
+        return "received_at_destination"
+    if statuses.intersection({
+        "arrived",
+        "arrived_at_destination",
+        "destination_arrived",
+        "awaiting_destination_receipt",
+        "destination_warehouse_arrived_pending_receipt",
+    }):
+        return "arrived_at_destination"
+    if statuses.intersection({
+        "in_transit",
+        "started",
+        "transfer_in_transit",
+        "destination_warehouse_transfer_in_transit",
+    }):
+        return "in_transit"
+    if statuses.intersection({
+        "assigned",
+        "team_assigned",
+        "partner_assigned",
+        "destination_warehouse_transfer_assigned",
+    }):
+        return "assigned"
+    if statuses.intersection({
+        "destination_warehouse_assignment_confirmed",
+        "destination_warehouse_transfer_pending",
+        "awaiting_transfer_manifest",
+        "manifest_created",
+        "awaiting_team_assignment",
+        "pending_team_assignment",
+        "transfer_pending",
+    }):
+        return "awaiting_team_assignment"
+    return ""
+
+
+def _packing_task_fully_dispatched(task: Dict[str, Any], outgoing_rows: List[Dict[str, Any]]) -> bool:
+    packing_items = task.get("packingItems") or []
+    if not packing_items or not outgoing_rows:
+        return False
+    if any(str(row.get("status") or "").strip().lower() != "dispatched" for row in outgoing_rows):
+        return False
+
+    dispatched_by_item: Dict[tuple, float] = {}
+    for row in outgoing_rows:
+        key = (str(row.get("productId") or ""), str(row.get("variantId") or ""))
+        dispatched_by_item[key] = dispatched_by_item.get(key, 0.0) + float(row.get("quantity") or 0)
+
+    for item in packing_items:
+        key = (str(item.get("productId") or ""), str(item.get("variantId") or ""))
+        if not key[0]:
+            return False
+        quantity = item.get("packedQuantity")
+        if quantity is None:
+            quantity = item.get("quantityRequired")
+        required = float(quantity or 0)
+        if required <= 0 or dispatched_by_item.get(key, 0.0) + 1e-9 < required:
+            return False
+    return True
+
+
+async def _reconcile_dispatched_packing_tasks(warehouse_id: str, order_ids: List[str]) -> None:
+    for order_id in set(order_ids):
+        if not ObjectId.is_valid(order_id):
+            continue
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            continue
+        tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": None,
+        }, skip=0, limit=5000)
+        for task in tasks:
+            if str(task.get("status") or "").strip().lower() not in {
+                "packed", "verified", "ready_for_dispatch"
+            }:
+                continue
+            if not _is_warehouse_dispatch_task(order, task, warehouse_id):
+                continue
+            if not _packing_task_fully_dispatched(task, outgoing_rows):
+                continue
+            dispatched_at = task.get("dispatchedAt") or datetime.utcnow()
+            await warehouse_packing_repository.update_task(str(task["_id"]), {
+                "status": "dispatched",
+                "dispatchedAt": dispatched_at,
+            })
+
+
+async def _resolve_dispatch_order_display(order: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve customer and product labels from their MongoDB records for dispatch UI."""
+    customer_ref = (
+        order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        or (order.get("customer") or {}).get("userId")
+        or (order.get("customer") or {}).get("_id")
+    )
+    customer_profile = None
+    user_profile = None
+    customer_ref_text = str(customer_ref or "")
+    if customer_ref_text and ObjectId.is_valid(customer_ref_text):
+        try:
+            customer_profile = await customer_repository.get_by_user_id(customer_ref_text)
+            if not customer_profile:
+                customer_profile = await customer_repository.get_by_id(customer_ref_text)
+            user_profile = await UserService.get_user_by_id(customer_ref_text)
+        except Exception as exc:
+            logger.warning("Could not resolve dispatch customer %s: %s", customer_ref_text, exc)
+
+    def _first_text(*values: Any) -> Optional[str]:
+        for value in values:
+            if isinstance(value, str) and value.strip() and value.strip().casefold() not in {
+                "customer", "customer name not provided", "customer details unavailable",
+                "unknown", "none", "null", "n/a",
+            }:
+                return " ".join(value.strip().split())
+        return None
+
+    def _person_name(profile: Optional[Dict[str, Any]]) -> Optional[str]:
+        if not profile:
+            return None
+        combined = " ".join(
+            part for part in (
+                _first_text(profile.get("firstName"), profile.get("first_name")),
+                _first_text(profile.get("lastName"), profile.get("last_name")),
+            ) if part
+        ).strip()
+        return _first_text(
+            profile.get("fullName"), profile.get("name"), profile.get("displayName"),
+            profile.get("businessName"), profile.get("companyName"),
+            profile.get("organizationName"), profile.get("contactName"), combined,
+        )
+
+    customer_name = _first_text(
+        _person_name(customer_profile), _person_name(user_profile),
+        order.get("customerName"), order.get("buyerName"),
+        (order.get("customer") or {}).get("fullName"),
+        (order.get("customer") or {}).get("name"),
+        (order.get("deliveryAddress") or {}).get("contactName"),
+        (order.get("deliveryAddress") or {}).get("name"),
+        (order.get("shippingAddress") or {}).get("contactName"),
+    )
+    buyer_type = _first_text(
+        (customer_profile or {}).get("buyerType"),
+        (customer_profile or {}).get("customerType"),
+        (customer_profile or {}).get("accountType"),
+        order.get("buyerType"), order.get("customerType"),
+        "Business" if _first_text(
+            (customer_profile or {}).get("businessName"),
+            (customer_profile or {}).get("companyName"),
+            order.get("businessName"), order.get("organizationName"),
+        ) else "Individual",
+    )
+
+    enriched_items: List[Dict[str, Any]] = []
+    product_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    for raw_line in order.get("items") or order.get("orderItems") or []:
+        if not isinstance(raw_line, dict):
+            continue
+        line = dict(raw_line)
+        product_ref = line.get("productId") or line.get("product_id") or line.get("_id")
+        product_key = str(product_ref or "")
+        product_doc = None
+        if product_key and ObjectId.is_valid(product_key):
+            if product_key not in product_cache:
+                try:
+                    product_cache[product_key] = await product_repository.find_one({
+                        "_id": ObjectId(product_key), "deletedAt": None,
+                    })
+                except Exception as exc:
+                    logger.warning("Could not resolve dispatch product %s: %s", product_key, exc)
+                    product_cache[product_key] = None
+            product_doc = product_cache[product_key]
+        product_name = _first_text(
+            (product_doc or {}).get("name"), (product_doc or {}).get("productName"),
+            (product_doc or {}).get("title"),
+            line.get("productName"), line.get("name"), line.get("title"),
+        )
+        line["productId"] = product_key or line.get("productId")
+        line["productName"] = product_name or "Product details unavailable"
+        line["unit"] = _first_text(line.get("unit"), (product_doc or {}).get("unit"), (product_doc or {}).get("measurementUnit")) or ""
+        enriched_items.append(line)
+
+    return {
+        "customerName": customer_name or "Customer details unavailable",
+        "buyerType": buyer_type or "Buyer type unavailable",
+        "items": enriched_items,
+    }
+
+async def _classify_order_at_current_warehouse(
+    order: Dict[str, Any],
+    warehouse: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Reclassify a received order from its current warehouse to the customer.
+
+    The original source warehouse remains available in sourceWarehouse* fields.
+    Route classification after destination receipt must use the destination
+    warehouse as the new operational origin, not the original source warehouse.
+    """
+    # Use the same checkout-address sources as the dispatch queue. Older
+    # orders may keep the complete address in customerAddress or reference it
+    # through shippingAddressId rather than deliveryAddressId.
+    delivery_address: Dict[str, Any] = {}
+    for address_source in (
+        order.get("customerAddress"),
+        order.get("shippingAddress"),
+        order.get("deliveryAddress"),
+    ):
+        if isinstance(address_source, dict):
+            delivery_address.update({
+                key: value for key, value in address_source.items()
+                if value is not None and value != "" and value != [] and value != {}
+            })
+    if not delivery_address:
+        raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("customerAddress") or order.get("address")
+        if isinstance(raw_address, str) and raw_address.strip():
+            delivery_address = {"addressLine1": raw_address.strip()}
+    shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
+    nested_saved_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
+
+    # Warehouse Settings may contain a text address but no coordinates (or a
+    # legacy [0, 0] placeholder). Resolve it before calculating route distance.
+    current_location = warehouse.get("location") or warehouse.get("coordinates")
+    if distance_km({"lat": 1, "lng": 1}, current_location or {}) is None:
+        warehouse_address = warehouse.get("address") or warehouse.get("warehouseAddress") or {}
+        resolved_warehouse_point = await geocode_address_location(warehouse_address)
+        if resolved_warehouse_point:
+            current_location = resolved_warehouse_point
+            warehouse["location"] = resolved_warehouse_point
+            try:
+                await MongoDB.get_collection("warehouses").update_one(
+                    {"_id": warehouse.get("_id")},
+                    {"$set": {"location": resolved_warehouse_point, "updatedAt": datetime.utcnow()}},
+                )
+            except Exception:
+                logger.exception("Could not persist geocoded warehouse location %s", warehouse.get("_id"))
+
+    delivery_address_id = order.get("deliveryAddressId") or order.get("shippingAddressId")
+    customer_id = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+    saved_address = None
+    if (
+        delivery_address_id and customer_id
+        and ObjectId.is_valid(str(delivery_address_id))
+        and ObjectId.is_valid(str(customer_id))
+    ):
+        try:
+            saved_address = await address_repository.get_address_by_id(
+                str(delivery_address_id), str(customer_id)
+            )
+        except Exception:
+            logger.exception("Could not load saved customer address while classifying order %s", order.get("_id"))
+
+    if saved_address:
+        merged_address = dict(saved_address)
+        merged_address.update(delivery_address)
+        delivery_address = merged_address
+        nested_saved_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else nested_saved_address
+        if not delivery_address.get("location"):
+            delivery_address["location"] = saved_address.get("location")
+
+    # Flatten legacy nested address values without overwriting explicit
+    # checkout snapshots or warehouse corrections.
+    for key, value in nested_saved_address.items():
+        if value is not None and value != "" and value != [] and value != {}:
+            delivery_address.setdefault(key, value)
+
+    # Geocode after merging checkout and saved-address data so the richest
+    # available address is used. Persist the resolved point on the order.
+    if distance_km({"lat": 1, "lng": 1}, delivery_address.get("location") or delivery_address.get("coordinates") or {}) is None:
+        resolved_customer_point = await geocode_address_location(delivery_address)
+        if resolved_customer_point:
+            delivery_address["location"] = resolved_customer_point
+            order_id_for_geocode = order.get("_id")
+            if order_id_for_geocode:
+                try:
+                    await order_repository.collection.update_one(
+                        {"_id": order_id_for_geocode},
+                        {"$set": {"deliveryAddress.location": resolved_customer_point, "updatedAt": datetime.utcnow()}},
+                    )
+                except Exception:
+                    logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_geocode)
+    nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
+    location_candidates = [
+        delivery_address.get("location"),
+        delivery_address.get("coordinates"),
+        nested_address.get("location"),
+        nested_address,
+        delivery_address,
+        order.get("customerLocation"),
+        shipping_address.get("location"),
+        shipping_address,
+    ]
+    customer_location = next(
+        (candidate for candidate in location_candidates
+         if isinstance(candidate, dict) and distance_km(current_location, candidate) is not None),
+        None,
+    )
+    route_distance = distance_km(current_location, customer_location) if customer_location else None
+
+    customer_district = str(
+        delivery_address.get("district")
+        or delivery_address.get("districtName")
+        or delivery_address.get("city")
+        or delivery_address.get("town")
+        or delivery_address.get("municipality")
+        or delivery_address.get("district_name")
+        or nested_address.get("district")
+        or nested_address.get("districtName")
+        or nested_address.get("district_name")
+        or nested_address.get("city")
+        or nested_address.get("town")
+        or shipping_address.get("district")
+        or shipping_address.get("districtName")
+        or shipping_address.get("city")
+        or order.get("deliveryDistrict")
+        or order.get("destinationDistrict")
+        or order.get("customerDistrict")
+        or ""
+    ).strip()
+    current_district = warehouse_district(warehouse)
+    threshold = float(
+        order.get("nearbyDeliveryThresholdKm")
+        or warehouse.get("nearbyDeliveryThresholdKm")
+        or 15.0
+    )
+
+    allocation_ids = {
+        str(row.get("warehouseId") or row.get("sourceWarehouseId") or "")
+        for row in (order.get("warehouseAllocations") or [])
+        if isinstance(row, dict)
+    } - {""}
+    allocation_ids.update(
+        str(value) for value in (order.get("warehouseIds") or []) if value
+    )
+    is_multi_warehouse = (
+        len(allocation_ids) > 1
+        and str(order.get("consolidationStatus") or "").strip().lower()
+        not in {"consolidated", "completed"}
+    )
+    route_category = classify_farmer_fulfillment_route(
+        route_distance,
+        threshold,
+        current_district,
+        customer_district,
+        True,
+        is_multi_warehouse,
+    )
+    original_route = (
+        order.get("warehouseTransferRouteCategory")
+        or order.get("warehouseRouteCategory")
+        or order.get("routeCategory")
+        or order.get("farmerFulfillmentRouteType")
+    )
+    destination_name = warehouse.get("name") or warehouse.get("warehouseName") or "Destination Warehouse"
+    return {
+        "warehouseTransferRouteCategory": original_route,
+        "routeCategory": route_category,
+        "warehouseRouteCategory": route_category,
+        "farmerFulfillmentRouteType": route_category,
+        "deliveryPartnerRoute": route_category,
+        "routeDistanceKm": route_distance,
+        "warehouseToCustomerDistanceKm": route_distance,
+        "nearbyThresholdKm": threshold,
+        "distanceCalculationStatus": "calculated" if route_distance is not None else "missing_coordinates",
+        "routeDataComplete": route_category != "needs_location",
+        "routeDecisionReason": (
+            None if route_category != "needs_location"
+            else "Customer delivery district or destination warehouse coordinates are missing."
+        ),
+        # Keep sourceDistrict semantically tied to the original source warehouse.
+        # Dispatch classification uses dispatchOriginDistrict after a transfer.
+        "sourceDistrict": (
+            order.get("sourceDistrict")
+            or order.get("sourceWarehouseDistrict")
+            or None
+        ),
+        "sourceWarehouseDistrict": (
+            order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or None
+        ),
+        # Explicit route-comparison fields are consumed by the dispatch UI.
+        # They are computed from this authenticated warehouse's Settings and
+        # the merged customer checkout address, not stale source/destination
+        # snapshots on the order or transfer leg.
+        "routeOriginDistrict": normalize_collection_district(current_district) or None,
+        "routeDestinationDistrict": normalize_collection_district(customer_district) or None,
+        "routeClassificationBasis": "current_warehouse_settings_vs_customer_delivery_address",
+        "dispatchOriginDistrict": current_district or None,
+        "currentWarehouseId": warehouse.get("_id"),
+        "currentWarehouseName": destination_name,
+        "currentWarehouseDistrict": current_district or None,
+        "currentWarehouseRole": "destination",
+        "destinationWarehouseId": warehouse.get("_id"),
+        "destinationWarehouseName": destination_name,
+        "destinationWarehouseDistrict": current_district or None,
+        "destinationWarehouseLocation": current_location,
+        "destinationDistrict": customer_district or None,
+        "deliveryDistrict": customer_district or None,
+        "customerDistrict": customer_district or None,
+        "deliveryAddress": _make_json_safe(delivery_address),
+        "deliveryLocation": _make_json_safe(customer_location),
+    }
+
+
+class WarehouseRouteCorrectionRequest(BaseModel):
+    deliveryAddress: str = Field(..., min_length=5, max_length=500)
+    deliveryLocality: str = Field(..., min_length=2, max_length=120)
+    deliveryDistrict: str = Field(..., min_length=2, max_length=120)
+    # Older dispatch clients send only the three visible correction fields.
+    # State and PIN are preserved from the saved checkout address when present.
+    deliveryState: Optional[str] = Field(None, min_length=2, max_length=120)
+    deliveryPincode: Optional[str] = Field(None, pattern=r"^\d{6}$")
+    # The authoritative source district is always read from warehouse settings.
+
+
 class WarehouseReceiveRequest(BaseModel):
     quantity: int = Field(..., gt=0)
     usableQuantity: Optional[float] = Field(None, ge=0)
@@ -88,6 +592,16 @@ class WarehouseDeliveryRouteRequest(BaseModel):
     radius: int = Field(15, ge=1, le=200)
 
 
+class WarehouseTransferPartnerOrder(BaseModel):
+    orderId: str = Field(..., min_length=1)
+    deliveryPartnerId: str = Field(..., min_length=1)
+    destinationWarehouseId: Optional[str] = None
+
+
+class WarehouseTransferPartnerAssignmentRequest(BaseModel):
+    orders: List[WarehouseTransferPartnerOrder] = Field(..., min_length=1, max_length=100)
+
+
 class WarehouseFarmerReturnRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
     notes: Optional[str] = Field(None, max_length=1000)
@@ -98,11 +612,14 @@ router = APIRouter()
 
 
 def _enforce_warehouse_operating_window(window: str) -> None:
-    """Enforce warehouse logistics windows in IST at the API boundary."""
+    """Enforce the daytime dispatch window for downstream warehouse transfers.
+
+    Farm pickup routes may be planned and assigned by warehouse managers at
+    any time. The 20:00-06:00 IST period is the intended farm collection shift,
+    not a restriction on creating or assigning the route in advance.
+    """
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
     is_farm_pickup_window = now.hour >= 20 or now.hour < 6
-    if window == "farm_pickup" and not is_farm_pickup_window:
-        raise HTTPException(status_code=409, detail="Farm pickup routes can only be assigned or started between 20:00 and 06:00 IST.")
     if window == "downstream_transfer" and is_farm_pickup_window:
         raise HTTPException(status_code=409, detail="Warehouse-to-warehouse and local-hub transfers can only be dispatched between 06:00 and 20:00 IST.")
 
@@ -114,8 +631,12 @@ async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) 
         return []
 
     link_clauses = [{"orderId": {"$in": [ObjectId(order_id), order_id]}}]
-    order_number = order.get("orderNumber")
-    if order_number:
+    order_numbers = [
+        str(value).strip()
+        for value in (order.get("orderNumber"), order.get("orderNo"))
+        if value is not None and str(value).strip()
+    ]
+    for order_number in order_numbers:
         link_clauses.extend([
             {"orderNumber": order_number},
             {"orderNo": order_number},
@@ -156,6 +677,38 @@ async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) 
             or str(row.get("collectionId") or "") in packed_collection_ids
         )
     ]
+
+
+@router.get("/me/destination-warehouses")
+async def get_active_destination_warehouses(current_user: dict = Depends(get_current_user)):
+    """Return active physical warehouses for district-based inter-district routing."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only warehouse managers can access this endpoint")
+    collection = MongoDB.get_collection("warehouses")
+    cursor = collection.find({
+        "$and": [
+            {"$or": [{"isActive": True}, {"status": {"$in": ["active", "verified", "approved"]}}]},
+            {"$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}]},
+        ]
+    })
+    rows = await cursor.to_list(length=2000)
+    result = []
+    for row in rows:
+        address = row.get("address") if isinstance(row.get("address"), dict) else {}
+        district = (
+            row.get("district") or row.get("districtName") or row.get("district_name")
+            or address.get("district") or address.get("districtName") or address.get("district_name")
+            or address.get("city") or row.get("city") or ""
+        )
+        result.append({
+            "id": str(row.get("_id")),
+            "name": row.get("name") or row.get("warehouseName") or row.get("businessName") or "Unnamed warehouse",
+            "district": str(district).strip(),
+            "status": row.get("status") or ("active" if row.get("isActive") else "inactive"),
+            "isActive": bool(row.get("isActive")) or str(row.get("status") or "").lower() in {"active", "verified", "approved"},
+            "address": address,
+        })
+    return {"warehouses": result}
 
 
 @router.get("/me", response_model=WarehouseResponse)
@@ -927,6 +1480,193 @@ async def get_my_collections(
             incoming_doc["_id"] = ObjectId(str(incoming_id))
             await ensure_collection_job(incoming_doc, "bulk_harvest", "warehouse_fulfillment")
 
+    # Reconcile Farmer Fulfillment pickups by the farm's district, not only by
+    # the warehouseId saved on the order. The farmer's Ready for Pickup action
+    # can create a valid collection job against an older/stale warehouse
+    # assignment; without this district pass that job is invisible to the
+    # warehouse manager whose configured coverage actually serves the farm.
+    farmer_ready_candidates = await orders_collection.find({
+        "$and": [
+            {"deletedAt": None},
+            {"$or": [
+                {"warehouseCollectionStatus": {"$in": ["ready_for_pickup", "pickup_requested"]}},
+                {"warehouseFulfillmentStage": {"$in": ["pickup_requested", "ready_for_pickup"]}},
+                {"orderStatus": "ready_for_pickup"},
+                {"transferStatus": {"$in": ["awaiting_farm_pickup", "ready_for_pickup", "pickup_requested"]}},
+                {"readyForPickup": True},
+                {"transferReadyForPickup": True},
+                {"warehouseTransferReadyForPickup": True},
+            ]},
+            {"$or": [
+                {"fulfillmentMethod": {"$in": ["farm_direct", "farmer", "farm_direct_delivery", "farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+                {"fulfillmentType": {"$in": ["farm_direct", "farmer", "farm_direct_delivery", "farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+                {"fulfillment_type": {"$in": ["farm_direct", "farmer", "farm_direct_delivery", "farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+            ]},
+        ]
+    }).to_list(length=2000)
+
+    farmer_pickups_reconciled = 0
+    for farmer_order in farmer_ready_candidates:
+        farmer_order_id = farmer_order.get("_id")
+        if not farmer_order_id:
+            continue
+        farmer_order_id_text = str(farmer_order_id)
+        farmer_profile = await get_farmer(str(farmer_order.get("farmerId") or ""))
+        farm_location = (
+            farmer_order.get("farmLocation")
+            or farmer_order.get("farmerLocation")
+            or farmer_order.get("pickupLocation")
+            or (farmer_profile or {}).get("farmLocation")
+            or (farmer_profile or {}).get("farmAddress")
+            or (farmer_profile or {}).get("location")
+            or (farmer_profile or {}).get("address")
+            or {}
+        )
+        if not isinstance(farm_location, dict):
+            farm_location = {"address": str(farm_location)}
+        farm_district = farmer_collection_district(
+            farmer_profile, farm_location, configured_districts
+        )
+        # A manager may only claim a farm when it belongs to this warehouse's
+        # configured district coverage. Unknown districts stay visible through
+        # the originally assigned warehouse and are never guessed/reassigned.
+        if not farm_district or farm_district not in configured_districts:
+            continue
+
+        assigned_values = [
+            str(farmer_order.get("sourceWarehouseId") or ""),
+            str(farmer_order.get("warehouseId") or ""),
+        ]
+        assigned_values = [value for value in assigned_values if value and value not in {"None", ""}]
+        assigned_to_other_valid_warehouse = False
+        for assigned_id in dict.fromkeys(assigned_values):
+            if assigned_id == warehouse_id or not ObjectId.is_valid(assigned_id):
+                continue
+            assigned_warehouse = await warehouse_repository.get_by_id(assigned_id)
+            if assigned_warehouse and farm_district in warehouse_collection_districts(assigned_warehouse):
+                assigned_to_other_valid_warehouse = True
+                break
+        if assigned_to_other_valid_warehouse:
+            continue
+
+        order_refs = [farmer_order_id, farmer_order_id_text]
+        incoming_rows = await incoming_stock_repository.find_many({
+            "$and": [
+                {"orderId": {"$in": order_refs}},
+                {"deletedAt": None},
+                {"sourceMode": "farmer_fulfillment_transfer"},
+                {"status": {"$nin": ["received", "quality_check", "stored", "rejected", "cancelled", "delivered"]}},
+            ]
+        }, skip=0, limit=1000)
+
+        # Do not move a shipment after a pickup team has accepted it or a
+        # collection route has started. Such an assignment remains authoritative.
+        movable_rows = []
+        for incoming_row in incoming_rows:
+            job = await warehouse_collection_repository.get_by_incoming(str(incoming_row.get("_id") or ""))
+            if job and (
+                job.get("pickupRouteId")
+                or job.get("collectionTeamId")
+                or str(job.get("status") or "") not in {"", "scheduled", "ready_for_pickup"}
+            ):
+                continue
+            movable_rows.append((incoming_row, job))
+
+        now = datetime.utcnow()
+        await orders_collection.update_one(
+            {"_id": farmer_order_id},
+            {"$set": {
+                "warehouseId": warehouse["_id"],
+                "sourceWarehouseId": warehouse["_id"],
+                "sourceWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "warehouseCollectionStatus": "ready_for_pickup",
+                "warehouseFulfillmentStage": "pickup_requested",
+                "updatedAt": now,
+            }},
+        )
+
+        order_items = farmer_order.get("items") or []
+        for line in order_items:
+            quantity = float(line.get("actualPackedQuantity", line.get("packedQuantity", line.get("quantity", 0))) or 0)
+            if quantity <= 0:
+                continue
+            product_id = str(line.get("productId") or line.get("product_id") or "")
+            variant_id = str(line.get("variantId") or line.get("variant_id") or "")
+            incoming = next((
+                row for row, _job in movable_rows
+                if str(row.get("productId") or "") == product_id
+                and str(row.get("variantId") or "") == variant_id
+            ), None)
+            if incoming:
+                await incoming_stock_repository.update(
+                    {"_id": incoming["_id"]},
+                    {
+                        "warehouseId": warehouse["_id"],
+                        "readyForPickup": True,
+                        "transferReadyForPickup": True,
+                        "packingRequired": False,
+                        "warehousePackingRequired": False,
+                        "packingVerified": True,
+                        "updatedAt": now,
+                    },
+                )
+                incoming.update({
+                    "warehouseId": warehouse["_id"],
+                    "readyForPickup": True,
+                    "transferReadyForPickup": True,
+                    "packingRequired": False,
+                    "warehousePackingRequired": False,
+                    "packingVerified": True,
+                })
+            else:
+                incoming_doc = {
+                    "warehouseId": warehouse["_id"],
+                    "orderId": farmer_order_id,
+                    "orderNumber": farmer_order.get("orderNumber") or farmer_order.get("orderNo"),
+                    "farmerId": ObjectId(str(farmer_order.get("farmerId"))) if ObjectId.is_valid(str(farmer_order.get("farmerId") or "")) else farmer_order.get("farmerId"),
+                    "productId": ObjectId(product_id) if ObjectId.is_valid(product_id) else product_id,
+                    "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else (variant_id or None),
+                    "productName": line.get("productName") or line.get("name") or "Product",
+                    "quantity": quantity,
+                    "expectedQuantity": quantity,
+                    "unit": line.get("unit") or "kg",
+                    "sourceMode": "farmer_fulfillment_transfer",
+                    "collectionType": "packed_orders_transfer",
+                    "fulfillmentType": "farmer_fulfillment",
+                    "shipmentType": "farmer_fulfillment",
+                    "packingRequired": False,
+                    "warehousePackingRequired": False,
+                    "packingVerified": True,
+                    "readyForPickup": True,
+                    "transferReadyForPickup": True,
+                    "readyForPickupAt": farmer_order.get("warehouseCollectionRequestedAt") or now,
+                    "pickupLocation": farm_location,
+                    "farmLocation": farm_location,
+                    "packageCount": 1,
+                    "status": "scheduled",
+                    "expectedDate": now,
+                    "createdAt": now,
+                    "updatedAt": now,
+                    "deletedAt": None,
+                }
+                incoming_id = await incoming_stock_repository.create_incoming(incoming_doc)
+                if not incoming_id:
+                    logger.error("Could not reconcile Farmer Fulfillment pickup for order %s", farmer_order_id_text)
+                    continue
+                incoming_doc["_id"] = ObjectId(str(incoming_id))
+                incoming = incoming_doc
+
+            await ensure_collection_job(
+                incoming, "packed_orders_transfer", "farmer_fulfillment_transfer"
+            )
+            farmer_pickups_reconciled += 1
+
+    logger.info(
+        "Farm Collection Farmer Fulfillment reconciliation warehouse=%s candidates=%s reconciled_lines=%s configured_districts=%s",
+        warehouse_id, len(farmer_ready_candidates), farmer_pickups_reconciled,
+        sorted(configured_districts),
+    )
+
     candidate_orders = await orders_collection.find({
         "$and": [
             {"deletedAt": None},
@@ -1073,7 +1813,135 @@ async def get_my_collections(
         len(jobs),
     )
 
-    # Reload after reconciliation so newly-created pickup jobs appear immediately.
+    # Reconcile B2B Ready-for-Pickup orders into the same collection jobs
+    # used by Pickup Routes. This makes B2B orders assignable from either page.
+    b2b_orders_collection = MongoDB.get_collection("b2b_orders")
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    b2b_candidates = await b2b_orders_collection.find({
+        "$and": [
+            {"deletedAt": None},
+            {"status": {"$in": ["ready_for_pickup", "picked_up"]}},
+            {"$or": [
+                {"sourceWarehouseId": {"$in": warehouse_refs}},
+                {"assignedWarehouseId": {"$in": warehouse_refs}},
+                {"pickupWarehouseId": {"$in": warehouse_refs}},
+                {"warehouseId": {"$in": warehouse_refs}},
+            ]},
+        ],
+    }).to_list(length=1000)
+    for b2b_order in b2b_candidates:
+        b2b_order_id = str(b2b_order.get("_id") or "")
+        if not ObjectId.is_valid(b2b_order_id):
+            continue
+        existing_b2b_jobs = await warehouse_collection_repository.get_by_order(b2b_order_id, "b2b")
+        # Reuse the existing job even after collection/warehouse arrival.
+        # Creating a fresh row for a picked-up B2B order would make it appear
+        # assignable again and could cause a duplicate farm visit.
+        collection_job = next(
+            (row for row in existing_b2b_jobs if str(row.get("status") or "") != "cancelled"),
+            None,
+        )
+        farmer_id = str(b2b_order.get("farmerId") or "")
+        farmer_profile = await farmer_repository.get_by_id(farmer_id) if ObjectId.is_valid(farmer_id) else None
+        farm_location = (
+            (farmer_profile or {}).get("farmLocation")
+            or (farmer_profile or {}).get("location")
+            or (farmer_profile or {}).get("farmAddress")
+            or (farmer_profile or {}).get("address")
+            or b2b_order.get("farmLocation")
+            or b2b_order.get("pickupLocation")
+            or {}
+        )
+        if isinstance(farm_location, str):
+            farm_location = {"formattedAddress": farm_location}
+        order_quantity = float(
+            b2b_order.get("packedQuantityKg")
+            or b2b_order.get("quantityKg")
+            or b2b_order.get("quantity")
+            or 0
+        )
+        order_number = b2b_order.get("orderNumber") or b2b_order.get("orderNo") or f"B2B-{b2b_order_id[-6:]}"
+        farmer_name = (
+            (farmer_profile or {}).get("farmName")
+            or (farmer_profile or {}).get("ownerName")
+            or (farmer_profile or {}).get("name")
+            or b2b_order.get("farmerName")
+            or "Farmer"
+        )
+        pickup_team_id = str(b2b_order.get("pickupTeam") or "")
+        pickup_route = await warehouse_pickup_route_repository.find_one({
+            "$and": [
+                {"warehouseId": {"$in": warehouse_refs}},
+                {"deletedAt": None},
+                {"status": {"$nin": ["cancelled", "closed", "archived", "returned_to_warehouse"]}},
+                {"$or": [
+                    {"b2bOrderId": b2b_order_id},
+                    {"stops.b2bOrderId": b2b_order_id},
+                    {"stops.orderId": b2b_order_id},
+                    {"stops.orders.b2bOrderId": b2b_order_id},
+                ]},
+            ],
+        })
+        initial_collection_status = (
+            "collected" if b2b_order.get("status") == "picked_up"
+            else "team_assigned" if pickup_team_id
+            else "ready_for_pickup"
+        )
+        if not collection_job:
+            collection_id = await warehouse_collection_repository.create_job({
+                "warehouseId": ObjectId(warehouse_id),
+                "orderId": ObjectId(b2b_order_id),
+                "b2bOrderId": b2b_order_id,
+                "orderNumber": order_number,
+                "farmerId": ObjectId(farmer_id) if ObjectId.is_valid(farmer_id) else None,
+                "farmerName": farmer_name,
+                "productName": b2b_order.get("productName") or "B2B produce",
+                "quantity": order_quantity,
+                "pickupLocation": farm_location if isinstance(farm_location, dict) else {},
+                "pickupAddress": (farmer_profile or {}).get("farmAddress") or (farmer_profile or {}).get("address") or b2b_order.get("farmAddress") or "Farm address not provided",
+                "collectionType": "b2b",
+                "status": initial_collection_status,
+                "collectionTeamId": ObjectId(pickup_team_id) if ObjectId.is_valid(pickup_team_id) else None,
+                "collectionTeamName": b2b_order.get("pickupTeamName"),
+                "collectionVehicleNumber": b2b_order.get("pickupVehicle"),
+                "pickupRouteId": ObjectId(str(pickup_route.get("_id"))) if pickup_route and ObjectId.is_valid(str(pickup_route.get("_id"))) else None,
+                "pickupRouteStatus": "assigned" if pickup_team_id else "offered" if pickup_route else None,
+                "pickupAssignmentSource": b2b_order.get("pickupAssignmentSource"),
+                "createdFrom": "b2b_order",
+            })
+            if not collection_id:
+                logger.warning("Could not reconcile B2B pickup collection job for order %s", b2b_order_id)
+        else:
+            sync_fields = {
+                "b2bOrderId": b2b_order_id,
+                "orderNumber": order_number,
+                "collectionType": "b2b",
+                "farmerName": farmer_name,
+                "productName": b2b_order.get("productName") or collection_job.get("productName") or "B2B produce",
+                "quantity": order_quantity or collection_job.get("quantity") or 0,
+                "pickupLocation": farm_location if isinstance(farm_location, dict) else collection_job.get("pickupLocation") or {},
+                "pickupAddress": (farmer_profile or {}).get("farmAddress") or (farmer_profile or {}).get("address") or b2b_order.get("farmAddress") or collection_job.get("pickupAddress") or "Farm address not provided",
+            }
+            if pickup_team_id and ObjectId.is_valid(pickup_team_id):
+                sync_fields.update({
+                    "collectionTeamId": ObjectId(pickup_team_id),
+                    "collectionTeamName": b2b_order.get("pickupTeamName") or "Assigned pickup partner",
+                    "collectionVehicleNumber": b2b_order.get("pickupVehicle"),
+                    "status": (
+                        collection_job.get("status")
+                        if str(collection_job.get("status") or "") in ("en_route", "arrived_at_farm", "collected", "departed_farm", "arrived_warehouse")
+                        else "team_assigned"
+                    ) if b2b_order.get("status") == "ready_for_pickup" else collection_job.get("status"),
+                    "pickupAssignmentSource": b2b_order.get("pickupAssignmentSource") or "b2b_fulfillment",
+                })
+            if pickup_route and pickup_route.get("_id"):
+                sync_fields.update({
+                    "pickupRouteId": pickup_route["_id"],
+                    "pickupRouteStatus": pickup_route.get("status") or "offered",
+                })
+            await warehouse_collection_repository.update_job(str(collection_job["_id"]), sync_fields)
+
+    # Reload after reconciliation so newly-created general and B2B pickup jobs appear immediately.
     jobs = await warehouse_collection_repository.get_by_warehouse(warehouse_id, status_filter, limit=1000)
 
     async def display_name_for_profile(profile: Optional[Dict[str, Any]], default: str) -> str:
@@ -1308,8 +2176,65 @@ async def get_my_collections(
                 ]
                 pickup_address = ", ".join(part for part in address_parts if part) or None
 
+        # Preserve locality fields separately so Pickup Routes can group farms
+        # by village/town within the warehouse district instead of showing one
+        # generic "Area not identified" group.
+        profile = farmer_profile if isinstance(farmer_profile, dict) else {}
+        # Farmer profiles in older records use different address containers.
+        # Inspect all known structured locations and their nested address objects.
+        address_sources = [
+            # Include the complete records as well as their nested location
+            # objects: older collection/order documents often store locality
+            # and taluk fields at the top level.
+            job, (order or {}), profile, (product or {}),
+            job.get("pickupLocation"), job.get("farmLocation"),
+            (order or {}).get("farmLocation"), (order or {}).get("farmerLocation"),
+            profile.get("farmLocation"), profile.get("farmAddress"),
+            profile.get("address"), profile.get("location"),
+            (product or {}).get("farmLocation"), (product or {}).get("farmAddress"),
+        ]
+        # Older records store the address as a nested object (sometimes several
+        # levels deep) or use snake_case keys. Walk the complete address tree.
+        flattened_sources: List[Dict[str, Any]] = []
+        pending = list(address_sources)
+        while pending:
+            source = pending.pop(0)
+            if isinstance(source, dict):
+                flattened_sources.append(source)
+                pending.extend(value for value in source.values() if isinstance(value, dict))
+            elif isinstance(source, list):
+                pending.extend(value for value in source if isinstance(value, dict))
+        address_sources = flattened_sources
+
+        def first_address_value(*keys: str) -> Optional[str]:
+            normalized_keys = {key.casefold() for key in keys}
+            for source in address_sources:
+                for key, raw_value in source.items():
+                    if str(key).casefold() in normalized_keys:
+                        value = readable(raw_value)
+                        if value:
+                            return value
+            for key in keys:
+                value = readable(profile.get(key))
+                if value:
+                    return value
+            return None
+
+        locality = first_address_value(
+            "village", "villageName", "village_name", "farmVillage", "farm_village",
+            "locality", "localityName", "locality_name", "area", "areaName", "area_name",
+            "panchayat", "gramPanchayat", "gram_panchayat", "hamlet", "ward",
+        )
+        town = first_address_value("town", "townName", "town_name", "taluk", "talukName", "taluk_name", "tehsil", "mandal", "block")
+        city = first_address_value("city", "cityName", "city_name", "farmCity", "farm_city", "municipality")
+        farm_area_name = locality or town or city
+
         item.update({
             "farmerName": farmer_name,
+            "farmVillage": locality,
+            "farmTown": town,
+            "farmCity": city,
+            "farmAreaName": farm_area_name,
             "productName": product_name,
             "orderNumber": order_number,
             "eventOrderNumber": event_order_number,
@@ -1363,6 +2288,806 @@ async def get_my_collections(
                 "departed": sum(1 for x in result if x.get("status") == "departed_farm"),
                 "atWarehouse": sum(1 for x in result if x.get("status") == "arrived_warehouse"),
             },
+        },
+    }
+
+
+
+@router.get("/me/pickup-areas", response_model=dict)
+async def get_my_pickup_areas(current_user: dict = Depends(get_current_user)):
+    """Return registered farm areas in this warehouse's district with live pickup counts.
+
+    The directory is derived from active farmer profiles, not from today's pickup
+    orders, so registered areas remain visible when their order count is zero.
+    """
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view pickup areas")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    coverage = warehouse_collection_districts(warehouse)
+    if not coverage:
+        return {"success": True, "data": {"districts": [], "areas": [], "zones": [], "taluks": [], "directorySource": "farmer_profiles"}}
+
+    def is_road_or_address_label(value: Any) -> bool:
+        text = " ".join(str(value or "").strip().casefold().split())
+        if not text:
+            return True
+        return bool(
+            re.search(r"\b(main road|road|street|st\.?|highway|hwy|bypass|cross street|roadways)\b", text)
+            or (re.search(r"\b(trichy|tiruchirappalli|tiruchirapalli)\b", text) and len(text.split()) > 1)
+        )
+
+    def area_from_profile(profile: dict) -> Optional[str]:
+        # Farm location data has several legacy shapes. Inspect all nested
+        # address objects and both camelCase/snake_case fields; GPS coordinates
+        # are deliberately not part of locality resolution.
+        locality_keys = {
+            "farmvillage", "village", "villagename", "farmareaname",
+            "farmlocality", "locality", "localityname", "area", "areaname",
+            "grampanchayat", "panchayat", "hamlet", "ward",
+            "farmtaluk", "taluk", "subdistrict", "sub_district",
+            "tehsil", "mandal", "block", "farmtown", "town", "townname",
+            "farmcity", "city", "cityname", "registeredvillage",
+            "districtarea", "farmarea", "panchayatname", "gramapanchayat",
+        }
+        preferred = [
+            "farmvillage", "village", "villagename", "farmareaname",
+            "farmlocality", "locality", "localityname", "area", "areaname",
+            "grampanchayat", "panchayat", "hamlet", "ward",
+            "farmtaluk", "taluk", "subdistrict", "sub_district",
+            "tehsil", "mandal", "block", "farmtown", "town", "townname",
+            "farmcity", "city", "cityname", "registeredvillage",
+            "districtarea", "farmarea", "panchayatname", "gramapanchayat",
+        ]
+        found: Dict[str, str] = {}
+        address_texts: List[str] = []
+        pending = [profile]
+        visited = set()
+        while pending:
+            node = pending.pop(0)
+            if not isinstance(node, dict) or id(node) in visited:
+                continue
+            visited.add(id(node))
+            for key, value in node.items():
+                normalized_key = str(key).casefold().replace("_", "").replace("-", "").replace(" ", "")
+                if normalized_key in {
+                    "address", "formattedaddress", "fulladdress", "pickupaddress",
+                    "farmaddress", "farmaddressline", "addressline", "streetaddress",
+                    "addressline1", "addressline2", "line1", "line2",
+                    "farmaddress1", "farmaddress2",
+                } and isinstance(value, str) and value.strip():
+                    address_texts.append(" ".join(value.strip().split()))
+                # Farmer profile schemas exist in both camelCase and
+                # snake_case. Normalize key spelling before testing locality fields.
+                normalized_key = str(key).casefold().replace("_", "").replace("-", "").replace(" ", "")
+                if normalized_key in locality_keys and isinstance(value, str) and value.strip():
+                    cleaned = " ".join(value.strip().split())
+                    if cleaned.casefold() not in {"unknown", "n/a", "na", "not available", "none", "null"}:
+                        # A district/city label is not a farm pickup locality.
+                        # Keep searching lower-level address fields instead.
+                        # A district/city name must never be promoted to a
+                        # farm locality just because a legacy profile stored it
+                        # in a generic "area", "town" or "locality" field.
+                        district_labels = {normalized_area(value) for value in coverage}
+                        district_labels.update({
+                            "ariyalur", "chengalpattu", "chennai", "coimbatore",
+                            "cuddalore", "dharmapuri", "dindigul", "erode",
+                            "kallakurichi", "kancheepuram", "kanniyakumari",
+                            "karur", "krishnagiri", "madurai", "mayiladuthurai",
+                            "nagapattinam", "namakkal", "nilgiris", "perambalur",
+                            "pudukkottai", "ramanathapuram", "ranipet", "salem",
+                            "sivaganga", "tenkasi", "thanjavur", "theni",
+                            "thoothukudi", "tiruchirappalli", "tirunelveli",
+                            "tirupathur", "tiruppur", "tiruvallur",
+                            "tiruvannamalai", "tiruvarur", "vellore", "virudhunagar",
+                            "trichy", "trichirapalli", "tiruchirapalli",
+                            "kanyakumari", "pudukottai", "thirunelveli",
+                            "thiruvallur", "thiruvannamalai", "thiruvarur",
+                            "sivagangai", "tirupur",
+                        })
+                        if normalized_area(cleaned) not in district_labels and not is_road_or_address_label(cleaned):
+                            found.setdefault(normalized_key, cleaned)
+                if isinstance(value, dict):
+                    pending.append(value)
+                elif isinstance(value, list):
+                    pending.extend(item for item in value if isinstance(item, dict))
+        for key in preferred:
+            if found.get(key):
+                candidate = found[key]
+                matched = canonical_area(candidate)
+                if matched:
+                    return str(matched.get("name") or candidate).strip()
+                # Continue to address aliases if this field was a composite
+                # address or a district-level value rather than a known area.
+
+        # Legacy farmer profiles sometimes store the village/locality only
+        # inside a single formatted address string. Match that address against
+        # the active district pickup-area master aliases (longest alias first).
+        # Do not infer a locality from road names or the district/city itself.
+        address_blob = " | ".join(address_texts)
+        if address_blob:
+            normalized_blob = normalized_area(address_blob)
+            aliases = sorted(master_by_alias.items(), key=lambda item: len(item[0]), reverse=True)
+            for alias, master in aliases:
+                if not alias or len(alias) < 3:
+                    continue
+                if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", normalized_blob):
+                    return str(master.get("name") or alias).strip() or None
+        return None
+
+    profiles_collection = MongoDB.get_collection("farmer_profiles")
+    profiles = await profiles_collection.find({"deletedAt": None}).to_list(length=10000)
+    pickup_jobs = await warehouse_collection_repository.get_by_warehouse(str(warehouse["_id"]), None, limit=5000)
+    hubs = await MongoDB.get_collection("warehouses").find({
+        "parentWarehouseId": warehouse["_id"], "facilityType": "local_hub",
+        "status": "active", "deletedAt": None,
+    }).to_list(length=500)    # Canonical district locality directory maintained by administrators.
+    area_master = await MongoDB.get_collection("district_pickup_areas").find({
+        "districtKey": {"$in": list(coverage)},
+        "isActive": True, "deletedAt": None,
+    }).to_list(length=5000)
+
+    def normalized_area(value: Any) -> str:
+        return " ".join(str(value or "").casefold().split())
+    master_by_alias: Dict[str, dict] = {}
+    for master in area_master:
+        canonical = str(master.get("name") or "").strip()
+        if not canonical: continue
+        for alias in [canonical, *(master.get("aliases") or [])]:
+            master_by_alias[normalized_area(alias)] = master
+
+    # The warehouse pickup directory uses these taluk-level buckets for
+    # Tiruchirappalli even when the admin-maintained village master is empty.
+    # Add them to the same resolver BEFORE farmer profiles and collection jobs
+    # are processed, so composite addresses can resolve consistently.
+    fallback_taluk_names = {
+        "tiruchirappalli": [
+            "Lalgudi", "Manachanallur", "Manapparai", "Marungapuri", "Musiri",
+            "Srirangam", "Thottiam", "Thuraiyur", "Tiruchirapalli (West)",
+            "Tiruchirappalli (East)", "Tiruverumbur",
+        ],
+    }
+    district_aliases_for_areas = {
+        "trichy": "tiruchirappalli",
+        "tiruchirapalli": "tiruchirappalli",
+        "tiruchirappalli": "tiruchirappalli",
+    }
+    for covered_district in coverage:
+        district_key = district_aliases_for_areas.get(normalize_collection_district(covered_district), normalize_collection_district(covered_district))
+        for taluk_name in fallback_taluk_names.get(district_key, []):
+            synthetic = {
+                "name": taluk_name,
+                "taluk": taluk_name,
+                "district": "Tiruchirappalli",
+                "aliases": [],
+                "isFallbackDirectoryEntry": True,
+            }
+            master_by_alias.setdefault(normalized_area(taluk_name), synthetic)
+
+    def canonical_area(value: Optional[str]) -> Optional[dict]:
+        if not value:
+            return None
+        normalized = normalized_area(value)
+        exact = master_by_alias.get(normalized)
+        if exact:
+            return exact
+        # Farm addresses are frequently stored as composite strings such as
+        # "Lalgudi, Tiruchirappalli, Tamil Nadu" or "Village - Taluk - District".
+        # Match a complete locality alias inside that farm-origin string, using
+        # the longest alias first so a taluk name wins over a shorter substring.
+        for alias, master in sorted(master_by_alias.items(), key=lambda item: len(item[0]), reverse=True):
+            if len(alias) < 3:
+                continue
+            if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", normalized):
+                return master
+        return None
+
+    def explicit_farm_district(*sources: Any) -> Optional[str]:
+        """Read an explicitly recorded farm district without treating locality as district."""
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            candidates = [source.get("farmDistrict"), source.get("district")]
+            for nested_key in ("farmAddress", "farmLocation", "pickupLocation", "address", "location"):
+                nested = source.get(nested_key)
+                if isinstance(nested, dict):
+                    candidates.extend([nested.get("farmDistrict"), nested.get("district")])
+            for candidate in candidates:
+                if isinstance(candidate, str) and candidate.strip():
+                    return normalize_collection_district(candidate)
+        return None
+
+    def taluk_from_profile(profile: dict) -> Optional[str]:
+        taluk_keys = {"farmtaluk", "taluk", "subdistrict", "tehsil", "mandal"}
+        pending = [profile]
+        visited = set()
+        while pending:
+            node = pending.pop(0)
+            if not isinstance(node, dict) or id(node) in visited:
+                continue
+            visited.add(id(node))
+            for key, value in node.items():
+                normalized_key = str(key).casefold().replace("_", "").replace("-", "").replace(" ", "")
+                if normalized_key in taluk_keys and isinstance(value, str) and value.strip():
+                    cleaned = " ".join(value.strip().split())
+                    if cleaned.casefold() not in {"unknown", "n/a", "na", "not available", "none", "null"} and not is_road_or_address_label(cleaned):
+                        return cleaned
+                if isinstance(value, dict):
+                    pending.append(value)
+                elif isinstance(value, list):
+                    pending.extend(item for item in value if isinstance(item, dict))
+        return None
+
+    def taluk_from_job(job: dict) -> Optional[str]:
+        location = job.get("farmLocation") or job.get("pickupLocation") or {}
+        candidates = [job.get("farmTaluk"), job.get("taluk"), job.get("subDistrict"), job.get("tehsil")]
+        if isinstance(location, dict):
+            candidates.extend([location.get("taluk"), location.get("subDistrict"), location.get("tehsil")])
+        for candidate in candidates:
+            if isinstance(candidate, str) and candidate.strip():
+                return " ".join(candidate.strip().split())
+        return None
+
+    def profile_coordinates(profile: dict) -> Optional[tuple]:
+        candidates = [profile.get("farmLocation"), profile.get("farmAddress"), profile.get("location"), profile.get("address")]
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            raw = candidate.get("coordinates")
+            if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+                try:
+                    lon, lat = float(raw[0]), float(raw[1])
+                    if -180 <= lon <= 180 and -90 <= lat <= 90:
+                        return lat, lon
+                except (TypeError, ValueError):
+                    pass
+            for lat_key, lon_key in (("latitude", "longitude"), ("lat", "lng"), ("lat", "lon")):
+                try:
+                    lat, lon = float(candidate.get(lat_key)), float(candidate.get(lon_key))
+                    if -90 <= lat <= 90 and -180 <= lon <= 180:
+                        return lat, lon
+                except (TypeError, ValueError):
+                    pass
+        return None
+
+    async def geocode_farm_profile(profile: dict) -> tuple[Optional[tuple], Optional[str]]:
+        """Resolve a missing farm pin from its farm address, never its buyer address."""
+        existing = profile_coordinates(profile)
+        if existing:
+            return existing, None
+        farm_address = profile.get("farmAddress") or profile.get("farmAddressText") or ""
+        farm_location = profile.get("farmLocation") if isinstance(profile.get("farmLocation"), dict) else {}
+        address_obj = farm_address if isinstance(farm_address, dict) else {}
+        address_parts = [
+            address_obj.get("addressLine1") or address_obj.get("address_line1") or address_obj.get("line1") or farm_address if isinstance(farm_address, str) else "",
+            address_obj.get("addressLine2") or address_obj.get("address_line2") or address_obj.get("line2") or "",
+            address_obj.get("village") or address_obj.get("locality") or address_obj.get("town") or "",
+            address_obj.get("district") or profile.get("farmDistrict") or profile.get("district") or "",
+            address_obj.get("state") or profile.get("farmState") or profile.get("state") or "Tamil Nadu",
+            address_obj.get("pincode") or address_obj.get("zipCode") or profile.get("farmPincode") or "",
+            address_obj.get("country") or "India",
+        ]
+        query = ", ".join(" ".join(str(part).split()) for part in address_parts if str(part or "").strip())
+        if not query:
+            return None, None
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                response = await client.get(
+                    "https://nominatim.openstreetmap.org/search",
+                    params={"q": query, "format": "jsonv2", "addressdetails": 1, "limit": 1, "countrycodes": "in"},
+                    headers={"User-Agent": "AgriConnect/1.0 (farm pickup geocoding)"},
+                )
+                response.raise_for_status()
+                results = response.json()
+            if not results:
+                return None, None
+            result = results[0]
+            lat, lon = float(result["lat"]), float(result["lon"])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                return None, None
+            details = result.get("address") or {}
+            locality = next((str(details.get(key)).strip() for key in (
+                "village", "hamlet", "suburb", "neighbourhood", "quarter", "town"
+            ) if details.get(key)), None)
+            # Do not treat the district/city as a farm locality.
+            if locality and normalize_collection_district(locality) in coverage:
+                locality = None
+            location_update = {
+                "type": "Point",
+                "coordinates": [lon, lat],
+                "geocodingSource": "nominatim",
+                "geocodedAt": datetime.utcnow(),
+                "geocodedAddress": query,
+            }
+            profile_id = profile.get("_id")
+            if profile_id:
+                await profiles_collection.update_one(
+                    {"_id": profile_id},
+                    {"$set": {"farmLocation": {**farm_location, **location_update}}},
+                )
+            profile["farmLocation"] = {**farm_location, **location_update}
+            return (lat, lon), locality
+        except Exception as exc:
+            logger.warning("Farm pickup geocoding failed for farmer profile %s: %s", profile.get("_id"), exc)
+            return None, None
+
+    def hub_coordinates(hub: dict) -> Optional[tuple]:
+        location = hub.get("location") or {}
+        raw = location.get("coordinates") if isinstance(location, dict) else None
+        if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+            try:
+                lon, lat = float(raw[0]), float(raw[1])
+                if -180 <= lon <= 180 and -90 <= lat <= 90:
+                    return lat, lon
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def distance_km_local(a: tuple, b: tuple) -> float:
+        lat1, lon1, lat2, lon2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+        dlat, dlon = lat2 - lat1, lon2 - lon1
+        value = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+        return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(value)))
+    profile_area_by_id: Dict[str, str] = {}
+    # Pickup cards are taluk-level. Keep the farm's village as a child label
+    # so many villages roll up into one area instead of creating separate cards.
+    profile_area_name_by_id: Dict[str, str] = {}
+    profile_village_by_id: Dict[str, str] = {}
+    profile_taluk_by_id: Dict[str, str] = {}
+    profile_coords_by_id: Dict[str, tuple] = {}
+    profile_directory: List[Dict[str, Any]] = []
+    # Collection jobs are already assigned to this warehouse. Use their farmer
+    # references as an authoritative link when older farmer profiles do not
+    # contain a district field that the district resolver can recognize.
+    job_farmer_refs = set()
+    for job in pickup_jobs:
+        for field in ("farmerId", "farmerUserId", "farmId"):
+            value = job.get(field)
+            if value:
+                job_farmer_refs.add(str(value))
+    geocoded_farm_count = 0
+    geocoded_farm_limit = 5
+    for profile in profiles:
+        profile_ref_values = {
+            str(value) for value in (
+                profile.get("_id"), profile.get("userId"), profile.get("farmerId")
+            ) if value
+        }
+        is_linked_to_pickup = bool(profile_ref_values & job_farmer_refs)
+        location = profile.get("farmLocation") or profile.get("farmAddress") or profile.get("location") or profile.get("address") or {}
+        profile_ids = {
+            str(value) for value in (
+                profile.get("_id"), profile.get("userId"), profile.get("farmerId")
+            ) if value
+        }
+        district_match = farmer_collection_district(profile, location, coverage)
+        recorded_district = explicit_farm_district(profile, location)
+        # A collection-job relationship must never override a known farm
+        # district mismatch. It is only a fallback for legacy profiles whose
+        # district has not been recorded at all.
+        if recorded_district and recorded_district not in coverage:
+            continue
+        if district_match not in coverage and not (profile_ids & job_farmer_refs and not recorded_district):
+            continue
+        area_name = area_from_profile(profile)
+        matched_master = canonical_area(area_name)
+        # The master may resolve a village alias to its parent taluk. Prefer
+        # that parent for grouping, while retaining the actual village label.
+        explicit_taluk = taluk_from_profile(profile)
+        taluk_name = (
+            str((matched_master or {}).get("taluk") or "").strip()
+            or (str((matched_master or {}).get("name") or "").strip() if matched_master else "")
+            or explicit_taluk
+        )
+        village_name = None
+        if area_name and matched_master and normalized_area(area_name) != normalized_area(matched_master.get("name")):
+            village_name = area_name
+        if not village_name:
+            village_name = area_from_profile(profile)
+        area_name = taluk_name or (str(matched_master.get("name") or "").strip() if matched_master else area_name)
+        area_key = normalized_area(area_name) if area_name else ""
+        coords = profile_coordinates(profile)
+        # Geocode only profiles that have pickup jobs in this warehouse and
+        # only a small batch per request. Coordinates are persisted to avoid
+        # repeatedly calling the public geocoder on page refreshes.
+        geocoded_locality = None
+        if not coords and is_linked_to_pickup and geocoded_farm_count < geocoded_farm_limit:
+            coords, geocoded_locality = await geocode_farm_profile(profile)
+            if coords:
+                geocoded_farm_count += 1
+        if not area_name and geocoded_locality:
+            matched_master = canonical_area(geocoded_locality)
+            area_name = str(matched_master.get("name") or geocoded_locality) if matched_master else geocoded_locality
+            area_key = normalized_area(area_name)
+        if area_name and not taluk_name and matched_master:
+            taluk_name = str(matched_master.get("taluk") or "").strip() or None
+        profile_directory.append({
+            # "area" is the parent pickup card; the village is retained as
+            # child metadata instead of becoming a separate zero-count card.
+            "area": area_name,
+            "village": village_name,
+            "taluk": taluk_name or area_name,
+            "farmerId": str(profile.get("userId") or profile.get("farmerId") or profile.get("_id") or ""),
+        })
+        for identity in (profile.get("_id"), profile.get("userId"), profile.get("farmerId")):
+            if identity:
+                identity_key = str(identity)
+                if area_key:
+                    profile_area_by_id[identity_key] = area_key
+                    profile_area_name_by_id[identity_key] = area_name or ""
+                if village_name:
+                    profile_village_by_id[identity_key] = village_name
+                if taluk_name:
+                    profile_taluk_by_id[identity_key] = taluk_name
+                if coords:
+                    profile_coords_by_id[identity_key] = coords
+
+    # Operational zones are Local Hubs, not hundreds of village records.
+    # Explicit village/locality assignment takes precedence; GPS radius is the
+    # fallback for farms not covered by an explicit assignment.
+    zones: List[Dict[str, Any]] = []
+    for hub in hubs:
+        hub_district = normalize_collection_district(hub.get("district") or "")
+        if hub_district and hub_district not in coverage:
+            continue
+        service_areas = sorted({normalized_area(x) for x in (hub.get("serviceAreas") or []) if str(x).strip()})
+        zones.append({
+            "key": str(hub["_id"]), "hubId": str(hub["_id"]),
+            "name": str(hub.get("name") or "Local Hub"),
+            "areaType": "Local hub pickup zone",
+            "serviceAreas": service_areas,
+            "pickupRadiusKm": float(hub.get("pickupRadiusKm") or 15),
+            "totalOrders": 0, "readyToAssign": 0, "collectionIds": [],
+            "hubCoordinates": hub_coordinates(hub),
+        })
+
+    unassigned_zone = {
+        "key": "district-unassigned", "hubId": None,
+        "name": "Other district farms", "areaType": "Outside configured local hub coverage",
+        "serviceAreas": [], "pickupRadiusKm": 0,
+        "totalOrders": 0, "readyToAssign": 0, "collectionIds": [],
+        "hubCoordinates": None,
+    }
+    for job in pickup_jobs:
+        farmer_id = str(job.get("farmerId") or job.get("farmerUserId") or job.get("farmId") or "")
+        area_key = profile_area_by_id.get(farmer_id)
+        if not area_key:
+            explicit_candidates = [
+                job.get("farmVillage"), job.get("farm_village"), job.get("village"),
+                job.get("villageName"), job.get("village_name"), job.get("locality"),
+                job.get("farmLocality"), job.get("farm_locality"), job.get("farmAreaName"),
+                job.get("farm_area_name"), job.get("farmTaluk"), job.get("farm_taluk"),
+                job.get("taluk"), job.get("subDistrict"), job.get("sub_district"),
+                job.get("farmTown"), job.get("farm_town"), job.get("town"),
+            ]
+            explicit = next((value for value in explicit_candidates
+                if isinstance(value, str) and value.strip() and not is_road_or_address_label(value)), None)
+            area_key = normalized_area(explicit) if explicit else ""
+        coords = profile_coords_by_id.get(farmer_id)
+        if not coords:
+            location = job.get("farmLocation") or job.get("pickupLocation") or {}
+            raw = location.get("coordinates") if isinstance(location, dict) else None
+            if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+                try:
+                    coords = (float(raw[1]), float(raw[0]))
+                except (TypeError, ValueError):
+                    coords = None
+
+        chosen = None
+        # First match an explicit locality to one configured hub's service area.
+        if area_key:
+            explicit_matches = [zone for zone in zones if area_key in zone["serviceAreas"]]
+            if len(explicit_matches) == 1:
+                chosen = explicit_matches[0]
+            elif len(explicit_matches) > 1 and coords:
+                chosen = min(
+                    explicit_matches,
+                    key=lambda zone: distance_km_local(coords, zone["hubCoordinates"])
+                    if zone["hubCoordinates"] else float("inf"),
+                )
+            elif explicit_matches:
+                chosen = sorted(explicit_matches, key=lambda zone: zone["name"].casefold())[0]
+        # Radius is a fallback only when no explicit service-area match exists.
+        if chosen is None and coords:
+            nearby = []
+            for zone in zones:
+                hub_point = zone["hubCoordinates"]
+                if not hub_point:
+                    continue
+                distance = distance_km_local(coords, hub_point)
+                if distance <= zone["pickupRadiusKm"]:
+                    nearby.append((distance, zone))
+            if nearby:
+                chosen = min(nearby, key=lambda item: item[0])[1]
+        if chosen is None:
+            chosen = unassigned_zone
+
+        chosen["totalOrders"] += 1
+        chosen["collectionIds"].append(str(job.get("_id") or job.get("id") or ""))
+        status_value = str(job.get("status") or "").strip().lower()
+        if status_value == "ready_for_pickup" and not job.get("pickupRouteId"):
+            chosen["readyToAssign"] += 1
+
+    visible_zones = zones + [unassigned_zone]
+    for zone in visible_zones:
+        zone.pop("hubCoordinates", None)
+    visible_zones.sort(key=lambda item: (item["name"] == "Other district farms", item["name"].casefold()))
+
+    # Taluk directory is the administrative view for pickup planning. It includes
+    # every known village/locality from farmer profiles, even when no order is ready.
+    taluk_groups: Dict[str, Dict[str, Any]] = {}
+    for item in profile_directory:
+        taluk_name = item.get("taluk") or "Taluk not identified"
+        taluk_key = normalized_area(taluk_name)
+        group = taluk_groups.setdefault(taluk_key, {
+            "key": "taluk:" + taluk_key, "name": taluk_name, "areaNames": set(),
+            "registeredFarmerIds": set(), "readyFarmerIds": set(),
+            "collectionIds": [], "readyOrders": 0, "totalOrders": 0,
+        })
+        if item.get("area"):
+            group["areaNames"].add(item["area"])
+        if item.get("farmerId"):
+            group["registeredFarmerIds"].add(item["farmerId"])
+
+    for job in pickup_jobs:
+        farmer_id = str(job.get("farmerId") or job.get("farmerUserId") or "")
+        taluk_name = profile_taluk_by_id.get(farmer_id) or taluk_from_job(job) or "Taluk not identified"
+        taluk_key = normalized_area(taluk_name)
+        group = taluk_groups.setdefault(taluk_key, {
+            "key": "taluk:" + taluk_key, "name": taluk_name, "areaNames": set(),
+            "registeredFarmerIds": set(), "readyFarmerIds": set(),
+            "collectionIds": [], "readyOrders": 0, "totalOrders": 0,
+        })
+        area_name = profile_area_name_by_id.get(farmer_id)
+        area_name = area_name or job.get("farmVillage") or job.get("farmAreaName") or job.get("village") or job.get("locality") or job.get("farmTown")
+        if area_name:
+            group["areaNames"].add(str(area_name).strip())
+        job_id = str(job.get("_id") or job.get("id") or "")
+        if job_id:
+            group["collectionIds"].append(job_id)
+        group["totalOrders"] += 1
+        if str(job.get("status") or "").strip().lower() == "ready_for_pickup" and not job.get("pickupRouteId"):
+            group["readyOrders"] += 1
+            if farmer_id:
+                group["readyFarmerIds"].add(farmer_id)
+
+    taluks = []
+    for group in taluk_groups.values():
+        areas_list = sorted(group["areaNames"], key=str.casefold)
+        taluks.append({
+            "key": group["key"], "name": group["name"],
+            "areaNames": areas_list, "areaCount": len(areas_list),
+            "registeredFarmCount": len(group["registeredFarmerIds"]),
+            "readyFarmCount": len(group["readyFarmerIds"]),
+            "readyOrders": group["readyOrders"], "totalOrders": group["totalOrders"],
+            "collectionIds": group["collectionIds"],
+        })
+    taluks.sort(key=lambda item: item["name"].casefold())
+
+    # Build locality cards from the master first, retaining localities with zero orders.
+    # Tiruchirappalli's initial pickup-area directory includes the five taluk-level
+    # areas requested for the warehouse pickup workflow. Keep these visible even
+    # before farmers or orders exist there; administrators can extend the master
+    # with more villages/localities at any time.
+    area_groups: Dict[str, Dict[str, Any]] = {}
+    # Complete Tamil Nadu revenue-taluks directory. Keep this administrative
+    # directory available for every warehouse district, including areas with
+    # zero registered farms/orders. Names are based on the TNPSC district/taluk
+    # list; the admin district_pickup_areas collection can add local aliases.
+    default_district_areas = {
+        "ariyalur": ("Ariyalur", ["Ariyalur", "Andimadam", "Sendurai", "Udaiyarpalayam"]),
+        "chengalpattu": ("Chengalpattu", ["Chengalpattu", "Cheyyur", "Maduranthakam", "Pallavaram", "Tambaram", "Thirukalukundram", "Tiruporur", "Vandalur"]),
+        "chennai": ("Chennai", ["Alandur", "Ambattur", "Aminjikarai", "Ayanavaram", "Egmore", "Guindy", "Madhavaram", "Madhuravoyal", "Mambalam", "Mylapore", "Perambur", "Purasavakkam", "Sholinganallur", "Thiruvottriyur", "Tondiarpet", "Velacherry"]),
+        "coimbatore": ("Coimbatore", ["Aanaimalai", "Annur", "Coimbatore (North)", "Coimbatore (South)", "Kinathukadavu", "Madukarai", "Mettupalayam", "Perur", "Pollachi", "Sulur", "Valparai"]),
+        "cuddalore": ("Cuddalore", ["Cuddalore", "Bhuvanagiri", "Chidambaram", "Kattumannarkoil", "Kurinjipadi", "Panruti", "Srimushnam", "Thittakudi", "Veppur", "Virudhachalam"]),
+        "dharmapuri": ("Dharmapuri", ["Dharmapuri", "Harur", "Karimangalam", "Nallampalli", "Palacode", "Pappireddipatti", "Pennagaram"]),
+        "dindigul": ("Dindigul", ["Atthur", "Dindigul (East)", "Dindigul (West)", "Guziliyamparai", "Kodaikanal", "Natham", "Nilakottai", "Oddanchatram", "Palani", "Vedasandur"]),
+        "erode": ("Erode", ["Erode", "Anthiyur", "Bhavani", "Gobichettipalayam", "Kodumudi", "Modakurichi", "Nambiyur", "Perundurai", "Sathiyamangalam", "Thalavadi"]),
+        "kallakurichi": ("Kallakurichi", ["Kallakurichi", "Chinnaselam", "Kalvarayan Hills", "Sankarapuram", "Tirukoilur", "Ulundurpet"]),
+        "kancheepuram": ("Kancheepuram", ["Kancheepuram", "Kundrathur", "Sriperumbudur", "Uthiramerur", "Walajabad"]),
+        "kanniyakumari": ("Kanniyakumari", ["Agasteeswaram", "Kalkulam", "Killiyur", "Thiruvatar", "Thovalai", "Vilavankodu"]),
+        "karur": ("Karur", ["Karur", "Aravakurichi", "Kadavur", "Krishnarayapuram", "Kulithalai", "Manmangalam", "Pugalur"]),
+        "krishnagiri": ("Krishnagiri", ["Krishnagiri", "Anjetty", "Bargur", "Hosur", "Pochampalli", "Sulagiri", "Thenkanikottai", "Uthangarai"]),
+        "madurai": ("Madurai", ["Kallikudi", "Madurai (East)", "Madurai (North)", "Madurai (South)", "Madurai (West)", "Melur", "Peraiyur", "Thirumangalam", "Thiruparankundram", "Usilampatti", "Vadipatti"]),
+        "mayiladuthurai": ("Mayiladuthurai", ["Mayiladuthurai", "Kuthalam", "Sirkali", "Tharangambadi"]),
+        "nagapattinam": ("Nagapattinam", ["Nagapattinam", "Kilvelur", "Thirukkuvalai", "Vedaranyam"]),
+        "namakkal": ("Namakkal", ["Namakkal", "Kholli Hills", "Kumarapalayam", "Mohanoor", "Paramathi Velur", "Rasipuram", "Senthamangalam", "Tiruchengode"]),
+        "nilgiris": ("The Nilgiris", ["Udagamandalam", "Coonoor", "Gudalur", "Kothagiri", "Kundah", "Pandalur"]),
+        "perambalur": ("Perambalur", ["Perambalur", "Alathur", "Kunnam", "Veppanthattai"]),
+        "pudukkottai": ("Pudukkottai", ["Pudukkottai", "Alangudi", "Aranthangi", "Avudiyarkoil", "Gandarvakottai", "Iluppur", "Karambakudi", "Kulathur", "Manamelkudi", "Ponnamaravathi", "Thirumayam", "Viralimalai"]),
+        "ramanathapuram": ("Ramanathapuram", ["Ramanathapuram", "Kadaladi", "Kamuthi", "Kezhakarai", "Mudukulathur", "Paramakudi", "Rajasingamangalam", "Rameswaram", "Tiruvadanai"]),
+        "ranipet": ("Ranipet", ["Arakkonam", "Arcot", "Kalavai", "Nemili", "Sholingur", "Walajah"]),
+        "salem": ("Salem", ["Salem", "Attur", "Edapadi", "Gangavalli", "Kadaiyampatti", "Mettur", "Omalur", "Pethanayakanpalayam", "Salem South", "Salem West", "Sankari", "Vazhapadi", "Yercaud"]),
+        "sivaganga": ("Sivaganga", ["Sivagangai", "Devakottai", "Ilayankudi", "Kalaiyarkovil", "Karaikudi", "Manamadurai", "Singampunari", "Thirupuvanam", "Tirupathur"]),
+        "tenkasi": ("Tenkasi", ["Tenkasi", "Alangulam", "Kadayanallur", "Sankarankovil", "Shenkottai", "Sivagiri", "Thiruvengadam", "Veerakeralampudur"]),
+        "thanjavur": ("Thanjavur", ["Thanjavur", "Boothalur", "Kumbakonam", "Orathanadu", "Papanasam", "Pattukottai", "Peravurani", "Thiruvaiyaru", "Thiruvidaimaruthur"]),
+        "theni": ("Theni", ["Theni", "Aandipatti", "Bodinayakanur", "Periyakulam", "Uthamapalayam"]),
+        "thoothukudi": ("Thoothukudi", ["Thoothukudi", "Eral", "Ettayapuram", "Kayathar", "Kovilpatti", "Ottapidaram", "Sattankulam", "Srivaikundam", "Tiruchendur", "Vilathikulam"]),
+        "tiruchirappalli": ("Tiruchirappalli", ["Lalgudi", "Manachanallur", "Manapparai", "Marungapuri", "Musiri", "Srirangam", "Thottiam", "Thuraiyur", "Tiruchirapalli (West)", "Tiruchirappalli (East)", "Tiruverumbur"]),
+        "tirunelveli": ("Tirunelveli", ["Tirunelveli", "Ambasamudram", "Cheranmahadevi", "Manur", "Nanguneri", "Palayamkottai", "Radhapuram", "Thisayanvilai"]),
+        "tiruppur": ("Tiruppur", ["Avinashi", "Dharapuram", "Kangeyam", "Madathukkulam", "Oothukuli", "Palladam", "Tiruppur (North)", "Tiruppur (South)", "Udumalaipettai"]),
+        "tirupathur": ("Tirupathur", ["Tirupathur", "Ambur", "Natrampalli", "Vaniyambadi"]),
+        "tiruvallur": ("Tiruvallur", ["Thiruvallur", "Avadi", "Gummidipoondi", "Pallipattu", "Ponneri", "Poonamallee", "R.K. Pet", "Tiruthani", "Uthukottai"]),
+        "tiruvannamalai": ("Tiruvannamalai", ["Thiruvannamalai", "Arni", "Chengam", "Chetpet", "Cheyyar", "Jamunamarathur", "Kalasapakkam", "Kilpennathur", "Polur", "Thandramet", "Vandavasi", "Vembakkam"]),
+        "tiruvarur": ("Tiruvarur", ["Thiruvarur", "Kodavasal", "Koothanallur", "Mannargudi", "Nannilam", "Needamangalam", "Thiruthuraipoondi", "Valangaiman"]),
+        "vellore": ("Vellore", ["Vellore", "Aanikattu", "Gudiyatham", "K V Kuppam", "Katpadi", "Pernambut"]),
+        "viluppuram": ("Villupuram", ["Villupuram", "Gingee", "Kandachipuram", "Marakanam", "Melmalaiyanur", "Thiruvennainallur", "Tindivanam", "Vanur", "Vikravandi"]),
+        "virudhunagar": ("Virudhunagar", ["Virudhunagar", "Aruppukottai", "Kariyapatti", "Rajapalayam", "Sathur", "Sivakasi", "Srivilliputhur", "Tiruchuli", "Vembakottai", "Watrap"]),
+    }
+    district_aliases = {
+        "the nilgiris": "nilgiris", "udagamandalam": "nilgiris",
+        "kanyakumari": "kanniyakumari", "trichy": "tiruchirappalli",
+        "tiruchirapalli": "tiruchirappalli", "pudukottai": "pudukkottai",
+        "thirunelveli": "tirunelveli", "thiruvallur": "tiruvallur",
+        "thiruvannamalai": "tiruvannamalai", "thiruvarur": "tiruvarur",
+        "sivagangai": "sivaganga", "the nilgiris (udagamandalam)": "nilgiris",
+    }
+    for district_key in coverage:
+        normalized_district = normalize_collection_district(district_key)
+        canonical_key = district_aliases.get(normalized_district, normalized_district)
+        if canonical_key not in default_district_areas:
+            # Resolve aliases by normalized substring only when it is unambiguous.
+            matches = [key for key in default_district_areas if key in normalized_district or normalized_district in key]
+            canonical_key = matches[0] if len(matches) == 1 else canonical_key
+        directory = default_district_areas.get(canonical_key)
+        if not directory:
+            continue
+        canonical_district, default_areas = directory
+        for name in default_areas:
+            key = "area:" + normalized_area(name)
+            area_groups[key] = {
+                "key": key, "name": name, "taluk": name,
+                "district": canonical_district, "aliases": [],
+                "villages": set(), "registeredFarmIds": set(), "readyFarmIds": set(),
+                "collectionIds": [], "totalOrders": 0, "readyOrders": 0,
+            }
+    for master in area_master:
+        name = str(master.get("name") or "").strip()
+        if not name: continue
+        key = "area:" + normalized_area(name)
+        area_groups[key] = {
+            "key": key, "name": name, "taluk": master.get("taluk"),
+            "district": master.get("district"), "aliases": master.get("aliases") or [],
+            # Admin-maintained aliases represent registered villages/localities
+            # served by this taluk pickup area.
+            "villages": {
+                str(alias).strip() for alias in (master.get("aliases") or [])
+                if str(alias).strip() and normalized_area(alias) != normalized_area(name)
+            },
+            "registeredFarmIds": set(), "readyFarmIds": set(),
+            "collectionIds": [], "totalOrders": 0, "readyOrders": 0,
+        }
+    for item in profile_directory:
+        name = item.get("area")
+        if not name: continue
+        master = canonical_area(name)
+        canonical = str((master or {}).get("taluk") or (master or {}).get("name") or name).strip()
+        key = "area:" + normalized_area(canonical)
+        group = area_groups.setdefault(key, {
+            "key": key, "name": canonical, "taluk": canonical,
+            "district": None, "aliases": [], "villages": set(), "registeredFarmIds": set(),
+            "readyFarmIds": set(), "collectionIds": [], "totalOrders": 0, "readyOrders": 0,
+        })
+        if item.get("village"):
+            group.setdefault("villages", set()).add(str(item["village"]).strip())
+        if item.get("farmerId"): group["registeredFarmIds"].add(item["farmerId"])
+    for job in pickup_jobs:
+        farmer_id = str(job.get("farmerId") or job.get("farmerUserId") or job.get("farmId") or "")
+        linked_profile = None
+        # Collection records do not always carry the same farmer reference as
+        # the farmer profile. Resolve through the linked order/product exactly
+        # as the Farm Collection list does before deciding that an area is absent.
+        # Resolve the entire pickup-job relationship chain. Older collection
+        # jobs may omit farmerId/orderId while the linked incoming-stock row
+        # still contains them; Farm Collection already follows these links.
+        incoming_id = str(job.get("incomingStockId") or "")
+        linked_incoming = None
+        if incoming_id and ObjectId.is_valid(incoming_id):
+            linked_incoming = await incoming_stock_repository.get_by_id(incoming_id)
+        order_id = str(job.get("orderId") or (linked_incoming or {}).get("orderId") or "")
+        linked_order = None
+        if order_id and ObjectId.is_valid(order_id):
+            linked_order = await order_repository.get_by_id(order_id)
+        order_items = (linked_order or {}).get("items") or []
+        first_item = order_items[0] if order_items else {}
+        product_id = str(job.get("productId") or (linked_incoming or {}).get("productId") or first_item.get("productId") or "")
+        linked_product = None
+        if product_id and ObjectId.is_valid(product_id):
+            linked_product = await product_repository.get_by_id(product_id)
+        farmer_refs = [
+            job.get("farmerId"), job.get("farmerUserId"), job.get("farmId"),
+            (linked_incoming or {}).get("farmerId"), (linked_incoming or {}).get("farmerUserId"),
+            (linked_order or {}).get("farmerId"), (linked_order or {}).get("farmer_id"),
+            first_item.get("farmerId"), first_item.get("farmer_id"),
+            (linked_product or {}).get("farmerId"), (linked_product or {}).get("farmer_id"),
+            (linked_product or {}).get("ownerId"), (linked_product or {}).get("sellerId"),
+        ]
+        for farmer_ref in farmer_refs:
+            if not farmer_ref:
+                continue
+            farmer_key = str(farmer_ref)
+            linked_profile = await farmer_repository.get_by_user_id(farmer_key)
+            if not linked_profile and ObjectId.is_valid(farmer_key):
+                linked_profile = await farmer_repository.get_by_id(farmer_key)
+            if linked_profile:
+                farmer_id = str(linked_profile.get("userId") or farmer_key)
+                break
+
+        # Use the farm's actual district as the source of truth. A job may
+        # be linked to this warehouse through legacy assignment data, but it
+        # must not be counted under this district's pickup areas when the
+        # farmer address explicitly belongs to another district.
+        job_location = job.get("farmLocation") or job.get("pickupLocation") or {}
+        linked_district = farmer_collection_district(linked_profile or {}, job_location, coverage)
+        recorded_job_district = explicit_farm_district(linked_profile or {}, linked_incoming or {}, job, job_location)
+        if recorded_job_district and recorded_job_district not in coverage:
+            continue
+        if linked_district and linked_district not in coverage:
+            continue
+
+        raw_name = (
+            profile_area_name_by_id.get(farmer_id)
+            or area_from_profile(linked_profile or {})
+            or area_from_profile(linked_incoming or {})
+            or area_from_profile(job)
+            or job.get("farmVillage") or job.get("farmAreaName")
+            or job.get("village") or job.get("locality") or job.get("farmTown")
+        )
+        master = canonical_area(str(raw_name)) if raw_name else None
+        canonical = str((master or {}).get("taluk") or (master or {}).get("name") or raw_name or "").strip()
+        if not canonical:
+            canonical = profile_area_name_by_id.get(farmer_id, "")
+        if not canonical:
+            # Do not fabricate a taluk from a district/city-level address. Keep
+            # these orders out of a false area count until the farm locality is
+            # actually available on its linked profile or pickup location.
+            continue
+        key = "area:" + normalized_area(canonical)
+        group = area_groups.setdefault(key, {
+            "key": key, "name": canonical, "taluk": canonical,
+            "district": (master or {}).get("district") or ("Tiruchirappalli" if normalized_area(canonical) in {normalized_area(x) for x in fallback_taluk_names.get("tiruchirappalli", [])} else None),
+            "aliases": (master or {}).get("aliases") or [],
+            "villages": set(), "registeredFarmIds": set(), "readyFarmIds": set(),
+            "collectionIds": [], "totalOrders": 0, "readyOrders": 0,
+        })
+        village_name = profile_village_by_id.get(farmer_id)
+        if not village_name:
+            village_name = raw_name if master and normalized_area(raw_name) != normalized_area(canonical) else None
+        if village_name:
+            group.setdefault("villages", set()).add(str(village_name).strip())
+        job_id = str(job.get("_id") or job.get("id") or "")
+        if job_id: group["collectionIds"].append(job_id)
+        group["totalOrders"] += 1
+        if farmer_id: group["registeredFarmIds"].add(farmer_id)
+        if str(job.get("status") or "").strip().lower() == "ready_for_pickup" and not job.get("pickupRouteId"):
+            group["readyOrders"] += 1
+            if farmer_id: group["readyFarmIds"].add(farmer_id)
+    registered_areas = [{
+        "key": group["key"], "name": group["name"], "taluk": group["taluk"],
+        "district": group["district"], "aliases": group["aliases"],
+        "villages": sorted(group.get("villages") or set(), key=str.casefold),
+        "villageCount": len(group.get("villages") or set()),
+        "registeredFarmCount": len(group["registeredFarmIds"]),
+        "readyFarmCount": len(group["readyFarmIds"]),
+        "totalOrders": group["totalOrders"], "readyOrders": group["readyOrders"],
+        "collectionIds": group["collectionIds"],
+    } for group in area_groups.values()]
+    registered_areas.sort(key=lambda item: item["name"].casefold())
+    return {        "success": True,
+        "data": {
+            "districts": sorted(coverage),
+            "areas": visible_zones,
+            "zones": visible_zones,
+            "taluks": taluks,
+            "registeredAreas": registered_areas,
+            "areaMasterCount": len(area_master),
+            "directorySource": "admin_district_area_master_with_farmer_profile_fallback",
+            "coverageMode": "explicit_locality_first_then_nearest_hub_radius",
+            "defaultPickupRadiusKm": 15,
+            "message": "Local Hub zones are operational pickup areas. Assign village/locality coverage in Local Hub Management; farms without an explicit match are assigned to the nearest hub only when verified farm and hub coordinates fall within its configured radius.",
         },
     }
 
@@ -1473,6 +3198,61 @@ async def get_farmer_fulfillment_transfers(
         query, skip=0, limit=200,
         sort=[("orderDate", -1), ("createdAt", -1), ("updatedAt", -1), ("_id", -1)],
     )
+
+    # Transfer-leg assignments are the operational source of truth. Include
+    # active legs for this source warehouse even when legacy parent orders
+    # have missing fulfillmentMethod, logisticsMode, or warehouse route fields.
+    transfer_leg_collection = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    active_destination_legs = await transfer_leg_collection.find({
+        "$or": [
+            {"sourceWarehouseId": {"$in": warehouse_refs}},
+            {"destinationWarehouseId": {"$in": warehouse_refs}},
+        ],
+        "legType": "warehouse_to_destination_warehouse",
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": [
+            "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+            "destination_warehouse_transfer_pending", "in_transit", "started",
+            "destination_warehouse_in_transit", "arrived_at_destination",
+            "destination_warehouse_arrived_pending_receipt", "received_at_destination",
+            "destination_warehouse_received",
+        ]},
+    }).sort("updatedAt", -1).to_list(length=2000)
+    existing_order_ids = {str(item.get("_id")) for item in orders if item.get("_id")}
+    for transfer_leg in active_destination_legs:
+        leg_order_id = str(transfer_leg.get("orderId") or "")
+        if not ObjectId.is_valid(leg_order_id) or leg_order_id in existing_order_ids:
+            continue
+        linked_order = await order_repository.get_by_id(leg_order_id)
+        if not linked_order:
+            continue
+        linked_method = str(
+            linked_order.get("fulfillmentMethod") or linked_order.get("fulfillment_route") or ""
+        ).strip().lower()
+        linked_logistics = str(linked_order.get("logisticsMode") or "").strip().lower()
+        if linked_method in ("warehouse", "warehouse_fulfillment", "warehouse-fulfillment"):
+            continue
+        is_destination_receipt = (
+            str(transfer_leg.get("destinationWarehouseId") or "") == warehouse_id
+            and str(transfer_leg.get("status") or "").strip().lower() in (
+                "received_at_destination", "destination_warehouse_received",
+            )
+        )
+        is_farmer_order = (
+            linked_method in ("farmer", "farm_direct")
+            or linked_logistics.startswith("farmer_to_")
+            or bool(linked_order.get("farmerId"))
+            or bool(linked_order.get("farmerName"))
+            or is_destination_receipt
+        )
+        if not is_farmer_order:
+            continue
+        if not include_completed and str(linked_order.get("orderStatus") or "").lower() in (
+            "delivered", "completed", "cancelled", "refunded"
+        ):
+            continue
+        orders.append(linked_order)
+        existing_order_ids.add(leg_order_id)
 
     # If the incoming transfer row exists but an older order is missing its
     # assignment/logistics metadata, use that physical warehouse record as the
@@ -1612,6 +3392,10 @@ async def get_farmer_fulfillment_transfers(
                 "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner",
                 "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner",
             )
+            # Older farmer orders may not have fulfillmentMethod/logisticsMode
+            # populated. The linked customer order's farmer ownership is a
+            # reliable fallback when Incoming Stock already has a receipt row.
+            or bool(linked_order.get("farmerId") or linked_order.get("farmerName"))
             or packed_receipt
         )
         # The history/progress view intentionally includes in-flight transfers
@@ -1651,11 +3435,32 @@ async def get_farmer_fulfillment_transfers(
             logistics_mode == "farmer_to_multiple_warehouses_to_consolidation_to_local_hub_to_delivery_partner"
             and str(order.get("consolidationWarehouseId") or "") == warehouse_id
         )
+        destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": [order["_id"], str(order["_id"])]},
+            "legType": "warehouse_to_destination_warehouse",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("assignedAt", -1), ("createdAt", -1)])
         # Identify this warehouse's role from persisted assignment fields, rather
         # than showing the source warehouse as the destination (or vice versa).
         source_warehouse_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
-        destination_warehouse_id = str(order.get("destinationWarehouseId") or "")
-        is_destination_warehouse = bool(destination_warehouse_id and destination_warehouse_id == warehouse_id)
+        destination_warehouse_id = str(
+            order.get("destinationWarehouseId")
+            or (destination_transfer or {}).get("destinationWarehouseId")
+            or ""
+        )
+        # The parent order's current-warehouse receipt fields are authoritative
+        # when older transfer legs are missing or still point at a legacy ID.
+        # This is essential for already-received farmer transfers: the receiving
+        # warehouse, not the original farm/source warehouse, is the origin for
+        # the customer-delivery route.
+        current_warehouse_is_destination = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        )
+        is_destination_warehouse = bool(
+            (destination_warehouse_id and destination_warehouse_id == warehouse_id)
+            or current_warehouse_is_destination
+        )
         is_allocated_source_warehouse = (
             any(
                 str(allocation.get("warehouseId") or "") == warehouse_id
@@ -1664,7 +3469,10 @@ async def get_farmer_fulfillment_transfers(
             )
             or any(str(assigned_id) == warehouse_id for assigned_id in (order.get("warehouseIds") or []))
         )
-        is_source_warehouse = bool(source_warehouse_id and source_warehouse_id == warehouse_id) or is_allocated_source_warehouse
+        is_source_warehouse = (
+            (bool(source_warehouse_id and source_warehouse_id == warehouse_id) or is_allocated_source_warehouse)
+            and not current_warehouse_is_destination
+        )
         consolidation = {
             "isConsolidationWarehouse": is_consolidation_warehouse,
             "canReceive": False,
@@ -1718,7 +3526,7 @@ async def get_farmer_fulfillment_transfers(
                 "canReceive": bool(in_transit_legs),
                 "canComplete": legs_received and all_source_stored and consolidation_status != "consolidated",
                 "canHandoffLocalHub": consolidation_status == "consolidated",
-                "canConfirmHubReceipt": consolidation_status == "hub_handoff_pending" and str((hub_transfer or {}).get("status") or "") == "in_transit",
+                "canConfirmHubReceipt": consolidation_status == "hub_handoff_pending" and str((hub_transfer or {}).get("status") or "") == "arrived_at_hub",
                 "hubTransferStatus": (hub_transfer or {}).get("status"),
                 "totalLegs": len(legs),
                 "inTransitLegs": len(in_transit_legs),
@@ -1822,7 +3630,7 @@ async def get_farmer_fulfillment_transfers(
                 try:
                     # GeoJSON coordinate arrays are [longitude, latitude].
                     lon, lat = float(value[0]), float(value[1])
-                    if -90 <= lat <= 90 and -180 <= lon <= 180:
+                    if -90 <= lat <= 90 and -180 <= lon <= 180 and not (abs(lat) < 1e-9 and abs(lon) < 1e-9):
                         return (lat, lon)
                 except (TypeError, ValueError):
                     return None
@@ -1838,7 +3646,7 @@ async def get_farmer_fulfillment_transfers(
             lon = value.get("longitude", value.get("lng", value.get("lon", value.get("long"))))
             try:
                 lat, lon = float(lat), float(lon)
-                if -90 <= lat <= 90 and -180 <= lon <= 180:
+                if -90 <= lat <= 90 and -180 <= lon <= 180 and not (abs(lat) < 1e-9 and abs(lon) < 1e-9):
                     return (lat, lon)
             except (TypeError, ValueError):
                 pass
@@ -1901,70 +3709,229 @@ async def get_farmer_fulfillment_transfers(
         if not source_warehouse_doc and is_source_warehouse:
             source_warehouse_doc = warehouse
         source_warehouse_doc = source_warehouse_doc or {}
+        # After a destination warehouse confirms physical receipt, it becomes
+        # the operational origin for the next customer-delivery leg. Preserve
+        # sourceWarehouseId/sourceWarehouseName for audit, but calculate route
+        # distance and district from the warehouse currently handling the order.
+        # The current warehouse becomes the operational origin after a
+        # confirmed destination receipt. Older transfer records do not always
+        # have a matching destination leg / destinationWarehouseId, even though
+        # the parent order already records the current warehouse and role.
+        # Trust that parent-order receipt evidence when the current warehouse
+        # ID matches this authenticated warehouse; otherwise a valid customer
+        # district is compared against the original source/farm district and
+        # the order is incorrectly sent to Route Review.
+        current_warehouse_receipt_status = str(
+            order.get("transferStatus")
+            or order.get("warehouseFulfillmentStage")
+            or order.get("status")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        current_warehouse_role = str(
+            order.get("currentWarehouseRole") or ""
+        ).strip().lower()
+        current_warehouse_matches_order = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+        )
+        # Older receipt workflows persisted currentWarehouseId and a
+        # ready_for_dispatch/received stage but omitted currentWarehouseRole.
+        # Treat that legacy shape as a destination receipt only when the role
+        # is absent/unknown. An explicit source role must never be promoted.
+        order_is_at_this_destination = (
+            current_warehouse_matches_order
+            and (
+                current_warehouse_role == "destination"
+                or (
+                    current_warehouse_role not in {"source", "origin"}
+                    and current_warehouse_receipt_status in {
+                        "received_at_destination",
+                        "destination_warehouse_received",
+                        "ready_for_dispatch",
+                        "destination_received",
+                        "received_transfer",
+                    }
+                )
+                or order.get("destinationWarehouseReceivedAt") is not None
+                or order.get("physicalReceiptConfirmed") is True
+            )
+        )
+        destination_receipt_complete = (
+            (
+                is_destination_warehouse
+                and str((destination_transfer or {}).get("status") or "").strip().lower()
+                in ("received_at_destination", "destination_warehouse_received", "received")
+            )
+            or order_is_at_this_destination
+        )
+        if destination_receipt_complete:
+            source_warehouse_doc = warehouse
         source_warehouse_address_value = source_warehouse_doc.get("address")
         source_warehouse_address = source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else {}
         source_location = (
-            order.get("sourceWarehouseLocation")
-            or source_warehouse_doc.get("location")
-            or source_warehouse_doc.get("coordinates")
-            or source_warehouse_address.get("location")
-            or source_warehouse_address.get("coordinates")
-            or (source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else None)
-            or (warehouse.get("location") if is_source_warehouse else None)
-            or (warehouse.get("coordinates") if is_source_warehouse else None)
-            or order.get("warehouseLocation")
+            (warehouse.get("location") or warehouse.get("coordinates") or source_warehouse_address.get("location") or source_warehouse_address.get("coordinates"))
+            if destination_receipt_complete else
+            (
+                order.get("sourceWarehouseLocation")
+                or source_warehouse_doc.get("location")
+                or source_warehouse_doc.get("coordinates")
+                or source_warehouse_address.get("location")
+                or source_warehouse_address.get("coordinates")
+                or (source_warehouse_address_value if isinstance(source_warehouse_address_value, dict) else None)
+                or (warehouse.get("location") if is_source_warehouse else None)
+                or (warehouse.get("coordinates") if is_source_warehouse else None)
+                or order.get("warehouseLocation")
+            )
         )
         source_point = _coords(source_location)
-        delivery_address = order.get("deliveryAddress") or {}
-        if not isinstance(delivery_address, dict):
-            delivery_address = {}
+        if source_point is None:
+            # A warehouse profile may contain a text address but no GPS, or
+            # the legacy (0, 0) placeholder. Resolve it from Warehouse Settings.
+            source_address_for_geocode = (
+                source_warehouse_doc.get("address")
+                or source_warehouse_doc.get("warehouseAddress")
+                or (warehouse.get("address") if is_source_warehouse or destination_receipt_complete else {})
+                or {}
+            )
+            resolved_source_point = await geocode_address_location(source_address_for_geocode)
+            if resolved_source_point:
+                source_point = _coords(resolved_source_point)
+                if source_point:
+                    source_location = resolved_source_point
+                    source_warehouse_doc["location"] = resolved_source_point
+                    if source_warehouse_doc.get("_id"):
+                        try:
+                            await warehouses_collection.update_one(
+                                {"_id": source_warehouse_doc["_id"]},
+                                {"$set": {"location": resolved_source_point, "updatedAt": datetime.utcnow()}},
+                            )
+                        except Exception:
+                            logger.exception("Could not persist geocoded source warehouse location %s", source_warehouse_doc.get("_id"))
+        # Build one canonical checkout address BEFORE route classification.
+        # Legacy orders may keep the address snapshot under shippingAddress or
+        # customerAddress, and may reference the saved address with
+        # shippingAddressId / buyerUserId instead of deliveryAddressId /
+        # customerId. The display payload supports those shapes, so routing
+        # must hydrate from the exact same sources rather than classify a
+        # partially empty deliveryAddress and only show the full address later.
+        delivery_address = {}
+        for address_source in (
+            order.get("customerAddress"),
+            order.get("shippingAddress"),
+            order.get("deliveryAddress"),
+        ):
+            if isinstance(address_source, dict):
+                delivery_address.update({
+                    key: value for key, value in address_source.items()
+                    if value is not None and value != "" and value != [] and value != {}
+                })
+        if not delivery_address:
+            raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("address")
+            if isinstance(raw_address, str) and raw_address.strip():
+                delivery_address = {"addressLine1": raw_address.strip()}
 
-        # Older order snapshots can omit location/district even though the
-        # customer's saved address is present in MongoDB's addresses collection.
-        # Hydrate from the referenced, customer-owned address before classifying
-        # the route; never treat a missing snapshot field as missing DB data.
         saved_address = None
-        delivery_address_id = order.get("deliveryAddressId")
-        customer_id = order.get("customerId")
-        if delivery_address_id and customer_id and ObjectId.is_valid(str(delivery_address_id)) and ObjectId.is_valid(str(customer_id)):
+        delivery_address_id = order.get("deliveryAddressId") or order.get("shippingAddressId")
+        customer_id = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if (
+            delivery_address_id and customer_id
+            and ObjectId.is_valid(str(delivery_address_id))
+            and ObjectId.is_valid(str(customer_id))
+        ):
             try:
                 saved_address = await address_repository.get_address_by_id(
                     str(delivery_address_id), str(customer_id)
                 )
             except Exception:
-                saved_address = None
-        if saved_address:
+                logger.exception(
+                    "Could not hydrate saved delivery address before route classification for order %s",
+                    order.get("_id"),
+                )
+        if isinstance(saved_address, dict):
+            # Snapshot values (including a warehouse's explicit correction)
+            # win; the saved customer address fills fields absent from legacy
+            # order snapshots. Keep nested location/address objects available
+            # to the coordinate resolver as well.
+            merged_address = dict(saved_address)
+            merged_address.update(delivery_address)
+            delivery_address = merged_address
+            nested_saved_address = saved_address.get("address")
+            if isinstance(nested_saved_address, dict):
+                delivery_address.setdefault("address", nested_saved_address)
             saved_location = saved_address.get("location")
-            # Prefer an existing order snapshot value, but fill missing legacy
-            # fields from the saved address record.
-            delivery_address = {
-                **saved_address,
-                **delivery_address,
-                "city": (
-                    delivery_address.get("city") or saved_address.get("city")
-                    or saved_address.get("town") or saved_address.get("municipality") or ""
-                ),
-                "district": (
-                    delivery_address.get("district") or delivery_address.get("districtName")
-                    or saved_address.get("district") or saved_address.get("districtName")
-                    or saved_address.get("city") or saved_address.get("town")
-                    or saved_address.get("municipality") or ""
-                ),
-                "state": delivery_address.get("state") or saved_address.get("state") or "",
-                "zipCode": (
-                    delivery_address.get("zipCode") or delivery_address.get("zip_code")
-                    or saved_address.get("zipCode") or saved_address.get("zip_code") or ""
-                ),
-                "location": (
-                    delivery_address.get("location") or saved_location
-                ),
-            }
+            if not delivery_address.get("location") and saved_location:
+                delivery_address["location"] = saved_location
+        delivery_address["district"] = (
+            delivery_address.get("district")
+            or delivery_address.get("districtName")
+            or delivery_address.get("district_name")
+            or delivery_address.get("city")
+            or delivery_address.get("town")
+            or delivery_address.get("locality")
+            or delivery_address.get("municipality")
+            or ""
+        )
+        delivery_address["city"] = (
+            delivery_address.get("city")
+            or delivery_address.get("town")
+            or delivery_address.get("locality")
+            or delivery_address.get("municipality")
+            or ""
+        )
+        # Normalize street and locality aliases before geocoding. The address
+        # shown in Operations may be complete even when older checkout fields
+        # use snake_case or a nested/string "address" value.
+        nested_delivery_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
+        delivery_address["addressLine1"] = (
+            delivery_address.get("addressLine1") or delivery_address.get("address_line1")
+            or delivery_address.get("streetAddress") or delivery_address.get("street")
+            or delivery_address.get("line1")
+            or (delivery_address.get("address") if isinstance(delivery_address.get("address"), str) else "")
+            or delivery_address.get("fullAddress") or delivery_address.get("formattedAddress") or ""
+        )
+        delivery_address["locality"] = (
+            delivery_address.get("locality") or delivery_address.get("area")
+            or delivery_address.get("village") or delivery_address.get("town")
+            or delivery_address.get("city") or delivery_address.get("municipality") or ""
+        )
+        delivery_address["district"] = (
+            delivery_address.get("district") or delivery_address.get("districtName")
+            or delivery_address.get("district_name") or order.get("deliveryDistrict")
+            or order.get("customerDistrict") or order.get("destinationDistrict")
+            or nested_delivery_address.get("district") or nested_delivery_address.get("districtName")
+            or delivery_address.get("city") or delivery_address.get("town") or ""
+        )
         customer_candidates = [
             delivery_address.get("location"),
+            delivery_address.get("coordinates"),
+            nested_delivery_address.get("location"),
+            nested_delivery_address,
             delivery_address,
-            order.get("customerLocation"), order.get("shippingAddress"),
+            order.get("customerLocation"), order.get("deliveryLocation"),
+            order.get("shippingAddress"),
         ]
         customer_point = next((point for value in customer_candidates if (point := _coords(value))), None)
+        if customer_point is None:
+            # Geocode the exact merged checkout snapshot, not the customer's
+            # current default address. Include locality + district + PIN so
+            # a common town name does not resolve to a different district.
+            resolved_customer_point = await geocode_address_location(delivery_address)
+            if resolved_customer_point:
+                customer_point = _coords(resolved_customer_point)
+                if customer_point:
+                    delivery_address["location"] = resolved_customer_point
+                    try:
+                        await order_repository.collection.update_one(
+                            {"_id": order["_id"]},
+                            {"$set": {
+                                "deliveryAddress": delivery_address,
+                                "deliveryLocation": resolved_customer_point,
+                                "deliveryCoordinatesResolvedAt": datetime.utcnow(),
+                                "deliveryCoordinatesSource": resolved_customer_point.get("source") or "address_geocoding",
+                                "updatedAt": datetime.utcnow(),
+                            }},
+                        )
+                    except Exception:
+                        logger.exception("Could not persist geocoded customer address for order %s", order.get("_id"))
 
         # Recompute from the actual source warehouse and customer coordinates when
         # available. Cached distances in legacy orders can represent the farm leg
@@ -1986,24 +3953,85 @@ async def get_farmer_fulfillment_transfers(
                     calculated_distance_km = saved_distance
             except (TypeError, ValueError):
                 calculated_distance_km = None
+        # A domestic warehouse-to-customer route over 1,000 km is not trusted
+        # for this dispatch workflow. It commonly indicates swapped or stale
+        # coordinates; district classification can still route inter-district
+        # orders while location data is corrected.
+        if calculated_distance_km is not None and calculated_distance_km > 1000:
+            calculated_distance_km = None
 
         # Farmer Fulfillment transfer routing uses a 15 km default unless an explicit order/warehouse threshold is configured.
         threshold_km = float(order.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
         warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
-        source_district = str(
-            source_warehouse_doc.get("district")
-            or source_warehouse_address.get("district")
-            or source_warehouse_address.get("city")
-            or source_warehouse_doc.get("city")
-            or (warehouse.get("district") if is_source_warehouse or str(source_warehouse_doc.get("_id") or "") == warehouse_id else None)
+        # Once this warehouse has physically received the inter-warehouse
+        # transfer, its saved Settings district becomes the origin for the
+        # customer-delivery leg. Do not let the original source warehouse or
+        # farmer farm district override the receiving warehouse.
+        current_warehouse_district = str(
+            warehouse.get("district")
+            or warehouse.get("districtName")
+            or warehouse.get("district_name")
             or warehouse_address.get("district")
+            or warehouse_address.get("districtName")
+            or warehouse_address.get("district_name")
             or warehouse_address.get("city")
-            or order.get("sourceDistrict")
-            or (farmer_profile or {}).get("district")
-            or (farmer_profile or {}).get("farmDistrict")
-            or order.get("farmerDistrict")
-            or next((line.get("farmDistrict") for line in (order.get("items") or []) if line.get("farmDistrict")), "")
+            or warehouse.get("city")
+            or warehouse.get("town")
             or ""
+        ).strip()
+        route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
+        correction_applies_to_current_warehouse = (
+            bool(route_correction.get("confirmed"))
+            and str(route_correction.get("warehouseId") or "") == warehouse_id
+        )
+        # routeCorrection.sourceWarehouseDistrict intentionally preserves
+        # the original source warehouse for audit/history. Once this order has
+        # been received here, routing must use the currently logged-in
+        # destination warehouse district saved as operationalSourceDistrict.
+        # Prefer that operational value; never let the original source district
+        # overwrite the receiving warehouse as the final-mile origin.
+        # Once physical receipt is confirmed at this warehouse, its live
+        # Warehouse Settings district is the operational route origin. A
+        # previous routeCorrection snapshot may contain an old/incorrect
+        # operationalSourceDistrict; it is audit history, not a replacement
+        # for the currently registered warehouse location.
+        corrected_source_district = (
+            (
+                current_warehouse_district
+                or route_correction.get("operationalSourceDistrict")
+                or route_correction.get("currentWarehouseDistrict")
+            )
+            if destination_receipt_complete
+            else (
+                route_correction.get("operationalSourceDistrict")
+                or route_correction.get("sourceWarehouseDistrict")
+                or route_correction.get("sourceDistrict")
+            )
+        ) if correction_applies_to_current_warehouse else None
+        source_district = str(
+            (
+                current_warehouse_district
+                if destination_receipt_complete and current_warehouse_district
+                else corrected_source_district
+                or (
+                    current_warehouse_district
+                    if destination_receipt_complete
+                    else (
+                    source_warehouse_doc.get("district")
+                    or source_warehouse_address.get("district")
+                    or source_warehouse_address.get("districtName")
+                    or source_warehouse_address.get("city")
+                    or source_warehouse_doc.get("city")
+                    or (current_warehouse_district if is_source_warehouse or str(source_warehouse_doc.get("_id") or "") == warehouse_id else None)
+                    or order.get("sourceDistrict")
+                    or order.get("sourceWarehouseDistrict")
+                    or (farmer_profile or {}).get("district")
+                    or (farmer_profile or {}).get("farmDistrict")
+                    or order.get("farmerDistrict")
+                    or next((line.get("farmDistrict") for line in (order.get("items") or []) if line.get("farmDistrict")), "")
+                    )
+                )
+            ) or ""
         ).strip().casefold()
         shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
         delivery_location = delivery_address.get("location") if isinstance(delivery_address, dict) else None
@@ -2016,23 +4044,31 @@ async def get_farmer_fulfillment_transfers(
         # incorrectly classified as needs_location despite having a route
         # distance. Accept common camelCase/snake_case address aliases.
         destination_district = str(
-            (delivery_location.get("district") if isinstance(delivery_location, dict) else "")
+            # A confirmed correction for this warehouse is the newest
+            # authoritative customer district. It must beat stale checkout
+            # snapshots and old transfer-leg destinationDistrict values.
+            (
+                route_correction.get("destinationDistrict")
+                if correction_applies_to_current_warehouse else None
+            )
+            or (delivery_location.get("district") if isinstance(delivery_location, dict) else "")
             or (delivery_address.get("district") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("districtName") if isinstance(delivery_address, dict) else "")
+            or customer_address_nested.get("district")
+            or customer_address_nested.get("districtName")
+            or shipping_address.get("district")
+            or shipping_address.get("districtName")
+            or shipping_location.get("district")
+            or order.get("deliveryDistrict")
+            or order.get("customerDistrict")
+            or order.get("destinationDistrict")
             or (delivery_address.get("city") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("town") if isinstance(delivery_address, dict) else "")
             or (delivery_address.get("municipality") if isinstance(delivery_address, dict) else "")
-            or customer_address_nested.get("district")
-            or customer_address_nested.get("districtName")
             or customer_address_nested.get("city")
             or customer_address_nested.get("town")
-            or shipping_address.get("district")
-            or shipping_address.get("districtName")
             or shipping_address.get("city")
-            or shipping_location.get("district")
             or shipping_location.get("city")
-            or order.get("destinationDistrict")
-            or order.get("customerDistrict")
             or ""
         ).strip().casefold()
         direct_delivery_mode_values = {
@@ -2078,6 +4114,25 @@ async def get_farmer_fulfillment_transfers(
             direct_delivery_configured,
             is_multi_warehouse_order,
         )
+        # A warehouse manager's successful route correction is authoritative
+        # for this warehouse's queue. Re-running legacy source-warehouse
+        # lookups must not overwrite the corrected district with stale farm or
+        # original-source metadata on the next GET/refetch.
+        if correction_applies_to_current_warehouse and not is_multi_warehouse_order:
+            normalized_source_district = normalize_collection_district(source_district)
+            normalized_destination_district = normalize_collection_district(destination_district)
+            if normalized_source_district and normalized_destination_district:
+                if normalized_source_district == normalized_destination_district:
+                    route_category = (
+                        "nearby"
+                        if calculated_distance_km is not None and calculated_distance_km <= threshold_km
+                        else "same_district"
+                    )
+                else:
+                    # A valid customer district that differs from the current
+                    # warehouse is a real inter-district route, not missing data.
+                    # The completed inbound leg is preserved separately.
+                    route_category = "inter_district"
         route_type = route_category
 
         # A route queue begins only after the source warehouse has physically
@@ -2127,7 +4182,8 @@ async def get_farmer_fulfillment_transfers(
             )
         ]
         physical_receipt_confirmed = (
-            bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows)
+            (is_destination_warehouse and destination_receipt_complete)
+            or (bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows))
         ) or (
             not receipt_rows and order_stage in (
                 "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
@@ -2145,32 +4201,202 @@ async def get_farmer_fulfillment_transfers(
             and int(consolidation.get("receivedLegs") or 0) >= int(consolidation.get("totalLegs") or 0)
             and (not receipt_rows or len(fully_received_lines) == len(receipt_rows))
         )
-
-        destination_transfer = None
-        if logistics_mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-            destination_transfer = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
-                "orderId": order["_id"],
-                "legType": "warehouse_to_destination_warehouse",
+        # Farmer Fulfillment receipts are already packed and checked upstream.
+        # A complete physical receipt is the only destination-side gate; never
+        # make the dispatch queue wait for a second warehouse QC approval.
+        is_prepacked_farmer_fulfillment = bool(linked_packed_rows or transfer_receipt_rows) or (
+            str(order.get("fulfillmentMethod") or order.get("fulfillment_route") or "").strip().lower()
+            in {"farmer", "farm_direct"}
+        )
+        quality_receipts = receipt_rows
+        if destination_receipt_complete and not farmer_receipts_quality_approved(quality_receipts):
+            quality_receipts = await incoming_stock_repository.find_many({
+                "orderId": {"$in": [order["_id"], str(order["_id"])]},
+                "sourceMode": "farmer_fulfillment_transfer",
                 "deletedAt": None,
-            })
+            }, skip=0, limit=1000)
+        quality_approved = farmer_receipts_quality_approved(quality_receipts)
+        destination_quality_not_required = bool(
+            is_destination_warehouse and destination_receipt_complete
+        )
+
+        if (
+            (is_destination_warehouse and destination_receipt_complete)
+            or (is_prepacked_farmer_fulfillment and physical_receipt_confirmed)
+        ):
+            # The packed order is physically received. Route and dispatch
+            # operations now belong to this warehouse; no second QC/packing gate.
+            order_stage = "ready_for_dispatch"
+
+        # Always hydrate the persisted destination leg when this order is
+        # inter-district or has a destination warehouse. Legacy orders may have
+        # an incomplete/older logisticsMode value even though their transfer
+        # manifest exists; omitting the leg status makes the dispatch UI offer
+        # an invalid second assignment.
+        if destination_transfer:
+            destination_warehouse_id = str(
+                destination_transfer.get("destinationWarehouseId") or destination_warehouse_id or ""
+            )
+            if not destination_district:
+                destination_district = destination_transfer.get("destinationDistrict")
         local_hub_transfer = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({
             "orderId": order["_id"],
             "deletedAt": None,
         })
 
+        # Resolve the actual customer profile for the dispatch table. Older order
+        # snapshots often contain only customerId and no denormalized customerName.
+        customer_profile = None
+        customer_ref = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if customer_ref:
+            try:
+                customer_profile = await UserService.get_user_by_id(str(customer_ref))
+            except Exception:
+                customer_profile = None
+        customer_name = (
+            order.get("customerName") or order.get("buyerName")
+            or (customer_profile or {}).get("fullName")
+            or (customer_profile or {}).get("name")
+            or (customer_profile or {}).get("displayName")
+            or (customer_profile or {}).get("businessName")
+            or (order.get("customer") or {}).get("fullName")
+            or (order.get("customer") or {}).get("name")
+            or (order.get("deliveryAddress") or {}).get("contactName")
+            or (order.get("deliveryAddress") or {}).get("name")
+        )
+
+        # Return the exact checkout address used by the route classifier.
+        # Older farmer-transfer orders may only store deliveryAddressId and
+        # customerId; returning the raw snapshot alone makes the frontend's
+        # address gate reject an order whose saved address is complete.
+        delivery_address_payload = {}
+        for address_source in (
+            order.get("deliveryAddress"),
+            order.get("shippingAddress"),
+            order.get("customerAddress"),
+        ):
+            if isinstance(address_source, dict):
+                for key, value in address_source.items():
+                    if value is not None and value != "" and value != [] and value != {}:
+                        delivery_address_payload[key] = value
+        # Use the same merged address that was just classified/geocoded above.
+        # Otherwise the route can be corrected in the database while this
+        # response still returns the older coordinate-less checkout snapshot.
+        for key, value in delivery_address.items():
+            if value is not None and value != "" and value != [] and value != {}:
+                delivery_address_payload[key] = value
+        address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId")
+        address_owner = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if (
+            address_ref and address_owner
+            and ObjectId.is_valid(str(address_ref))
+            and ObjectId.is_valid(str(address_owner))
+        ):
+            try:
+                saved_delivery_address = await address_repository.get_address_by_id(
+                    str(address_ref), str(address_owner)
+                )
+                if isinstance(saved_delivery_address, dict):
+                    for key, value in saved_delivery_address.items():
+                        if value is not None and value != "" and value != [] and value != {}:
+                            delivery_address_payload.setdefault(key, value)
+            except Exception:
+                logger.exception(
+                    "Could not hydrate saved delivery address for farmer transfer order %s",
+                    order.get("_id"),
+                )
+
+        nested_delivery_address = delivery_address_payload.get("address")
+        if isinstance(nested_delivery_address, dict):
+            for key, value in nested_delivery_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    delivery_address_payload.setdefault(key, value)
+
+        # Canonical aliases consumed by Fulfillment & Dispatch. Preserve the
+        # original fields while exposing normalized values for legacy schemas.
+        delivery_address_payload["addressLine1"] = (
+            delivery_address_payload.get("addressLine1")
+            or delivery_address_payload.get("address_line1")
+            or delivery_address_payload.get("streetAddress")
+            or delivery_address_payload.get("street")
+            or delivery_address_payload.get("line1")
+            or ""
+        )
+        delivery_address_payload["locality"] = (
+            delivery_address_payload.get("locality")
+            or delivery_address_payload.get("area")
+            or delivery_address_payload.get("village")
+            or delivery_address_payload.get("town")
+            or delivery_address_payload.get("city")
+            or delivery_address_payload.get("municipality")
+            or ""
+        )
+        delivery_address_payload["district"] = (
+            delivery_address_payload.get("district")
+            or delivery_address_payload.get("districtName")
+            or delivery_address_payload.get("district_name")
+            or delivery_address_payload.get("city")
+            or delivery_address_payload.get("town")
+            or delivery_address_payload.get("municipality")
+            or ""
+        )
+        delivery_address_payload["state"] = (
+            delivery_address_payload.get("state")
+            or delivery_address_payload.get("stateName")
+            or ""
+        )
+        delivery_address_payload["zipCode"] = (
+            delivery_address_payload.get("zipCode")
+            or delivery_address_payload.get("zip_code")
+            or delivery_address_payload.get("postalCode")
+            or delivery_address_payload.get("postal_code")
+            or delivery_address_payload.get("pincode")
+            or delivery_address_payload.get("pinCode")
+            or ""
+        )
         result.append({
             "id": str(order["_id"]),
             "orderNumber": order.get("orderNumber"),
+            "customerName": customer_name,
+            "buyerName": customer_name,
+            "customerId": str(customer_ref) if customer_ref else None,
             "orderStatus": order.get("orderStatus"),
             "stage": order_stage,
             "logisticsMode": logistics_mode,
-            "farmerFulfillmentRouteType": order.get("farmerFulfillmentRouteType"),
-            "sourceDistrict": source_district or order.get("sourceDistrict") or order.get("warehouseDistrict") or order.get("farmerDistrict"),
+            # Expose one canonical, freshly calculated route decision under
+            # the same fields consumed by Fulfillment & Dispatch. Older
+            # responses only returned farmerFulfillmentRouteType, while some
+            # clients preferred a stale/missing routeCategory field.
+            "routeCategory": route_type,
+            "warehouseRouteCategory": route_type,
+            "farmerFulfillmentRouteType": route_type,
+            "routeDataComplete": route_category != "needs_location" or is_multi_warehouse_order,
+            "routeDistanceKm": calculated_distance_km,
+            "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
+            "deliveryLocation": _make_json_safe(delivery_address.get("location") or ({"type": "Point", "coordinates": [customer_point[1], customer_point[0]]} if customer_point else None)),
+            "routeDecisionReason": (
+                "Customer address or delivery district is incomplete. Verify the saved checkout address."
+                if route_category == "needs_location"
+                else None
+            ),
+            "sourceDistrict": (
+                order.get("sourceDistrict")
+                or order.get("sourceWarehouseDistrict")
+                or source_district
+                or order.get("warehouseDistrict")
+                or order.get("farmerDistrict")
+            ),
+            "dispatchOriginDistrict": source_district or None,
+            "currentWarehouseId": warehouse_id if (is_source_warehouse or is_destination_warehouse) else None,
+            "currentWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") if (is_source_warehouse or is_destination_warehouse) else None,
+            "currentWarehouseDistrict": current_warehouse_district if (is_source_warehouse or is_destination_warehouse) else None,
+            "currentWarehouseLocation": _make_json_safe(source_location) if (is_source_warehouse or is_destination_warehouse) else None,
             "destinationDistrict": destination_district or order.get("destinationDistrict") or order.get("customerDistrict"),
+            "deliveryDistrict": destination_district or order.get("deliveryDistrict") or order.get("customerDistrict"),
             "sourceWarehouseId": (warehouse_id if is_allocated_source_warehouse else source_warehouse_id) or None,
             "sourceWarehouseName": order.get("sourceWarehouseName") or (order.get("warehouseName") if is_source_warehouse and not is_allocated_source_warehouse else (warehouse.get("name") or warehouse.get("warehouseName") if is_allocated_source_warehouse else None)),
             "destinationWarehouseId": destination_warehouse_id or None,
-            "destinationWarehouseName": order.get("destinationWarehouseName"),
+            "destinationWarehouseName": order.get("destinationWarehouseName") or (destination_transfer or {}).get("destinationWarehouseName"),
             "destinationWarehouseDistrict": order.get("destinationWarehouseDistrict"),
             "destinationWarehouseRegionalFallback": bool(order.get("destinationWarehouseRegionalFallback")),
             "destinationWarehouseCapacityOverrideRequired": bool(order.get("destinationWarehouseCapacityOverrideRequired")),
@@ -2182,10 +4408,16 @@ async def get_farmer_fulfillment_transfers(
             "deliveryJobId": str(order.get("deliveryJobId")) if order.get("deliveryJobId") else None,
             "routeDistanceKm": calculated_distance_km,
             "nearbyThresholdKm": threshold_km,
-            "routeCategory": route_category,
+            "routeCategory": route_category or ("inter_district" if destination_transfer else None),
             "directDeliveryConfigured": direct_delivery_configured,
             "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
             "physicalReceiptConfirmed": physical_receipt_confirmed,
+            "qualityApproved": quality_approved or destination_quality_not_required,
+            "qualityCheckRequired": not destination_quality_not_required,
+            "qualityCheckStatus": (
+                "not_required" if destination_quality_not_required
+                else "passed" if quality_approved else "pending"
+            ),
             "receivedLineCount": len(fully_received_lines),
             "incomingLineCount": len(receipt_rows),
             "routeDataComplete": route_category != "needs_location" or is_multi_warehouse_order,
@@ -2193,13 +4425,33 @@ async def get_farmer_fulfillment_transfers(
             "routeDecisionReason": order.get("routeDecisionReason"),
             "pickupSchedule": order.get("pickupSchedule") or {"timezone": "Asia/Kolkata", "start": "20:00", "end": "06:00"},
             "downstreamTransferSchedule": order.get("downstreamTransferSchedule") or {"timezone": "Asia/Kolkata", "start": "06:00", "end": "20:00"},
+            "currentWarehouseLocation": source_location,
             "sourceWarehouseLocation": order.get("sourceWarehouseLocation") or source_location,
             "destinationWarehouseLocation": order.get("destinationWarehouseLocation"),
             "localHubLocation": order.get("nearbyFulfillmentLocation") or order.get("localHubLocation"),
             "isConsolidationWarehouse": is_consolidation_warehouse,
             "consolidation": consolidation,
             "transferStatus": order.get("transferStatus"),
-            "destinationTransferStatus": (destination_transfer or {}).get("status"),
+            "destinationTransferStatus": (destination_transfer or {}).get("status") or order.get("transferStatus"),
+            "transferLegStatus": (destination_transfer or {}).get("status"),
+            "assignedTransferPartnerId": str(
+                (destination_transfer or {}).get("assignedDeliveryPartnerId")
+                or order.get("assignedTransferPartnerId")
+                or ""
+            ) or None,
+            "assignedTransferPartnerUserId": str(
+                (destination_transfer or {}).get("assignedPartnerUserId")
+                or order.get("assignedTransferPartnerUserId")
+                or ""
+            ) or None,
+            "assignedPartnerName": (
+                (destination_transfer or {}).get("assignedPartnerName")
+                or order.get("assignedTransferPartnerName")
+                or order.get("transferPartnerName")
+            ),
+            "transferVehicleNumber": (destination_transfer or {}).get("transferVehicleNumber"),
+            "transferVehicleType": (destination_transfer or {}).get("transferVehicleType"),
+            "transferAssignedAt": (destination_transfer or {}).get("assignedAt") or order.get("transferAssignedAt"),
             "localHubTransferStatus": (local_hub_transfer or {}).get("status"),
             "localHubTransferAssigned": bool((local_hub_transfer or {}).get("assignedDeliveryPartnerId")),
             "sourceTransfer": {
@@ -2219,7 +4471,8 @@ async def get_farmer_fulfillment_transfers(
             "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
             "farmerId": str(order["farmerId"]) if order.get("farmerId") else None,
             "farmerName": order.get("farmerName"),
-            "deliveryAddress": order.get("deliveryAddress") or {},
+            "deliveryAddress": _make_json_safe(delivery_address_payload),
+            "shippingAddress": _make_json_safe(delivery_address_payload),
             "items": [{
                 "productId": str(x.get("productId")),
                 "variantId": str(x.get("variantId")) if x.get("variantId") else None,
@@ -2264,6 +4517,41 @@ async def get_farmer_fulfillment_transfers(
                 "dispatchDate": x.get("dispatchDate"),
             } for x in outgoing],
         })
+        if route_category == "inter_district" and destination_district:
+            # Keep a valid inter-district customer route in the Inter-District
+            # section even when its destination warehouse is not configured.
+            # Warehouse availability is an assignment blocker, not an address
+            # or GPS failure, and must not turn the route into Route Review.
+            next_destination_warehouse = await warehouse_for_district(
+                destination_district,
+                exclude_warehouse_id=warehouse_id,
+                allow_regional_fallback=False,
+                physical_district_only=True,
+            )
+            if next_destination_warehouse:
+                result[-1].update({
+                    "destinationWarehouseId": str(next_destination_warehouse.get("_id") or ""),
+                    "destinationWarehouseName": next_destination_warehouse.get("name") or next_destination_warehouse.get("warehouseName") or "Destination Warehouse",
+                    "destinationWarehouseDistrict": warehouse_district(next_destination_warehouse) or destination_district,
+                    "destinationWarehouseResolutionStatus": "verified",
+                    "routeDecisionReason": None,
+                })
+            else:
+                result[-1].update({
+                    "destinationWarehouseId": None,
+                    "destinationWarehouseName": None,
+                    "destinationWarehouseDistrict": destination_district,
+                    "destinationWarehouseResolutionStatus": "not_found_or_ambiguous",
+                    "routeDataComplete": True,
+                    "routeDecisionReason": (
+                        f"No unique active warehouse is registered in {destination_district}. "
+                        "The customer address is valid, but Warehouse Settings must be corrected before transfer assignment."
+                    ),
+                })
+        elif route_category == "needs_location":
+            result[-1]["routeDecisionReason"] = (
+                "Customer delivery address or district is incomplete. Verify the saved checkout address."
+            )
     # Keep failed/unfinished warehouse assignment visible instead of treating
     # a persisted long-distance decision as if no order existed. These are
     # informational rows only; they do not get collection-team actions until a
@@ -2935,6 +5223,21 @@ async def get_farmer_fulfillment_transfers(
             "consolidation": {"isConsolidationWarehouse": False, "canReceive": False, "canComplete": False, "canHandoffLocalHub": False, "canConfirmHubReceipt": False, "hubTransferStatus": None, "totalLegs": len(receipt_lines), "inTransitLegs": 0, "receivedLegs": 0, "allSourcePortionsStored": all_received},
         })
 
+    # Resolve customer and product labels from canonical order/user/product records.
+    for transfer in result:
+        transfer_order_id = str(transfer.get("id") or transfer.get("orderId") or "")
+        if not ObjectId.is_valid(transfer_order_id):
+            continue
+        source_order = await order_repository.get_by_id(transfer_order_id)
+        if not source_order:
+            continue
+        display = await _resolve_dispatch_order_display(source_order)
+        transfer["customerName"] = display["customerName"]
+        transfer["buyerName"] = display["customerName"]
+        transfer["buyerType"] = display["buyerType"]
+        if display["items"]:
+            transfer["items"] = display["items"]
+
     return {"success": True, "data": {"transfers": result, "unlinkedPackedPackets": unlinked_packed_packets}}
 
 
@@ -3334,6 +5637,8 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
             return False
     if not incoming or any(not _complete_sealed_receipt(x) for x in incoming):
         raise HTTPException(status_code=400, detail="Confirm physical arrival and complete quantity receipt before dispatching the sealed farmer-packed order")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before dispatching to the local hub.")
     hub_id = order.get("nearbyFulfillmentLocationId")
     hubs = MongoDB.get_collection("fulfillment_hubs")
     # Use the same transfer manifest collection consumed by partner assignment,
@@ -3851,6 +6156,99 @@ async def get_farmer_fulfillment_consolidations(current_user: dict = Depends(get
 
 
 
+@router.post("/me/farmer-fulfillment/{order_id}/publish-nearby-delivery")
+async def publish_nearby_farmer_fulfillment_delivery(
+    order_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Publish a received Nearby order to all eligible delivery partners; first acceptance wins."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can publish Nearby delivery jobs")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid order ID")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    order = await order_repository.get_by_id(order_id)
+    if not warehouse or not order:
+        raise HTTPException(status_code=404, detail="Order or warehouse not found")
+    warehouse_id = str(warehouse["_id"])
+    if str(order.get("sourceWarehouseId") or order.get("warehouseId") or "") != warehouse_id:
+        raise HTTPException(status_code=403, detail="Only the source warehouse can publish this delivery")
+    if str(order.get("deliveryType") or "").strip().lower() == "pickup":
+        raise HTTPException(status_code=409, detail="Customer-pickup orders cannot be published for delivery")
+    if str(order.get("orderStatus") or order.get("status") or "").strip().lower() in ("cancelled", "canceled", "refunded", "delivered", "completed"):
+        raise HTTPException(status_code=409, detail="A cancelled or completed order cannot be published")
+    incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+    if not incoming:
+        raise HTTPException(status_code=409, detail="Confirm physical receipt in Incoming Stock before publishing delivery")
+    for row in incoming:
+        expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
+        received = None
+        for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty"):
+            if row.get(key) is not None:
+                try: received = float(row.get(key) or 0)
+                except (TypeError, ValueError): received = 0.0
+                break
+        if received is None:
+            received = expected if str(row.get("status") or "").lower() in ("received", "stored") else 0.0
+        if str(row.get("status") or "").lower() not in ("received", "stored") or received + 1e-9 < expected:
+            raise HTTPException(status_code=409, detail="The complete shipment must be physically received before publishing delivery")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before publishing delivery.")
+    address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+    if not isinstance(address, dict):
+        address = {}
+    destination = address.get("location") or address.get("deliveryLocation") or order.get("customerLocation") or address
+    source = warehouse.get("location") or {}
+    source_coords = source.get("coordinates") if isinstance(source, dict) else None
+    if not source_coords or len(source_coords) < 2:
+        lat = source.get("lat", source.get("latitude")) if isinstance(source, dict) else None
+        lng = source.get("lng", source.get("longitude")) if isinstance(source, dict) else None
+        if lat is not None and lng is not None: source_coords = [float(lng), float(lat)]
+    destination_coords = destination.get("coordinates") if isinstance(destination, dict) else None
+    if not destination_coords or len(destination_coords) < 2:
+        lat = address.get("lat", address.get("latitude"))
+        lng = address.get("lng", address.get("longitude"))
+        if lat is not None and lng is not None: destination_coords = [float(lng), float(lat)]
+    if not source_coords or len(source_coords) < 2 or not destination_coords or len(destination_coords) < 2:
+        raise HTTPException(status_code=409, detail="Verified warehouse and customer delivery coordinates are required")
+    distance = _haversine_km(float(source_coords[1]), float(source_coords[0]), float(destination_coords[1]), float(destination_coords[0]))
+    threshold = float(order.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
+    source_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+    source_district = str(warehouse.get("district") or source_address.get("district") or order.get("sourceDistrict") or order.get("farmerDistrict") or "").strip().casefold()
+    destination_district = str(address.get("district") or (destination.get("district") if isinstance(destination, dict) else "") or order.get("destinationDistrict") or "").strip().casefold()
+    if classify_farmer_fulfillment_route(distance, threshold, source_district, destination_district, True) != "nearby":
+        raise HTTPException(status_code=409, detail=f"This order is not eligible for Nearby delivery (distance {distance:.1f} km; threshold {threshold:g} km)")
+    existing = await delivery_job_repository.get_by_order_id(order_id)
+    if existing and str(existing.get("jobType") or "") == "farmer_fulfillment_nearby_delivery":
+        status = str(existing.get("status") or "").lower()
+        if status in ("open", "accepted", "in_transit", "picked_up", "delivered", "completed"):
+            return {"success": True, "data": {"orderId": order_id, "jobId": str(existing["_id"]), "status": existing.get("status"), "eligiblePartnerCount": len(existing.get("eligiblePartnerIds") or [])}, "message": "Nearby delivery request is already published; no duplicate job was created"}
+    elif existing:
+        raise HTTPException(status_code=409, detail="Another delivery job already exists for this order")
+    required_weight = job_weight_kg(order)
+    eligible = await eligible_partners_for_job(float(source_coords[1]), float(source_coords[0]), required_weight, job_type="farmer_fulfillment_nearby_delivery")
+    if not eligible:
+        raise HTTPException(status_code=409, detail="No available, verified delivery partners with sufficient capacity are currently nearby. Try publishing again later.")
+    eligible_ids = [str(p["id"]) for p in eligible]
+    pickup = {"type": "warehouse", "id": warehouse_id, "name": warehouse.get("name") or "Source Warehouse", "address": source.get("address") or warehouse.get("address") or "", "coordinates": [float(source_coords[0]), float(source_coords[1])]}
+    patched = dict(order)
+    patched["deliveryPickupLocation"] = pickup
+    job_doc = build_job_document(patched, {"name": pickup["name"], "address": pickup["address"], "lat": float(source_coords[1]), "lng": float(source_coords[0])}, distance, eligible_partner_ids=eligible_ids)
+    job_doc.update({"jobType": "farmer_fulfillment_nearby_delivery", "deliveryPickupLocation": pickup, "pickupLocation": pickup, "sourceWarehouseId": ObjectId(warehouse_id), "status": JOB_OPEN, "singleFinalDelivery": True, "partnerAssignmentOpen": True})
+    job_id = await delivery_job_repository.create_job(job_doc)
+    if not job_id:
+        raise HTTPException(status_code=409, detail="Could not publish the Nearby delivery request")
+    now = datetime.utcnow()
+    await order_repository.update({"_id": ObjectId(order_id)}, {"deliveryPartnerJobId": ObjectId(str(job_id)), "deliveryPickupLocation": pickup, "deliveryResponsibility": "delivery_partner", "deliveryDecisionStatus": "partner_search", "partnerAssignmentOpen": True, "nearbyDeliveryPublishedAt": now, "nearbyDeliveryEligiblePartnerCount": len(eligible_ids), "logisticsMode": "farmer_to_delivery_partner", "farmerFulfillmentRouteType": "nearby", "updatedAt": now})
+    for partner in eligible:
+        try:
+            await NotificationService.send_custom_notification(str(partner.get("userId") or ""), f"Nearby delivery available for order {order.get('orderNumber') or order_id}. Accept it in your delivery jobs to claim it.", title="New Nearby Delivery Job", data={"type": "delivery_job_available", "jobId": str(job_id), "orderId": order_id})
+        except Exception:
+            logger.exception("Unable to notify eligible Nearby delivery partner")
+    await order_repository.append_tracking_event(order_id, "nearby_delivery_published", "Delivery request published to partners", f"The warehouse published this Nearby order to {len(eligible_ids)} eligible delivery partners. The first partner to accept receives the job.", actor_id=str(current_user["_id"]), actor_role="warehouse", metadata={"deliveryJobId": str(job_id), "eligiblePartnerCount": len(eligible_ids), "distanceKm": round(distance, 2)})
+    return {"success": True, "data": {"orderId": order_id, "jobId": str(job_id), "status": JOB_OPEN, "eligiblePartnerCount": len(eligible_ids), "distanceKm": round(distance, 2)}, "message": f"Delivery request published to {len(eligible_ids)} eligible partners. First acceptance wins."}
+
+
 @router.put("/me/farmer-fulfillment/{order_id}/assign-nearby-delivery-partner")
 async def assign_nearby_farmer_fulfillment_delivery_partner(
     order_id: str,
@@ -3916,12 +6314,15 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
         expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
         if str(row.get("status") or "").lower() not in ("received", "stored") or _received_quantity(row) + 1e-9 < expected:
             raise HTTPException(status_code=409, detail="The complete shipment must be physically received before final delivery assignment")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before final delivery assignment.")
     members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
     member = next((m for m in members if str(m.get("deliveryPartnerId") or "") == deliveryPartnerId), None)
     if not member:
         raise HTTPException(status_code=400, detail="Select an approved delivery partner assigned to this warehouse")
     profile_id = str(member.get("deliveryPartnerId") or "")
-    user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or "")
+    partner_profile = await delivery_repository.get_by_id(profile_id) if ObjectId.is_valid(profile_id) else None
+    user_id = str((partner_profile or {}).get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
     if not ObjectId.is_valid(profile_id) or not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=400, detail="The selected delivery partner profile is incomplete")
     if order.get("deliveryPartnerId") and str(order.get("deliveryPartnerId")) != profile_id:
@@ -4006,7 +6407,9 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
                 "eligiblePartnerIds": [ObjectId(profile_id)],
                 "assignedPartnerId": ObjectId(profile_id),
                 "assignedPartnerUserId": ObjectId(user_id),
-                "status": "open",
+                "status": JOB_ACCEPTED,
+                "acceptedBy": ObjectId(profile_id),
+                "acceptedAt": datetime.utcnow(),
                 "updatedAt": datetime.utcnow(),
             }},
         )
@@ -4023,7 +6426,9 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
             "assignedPartnerId": ObjectId(profile_id),
             "assignedPartnerUserId": ObjectId(user_id),
             "sourceWarehouseId": ObjectId(warehouse_id),
-            "status": "open",
+            "status": JOB_ACCEPTED,
+            "acceptedBy": ObjectId(profile_id),
+            "acceptedAt": datetime.utcnow(),
             "singleFinalDelivery": True,
         })
         job_id = await delivery_job_repository.create_job(job_doc)
@@ -4032,6 +6437,28 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
     if not await order_repository.assign_delivery_partner(order_id, profile_id):
         # The marketplace job is idempotent by order; retrying can safely reuse it.
         raise HTTPException(status_code=409, detail="The delivery partner could not be assigned; refresh and retry")
+    try:
+        existing_assignment = await delivery_assignment_repository.get_by_order_id(order_id)
+        if existing_assignment:
+            await delivery_assignment_repository.reassign_open_assignment(order_id, profile_id)
+        else:
+            await delivery_assignment_repository.create_assignment({
+                "orderId": ObjectId(order_id),
+                "deliveryPartnerId": ObjectId(profile_id),
+                "farmerId": ObjectId(str(order.get("farmerId"))) if ObjectId.is_valid(str(order.get("farmerId") or "")) else None,
+                "status": DeliveryStatus.ASSIGNED,
+                "source": "warehouse_final_delivery",
+                "assignee": "partner",
+                "assignmentMethod": "warehouse_assignment",
+                "deliveryPartnerJobId": ObjectId(job_id),
+                "vehicleId": member.get("vehicleId"),
+                "vehicleType": partner_profile.get("vehicleType") or member.get("vehicleType"),
+                "vehicleNumber": partner_profile.get("vehicleNumber") or member.get("vehicleNumber"),
+                "assignedAt": datetime.utcnow(),
+            })
+    except Exception:
+        logger.exception("Unable to persist final delivery assignment record for order %s", order_id)
+        raise HTTPException(status_code=500, detail="Delivery job was created but the partner assignment record could not be saved")
     now = datetime.utcnow()
     await order_repository.update({"_id": ObjectId(order_id)}, {
         "deliveryPartnerId": ObjectId(profile_id),
@@ -4143,9 +6570,10 @@ async def assign_farmer_fulfillment_destination_warehouse(
         destination = await warehouse_for_district(
             destination_district.casefold(), required_capacity=0.0,
             exclude_warehouse_id=source_id, allow_capacity_override=False,
+            allow_regional_fallback=False, physical_district_only=True,
         )
         if not destination:
-            raise HTTPException(status_code=409, detail="No active destination warehouse serves the Bulk/Event customer's district. Activate or configure a destination warehouse first.")
+            raise HTTPException(status_code=409, detail=f"No unique active warehouse is physically registered in {destination_district.title()}. Configure exactly one active warehouse with that physical district; service-area coverage or a regional warehouse is not a substitute.")
         destination_id = str(destination["_id"])
         destination_name = destination.get("name") or destination.get("warehouseName") or "Destination Warehouse"
         now = datetime.utcnow()
@@ -4359,8 +6787,9 @@ async def assign_farmer_fulfillment_destination_warehouse(
         or nested_shipping_address.get("district_name")
         or nested_shipping_address.get("city")
         or nested_shipping_address.get("town")
-        or order.get("destinationDistrict")
+        or order.get("deliveryDistrict")
         or order.get("customerDistrict")
+        or order.get("destinationDistrict")
         or order.get("deliveryCity")
         or ""
     ).strip().casefold()
@@ -4484,27 +6913,8 @@ async def assign_farmer_fulfillment_destination_warehouse(
         raise HTTPException(status_code=409, detail="This order belongs in Same-District routing, not Inter-District routing")
     if route_distance is not None and route_distance <= nearby_threshold and direct_delivery_configured:
         raise HTTPException(status_code=409, detail=f"This order is within the {nearby_threshold:g} km Nearby threshold; use Nearby delivery instead")
-    if existing_destination_id:
-        if existing_destination_id == source_id:
-            raise HTTPException(status_code=409, detail="Destination warehouse must be different from the source warehouse")
-        if logistics_mode != "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-            await order_repository.update({"_id": ObjectId(order_id)}, {
-                "logisticsMode": "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner",
-                "updatedAt": datetime.utcnow(),
-            })
-        return {
-            "success": True,
-            "data": {
-                "destinationWarehouseId": existing_destination_id,
-                "destinationWarehouseName": order.get("destinationWarehouseName"),
-                "destinationDistrict": order.get("destinationDistrict"),
-                "destinationWarehouseDistrict": order.get("destinationWarehouseDistrict"),
-                "destinationWarehouseRegionalFallback": bool(order.get("destinationWarehouseRegionalFallback")),
-                "destinationWarehouseCapacityOverrideRequired": bool(order.get("destinationWarehouseCapacityOverrideRequired")),
-                "alreadyAssigned": True,
-            },
-            "message": "A destination warehouse is already assigned.",
-        }
+    if existing_destination_id == source_id:
+        raise HTTPException(status_code=409, detail="Destination warehouse must be different from the source warehouse")
     # Farmer-packed products are handed over for immediate onward delivery.
     # Choose the destination by customer district, not inventory/storage capacity.
     required_capacity = 0.0
@@ -4513,13 +6923,28 @@ async def assign_farmer_fulfillment_destination_warehouse(
         required_capacity=0.0,
         exclude_warehouse_id=source_id,
         allow_capacity_override=False,
+        allow_regional_fallback=False,
+        physical_district_only=True,
     )
     if not destination:
         raise HTTPException(
             status_code=409,
-            detail="No active destination warehouse other than the source warehouse is available. Add or activate the warehouse serving the customer district; a warehouse with a capacity shortfall can be assigned with explicit confirmation.",
+            detail=f"No unique active warehouse is physically registered in {customer_district.title()}. Configure exactly one active warehouse with that physical district; service-area coverage or a regional warehouse is not a substitute.",
         )
     destination_id = str(destination["_id"])
+    if existing_destination_id == destination_id:
+        return {
+            "success": True,
+            "data": {
+                "destinationWarehouseId": destination_id,
+                "destinationWarehouseName": destination.get("name") or destination.get("warehouseName") or "Destination Warehouse",
+                "destinationDistrict": customer_district,
+                "destinationWarehouseRegionalFallback": False,
+                "destinationWarehouseCapacityOverrideRequired": False,
+                "alreadyAssigned": True,
+            },
+            "message": "The active warehouse serving the customer's delivery district is already assigned.",
+        }
     destination_address = destination.get("address") if isinstance(destination.get("address"), dict) else {}
     destination_location = destination.get("location") if isinstance(destination.get("location"), dict) else {}
     destination_warehouse_district = str(
@@ -4540,7 +6965,10 @@ async def assign_farmer_fulfillment_destination_warehouse(
     destination_name = destination.get("name") or destination.get("warehouseName") or "Destination Warehouse"
     destination_location = destination.get("location") or destination.get("coordinates")
     resolved_destination_district = (
-        destination.get("district") or destination_address.get("district")
+        destination.get("district") or destination.get("districtName") or destination.get("district_name")
+        or destination.get("city") or destination.get("cityName")
+        or destination_address.get("district") or destination_address.get("districtName")
+        or destination_address.get("district_name") or destination_address.get("city")
         or customer_district
     )
     source_name = source_warehouse.get("name") or source_warehouse.get("warehouseName") or "Source Warehouse"
@@ -4657,10 +7085,9 @@ async def dispatch_farmer_fulfillment_to_destination(
     capacityOverrideConfirmed: bool = Query(False),
     current_user: dict = Depends(get_current_user),
 ):
-    """Dispatch a sealed farmer-packed order from source to destination warehouse."""
+    """Prepare the destination-transfer manifest; pickup team assignment and route start are separate steps."""
     if current_user.get("role") != "warehouse":
-        raise HTTPException(status_code=403, detail="Only warehouse managers can dispatch farmer fulfillment transfers")
-    _enforce_warehouse_operating_window("downstream_transfer")
+        raise HTTPException(status_code=403, detail="Only warehouse managers can prepare farmer fulfillment transfers")
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
@@ -4889,6 +7316,8 @@ async def dispatch_farmer_fulfillment_to_destination(
             return False
     if not incoming or any(not _complete_transfer_receipt(row) for row in incoming):
         raise HTTPException(status_code=400, detail="Physically receive the complete farmer-packed shipment before dispatch")
+    if not farmer_receipts_quality_approved(incoming):
+        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before destination transfer.")
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     leg = await legs.find_one({
         "orderId": ObjectId(order_id),
@@ -5026,8 +7455,8 @@ async def assign_farmer_fulfillment_destination_pickup_team(
         raise HTTPException(status_code=409, detail="Transfer assignment changed. Refresh and try again")
     if event_request:
         await MongoDB.get_collection("bulk_requests").update_one({"_id": ObjectId(order_id)}, {"$set": {
-            "transferStatus": "destination_warehouse_in_transit",
-            "warehouseFulfillmentStage": "destination_warehouse_transfer_pending",
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
             "assignedTransferPartnerId": ObjectId(profile_id),
             "assignedTransferPartnerUserId": ObjectId(user_id),
             "transferAssignedAt": now, "updatedAt": now,
@@ -5039,13 +7468,39 @@ async def assign_farmer_fulfillment_destination_pickup_team(
                 {"bulkRequestId": {"$in": [ObjectId(order_id), order_id]}},
             ],
             "deletedAt": {"$in": [None, False, ""]},
-        }, {"$set": {"transferStatus": "destination_warehouse_in_transit", "updatedAt": now}})
+        }, {"$set": {"transferStatus": "destination_warehouse_transfer_assigned", "updatedAt": now}})
     else:
-        await order_repository.update({"_id": ObjectId(order_id)}, {
-            "transferStatus": "destination_warehouse_in_transit",
-            "warehouseFulfillmentStage": "destination_warehouse_transfer_pending",
+        order_update_ok = await order_repository.update({"_id": ObjectId(order_id)}, {
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
+            "assignedTransferPartnerId": ObjectId(profile_id),
+            "assignedTransferPartnerUserId": ObjectId(user_id),
+            "transferAssignedAt": now,
             "updatedAt": now,
         })
+        persisted_order = await order_repository.get_by_id(order_id)
+        if not order_update_ok or not persisted_order or str(persisted_order.get("warehouseFulfillmentStage") or "") != "destination_warehouse_transfer_assigned":
+            raise HTTPException(status_code=500, detail="Transfer partner was saved, but the order workflow status could not be updated")
+        outgoing_collection = MongoDB.get_collection("outgoing_stock")
+        outgoing_rows = await outgoing_collection.find({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=2000)
+        for outgoing_row in outgoing_rows:
+            result = await outgoing_collection.update_one({"_id": outgoing_row["_id"]}, {"$set": {
+                "status": "dispatched",
+                "transferStatus": "destination_warehouse_transfer_assigned",
+                "destinationWarehouseId": leg.get("destinationWarehouseId"),
+                "destinationFacilityType": "warehouse",
+                "assignedDeliveryPartnerId": ObjectId(profile_id),
+                "assignedPartnerUserId": ObjectId(user_id),
+                "transferLegId": leg["_id"],
+                "dispatchedAt": now,
+                "updatedAt": now,
+            }})
+            if result.matched_count != 1:
+                raise HTTPException(status_code=500, detail="Transfer partner was assigned, but an outgoing shipment status could not be updated")
     try:
         await NotificationService.send_custom_notification(
             user_id,
@@ -5057,50 +7512,164 @@ async def assign_farmer_fulfillment_destination_pickup_team(
         logger.exception("Unable to notify partner about inter-district transfer")
     return {"success": True, "data": {"orderId": order_id, "orderNumber": display_number, "status": "assigned", "deliveryPartnerId": profile_id, "isEventOrder": bool(event_request)}, "message": "Approved pickup team assigned to destination transfer"}
 
+@router.post("/me/warehouse-fulfillment-transfers/{order_id}/receive-at-destination")
 @router.post("/me/farmer-fulfillment/{order_id}/receive-at-destination")
 async def receive_farmer_fulfillment_at_destination(
     order_id: str,
     current_user: dict = Depends(get_current_user),
 ):
-    """Record physical receipt of a sealed order at its destination warehouse."""
+    """Confirm receipt using the canonical transfer record for this fulfillment type."""
     if current_user.get("role") != "warehouse":
-        raise HTTPException(status_code=403, detail="Only warehouse managers can receive farmer fulfillment transfers")
+        raise HTTPException(status_code=403, detail="Only warehouse managers can confirm destination warehouse receipts")
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
+
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     order = await order_repository.get_by_id(order_id)
     if not warehouse or not order:
         raise HTTPException(status_code=404, detail="Order or warehouse not found")
-    if str(order.get("logisticsMode") or "") != "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        raise HTTPException(status_code=404, detail="Inter-district farmer fulfillment order not found")
-    destination_id = str(order.get("destinationWarehouseId") or "")
+
     warehouse_id = str(warehouse["_id"])
-    if not destination_id or warehouse_id != destination_id:
-        raise HTTPException(status_code=403, detail="Only the assigned destination warehouse can confirm receipt")
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    order_refs = [ObjectId(order_id), order_id]
+    now = datetime.utcnow()
+
+    # Warehouse Fulfillment has a separate canonical transfer collection.
+    # Never try to find these orders in farmer_fulfillment_transfer_legs.
+    warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    warehouse_transfer = await warehouse_transfers.find_one({
+        "orderId": {"$in": order_refs},
+        "destinationWarehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+
+    if warehouse_transfer:
+        transfer_status = str(warehouse_transfer.get("status") or "").strip().lower()
+        if transfer_status in ("received", "received_at_destination", "destination_warehouse_received"):
+            return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+                    "message": "Destination warehouse receipt was already confirmed."}
+        if transfer_status != "arrived_at_destination":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Transfer has not arrived yet (current transfer status: {transfer_status or 'unknown'}). The assigned partner must record arrival first.",
+            )
+
+        result = await warehouse_transfers.update_one(
+            {"_id": warehouse_transfer["_id"], "status": "arrived_at_destination"},
+            {"$set": {
+                "status": "received_at_destination",
+                "receivedAtDestination": now,
+                "receivedByDestination": ObjectId(str(current_user["_id"])),
+                "updatedAt": now,
+            }},
+        )
+        if not result.modified_count:
+            latest = await warehouse_transfers.find_one({"_id": warehouse_transfer["_id"]})
+            if str((latest or {}).get("status") or "").lower() not in ("received", "received_at_destination", "destination_warehouse_received"):
+                raise HTTPException(status_code=409, detail="Transfer status changed while confirming receipt. Refresh and try again.")
+
+        source_id = str(warehouse_transfer.get("sourceWarehouseId") or order.get("sourceWarehouseId") or order.get("warehouseId") or "")
+        destination_name = warehouse.get("name") or warehouse.get("warehouseName") or order.get("destinationWarehouseName") or "Destination Warehouse"
+        receipt_fields = {
+            "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
+            "destinationWarehouseId": ObjectId(warehouse_id),
+            "destinationWarehouseName": destination_name,
+            "currentWarehouseId": ObjectId(warehouse_id),
+            "currentWarehouseName": destination_name,
+            "currentWarehouseRole": "destination",
+            "destinationWarehouseReceivedAt": now,
+            "destinationWarehouseReceivedBy": ObjectId(str(current_user["_id"])),
+            "transferStatus": "destination_warehouse_received",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "updatedAt": now,
+        }
+        await order_repository.update({"_id": ObjectId(order_id)}, receipt_fields)
+        # Route classification must receive the newly confirmed destination
+        # context. Previously it was called with the pre-receipt in-memory
+        # order, so it could keep using the original source warehouse district
+        # and stale distance even though MongoDB had already been updated.
+        order.update(receipt_fields)
+        route_fields = await _classify_order_at_current_warehouse(order, warehouse)
+        await order_repository.update({"_id": ObjectId(order_id)}, {**route_fields, "updatedAt": now})
+        order.update(route_fields)
+        # Update only destination-side receipt rows. Keep quality inspection
+        # separate; receipt must not silently approve QC or store the goods.
+        for collection_name in ("incoming_stock", "warehouse_collections"):
+            collection = MongoDB.get_collection(collection_name)
+            await collection.update_many(
+                {
+                    "orderId": {"$in": order_refs},
+                    "warehouseId": {"$in": warehouse_refs},
+                    "deletedAt": {"$in": [None, False, ""]},
+                },
+                {"$set": {
+                    "status": "received",
+                    "receivedAt": now,
+                    "warehouseReceivedAt": now,
+                    "currentWarehouseId": ObjectId(warehouse_id),
+                    "currentWarehouseName": destination_name,
+                    "currentWarehouseRole": "destination",
+                    "destinationWarehouseReceivedAt": now,
+                    "updatedAt": now,
+                }},
+            )
+        await order_repository.append_tracking_event(
+            order_id, "destination_warehouse_received", "Order received at destination warehouse",
+            "The destination warehouse confirmed physical receipt of the warehouse-fulfilled transfer.",
+            actor_id=str(current_user["_id"]), actor_role="warehouse",
+            metadata={"destinationWarehouseId": warehouse_id, "sourceWarehouseId": source_id},
+        )
+        return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+                "message": "Warehouse transfer receipt confirmed. Continue with the separate quality inspection."}
+
+    # Farmer Fulfillment uses the transfer-leg manifest collection instead.
     legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
     leg = await legs.find_one({
-        "orderId": ObjectId(order_id),
+        "orderId": {"$in": order_refs},
         "legType": "warehouse_to_destination_warehouse",
-        "destinationWarehouseId": ObjectId(warehouse_id),
-        "deletedAt": None,
-    })
+        "destinationWarehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, sort=[("updatedAt", -1), ("assignedAt", -1)])
     if not leg:
-        raise HTTPException(status_code=404, detail="No source-to-destination transfer manifest exists")
-    if str(leg.get("status") or "") == "received_at_destination":
-        return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"}, "message": "Destination warehouse receipt was already confirmed."}
-    if str(leg.get("status") or "") != "arrived_at_destination":
-        raise HTTPException(status_code=400, detail="The assigned transfer partner must record arrival before warehouse receipt")
-    now = datetime.utcnow()
-    await legs.update_one({"_id": leg["_id"], "status": "arrived_at_destination"}, {"$set": {
-        "status": "received_at_destination", "receivedAtDestination": now,
-        "receivedByDestination": ObjectId(str(current_user["_id"])), "updatedAt": now,
-    }})
-    source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
-    destination_name = warehouse.get("name") or warehouse.get("warehouseName") or order.get("destinationWarehouseName") or "Destination Warehouse"
+        raise HTTPException(
+            status_code=404,
+            detail="No destination transfer was found for this order and warehouse. Refresh Incoming Stock and verify the destination assignment.",
+        )
+
+    leg_status = str(leg.get("status") or "").strip().lower()
+    if leg_status in ("received_at_destination", "destination_warehouse_received"):
+        return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+                "message": "Destination warehouse receipt was already confirmed."}
+    arrived_statuses = {
+        "arrived_at_destination",
+        "destination_warehouse_arrived_pending_receipt",
+        "destination_arrived",
+        "awaiting_destination_receipt",
+    }
+    if leg_status not in arrived_statuses:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Transfer has not arrived yet (current transfer status: {leg_status or 'unknown'}). The assigned partner must record arrival first.",
+        )
+
+    updated = await legs.update_one(
+        {"_id": leg["_id"], "status": leg.get("status")},
+        {"$set": {
+            "status": "received_at_destination",
+            "receivedAtDestination": now,
+            "receivedByDestination": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }},
+    )
+    if not updated.modified_count:
+        latest = await legs.find_one({"_id": leg["_id"]})
+        if str((latest or {}).get("status") or "").lower() not in ("received_at_destination", "destination_warehouse_received"):
+            raise HTTPException(status_code=409, detail="Transfer status changed while confirming receipt. Refresh and try again.")
+
+    source_id = str(leg.get("sourceWarehouseId") or order.get("sourceWarehouseId") or order.get("warehouseId") or "")
+    destination_name = warehouse.get("name") or warehouse.get("warehouseName") or leg.get("destinationWarehouseName") or "Destination Warehouse"
     destination_location = warehouse.get("location") or warehouse.get("coordinates")
     await order_repository.update({"_id": ObjectId(order_id)}, {
-        # Preserve the original source references for audit while recording the
-        # current physical custodian separately.
         "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
         "sourceWarehouseName": order.get("sourceWarehouseName") or order.get("warehouseName"),
         "destinationWarehouseId": ObjectId(warehouse_id),
@@ -5115,12 +7684,13 @@ async def receive_farmer_fulfillment_at_destination(
         "warehouseFulfillmentStage": "destination_warehouse_received",
         "updatedAt": now,
     })
-    # Mirror the confirmed handover on operational rows so Incoming Stock and
-    # the transfers page agree on where the sealed packet currently resides.
+    route_fields = await _classify_order_at_current_warehouse(order, warehouse)
+    await order_repository.update({"_id": ObjectId(order_id)}, {**route_fields, "updatedAt": now})
+    order.update(route_fields)
     for collection_name in ("incoming_stock", "warehouse_collections"):
         operational_collection = MongoDB.get_collection(collection_name)
         await operational_collection.update_many(
-            {"orderId": {"$in": [ObjectId(order_id), order_id]}, "deletedAt": None},
+            {"orderId": {"$in": order_refs}, "deletedAt": {"$in": [None, False, ""]}},
             {"$set": {
                 "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
                 "destinationWarehouseId": ObjectId(warehouse_id),
@@ -5136,7 +7706,7 @@ async def receive_farmer_fulfillment_at_destination(
         order_id, "destination_warehouse_received", "Order received at destination warehouse",
         "The destination warehouse confirmed physical receipt of the sealed farmer-packed order.",
         actor_id=str(current_user["_id"]), actor_role="warehouse",
-        metadata={"destinationWarehouseId": warehouse_id, "sourceWarehouseId": str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")},
+        metadata={"destinationWarehouseId": warehouse_id, "sourceWarehouseId": source_id},
     )
     try:
         refreshed_order = await order_repository.get_by_id(order_id)
@@ -5146,13 +7716,14 @@ async def receive_farmer_fulfillment_at_destination(
                 stage="destination_warehouse_received",
                 status="transfer_received",
                 title=f"Order #{order.get('orderNumber') or order_id}: destination warehouse received",
-                message="The destination warehouse confirmed physical receipt. Continue with the local-hub transfer workflow.",
+                message="The destination warehouse confirmed physical receipt. Assign the final delivery partner to deliver to the customer.",
                 actor_role="warehouse",
                 priority=NotificationPriority.HIGH,
             )
     except Exception:
         logger.exception("Failed to notify order participants after destination warehouse receipt")
-    return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"}, "message": "Destination warehouse receipt recorded."}
+    return {"success": True, "data": {"orderId": order_id, "status": "received_at_destination"},
+            "message": "Destination warehouse receipt recorded."}
 
 
 @router.post("/me/farmer-fulfillment/{order_id}/dispatch-to-consolidation")
@@ -5715,7 +8286,14 @@ async def choose_farmer_fulfillment_delivery_route(
         raise HTTPException(status_code=409, detail="Verified warehouse and customer coordinates are required to calculate the delivery route")
 
     now = datetime.utcnow()
+    if route == "local_hub" and mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
+        raise HTTPException(
+            status_code=409,
+            detail="Inter-district transfers end at the destination-district warehouse. Confirm destination receipt, then assign final customer delivery; a Local Hub transfer is not part of this route.",
+        )
+
     if route == "local_hub":
+
         await order_repository.update({"_id": ObjectId(order_id)}, {
             "warehouseDeliveryRouteChoice": "local_hub",
             "warehouseDeliveryRouteChosenAt": now,
@@ -5839,7 +8417,9 @@ async def handoff_farmer_fulfillment_to_local_hub(
     """Move the completed consolidated order to its one local hub and open one delivery job."""
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can hand off farmer fulfillment")
-    _enforce_warehouse_operating_window("downstream_transfer")
+    # Creating the local-hub transfer and assigning a pickup team are planning
+    # operations and may be completed at any time. The delivery partner explicitly
+    # starts the physical journey later; do not mark the shipment in transit here.
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
@@ -5863,14 +8443,100 @@ async def handoff_farmer_fulfillment_to_local_hub(
         if str(order.get("consolidationWarehouseId") or "") != warehouse_id:
             raise HTTPException(status_code=403, detail="Only the consolidation warehouse can hand the complete order to the local hub")
     elif mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        if str(order.get("destinationWarehouseId") or "") != warehouse_id:
-            raise HTTPException(status_code=403, detail="Only the destination warehouse can hand this order to the local hub")
+        # The transfer-leg record is the authoritative record of which warehouse
+        # physically received this order. Older orders may have a stale or
+        # string-form destinationWarehouseId on the order snapshot.
         destination_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
             "orderId": ObjectId(order_id), "legType": "warehouse_to_destination_warehouse",
-            "destinationWarehouseId": ObjectId(warehouse_id), "status": "received_at_destination", "deletedAt": None,
+            "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "status": "received_at_destination", "deletedAt": None,
         })
-        if not destination_leg:
-            raise HTTPException(status_code=400, detail="Confirm destination warehouse receipt before transferring to the local hub")
+        # The destination-receipt endpoint also writes a durable receipt
+        # snapshot onto the order. Some legacy transfer-leg rows have missing,
+        # string-typed, or stale warehouse references; accept that snapshot only
+        # when it explicitly identifies this manager's warehouse as the current
+        # custodian and records a confirmed destination receipt.
+        receipt_snapshot_matches = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "") == "destination"
+            and str(order.get("transferStatus") or "") == "destination_warehouse_received"
+            and bool(order.get("destinationWarehouseReceivedAt"))
+        )
+        operational_receipt = None
+        for collection_name in ("incoming_stock", "warehouse_collections"):
+            operational_receipt = await MongoDB.get_collection(collection_name).find_one({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "$or": [
+                    {"warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                    {"currentWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                ],
+                "status": {"$in": ["received", "stored", "quality_approved", "ready_for_dispatch"]},
+                "deletedAt": None,
+            })
+            if operational_receipt:
+                break
+        operational_receipt_matches = bool(operational_receipt) and (
+            str(operational_receipt.get("currentWarehouseId") or operational_receipt.get("warehouseId") or "") == warehouse_id
+            or str(operational_receipt.get("warehouseId") or "") == warehouse_id
+        )
+        if not destination_leg and not receipt_snapshot_matches and not operational_receipt_matches:
+            raise HTTPException(
+                status_code=403,
+                detail="Destination receipt is not recorded for this warehouse. Confirm receipt in Incoming Stock before assigning the Local Hub pickup partner.",
+            )
+
+        delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+        if not isinstance(delivery_address, dict):
+            delivery_address = {}
+        warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        received_warehouse_district = normalize_collection_district(
+            warehouse.get("district") or warehouse.get("districtName") or warehouse_address.get("district") or ""
+        )
+        customer_delivery_district = normalize_collection_district(
+            delivery_address.get("district") or delivery_address.get("districtName")
+            or order.get("deliveryDistrict") or order.get("destinationDistrict")
+            or order.get("customerDistrict") or ""
+        )
+        if not received_warehouse_district or not customer_delivery_district:
+            raise HTTPException(
+                status_code=409,
+                detail="The destination warehouse district and customer delivery district must both be verified before Local Hub transfer.",
+            )
+        if received_warehouse_district != customer_delivery_district:
+            raise HTTPException(
+                status_code=409,
+                detail="This order was received at a warehouse outside the customer's delivery district. Correct the warehouse assignment before Local Hub transfer; do not send it to another warehouse automatically.",
+            )
+
+        # Normalize the order snapshot from the verified receipt before creating
+        # the local-hub manifest. The operational receipt is an accepted source
+        # because the destination-receipt workflow mirrors its confirmation there.
+        if operational_receipt_matches and not receipt_snapshot_matches:
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "destinationWarehouseId": ObjectId(warehouse_id),
+                "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "currentWarehouseId": ObjectId(warehouse_id),
+                "currentWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "currentWarehouseRole": "destination",
+                "destinationWarehouseReceivedAt": operational_receipt.get("updatedAt") or datetime.utcnow(),
+                "transferStatus": "destination_warehouse_received",
+                "updatedAt": datetime.utcnow(),
+            })
+            order.update({
+                "destinationWarehouseId": ObjectId(warehouse_id),
+                "currentWarehouseId": ObjectId(warehouse_id),
+                "currentWarehouseRole": "destination",
+                "destinationWarehouseReceivedAt": operational_receipt.get("updatedAt") or datetime.utcnow(),
+                "transferStatus": "destination_warehouse_received",
+            })
+        if str(order.get("destinationWarehouseId") or "") != warehouse_id:
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "destinationWarehouseId": ObjectId(warehouse_id),
+                "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+                "updatedAt": datetime.utcnow(),
+            })
+            order["destinationWarehouseId"] = ObjectId(warehouse_id)
+            order["destinationWarehouseName"] = warehouse.get("name") or warehouse.get("warehouseName")
     else:
         source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
         if source_id != warehouse_id:
@@ -5915,10 +8581,12 @@ async def handoff_farmer_fulfillment_to_local_hub(
         }, skip=0, limit=1000)
         if not incoming_rows or any(str(row.get("status") or "") not in ("received", "stored") for row in incoming_rows):
             raise HTTPException(status_code=400, detail="Receive the packed order at the warehouse before transferring it to the local hub")
-    if str(order.get("transferStatus") or "") in ("hub_handoff_pending", "local_hub_ready"):
-        existing_hub_transfer = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({"orderId": ObjectId(order_id), "deletedAt": None})
-        if existing_hub_transfer and str(existing_hub_transfer.get("status") or "") in ("in_transit", "received"):
-            raise HTTPException(status_code=409, detail="A local-hub transfer already exists for this order")
+    transfer_collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+    existing_transfer = await transfer_collection.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
+    if existing_transfer:
+        existing_status = str(existing_transfer.get("status") or "")
+        if existing_status in ("awaiting_team_assignment", "assigned", "started", "in_transit", "arrived_at_hub", "received"):
+            raise HTTPException(status_code=409, detail=f"A local-hub transfer already exists for this order (status: {existing_status})")
 
     hub = order.get("nearbyFulfillmentLocation") or {}
     hub_id = order.get("nearbyFulfillmentLocationId") or order.get("localHubId")
@@ -5957,8 +8625,6 @@ async def handoff_farmer_fulfillment_to_local_hub(
     else:
         hub_id = hub_doc["_id"]
 
-    transfer_collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
-    existing_transfer = await transfer_collection.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
     if not existing_transfer:
         existing_transfer = {
             "orderId": ObjectId(order_id),
@@ -5979,7 +8645,7 @@ async def handoff_farmer_fulfillment_to_local_hub(
             "localHubId": ObjectId(str(hub_id)),
             "localHubName": hub_doc.get("name") or hub_doc.get("hubName") or "Local Fulfillment Hub",
             "quantity": sum(float(item.get("quantity") or 0) for item in (order.get("items") or [])),
-            "status": "in_transit",
+            "status": "awaiting_team_assignment",
             "createdAt": datetime.utcnow(),
             "updatedAt": datetime.utcnow(),
             "deletedAt": None,
@@ -5987,10 +8653,12 @@ async def handoff_farmer_fulfillment_to_local_hub(
         inserted = await transfer_collection.insert_one(existing_transfer)
         existing_transfer["_id"] = inserted.inserted_id
     else:
+        # Re-opening the handoff action must never mark a physical journey as
+        # started. Preserve the current manifest status until a partner accepts
+        # the assignment and performs the pickup/in-transit actions.
         await transfer_collection.update_one(
             {"_id": existing_transfer["_id"]},
             {"$set": {
-                "status": "in_transit",
                 "sourceWarehouseId": ObjectId(str(warehouse["_id"])),
                 "sourceWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Source Warehouse",
                 "destinationWarehouseId": (
@@ -6026,7 +8694,7 @@ async def handoff_farmer_fulfillment_to_local_hub(
     # The physical hub transfer is one manifest for the complete order. The
     # delivery marketplace job is intentionally created only after the local
     # hub confirms receipt, so the partner never gets sent to an unreceived load.
-    return {"success": True, "data": {"orderId": order_id, "status": "in_transit", "localHub": order.get("nearbyFulfillmentLocation")}, "message": "Complete order transferred to the local hub. Waiting for hub receipt."}
+    return {"success": True, "data": {"orderId": order_id, "transferId": str(existing_transfer["_id"]), "status": existing_transfer.get("status") or "awaiting_team_assignment", "localHub": order.get("nearbyFulfillmentLocation")}, "message": "Local-hub transfer is prepared. Assign an approved pickup team before the physical journey starts."}
 
 
 @router.post("/me/farmer-fulfillment/{order_id}/receive-local-hub")
@@ -6224,18 +8892,20 @@ async def get_warehouse_customer_orders(
     if not warehouse:
         raise HTTPException(status_code=404, detail="Warehouse not found")
 
+    # Customer enquiries may concern active, delivered, cancelled or refunded
+    # orders. Keep the lookup scoped to this warehouse, but do not hide closed
+    # orders: staff often need to answer questions about previous deliveries.
     query: Dict[str, Any] = {
         "warehouseId": ObjectId(str(warehouse["_id"])),
         "fulfillmentMethod": "warehouse",
         "deletedAt": None,
-        "orderStatus": {"$nin": ["delivered", "completed", "cancelled", "refunded"]},
     }
     if stage:
         query["warehouseFulfillmentStage"] = stage
 
     orders = await order_repository.find_many(
-        query, skip=0, limit=200,
-        sort=[("orderDate", -1), ("createdAt", -1), ("updatedAt", -1), ("_id", -1)],
+        query, skip=0, limit=500,
+        sort=[("updatedAt", -1), ("orderDate", -1), ("createdAt", -1), ("_id", -1)],
     )
     result = []
     for order in orders:
@@ -6248,22 +8918,39 @@ async def get_warehouse_customer_orders(
         result.append({
             "id": str(order["_id"]),
             "orderNumber": order.get("orderNumber") or str(order["_id"])[-8:],
-            "orderStatus": order.get("orderStatus"),
-            "warehouseFulfillmentStage": order.get("warehouseFulfillmentStage") or "awaiting_farmer_confirmation",
+            "orderStatus": order.get("orderStatus") or order.get("status"),
+            "warehouseFulfillmentStage": order.get("warehouseFulfillmentStage"),
+            "logisticsMode": order.get("logisticsMode"),
+            "transferStatus": order.get("transferStatus"),
+            "warehouseCollectionStatus": order.get("warehouseCollectionStatus"),
+            "warehouseReceivedAt": order.get("warehouseReceivedAt"),
+            "transferDispatchedAt": order.get("transferDispatchedAt") or order.get("dispatchedAt"),
+            "destinationWarehouseReceivedAt": order.get("destinationWarehouseReceivedAt") or order.get("transferReceivedAt"),
+            "warehouseTransferId": str(order.get("warehouseTransferId")) if order.get("warehouseTransferId") else None,
+            "warehouseTransfer": _make_json_safe(order.get("warehouseTransfer") or order.get("transfer") or {}),
+            "transferLegs": _make_json_safe(order.get("transferLegs") or []),
             "fulfillmentMethod": order.get("fulfillmentMethod"),
             "totalAmount": order.get("totalAmount", 0),
             "paymentStatus": order.get("paymentStatus"),
             "shortageResolutionRequired": bool(order.get("shortageResolutionRequired")),
             "packingComplete": bool(order.get("packingComplete")),
             "packingVerified": bool(order.get("packingVerified")),
-            "deliveryPartnerRoute": order.get("deliveryPartnerRoute"),
-            "deliveryAddress": order.get("deliveryAddress") or {},
+            "deliveryPartnerRoute": _make_json_safe(order.get("deliveryPartnerRoute")),
+            "deliveryStatus": order.get("deliveryStatus") or order.get("delivery_status"),
+            "trackingNumber": order.get("trackingNumber") or order.get("trackingId") or order.get("tracking_id"),
+            "estimatedDelivery": order.get("estimatedDelivery") or order.get("expectedDeliveryDate") or order.get("deliveryDate"),
+            "dispatchedAt": order.get("dispatchedAt") or order.get("shippedAt"),
+            "deliveredAt": order.get("deliveredAt"),
+            "statusHistory": _make_json_safe(order.get("statusHistory") or order.get("status_history") or []),
+            "deliveryPartner": _make_json_safe(order.get("deliveryPartner") or order.get("assignedDeliveryPartner")),
+            "deliveryAddress": _make_json_safe(order.get("deliveryAddress") or {}),
             "customer": {
                 "name": (
                     f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip()
                     if customer else "Customer"
                 ),
                 "phone": customer.get("phone") if customer else None,
+                "email": customer.get("email") if customer else None,
             },
             "items": [
                 {
@@ -6278,6 +8965,7 @@ async def get_warehouse_customer_orders(
             ],
             "createdAt": order.get("createdAt"),
             "updatedAt": order.get("updatedAt"),
+            "orderDate": order.get("orderDate"),
         })
     return {"success": True, "data": {"orders": result}}
 
@@ -6446,6 +9134,21 @@ async def update_my_warehouse(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Failed to update warehouse"
         )
+
+    # Warehouse Settings: automatically resolve the saved text address when
+    # coordinates are missing, malformed, out of range, or [0, 0].
+    saved_location = updated.get("location") or updated.get("coordinates")
+    if distance_km({"lat": 1, "lng": 1}, saved_location or {}) is None:
+        resolved_location = await geocode_address_location(
+            updated.get("address") or updated.get("warehouseAddress") or {}
+        )
+        if resolved_location:
+            await MongoDB.get_collection("warehouses").update_one(
+                {"_id": updated["_id"]},
+                {"$set": {"location": resolved_location, "updatedAt": datetime.utcnow()}},
+            )
+            updated["location"] = resolved_location
+
     updated["id"] = str(updated["_id"])
     return updated
 
@@ -6689,7 +9392,6 @@ async def create_pickup_routes(
 ):
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can create pickup routes")
-    _enforce_warehouse_operating_window("farm_pickup")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     if not warehouse:
         raise HTTPException(status_code=404, detail="Warehouse not found")
@@ -6731,9 +9433,16 @@ async def create_pickup_routes(
             team_capacity = 0
         if team_capacity <= 0:
             raise HTTPException(status_code=400, detail="Selected pickup team has no registered carrying capacity")
-        route_capacity = data.maxWeightKg or team_capacity
-        if route_capacity > team_capacity:
-            route_capacity = team_capacity
+        # "Assign to selected team" is one area -> one partner/vehicle.
+        # Do not silently split one area's workload into multiple routes that
+        # would all be assigned to the same vehicle beyond its carrying limit.
+        selected_total_weight = sum(float(job.get("quantity") or 0) for job in jobs)
+        if selected_total_weight > team_capacity:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Selected area workload is {selected_total_weight:g} kg, above the selected vehicle capacity of {team_capacity:g} kg. Select a larger vehicle or reduce the selected orders.",
+            )
+        route_capacity = team_capacity
     elif data.assignmentMode == "auto_assign":
         if not members:
             raise HTTPException(status_code=400, detail="Approve at least one pickup team before using automatic assignment")
@@ -6829,22 +9538,27 @@ async def create_pickup_routes(
             continue
 
         route_doc = await warehouse_pickup_route_repository.get_by_id(route_id)
-        # Reserve each job while a partner offer is open, too. It stays in
-        # Ready for Pickup until a partner accepts, but cannot be planned twice.
+        # Reserve every selected job atomically while the offer is open. A
+        # second page/user cannot plan or assign the same collection concurrently.
+        reserved_collection_ids: List[str] = []
+        reservation_failed = False
         for stop in group.get("stops") or []:
             for collection_id in (stop.get("collectionIds") or [stop.get("collectionId")]):
-                if not collection_id or not ObjectId.is_valid(str(collection_id)):
+                collection_id = str(collection_id or "")
+                if not ObjectId.is_valid(collection_id):
                     continue
-                await warehouse_collection_repository.update_job(
-                    str(collection_id),
-                    {
-                        "pickupRouteId": ObjectId(route_id),
-                        "pickupRouteStatus": "offered",
-                        "status": "ready_for_pickup",
-                        "collectionTeamId": None,
-                        "teamAssignedAt": None,
-                    },
-                )
+                reserved = await warehouse_collection_repository.reserve_job_for_route(collection_id, route_id)
+                if not reserved:
+                    reservation_failed = True
+                    break
+                reserved_collection_ids.append(collection_id)
+            if reservation_failed:
+                break
+        if reservation_failed:
+            for reserved_id in reserved_collection_ids:
+                await warehouse_collection_repository.release_route_reservation(reserved_id, route_id)
+            await warehouse_pickup_route_repository.update_route(route_id, {"status": "cancelled", "cancelReason": "Pickup job was claimed by another workflow before route reservation completed."})
+            raise HTTPException(status_code=409, detail="One or more pickup jobs were assigned or reserved in another warehouse page. Refresh the pickup list and select the available farms again.")
 
         if data.assignmentMode in {"assign_team", "auto_assign"}:
             membership = dict(assignments[index])
@@ -7070,10 +9784,35 @@ async def get_my_incoming_stock(
     try:
         routes = await warehouse_pickup_route_repository.get_by_warehouse(str(warehouse["_id"]))
         for route in routes:
-            if str(route.get("status") or "") in ("completed", "returned_to_warehouse"):
+            route_state = str(route.get("status") or "").strip().lower()
+            stops = route.get("stops") or []
+            all_stops_departed = bool(stops) and all(
+                str(stop.get("status") or "").strip().lower() == "departed_farm"
+                for stop in stops
+            )
+            # Make collected shipments visible as soon as the partner finishes
+            # every farm stop. They remain in transit until the partner confirms
+            # physical warehouse handover; warehouse staff cannot receive them yet.
+            if route_state in ("departed_farm", "completed", "returned_to_warehouse") or all_stops_departed:
                 await WarehouseService.create_pickup_route_incoming(str(route.get("_id")))
     except Exception:
         logger.exception("Failed to reconcile completed pickup routes into incoming stock")
+
+    # Warehouse-to-warehouse transfers use their own transfer collection rather
+    # than farm pickup routes. Reconcile arrived legs into this destination
+    # warehouse's Incoming Stock list so older arrivals are not hidden.
+    try:
+        transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+        destination_refs = [warehouse["_id"], str(warehouse["_id"])]
+        arrived_transfers = await transfer_collection.find({
+            "destinationWarehouseId": {"$in": destination_refs},
+            "status": "arrived_at_destination",
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=1000)
+        for transfer in arrived_transfers:
+            await WarehouseService.create_warehouse_transfer_incoming(str(transfer["_id"]))
+    except Exception:
+        logger.exception("Failed to reconcile arrived warehouse transfers into destination Incoming Stock")
 
     skip = (page - 1) * limit
     incoming, total = await WarehouseService.get_incoming_stock(
@@ -7123,6 +9862,30 @@ async def get_my_incoming_stock(
                         safe_item["packingRequired"] = collection_job.get("packingRequired")
             except Exception:
                 logger.exception("Could not sync incoming shipment arrival from collection %s", collection_id)
+
+        # Repair legacy incoming rows when the delivery partner recorded the
+        # warehouse handover on the parent pickup route but the collection-job
+        # back-reference is missing or stale. This keeps Receive enabled only
+        # after the route has actually been returned to this warehouse.
+        if not safe_item.get("arrivedWarehouseAt") and item.get("pickupRouteId"):
+            try:
+                pickup_route = await warehouse_pickup_route_repository.get_by_id(str(item.get("pickupRouteId")))
+                if pickup_route and str(pickup_route.get("status") or "").lower() == "returned_to_warehouse":
+                    route_arrival = pickup_route.get("returnedAt") or pickup_route.get("updatedAt") or datetime.utcnow()
+                    await incoming_stock_repository.update(
+                        {"_id": item["_id"]},
+                        {
+                            "arrivedWarehouseAt": route_arrival,
+                            "warehouseArrivalConfirmed": True,
+                            "updatedAt": datetime.utcnow(),
+                        },
+                    )
+                    safe_item["arrivedWarehouseAt"] = route_arrival
+                    safe_item["warehouseArrivalConfirmed"] = True
+                    if str(safe_item.get("status") or "").lower() in ("scheduled", "ready_for_pickup"):
+                        safe_item["status"] = "in_transit"
+            except Exception:
+                logger.exception("Could not repair warehouse arrival from pickup route for incoming %s", safe_item["id"])
 
         # Resolve Mongo IDs into human-readable names for the warehouse receiving UI.
         farmer_id = str(item.get("farmerId") or "")
@@ -7221,6 +9984,37 @@ async def get_my_incoming_stock(
                     ])).strip() or "Customer details unavailable"
             except Exception:
                 logger.exception("Could not resolve order details for incoming shipment %s", safe_item["id"])
+        # B2B pickup rows reference the separate b2b_orders collection. Do not
+        # try to hydrate these IDs from customer orders: that leaves the warehouse
+        # receiving page with missing order and product details.
+        b2b_order_id = str(safe_item.get("b2bOrderId") or "")
+        if b2b_order_id and ObjectId.is_valid(b2b_order_id):
+            try:
+                from app.repositories.base_repository import BaseRepository
+                b2b_order = await BaseRepository("b2b_orders").get_by_id(b2b_order_id)
+                if b2b_order:
+                    safe_item["b2bOrderId"] = b2b_order_id
+                    safe_item["orderNumber"] = (
+                        b2b_order.get("orderNumber") or b2b_order.get("orderNo")
+                        or safe_item.get("b2bOrderNumber") or safe_item.get("orderNumber")
+                    )
+                    safe_item["b2bOrderNumber"] = safe_item.get("orderNumber")
+                    safe_item["productName"] = (
+                        b2b_order.get("productName") or b2b_order.get("product")
+                        or safe_item.get("productName")
+                    )
+                    safe_item["farmerName"] = (
+                        b2b_order.get("farmerName") or safe_item.get("farmerName")
+                    )
+                    safe_item["farmName"] = safe_item.get("farmName") or safe_item["farmerName"]
+                    safe_item["b2bOrderStatus"] = b2b_order.get("status")
+                    safe_item["buyerName"] = (
+                        b2b_order.get("businessName") or b2b_order.get("buyerName")
+                        or safe_item.get("buyerName")
+                    )
+            except Exception:
+                logger.exception("Could not resolve B2B order details for incoming shipment %s", safe_item["id"])
+
         # Event/Bulk transfer rows are not linked through the normal customer orderId.
         # Prefer their explicit event reference, then generate a stable readable ID.
         event_order_number = (
@@ -7256,6 +10050,34 @@ async def get_my_incoming_stock(
         safe_item["farmerName"] = safe_item.get("farmerName") or safe_item["farmName"]
         safe_item["productName"] = safe_item.get("productName") or "Product name unavailable"
         safe_item["orderNumber"] = safe_item.get("orderNumber") or "Order reference unavailable"
+
+        # Expose the actual assigned farm-pickup delivery partner on each
+        # incoming shipment so the warehouse page can filter by partner name.
+        route_id = str(safe_item.get("pickupRouteId") or "")
+        if route_id and ObjectId.is_valid(route_id):
+            try:
+                pickup_route = await warehouse_pickup_route_repository.get_by_id(route_id)
+                if pickup_route:
+                    route_display = await enrich_pickup_route_display(pickup_route)
+                    safe_item["deliveryPartnerName"] = (
+                        route_display.get("deliveryPartnerName")
+                        or safe_item.get("deliveryPartnerName")
+                    )
+                    safe_item["deliveryPartnerId"] = str(
+                        pickup_route.get("deliveryPartnerId") or safe_item.get("deliveryPartnerId") or ""
+                    ) or None
+                    safe_item["pickupRouteNumber"] = route_display.get("routeNumber")
+            except Exception:
+                logger.exception("Could not resolve delivery partner for incoming shipment %s", safe_item["id"])
+
+        # Preserve an already-hydrated partner name from collection/order records
+        # when a legacy shipment has no pickupRouteId.
+        safe_item["deliveryPartnerName"] = (
+            safe_item.get("deliveryPartnerName")
+            or safe_item.get("pickupTeamName")
+            or safe_item.get("collectionTeamName")
+            or safe_item.get("assignedPartnerName")
+        )
         safe_incoming.append(safe_item)
     return {
         "success": True,
@@ -7371,7 +10193,11 @@ async def receive_incoming_stock(
         incoming_record
         and str(incoming_record.get("warehouseId")) == str(warehouse["_id"])
         and str(incoming_record.get("sourceMode") or "") in ("farmer_fulfillment_transfer", "event_fulfillment_transfer")
-        and not incoming_record.get("arrivedWarehouseAt")
+        and not (
+            incoming_record.get("arrivedWarehouseAt")
+            or incoming_record.get("warehouseArrivalConfirmed")
+            or str(incoming_record.get("collectionStatus") or "").lower() == "arrived_warehouse"
+        )
     ):
         raise HTTPException(
             status_code=409,
@@ -7540,6 +10366,112 @@ async def receive_incoming_stock(
         )
     }
 
+@router.put("/me/incoming/{incoming_id}/verify-labels")
+async def verify_farmer_incoming_labels(
+    incoming_id: str,
+    labels_verified: bool = Query(True, alias="labelsVerified"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Persist the warehouse operator's label verification for a packed farmer order.
+
+    Printing is handled by the Incoming Stock UI. This endpoint records the
+    separate human confirmation that the printed/existing package labels are
+    attached, readable and match the selected customer orders.
+    """
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can verify incoming order labels")
+    if not labels_verified:
+        raise HTTPException(status_code=400, detail="Confirm that the package labels are attached and readable")
+
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    incoming = await incoming_stock_repository.get_by_id(incoming_id)
+    if not incoming or str(incoming.get("warehouseId")) != str(warehouse["_id"]):
+        raise HTTPException(status_code=404, detail="Incoming shipment was not found in this warehouse")
+
+    order_id = str(incoming.get("orderId") or "")
+    linked_order = None
+    if order_id and ObjectId.is_valid(order_id):
+        linked_order = await order_repository.get_by_id(order_id)
+    fulfillment_method = str(
+        incoming.get("fulfillmentMethod") or incoming.get("fulfillmentType")
+        or (linked_order or {}).get("fulfillmentMethod")
+        or (linked_order or {}).get("fulfillmentType") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    is_farmer_fulfillment = (
+        str(incoming.get("sourceMode") or "").strip().lower() == "farmer_fulfillment_transfer"
+        or fulfillment_method in {"farmer", "farm_direct", "farmer_fulfillment"}
+    )
+    if not is_farmer_fulfillment:
+        raise HTTPException(status_code=409, detail="Label verification in this step is only for Farmer Fulfillment orders")
+
+    incoming_status = str(incoming.get("status") or "").strip().lower()
+    physically_received = bool(
+        incoming.get("receivedAt") or incoming.get("receivedDate")
+        or incoming.get("warehouseReceivedAt")
+        or incoming_status in {"received", "stored", "approved", "completed"}
+    )
+    if not physically_received:
+        raise HTTPException(status_code=409, detail="Confirm physical receipt before verifying order labels")
+
+    now = datetime.utcnow()
+    verification = {
+        "verified": True,
+        "verifiedAt": now,
+        "verifiedBy": str(current_user.get("_id") or ""),
+        "warehouseId": str(warehouse["_id"]),
+        "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "",
+        "method": "warehouse_operator_confirmation",
+        "note": "Existing or reprinted customer label checked for attachment, readability and order reference.",
+    }
+    await incoming_stock_repository.update(
+        {"_id": ObjectId(incoming_id)},
+        {
+            "labelVerification": verification,
+            "labelsVerified": True,
+            "labelsVerifiedAt": now,
+            "updatedAt": now,
+        },
+    )
+    if order_id and ObjectId.is_valid(order_id):
+        await order_repository.update(
+            {"_id": ObjectId(order_id)},
+            {
+                "farmerFulfillmentLabelVerification": verification,
+                "updatedAt": now,
+            },
+        )
+        try:
+            await order_repository.append_tracking_event(
+                order_id,
+                "farmer_fulfillment_labels_verified",
+                "Farmer Fulfillment labels verified",
+                "The warehouse confirmed that the existing or reprinted package labels are attached, readable and match the customer order.",
+                actor_id=str(current_user.get("_id") or ""),
+                actor_role="warehouse",
+                metadata={"incomingStockId": incoming_id, "warehouseId": str(warehouse["_id"])},
+            )
+        except Exception:
+            logger.exception("Failed to append Farmer Fulfillment label verification event for order %s", order_id)
+
+    refreshed = await incoming_stock_repository.get_by_id(incoming_id) or {}
+    verified_at = refreshed.get("labelsVerifiedAt") or now
+    return {
+        "success": True,
+        "data": {
+            "incomingId": incoming_id,
+            "orderId": order_id or None,
+            "labelsVerified": True,
+            "labelVerification": {
+                **verification,
+                "verifiedAt": verified_at.isoformat() if isinstance(verified_at, datetime) else str(verified_at),
+            },
+        },
+        "message": "Farmer Fulfillment package labels verified successfully. The order is ready for Fulfillment & Dispatch.",
+    }
+
+
 @router.put("/me/incoming/{incoming_id}/quality")
 async def update_incoming_quality(
     incoming_id: str,
@@ -7560,14 +10492,54 @@ async def update_incoming_quality(
     incoming = await incoming_stock_repository.get_by_id(incoming_id)
     if not incoming or str(incoming.get("warehouseId")) != str(warehouse["_id"]):
         raise HTTPException(status_code=404, detail="Incoming shipment not found")
+
+    # Quality inspection is a Warehouse Fulfillment-only gate. Farmer-packed,
+    # event, and inter-warehouse transfers have already been packed/checked
+    # upstream and must not be blocked by this endpoint.
+    linked_order = None
+    linked_order_id = str(incoming.get("orderId") or "")
+    if linked_order_id and ObjectId.is_valid(linked_order_id):
+        linked_order = await order_repository.get_by_id(linked_order_id)
+    fulfillment_method = str(
+        incoming.get("fulfillmentMethod") or incoming.get("fulfillmentType")
+        or incoming.get("fulfillmentMode") or (linked_order or {}).get("fulfillmentMethod")
+        or (linked_order or {}).get("fulfillmentType")
+        or (linked_order or {}).get("fulfillmentMode") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    source_mode_normalized = str(incoming.get("sourceMode") or "").strip().lower()
+    is_warehouse_fulfillment = (
+        fulfillment_method in {"warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk"}
+        or source_mode_normalized in {"warehouse_fulfillment", "warehouse_fulfillment_bulk"}
+        or incoming.get("packingRequired") is True
+        or incoming.get("packing_required") is True
+        or (linked_order or {}).get("packingRequired") is True
+        or (linked_order or {}).get("packing_required") is True
+    )
+    if not is_warehouse_fulfillment:
+        raise HTTPException(
+            status_code=409,
+            detail="Quality inspection is only required for Warehouse Fulfillment. This shipment is already packed and can continue to its next process.",
+        )
+
     source_mode = str(incoming.get("sourceMode") or "")
     incoming_status = str(incoming.get("status") or "").lower()
-    if source_mode == "farmer_fulfillment_transfer":
-        raise HTTPException(status_code=409, detail="Farmer Fulfillment orders are already packed. Skip warehouse quality inspection and continue to Farmer Fulfillment Transfers / Consolidation.")
-    # Event portions may be quality-rechecked after a failed inspection, without
-    # issuing a second physical receipt or creating a duplicate receipt record.
-    if incoming_status != "received" and not (source_mode == "event_fulfillment_transfer" and incoming_status == "rejected"):
+    # Only Warehouse Fulfillment reaches this endpoint. Event/other
+    # fulfillment types and upstream-packed farmer/warehouse transfers bypass QC.
+    physically_received = bool(
+        incoming.get("receivedAt")
+        or incoming.get("receivedDate")
+        or incoming.get("warehouseReceivedAt")
+        or incoming.get("bulkShipmentReceivedAt")
+    )
+    if incoming_status not in {"received", "quality_check"} and not (
+        source_mode == "event_fulfillment_transfer" and incoming_status == "rejected"
+    ):
         raise HTTPException(status_code=400, detail="Receive the physical shipment before quality inspection")
+    # Bulk-lot receiving records are intentionally placed in quality_check
+    # while awaiting the separate inspection decision. Permit that state only
+    # when physical receipt has actually been recorded.
+    if incoming_status == "quality_check" and not physically_received:
+        raise HTTPException(status_code=400, detail="Complete physical receipt before quality inspection")
     if data.usableQuantity is not None and float(data.usableQuantity) > float(incoming.get("quantityReceived") or incoming.get("quantity") or 0):
         raise HTTPException(status_code=400, detail="Usable quantity cannot exceed received quantity")
 
@@ -7583,8 +10555,9 @@ async def update_incoming_quality(
         update["qualityRejectedAt"] = datetime.utcnow()
     elif data.qualityCheck == "passed":
         update["qualityPassedAt"] = datetime.utcnow()
-        if source_mode == "event_fulfillment_transfer" and incoming_status == "rejected":
-            update["status"] = "received"
+        # A successful inspection releases both received and quality_check
+        # shipments to the next warehouse stage (Store / Packing).
+        update["status"] = "received"
     # Keep the permanent receipt snapshot aligned with the latest quality decision
     # while retaining its original receipt number and receipt timestamp.
     existing_receipt = incoming.get("receipt") if isinstance(incoming.get("receipt"), dict) else {}
@@ -7813,7 +10786,6 @@ async def get_packing_tasks(status: Optional[str] = None, current_user: dict = D
             if row.get("orderId")
             and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
             and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
-            and row.get("packingRequired") is not False
         }
         for order_id in order_ids:
             if not ObjectId.is_valid(order_id):
@@ -7828,6 +10800,41 @@ async def get_packing_tasks(status: Optional[str] = None, current_user: dict = D
         logger.exception("Failed to reconcile stored warehouse orders into packing tasks")
 
     tasks = await warehouse_packing_repository.get_by_warehouse(str(warehouse["_id"]), status)
+    task_order_ids = {
+        str(task.get("orderId"))
+        for task in tasks
+        if task.get("orderId") and ObjectId.is_valid(str(task.get("orderId")))
+    }
+    if task_order_ids:
+        order_id_values = [
+            value
+            for order_id in task_order_ids
+            for value in (ObjectId(order_id), order_id)
+        ]
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": order_id_values},
+            "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+            "deletedAt": None,
+        }, skip=0, limit=5000)
+        outgoing_by_order: Dict[str, List[Dict[str, Any]]] = {}
+        for row in outgoing_rows:
+            outgoing_by_order.setdefault(str(row.get("orderId") or ""), []).append(row)
+
+        for task in tasks:
+            task_status = str(task.get("status") or "").strip().lower()
+            if task_status not in {"packed", "verified", "ready_for_dispatch"}:
+                continue
+            if not _packing_task_fully_dispatched(
+                task, outgoing_by_order.get(str(task.get("orderId") or ""), [])
+            ):
+                continue
+            dispatched_at = datetime.utcnow()
+            await warehouse_packing_repository.update_task(str(task["_id"]), {
+                "status": "dispatched",
+                "dispatchedAt": dispatched_at,
+            })
+            task["status"] = "dispatched"
+            task["dispatchedAt"] = dispatched_at
     tasks = _make_json_safe(tasks)
     for task in tasks:
         task["id"] = str(task["_id"])
@@ -8026,7 +11033,7 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
     # customer decision; it must not remain an active packing task or dispatch.
     packed_status = "packed" if all_packed else "customer_approval_pending"
 
-    await warehouse_packing_repository.update_task(
+    task_saved = await warehouse_packing_repository.update_task(
         task_id,
         {
             "packedQuantity": packed_total,
@@ -8040,11 +11047,28 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
             "shortageDetectedAfterPacking": any_shortage,
         },
     )
+    if not task_saved:
+        raise HTTPException(status_code=500, detail="Actual packed quantities could not be saved. The order has not advanced.")
 
     from app.repositories.order_repository import order_repository
     order = await order_repository.get_by_id(str(task["orderId"]))
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+
+    # A fully completed, warehouse-owned packing task is the authoritative
+    # physical evidence for dispatch recovery. Keep this validation local to
+    # Finish Order (the similarly named flag inside WarehouseService is local
+    # to that separate function and is not available in this scope).
+    valid_packing_task = bool(
+        _is_warehouse_dispatch_task(order, task, str(warehouse["_id"]))
+        and packing_items
+        and all(
+            ObjectId.is_valid(str(line.get("productId") or ""))
+            and float(line.get("packedQuantity") or 0) + 1e-9 >= float(line.get("quantityRequired") or 0)
+            and float(line.get("quantityShort") or 0) <= 1e-9
+            for line in packing_items
+        )
+    )
 
     if all_packed:
         # Finish Order is the single physical quantity check and packing
@@ -8058,6 +11082,7 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                 warehouse_id=str(warehouse["_id"]),
             )
             if not existing:
+                dispatch_failure = []
                 created = await WarehouseService.create_outgoing(OutgoingStockCreate(
                     warehouseId=str(warehouse["_id"]),
                     productId=str(line["productId"]),
@@ -8065,19 +11090,72 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                     orderId=order_id,
                     quantity=int(float(line.get("packedQuantity") or 0)),
                     batchNumber=line.get("batchNumber"),
-                ))
+                ), packing_task_id=task_id, failure_reason=dispatch_failure)
                 if not created:
-                    # Do not leave a failed Finish Order attempt marked "packed".
-                    # That made the next attempt fail with "Task is not packable".
-                    # Revert the task to a resumable packing stage and report the
-                    # actual inventory/warehouse mismatch without claiming dispatch succeeded.
-                    await warehouse_packing_repository.update_task(task_id, {
+                    # The warehouse operator has physically packed and confirmed
+                    # the exact quantity on this warehouse-owned task. Older
+                    # receiving records can leave the stock ledger short or
+                    # already reserved for this order, even though the package
+                    # is complete. In that case create the dispatch row from the
+                    # verified packing evidence, but DO NOT reserve/decrement
+                    # inventory again. Flag the ledger for reconciliation.
+                    inventory_mismatch = any(
+                        marker in " ".join(dispatch_failure).lower()
+                        for marker in (
+                            "insufficient available stock",
+                            "no matching order-specific stored receipt reservation",
+                            "no matching warehouse stock record",
+                            "atomic reservation failed",
+                        )
+                    )
+                    if inventory_mismatch and valid_packing_task:
+                        fallback_payload = {
+                            "warehouseId": ObjectId(str(warehouse["_id"])),
+                            "productId": ObjectId(str(line["productId"])),
+                            "variantId": ObjectId(str(line["variantId"])) if line.get("variantId") else None,
+                            "orderId": ObjectId(order_id),
+                            "quantity": float(line.get("packedQuantity") or 0),
+                            "batchNumber": line.get("batchNumber"),
+                            "packingTaskId": task["_id"],
+                            "packageId": data.packageId or f"PKG-{str(task['_id'])[-8:]}",
+                            "source": "verified_packing_inventory_reconciliation",
+                            "stockReservationCreated": False,
+                            "inventoryReconciliationRequired": True,
+                            "inventoryReconciliationReason": (
+                                "Dispatch row created from warehouse-confirmed physical packing. "
+                                + " ".join(dispatch_failure)
+                            ),
+                        }
+                        outgoing_id = await outgoing_stock_repository.create_outgoing(fallback_payload)
+                        if outgoing_id:
+                            logger.warning(
+                                "Created dispatch row from verified packing with inventory reconciliation required: order=%s warehouse=%s product=%s quantity=%s reason=%s",
+                                order_id, warehouse["_id"], line.get("productId"),
+                                line.get("packedQuantity"), " ".join(dispatch_failure),
+                            )
+                            continue
+
+                    # Non-inventory failures are not bypassed. Reopen the task so
+                    # the warehouse manager can correct the underlying issue.
+                    task_reopened = await warehouse_packing_repository.update_task(task_id, {
                         "status": "packing",
                         "verified": False,
                         "packingAttemptComplete": False,
                         "packingItems": packing_items,
                         "packedQuantity": packed_total,
                     })
+                    if not task_reopened:
+                        raise HTTPException(status_code=500, detail="Dispatch creation failed and the packing task could not be reopened. Contact support before retrying.")
+                    await order_repository.update(
+                        {"_id": ObjectId(order_id)},
+                        {
+                            "warehouseFulfillmentStage": "packing",
+                            "packingComplete": False,
+                            "packingVerified": False,
+                            "shortageResolutionRequired": False,
+                            "updatedAt": datetime.utcnow(),
+                        },
+                    )
                     order_warehouse_id = str(order.get("warehouseId") or "")
                     task_warehouse_id = str(warehouse.get("_id") or "")
                     if str(order.get("fulfillmentMethod") or "").lower() != "warehouse" and str(order.get("logisticsMode") or "") != "farmer_to_warehouse_to_local_hub_to_delivery_partner":
@@ -8088,18 +11166,24 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                         reason = "Available warehouse stock for this product/variant is missing or insufficient. Confirm Incoming Stock has been received, quality-approved, and stored in warehouse inventory before finishing packing."
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Could not create dispatch record for {line.get('productName') or line.get('productId')}. {reason} The packing task has been kept resumable; correct the warehouse/order data and click Finish Order again.",
+                        detail=f"Could not create dispatch record for {line.get('productName') or line.get('productId')}. {' '.join(dispatch_failure) if dispatch_failure else reason} The packing task has been kept resumable; correct the warehouse/order data and click Finish Order again.",
                     )
-        await warehouse_packing_repository.update_task(task_id, {
+        task_updated = await warehouse_packing_repository.update_task(task_id, {
             "status": "ready_for_dispatch",
             "verified": True,
             "verifiedAt": datetime.utcnow(),
             "packingItems": [{**line, "verified": True} for line in packing_items],
         })
-        await order_repository.update(
+        if not task_updated:
+            raise HTTPException(status_code=500, detail="Packed quantities were saved, but the packing task status could not be updated. Refresh and retry.")
+        persisted_task = await warehouse_packing_repository.get_by_id(task_id)
+        if not persisted_task or str(persisted_task.get("status") or "") != "ready_for_dispatch":
+            raise HTTPException(status_code=500, detail="Packing completion could not be confirmed in the database. The order remains blocked from dispatch.")
+        order_updated = await order_repository.update(
             {"_id": ObjectId(order_id)},
             {
                 "warehouseFulfillmentStage": "ready_for_dispatch",
+                "fulfillmentStage": "packed",
                 "packingComplete": True,
                 "packingVerified": True,
                 "packingTaskId": task["_id"],
@@ -8108,6 +11192,8 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
                 "updatedAt": datetime.utcnow(),
             },
         )
+        if not order_updated:
+            raise HTTPException(status_code=500, detail="Packing task is complete, but the customer order fulfillment status could not be updated. Refresh before dispatch.")
         event = ("packing_completed_verified", "Packing completed and checked",
                  "Actual packed quantities were checked during Finish Order. All quantities match the final order; dispatch records are ready.")
     else:
@@ -8165,43 +11251,235 @@ async def complete_packing_task(task_id: str, data: PackingCompleteRequest, curr
         metadata={"packedQuantity": packed_total, "quantityRequired": required,
                   "packageId": data.packageId or f"PKG-{str(task['_id'])[-8:]}"}
     )
-    return {"success": True, "data": await warehouse_packing_repository.get_by_id(task_id)}
+    final_task = await warehouse_packing_repository.get_by_id(task_id)
+    if not final_task:
+        raise HTTPException(status_code=500, detail="Packing task status was saved but could not be reloaded.")
+    final_task = _make_json_safe(final_task)
+    final_task["id"] = str(final_task.get("_id") or task_id)
+    final_task["status"] = str(final_task.get("status") or "")
+    return {"success": True, "data": final_task}
 
 @router.get("/me/orders/{order_id}/fulfillment-check")
 async def warehouse_fulfillment_check(order_id: str, current_user: dict = Depends(get_current_user)):
-    """Return a hard completion checklist before a warehouse order can dispatch."""
+    """Return a hard completion checklist before a warehouse order can dispatch.
+
+    Warehouse packing tasks and outgoing shipment rows are the authoritative
+    records for warehouse ownership. Older customer order documents may not
+    have warehouseId populated (or may retain a stale value), even though this
+    warehouse completed packing and created the outgoing shipment.
+    """
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can audit fulfillment")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
-    order = await order_repository.get_by_id(order_id)
-    if not warehouse or not order or str(order.get("warehouseId")) != str(warehouse["_id"]):
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    # Accept both the MongoDB order ID and the customer-facing order number.
+    # Older dispatch clients accidentally passed ORD-... references to this
+    # endpoint; resolve those references here, then continue all ownership and
+    # packing checks against the canonical MongoDB ID.
+    requested_order_ref = str(order_id or "").strip()
+    if ObjectId.is_valid(requested_order_ref):
+        order = await order_repository.get_by_id(requested_order_ref)
+    else:
+        order = await MongoDB.get_collection("orders").find_one({
+            "$or": [
+                {"orderNumber": requested_order_ref},
+                {"orderNo": requested_order_ref},
+                {"referenceNumber": requested_order_ref},
+                {"displayOrderNumber": requested_order_ref},
+            ],
+            "deletedAt": None,
+        })
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found. Use the database order ID or a valid order number.")
+        order_id = str(order.get("_id") or "")
+        if not ObjectId.is_valid(order_id):
+            raise HTTPException(status_code=409, detail="The matched order does not have a valid database ID.")
+
+    if not order:
         raise HTTPException(status_code=404, detail="Warehouse order not found")
-    tasks = await warehouse_packing_repository.get_by_order_all(order_id)
-    outgoing = await outgoing_stock_repository.find_many({"orderId": ObjectId(order_id), "warehouseId": ObjectId(str(warehouse["_id"])), "deletedAt": None}, skip=0, limit=1000)
-    required = [{"productId": str(i.get("productId")), "variantId": str(i.get("variantId") or ""), "quantity": float(i.get("quantity") or 0), "productName": i.get("productName") or "Product"} for i in (order.get("items") or [])]
-    packed = {}
-    for t in tasks:
-        for line in (t.get("packingItems") or []):
-            packed[str(line.get("itemKey"))] = float(line.get("packedQuantity") or 0)
-    missing=[]
-    for i in required:
-        key=f"{i['productId']}:{i['variantId']}"
-        qty=packed.get(key, 0.0)
-        if qty + 1e-9 < i["quantity"]:
-            missing.append({**i, "packedQuantity": qty})
-    all_verified=bool(tasks) and all(t.get("verified") is True for t in tasks) and not missing
-    outgoing_keys={(str(x.get("productId")), str(x.get("variantId") or "")): float(x.get("quantity") or 0) for x in outgoing}
-    missing_outgoing=[]
-    for i in required:
-        qty=outgoing_keys.get((i["productId"],i["variantId"]),0)
-        if qty + 1e-9 < i["quantity"]: missing_outgoing.append({**i,"outgoingQuantity":qty})
-    shortage_pending = bool(order.get("shortageResolutionRequired")) or str(order.get("warehouseFulfillmentStage") or "") == "shortage_pending"
-    # A resolved Cancel/Refund shortage changes the final order quantities.
-    # Dispatch is evaluated against those final quantities, never the original
-    # customer-requested quantity.
-    final_quantity_complete = not missing
-    ready=all_verified and final_quantity_complete and not missing_outgoing and not shortage_pending and str(order.get("warehouseFulfillmentStage")) in ("ready_for_dispatch","delivery_decision")
-    return {"success":True,"data":{"orderId":order_id,"orderNumber":order.get("orderNumber"),"readyForDispatch":ready,"packingComplete":not missing,"allPackingVerified":all_verified,"outgoingComplete":not missing_outgoing,"shortagePending":shortage_pending,"missingItems":missing,"missingOutgoing":missing_outgoing,"taskCount":len(tasks),"outgoingCount":len(outgoing)}}
+
+    warehouse_id = str(warehouse["_id"])
+    order_refs = [ObjectId(order_id), order_id]
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    all_tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+    tasks = [
+        task for task in all_tasks
+        if str(task.get("warehouseId") or "") == warehouse_id
+    ]
+    outgoing = await outgoing_stock_repository.find_many({
+        "orderId": {"$in": order_refs},
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": None,
+    }, skip=0, limit=1000)
+
+    # Fall back to the legacy order-level assignment only when neither
+    # warehouse-owned operational record exists. This prevents unrelated
+    # warehouses from auditing an order while supporting older schemas.
+    if (
+        str(order.get("warehouseId") or "") != warehouse_id
+        and not tasks
+        and not outgoing
+    ):
+        raise HTTPException(status_code=404, detail="Warehouse order not found for this warehouse")
+    # Prefer a verified, fully packed warehouse task over a stale order.packingTaskId.
+    # Some legacy orders retain a link to an older/reopened task even though a
+    # later task contains the completed physical packing record.
+    def task_has_complete_packing(task):
+        lines = task.get("packingItems") or []
+        return bool(lines) and all(
+            float(line.get("packedQuantity") or 0) + 1e-9 >= float(line.get("quantityRequired") or 0)
+            for line in lines
+        )
+
+    linked_task_id = str(order.get("packingTaskId") or "")
+    linked_task = next(
+        (t for t in tasks if str(t.get("_id") or t.get("id") or "") == linked_task_id),
+        None,
+    ) if linked_task_id else None
+    verified_complete_tasks = [
+        task for task in tasks
+        if task.get("verified") is True and task_has_complete_packing(task)
+    ]
+    if linked_task and linked_task.get("verified") is True and task_has_complete_packing(linked_task):
+        current_task = linked_task
+    elif verified_complete_tasks:
+        current_task = max(
+            verified_complete_tasks,
+            key=lambda t: str(t.get("updatedAt") or t.get("verifiedAt") or t.get("createdAt") or ""),
+        )
+    elif linked_task:
+        current_task = linked_task
+    elif tasks:
+        current_task = max(
+            tasks,
+            key=lambda t: str(t.get("updatedAt") or t.get("verifiedAt") or t.get("createdAt") or ""),
+        )
+    else:
+        current_task = None
+
+    packing_lines = (current_task or {}).get("packingItems") or []
+    # The warehouse packing checklist is the final quantity authority. This
+    # matters when customer order lines differ from a reconciled packing task
+    # after an approved shortage/quantity adjustment.
+    required = []
+    for line in packing_lines:
+        product_id = str(line.get("productId") or "")
+        variant_id = str(line.get("variantId") or "")
+        if not product_id and line.get("itemKey"):
+            parts = str(line.get("itemKey")).split(":", 1)
+            product_id = parts[0]
+            variant_id = parts[1] if len(parts) > 1 else variant_id
+        required.append({
+            "productId": product_id,
+            "variantId": variant_id,
+            "quantity": float(line.get("quantityRequired") or 0),
+            "productName": line.get("productName") or "Product",
+        })
+    if not required:
+        required = [
+            {
+                "productId": str(i.get("productId") or ""),
+                "variantId": str(i.get("variantId") or ""),
+                "quantity": float(i.get("quantity") or 0),
+                "productName": i.get("productName") or "Product",
+            }
+            for i in (order.get("items") or [])
+        ]
+
+    packed_quantities = {}
+    for line in packing_lines:
+        product_id = str(line.get("productId") or "")
+        variant_id = str(line.get("variantId") or "")
+        if not product_id and line.get("itemKey"):
+            parts = str(line.get("itemKey")).split(":", 1)
+            product_id = parts[0]
+            variant_id = parts[1] if len(parts) > 1 else variant_id
+        key = (product_id, variant_id)
+        packed_quantities[key] = packed_quantities.get(key, 0.0) + float(line.get("packedQuantity") or 0)
+
+    missing = []
+    for item in required:
+        key = (item["productId"], item["variantId"])
+        qty = packed_quantities.get(key, 0.0)
+        if qty + 1e-9 < item["quantity"]:
+            missing.append({**item, "packedQuantity": qty})
+
+    task_verified = bool(current_task) and current_task.get("verified") is True
+    order_verified = order.get("packingVerified") is True
+    all_verified = task_verified and not missing
+
+    outgoing_quantities = {}
+    for row in outgoing:
+        key = (str(row.get("productId") or ""), str(row.get("variantId") or ""))
+        outgoing_quantities[key] = outgoing_quantities.get(key, 0.0) + float(row.get("quantity") or 0)
+    missing_outgoing = []
+    for item in required:
+        qty = outgoing_quantities.get((item["productId"], item["variantId"]), 0.0)
+        if qty + 1e-9 < item["quantity"]:
+            missing_outgoing.append({**item, "outgoingQuantity": qty})
+
+    shortage_pending = (
+        bool(order.get("shortageResolutionRequired"))
+        or str(order.get("warehouseFulfillmentStage") or "").strip().lower() == "shortage_pending"
+    )
+    # Legacy warehouse orders can have a verified packing task and no
+    # outgoing_stock document. The packing checklist is the recorded physical
+    # evidence, so partner assignment may reconcile that canonical shipment
+    # record instead of repeatedly blocking a completed order.
+    can_reconcile_outgoing = (
+        task_verified
+        and not missing
+        and not shortage_pending
+        and not outgoing
+    )
+    if can_reconcile_outgoing:
+        missing_outgoing = []
+    stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
+    task_stage = str((current_task or {}).get("status") or "").strip().lower()
+    # The order stage can be stale on legacy records. A verified packing task
+    # explicitly marked ready_for_dispatch is an equivalent persisted stage.
+    stage_ready = (
+        stage in ("ready_for_dispatch", "delivery_decision", "packed")
+        or (task_verified and task_stage in ("ready_for_dispatch", "packed", "verified"))
+    )
+    # A completed, explicitly verified packing task with complete packed and
+    # outgoing quantities is the dispatch gate. Legacy order/task stage labels
+    # are not consistent across older records, so stage_ready is diagnostic only.
+    ready = (
+        all_verified
+        and not missing_outgoing
+        and not shortage_pending
+    )
+    return {
+        "success": True,
+        "data": {
+            "orderId": order_id,
+            "orderNumber": order.get("orderNumber"),
+            "readyForDispatch": ready,
+            "packingComplete": not missing,
+            "allPackingVerified": all_verified,
+            "outgoingComplete": not missing_outgoing,
+            "outgoingReconciledFromPackingTask": can_reconcile_outgoing,
+            "shortagePending": shortage_pending,
+            "missingItems": missing,
+            "missingOutgoing": missing_outgoing,
+            "taskCount": len(tasks),
+            "currentPackingTaskId": str((current_task or {}).get("_id") or ""),
+            "outgoingCount": len(outgoing),
+            "warehouseFulfillmentStage": stage,
+            "orderPackingVerified": order_verified,
+            "currentTaskVerified": task_verified,
+            "currentPackingTaskStatus": task_stage,
+            "readinessReasons": [
+                *([] if all_verified else ["Packing task is not verified or packed quantities are incomplete"]),
+                *([] if not missing_outgoing else ["Outgoing shipment quantities are incomplete"]),
+                *([] if stage_ready else ["Saved order/packing-task stage is stale; verified packing evidence is used for dispatch readiness"]),
+                *([] if not shortage_pending else ["A stock shortage is still unresolved"]),
+            ],
+        },
+    }
 
 @router.put("/me/packing-tasks/{task_id}/verify")
 async def verify_packing_task(task_id: str, data: PackingVerifyRequest, current_user: dict = Depends(get_current_user)):
@@ -8591,12 +11869,10 @@ async def return_farmer_fulfillment_to_farmer(
                 "orderId": order_id,
                 "warehouseId": warehouse_id,
             },
-            priority=NotificationPriority.URGENT,
-            mandatory=True,
+            priority=NotificationPriority.URGENT,            mandatory=True,
         )
     except Exception:
         logger.exception("Failed to notify farmer about warehouse return request")
-
     return {
         "success": True,
         "data": {"transferId": str(transfer_id), "status": "pending_farmer_acceptance"},
@@ -8700,25 +11976,21 @@ async def get_my_outgoing_stock(
     # without an outgoing row. Recover those rows idempotently when actual quantities
     # are complete; never dispatch a shortage or a farmer-fulfillment order here.
     ready_tasks = await warehouse_packing_repository.get_by_warehouse(
-        str(warehouse["_id"]), status="all", limit=500
+        str(warehouse["_id"]), status="all", limit=2000
     )
     for task in ready_tasks:
-        task_status = str(task.get("status") or "").strip().lower()
-        if task_status not in {"packed", "verified", "ready_for_dispatch", "dispatched"}:
+        task_status = str(task.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if task_status not in {
+            "packed", "verified", "ready_for_dispatch", "ready_to_dispatch",
+            "packing_completed", "packing_complete", "dispatched",
+        }:
             continue
         order_id = str(task.get("orderId") or "")
         if not ObjectId.is_valid(order_id):
             continue
         order = await order_repository.get_by_id(order_id)
-        fulfillment_method = str(
-            (order or {}).get("fulfillmentMethod")
-            or (order or {}).get("fulfillment_method")
-            or ""
-        ).strip().lower().replace("-", "_").replace(" ", "_")
-        if not order or fulfillment_method not in {"warehouse", "warehouse_fulfillment"}:
+        if not order or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"])):
             # Farmer Fulfillment uses its dedicated transfer workflow.
-            continue
-        if str(order.get("warehouseId") or "") != str(warehouse["_id"]):
             continue
         if bool(order.get("shortageResolutionRequired")) or str(
             order.get("warehouseFulfillmentStage") or ""
@@ -8751,7 +12023,7 @@ async def get_my_outgoing_stock(
             quantity = float(line.get("packedQuantity") or line.get("quantityRequired") or 0)
             if quantity <= 0:
                 continue
-            created_id = await outgoing_stock_repository.create_outgoing({
+            outgoing_payload = {
                 "warehouseId": ObjectId(str(warehouse["_id"])),
                 "productId": ObjectId(product_id),
                 "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else None,
@@ -8761,7 +12033,22 @@ async def get_my_outgoing_stock(
                 "packingTaskId": task.get("_id"),
                 "packageId": task.get("packageId"),
                 "source": "finished_packing_reconciliation",
-            })
+            }
+            created_id = await outgoing_stock_repository.create_outgoing(dict(outgoing_payload))
+            if not created_id:
+                # A persisted, fully completed warehouse packing task is the
+                # physical proof that this quantity has already been picked and
+                # packed. Legacy inventory rows can be stale or already reserved,
+                # causing the normal reservation path to reject a valid package.
+                # Preserve the dispatch handoff, but explicitly flag the stock
+                # ledger for reconciliation and ensure dispatch does not release
+                # a reservation that this recovery path never created.
+                outgoing_payload.update({
+                    "stockReservationCreated": False,
+                    "inventoryReconciliationRequired": True,
+                    "inventoryReconciliationReason": "Outgoing record recovered from completed packing; verify warehouse stock ledger",
+                })
+                created_id = await outgoing_stock_repository.create_outgoing(outgoing_payload)
             if not created_id:
                 all_rows_created = False
 
@@ -8783,12 +12070,15 @@ async def get_my_outgoing_stock(
                 },
             )
 
-    skip = (page - 1) * limit
-    outgoing, total = await WarehouseService.get_outgoing_stock(
+    # Eligibility depends on related order + packing-task records, so applying
+    # database pagination before that validation can hide valid ready-for-dispatch
+    # orders on later pages of raw outgoing-stock rows. Fetch the warehouse's
+    # matching rows first, validate them, then paginate the eligible result.
+    outgoing, _raw_total = await WarehouseService.get_outgoing_stock(
         str(warehouse["_id"]),
         status,
-        skip,
-        limit
+        0,
+        1000
     )
     # Only explicitly warehouse-fulfilled orders with a verified packing task
     # may appear here. Farmer fulfillment belongs to its separate transfer page.
@@ -8798,18 +12088,212 @@ async def get_my_outgoing_stock(
         if not ObjectId.is_valid(order_id):
             continue
         order = await order_repository.get_by_id(order_id)
-        fulfillment_method = str((order or {}).get("fulfillmentMethod") or (order or {}).get("fulfillment_method") or "").strip().lower()
-        if not order or fulfillment_method not in {"warehouse", "warehouse_fulfillment", "warehouse-fulfillment"}:
+        if order:
+            display = await _resolve_dispatch_order_display(order)
+            item["customerName"] = display["customerName"]
+            item["buyerName"] = display["customerName"]
+            item["buyerType"] = display["buyerType"]
+            item["items"] = display["items"]
+            product_id = str(item.get("productId") or "")
+            matched_line = next(
+                (line for line in display["items"] if str(line.get("productId") or "") == product_id),
+                None,
+            )
+            item["productName"] = (
+                (matched_line or {}).get("productName")
+                or item.get("productName")
+                or "Product details unavailable"
+            )
+            if matched_line:
+                item["unit"] = matched_line.get("unit") or item.get("unit")
+        if not order:
             continue
-        if bool(order.get("shortageResolutionRequired")) or str(order.get("warehouseFulfillmentStage") or "").lower() == "shortage_pending":
+        # Expose the parent order's transfer lifecycle alongside the generic
+        # outgoing-stock status. The latter is "dispatched" as soon as a
+        # transfer partner is assigned, while the transfer remains in the
+        # Partner Assigned stage until the driver starts the journey.
+        # Resolve the canonical transfer leg as well as parent-order fields.
+        # Older assignments may have a correct leg but stale/missing order status;
+        # keeping the leg as the source of truth makes every historical transfer
+        # visible in the matching warehouse stage.
+        transfer_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "legType": "warehouse_to_destination_warehouse",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+
+        # Same-District -> Local Hub assignments have their own canonical
+        # warehouse_order_transfers record. Do not infer an assignment from
+        # stale outgoing_stock or parent-order fields: a previous bulk update
+        # could leave those fields populated for an order with no transfer leg.
+        order_route = str(
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or item.get("warehouseRouteCategory")
+            or item.get("routeCategory")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        is_local_hub_order = (
+            str(item.get("destinationFacilityType") or order.get("destinationFacilityType") or "").strip().lower() == "local_hub"
+            or bool(order.get("localHubId") or item.get("localHubId"))
+            or order_route in {"same_district", "same_district_delivery", "local_hub"}
+        )
+        local_hub_transfer = None
+        if is_local_hub_order:
+            local_hub_transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+                "destinationFacilityType": "local_hub",
+                "deletedAt": {"$in": [None, False, ""]},
+            }, sort=[("updatedAt", -1), ("assignedAt", -1)])
+
+        leg_status = str((transfer_leg or {}).get("status") or "").strip().lower()
+        parent_transfer_status = str(
+            order.get("transferStatus")
+            or order.get("warehouseFulfillmentStage")
+            or ""
+        ).strip().lower()
+        transfer_status = (
+            _preferred_transfer_status(transfer_leg or {}, order, item)
+            or leg_status
+            or parent_transfer_status
+            or str(item.get("transferStatus") or "").strip().lower()
+        )
+        item["destinationTransferStatus"] = transfer_status
+        item["transferLegStatus"] = leg_status or None
+        item["transferStatus"] = transfer_status
+        item["warehouseFulfillmentStage"] = order.get("warehouseFulfillmentStage") or item.get("warehouseFulfillmentStage")
+        item["routeCategory"] = (
+            item.get("routeCategory")
+            or order.get("routeCategory")
+            or order.get("warehouseRouteCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or ("inter_district" if transfer_leg else "")
+        )
+        item["destinationDistrict"] = (
+            item.get("destinationDistrict")
+            or order.get("destinationDistrict")
+            or order.get("deliveryDistrict")
+            or order.get("customerDistrict")
+            or (transfer_leg or {}).get("destinationDistrict")
+            or ""
+        )
+        # Include canonical customer delivery details from the parent order in
+        # the outgoing-stock response. The operation panel and route-review
+        # form must show the same saved address that the correction endpoint
+        # updates; outgoing_stock rows alone do not always contain this data.
+        order_delivery_address = order.get("deliveryAddress")
+        if isinstance(order_delivery_address, dict):
+            item["deliveryAddress"] = order_delivery_address
+        elif isinstance(order_delivery_address, str):
+            item["deliveryAddress"] = {"addressLine1": order_delivery_address}
+        item["deliveryLocality"] = (
+            order.get("deliveryLocality")
+            or (order_delivery_address.get("locality") if isinstance(order_delivery_address, dict) else "")
+            or item.get("deliveryLocality")
+            or ""
+        )
+        item["deliveryDistrict"] = (
+            order.get("deliveryDistrict")
+            or order.get("destinationDistrict")
+            or (order_delivery_address.get("district") if isinstance(order_delivery_address, dict) else "")
+            or item.get("deliveryDistrict")
+            or ""
+        )
+        item["sourceWarehouseDistrict"] = (
+            order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or item.get("sourceWarehouseDistrict")
+            or ""
+        )
+        item["warehouseRouteCategory"] = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or item.get("warehouseRouteCategory")
+            or ""
+        )
+        item["destinationWarehouseId"] = str(
+            item.get("destinationWarehouseId")
+            or order.get("destinationWarehouseId")
+            or (transfer_leg or {}).get("destinationWarehouseId")
+            or ""
+        )
+        item["destinationWarehouseName"] = (
+            item.get("destinationWarehouseName")
+            or order.get("destinationWarehouseName")
+            or (transfer_leg or {}).get("destinationWarehouseName")
+            or ""
+        )
+        if is_local_hub_order:
+            # The transfer document is the sole authority for this route.
+            # If there is no active transfer document, deliberately clear any
+            # legacy partner/transfer identifiers returned by outgoing_stock
+            # or copied onto the parent order.
+            authoritative_transfer = local_hub_transfer or {}
+            item["transferId"] = str(authoritative_transfer.get("_id") or "")
+            item["transferStatus"] = str(authoritative_transfer.get("status") or "ready_for_dispatch")
+            item["destinationTransferStatus"] = item["transferStatus"]
+            item["transferLegStatus"] = item["transferStatus"]
+            item["localHubTransferStatus"] = item["transferStatus"]
+            item["destinationFacilityType"] = "local_hub"
+            item["assignedTransferPartnerId"] = str(authoritative_transfer.get("assignedDeliveryPartnerId") or "")
+            item["assignedTransferPartnerUserId"] = str(authoritative_transfer.get("assignedPartnerUserId") or "")
+            item["assignedDeliveryPartnerId"] = item["assignedTransferPartnerId"]
+            item["assignedPartnerUserId"] = item["assignedTransferPartnerUserId"]
+            item["transferTeamId"] = str(authoritative_transfer.get("transferTeamId") or "")
+            item["transferTeamUserId"] = str(authoritative_transfer.get("transferTeamUserId") or "")
+            item["assignedPartnerName"] = authoritative_transfer.get("assignedPartnerName") or ""
+            item["transferVehicleNumber"] = authoritative_transfer.get("transferVehicleNumber") or ""
+            item["transferVehicleType"] = authoritative_transfer.get("transferVehicleType") or ""
+            item["transferAssignedAt"] = authoritative_transfer.get("assignedAt")
+            item["localHubTransferStartedAt"] = authoritative_transfer.get("startedAt") or authoritative_transfer.get("transferStartedAt") or authoritative_transfer.get("partnerStartedAt")
+        else:
+            item["assignedTransferPartnerId"] = str(
+                (transfer_leg or {}).get("assignedDeliveryPartnerId")
+                or order.get("assignedTransferPartnerId")
+                or item.get("assignedTransferPartnerId")
+                or ""
+            )
+            item["assignedTransferPartnerUserId"] = str(
+                (transfer_leg or {}).get("assignedPartnerUserId")
+                or order.get("assignedTransferPartnerUserId")
+                or item.get("assignedTransferPartnerUserId")
+                or ""
+            )
+            item["assignedDeliveryPartnerId"] = str(item.get("assignedDeliveryPartnerId") or order.get("assignedDeliveryPartnerId") or item["assignedTransferPartnerId"])
+            item["assignedPartnerUserId"] = str(item.get("assignedPartnerUserId") or order.get("assignedPartnerUserId") or item["assignedTransferPartnerUserId"])
+            item["assignedPartnerName"] = (
+                (transfer_leg or {}).get("assignedPartnerName")
+                or order.get("assignedTransferPartnerName")
+                or order.get("transferPartnerName")
+                or item.get("assignedPartnerName")
+            )
+            item["transferVehicleNumber"] = (transfer_leg or {}).get("transferVehicleNumber") or item.get("transferVehicleNumber")
+            item["transferVehicleType"] = (transfer_leg or {}).get("transferVehicleType") or item.get("transferVehicleType")
+            item["transferAssignedAt"] = (transfer_leg or {}).get("assignedAt") or order.get("transferAssignedAt")
+        # Keep transfer-assigned and completed-transfer records in this unified
+        # workspace. Their outgoing-stock status can be "dispatched" while the
+        # transfer leg progresses through assigned -> in_transit -> arrived ->
+        # received. They must be displayed under their real transfer stage, not
+        # discarded from the API response.
+        order_stage = str(order.get("warehouseFulfillmentStage") or "").strip().lower()
+        if bool(order.get("shortageResolutionRequired")) or order_stage == "shortage_pending":
             continue
         task_id = str(item.get("packingTaskId") or "")
         task = await warehouse_packing_repository.get_by_id(task_id) if ObjectId.is_valid(task_id) else None
         if not task:
             tasks = await warehouse_packing_repository.get_by_order_all(order_id)
             task = next((t for t in tasks if str(t.get("warehouseId") or "") == str(warehouse["_id"])), None)
-        task_status = str((task or {}).get("status") or "").strip().lower()
-        if not task or str(task.get("warehouseId") or "") != str(warehouse["_id"]) or task_status not in {"ready_for_dispatch", "dispatched"}:
+        task_status = str((task or {}).get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if (
+            not task
+            or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"]))
+            or task_status not in {
+                "packed", "verified", "ready_for_dispatch", "ready_to_dispatch",
+                "packing_completed", "packing_complete", "dispatched",
+            }
+        ):
             continue
         task_lines = task.get("packingItems") or []
         if not task_lines or any(
@@ -8819,16 +12303,561 @@ async def get_my_outgoing_stock(
         ):
             continue
         item["packingStatus"] = task_status
-        item["packingVerified"] = task_status in {"ready_for_dispatch", "dispatched"} or bool(task.get("verified"))
+        item["packingVerified"] = task_status in {
+            "verified", "ready_for_dispatch", "ready_to_dispatch",
+            "packing_completed", "packing_complete", "dispatched",
+        } or bool(task.get("verified"))
         eligible_outgoing.append(item)
-    outgoing = eligible_outgoing
+    # Destination warehouse transfers are already packed at their source.
+    # After destination receipt AND QC approval, they must enter Fulfillment &
+    # Dispatch for route classification without requiring a second local
+    # packing task or outgoing-stock row.
+    destination_receipts = await incoming_stock_repository.find_many({
+        "$and": [
+            {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"]) ]}},
+            {"sourceMode": "warehouse_to_warehouse_transfer"},
+            {"status": {"$in": ["received", "stored", "approved"]}},
+            {"orderId": {"$exists": True, "$nin": [None, ""]}},
+            {"deletedAt": {"$in": [None, False, ""]}},
+        ],
+    }, skip=0, limit=5000, sort=[("updatedAt", -1)])
+    receipts_by_order: Dict[str, List[Dict[str, Any]]] = {}
+    for receipt_row in destination_receipts:
+        receipt_order_id = str(receipt_row.get("orderId") or "")
+        if ObjectId.is_valid(receipt_order_id):
+            receipts_by_order.setdefault(receipt_order_id, []).append(receipt_row)
 
-    # Reconcile legacy outgoing rows against existing local-hub transfer records.
-    # Older dispatches may have a transfer marked dispatched while their outgoing
-    # stock row still says ready_for_pickup/ready_for_dispatch.
+    existing_dispatch_order_ids = {
+        str(row.get("orderId") or "") for row in eligible_outgoing
+    }
+    for receipt_order_id, receipt_rows in receipts_by_order.items():
+        if receipt_order_id in existing_dispatch_order_ids:
+            continue
+        # All destination receipt lines must be physically received in full.
+        # These orders were already packed/checked at the source warehouse;
+        # destination QC is not part of this transfer workflow.
+        all_order_receipts = await incoming_stock_repository.find_many({
+            "$and": [
+                {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}},
+                {"orderId": {"$in": [ObjectId(receipt_order_id), receipt_order_id]}},
+                {"sourceMode": "warehouse_to_warehouse_transfer"},
+                {"deletedAt": {"$in": [None, False, ""]}},
+            ],
+        }, skip=0, limit=1000)
+        # Warehouse-to-warehouse transfer stock was packed and checked at
+        # the source warehouse. Destination receipt is sufficient for route
+        # classification; do not impose the local warehouse-fulfillment QC
+        # gate on these transfer receipts. Local warehouse fulfillment still
+        # follows its separate QC workflow.
+        def _destination_receipt_complete(row: Dict[str, Any]) -> bool:
+            status_value = str(row.get("status") or "").strip().lower()
+            if status_value not in {"received", "stored", "approved"}:
+                return False
+            expected_value = next(
+                (row.get(key) for key in ("quantity", "expectedQuantity", "plannedQuantity") if row.get(key) is not None),
+                0,
+            )
+            received_value = next(
+                (row.get(key) for key in (
+                    "quantityReceived", "receivedQuantity", "actualQuantityReceived",
+                    "actualReceivedQuantity", "receivedQty",
+                ) if row.get(key) is not None),
+                expected_value if status_value in {"received", "stored", "approved"} else 0,
+            )
+            try:
+                return float(received_value or 0) + 1e-9 >= float(expected_value or 0)
+            except (TypeError, ValueError):
+                return False
+
+        if not all_order_receipts or any(
+            not _destination_receipt_complete(row) for row in all_order_receipts
+        ):
+            continue
+        order = await order_repository.get_by_id(receipt_order_id)
+        if not order or bool(order.get("shortageResolutionRequired")):
+            continue
+        display = await _resolve_dispatch_order_display(order)
+        latest_receipt = max(
+            receipt_rows,
+            key=lambda row: row.get("updatedAt") or row.get("receivedAt") or datetime.min,
+        )
+        source_warehouse_id = str(
+            latest_receipt.get("sourceWarehouseId")
+            or order.get("sourceWarehouseId")
+            or order.get("warehouseId")
+            or ""
+        )
+        source_warehouse = None
+        if ObjectId.is_valid(source_warehouse_id):
+            source_warehouse = await warehouse_repository.get_by_id(source_warehouse_id)
+        route_category = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or "inter_district"
+        )
+        destination_row = {
+            "id": receipt_order_id,
+            "orderId": receipt_order_id,
+            "orderNumber": order.get("orderNumber") or latest_receipt.get("orderNumber"),
+            "status": "received_at_destination",
+            "warehouseFulfillmentStage": "received_at_destination",
+            "packingStatus": "packed_at_source",
+            "packingVerified": True,
+            "sourceMode": "warehouse_to_warehouse_transfer",
+            "customerName": display["customerName"],
+            "buyerName": display["customerName"],
+            "buyerType": display["buyerType"],
+            "items": display["items"] or order.get("items") or [],
+            "productName": (display["items"] or [{}])[0].get("productName") or "Multiple products",
+            "quantity": sum(float(row.get("quantityReceived") or row.get("quantity") or 0) for row in all_order_receipts),
+            "routeCategory": route_category,
+            "warehouseRouteCategory": order.get("warehouseRouteCategory") or route_category,
+            "sourceWarehouseId": source_warehouse_id,
+            "sourceWarehouseName": (source_warehouse or {}).get("name") or (source_warehouse or {}).get("warehouseName") or order.get("sourceWarehouseName"),
+            "sourceWarehouseDistrict": order.get("sourceWarehouseDistrict") or order.get("sourceDistrict") or (source_warehouse or {}).get("district"),
+            "sourceDistrict": order.get("sourceDistrict") or order.get("sourceWarehouseDistrict") or (source_warehouse or {}).get("district"),
+            "destinationWarehouseId": str(warehouse["_id"]),
+            "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+            "destinationWarehouseDistrict": warehouse.get("district") or order.get("destinationWarehouseDistrict"),
+            "destinationDistrict": order.get("destinationDistrict") or order.get("deliveryDistrict") or order.get("customerDistrict"),
+            "deliveryDistrict": order.get("deliveryDistrict") or order.get("destinationDistrict") or order.get("customerDistrict"),
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress"),
+            "deliveryLocality": order.get("deliveryLocality"),
+            "deliveryDistrictName": order.get("deliveryDistrict") or order.get("destinationDistrict"),
+            "routeDataComplete": order.get("routeDataComplete"),
+            "routeDistanceKm": order.get("routeDistanceKm") or order.get("warehouseToCustomerDistanceKm"),
+            "qualityApprovedAt": None,
+            "qualityCheckRequired": False,
+            "receivedAt": max((row.get("receivedAt") or row.get("updatedAt") or datetime.min) for row in all_order_receipts),
+            "destinationReceiptIds": [str(row.get("_id") or "") for row in all_order_receipts],
+        }
+        destination_row.update(await _classify_order_at_current_warehouse(order, warehouse))
+        eligible_outgoing.append(destination_row)
+        existing_dispatch_order_ids.add(receipt_order_id)
+
+    # Canonical source of truth: once a warehouse transfer is received,
+    # its warehouse_order_transfers record must make the order visible in
+    # Fulfillment & Dispatch. Do not rely only on incoming_stock metadata:
+    # older receipt rows may be missing sourceMode/order links, and an order
+    # may already have an outgoing row whose status was not synchronized.
+    canonical_transfers = MongoDB.get_collection("warehouse_order_transfers")
+    received_transfers = await canonical_transfers.find({
+        "destinationWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+        "status": {"$in": ["received_at_destination", "destination_warehouse_received", "received"]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=5000)
+    for transfer in received_transfers:
+        transfer_order_id = str(transfer.get("orderId") or "")
+        if not ObjectId.is_valid(transfer_order_id):
+            logger.warning("Received warehouse transfer %s has invalid orderId %s", transfer.get("_id"), transfer_order_id)
+            continue
+        order = await order_repository.get_by_id(transfer_order_id)
+        if not order:
+            logger.warning("Received warehouse transfer %s references missing order %s", transfer.get("_id"), transfer_order_id)
+            continue
+        display = await _resolve_dispatch_order_display(order)
+        source_warehouse_id = str(
+            transfer.get("sourceWarehouseId")
+            or order.get("sourceWarehouseId")
+            or order.get("warehouseId")
+            or ""
+        )
+        source_warehouse = None
+        if ObjectId.is_valid(source_warehouse_id):
+            source_warehouse = await warehouse_repository.get_by_id(source_warehouse_id)
+        source_district = (
+            order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or transfer.get("sourceWarehouseDistrict")
+            or (source_warehouse or {}).get("district")
+            or (source_warehouse or {}).get("address", {}).get("district")
+        )
+        destination_district = (
+            order.get("deliveryDistrict")
+            or order.get("destinationDistrict")
+            or order.get("customerDistrict")
+            or transfer.get("deliveryDistrict")
+            or transfer.get("destinationDistrict")
+        )
+        explicit_route = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or transfer.get("warehouseRouteCategory")
+            or transfer.get("routeCategory")
+        )
+        received_row = {
+            "id": transfer_order_id,
+            "orderId": transfer_order_id,
+            "orderNumber": order.get("orderNumber") or transfer.get("orderNumber"),
+            "status": "received_at_destination",
+            "transferStatus": "destination_warehouse_received",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "packingStatus": "packed_at_source",
+            "packingVerified": True,
+            "sourceMode": "warehouse_to_warehouse_transfer",
+            "qualityCheckRequired": False,
+            "customerName": display["customerName"],
+            "buyerName": display["customerName"],
+            "buyerType": display["buyerType"],
+            "items": display["items"] or order.get("items") or [],
+            "productName": (display["items"] or [{}])[0].get("productName") or "Multiple products",
+            "quantity": sum(float(line.get("quantity") or line.get("packedQuantity") or 0) for line in (display["items"] or order.get("items") or []) if isinstance(line, dict)),
+            "routeCategory": explicit_route or "route_review",
+            "warehouseRouteCategory": explicit_route or None,
+            "sourceWarehouseId": source_warehouse_id,
+            "sourceWarehouseName": (source_warehouse or {}).get("name") or (source_warehouse or {}).get("warehouseName") or transfer.get("sourceWarehouseName") or order.get("sourceWarehouseName"),
+            "sourceWarehouseDistrict": source_district,
+            "sourceDistrict": source_district,
+            "destinationWarehouseId": str(warehouse["_id"]),
+            "destinationWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+            "destinationWarehouseDistrict": warehouse.get("district") or transfer.get("destinationWarehouseDistrict"),
+            "destinationDistrict": destination_district,
+            "deliveryDistrict": destination_district,
+            "customerDistrict": order.get("customerDistrict") or destination_district,
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress") or transfer.get("deliveryAddress"),
+            "deliveryLocality": order.get("deliveryLocality") or transfer.get("deliveryLocality"),
+            "routeDataComplete": order.get("routeDataComplete"),
+            "routeDistanceKm": order.get("routeDistanceKm") or order.get("warehouseToCustomerDistanceKm") or transfer.get("routeDistanceKm"),
+            "receivedAt": transfer.get("receivedAtDestination") or transfer.get("updatedAt") or datetime.utcnow(),
+            "warehouseTransferId": str(transfer.get("_id") or ""),
+        }
+        received_row.update(await _classify_order_at_current_warehouse(order, warehouse))
+        matched_rows = [row for row in eligible_outgoing if str(row.get("orderId") or "") == transfer_order_id]
+        if matched_rows:
+            for row in matched_rows:
+                row.update(received_row)
+        else:
+            eligible_outgoing.append(received_row)
+
+    # The warehouse transfer assignment workflow writes its canonical
+    # destination leg to farmer_fulfillment_transfer_legs (for both farmer and
+    # warehouse fulfillment). Receipt updates that leg to received_at_destination.
+    # Read these legs directly as well as warehouse_order_transfers: otherwise a
+    # correctly received order can disappear from Fulfillment & Dispatch simply
+    # because it has no outgoing_stock row at the destination warehouse.
+    transfer_legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    received_legs = await transfer_legs.find({
+        "legType": "warehouse_to_destination_warehouse",
+        "destinationWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+        "status": {"$in": [
+            "received_at_destination",
+            "destination_warehouse_received",
+            "received",
+        ]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=5000)
+
+    for leg in received_legs:
+        leg_order_id = str(leg.get("orderId") or "")
+        if not ObjectId.is_valid(leg_order_id):
+            logger.warning(
+                "Received destination transfer leg %s has invalid orderId %s",
+                leg.get("_id"), leg_order_id,
+            )
+            continue
+        order = await order_repository.get_by_id(leg_order_id)
+        if not order:
+            logger.warning(
+                "Received destination transfer leg %s references missing order %s",
+                leg.get("_id"), leg_order_id,
+            )
+            continue
+
+        display = await _resolve_dispatch_order_display(order)
+        source_id = str(
+            leg.get("sourceWarehouseId")
+            or order.get("sourceWarehouseId")
+            or order.get("warehouseId")
+            or ""
+        )
+        source_warehouse = None
+        if ObjectId.is_valid(source_id):
+            source_warehouse = await warehouse_repository.get_by_id(source_id)
+        source_district = (
+            leg.get("sourceWarehouseDistrict")
+            or order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or (source_warehouse or {}).get("district")
+            or ((source_warehouse or {}).get("address") or {}).get("district")
+        )
+        destination_district = (
+            leg.get("destinationDistrict")
+            or order.get("destinationDistrict")
+            or order.get("deliveryDistrict")
+            or order.get("customerDistrict")
+            or ((order.get("deliveryAddress") or {}).get("district")
+                if isinstance(order.get("deliveryAddress"), dict) else None)
+            or ((order.get("shippingAddress") or {}).get("district")
+                if isinstance(order.get("shippingAddress"), dict) else None)
+        )
+        explicit_route = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or order.get("farmerFulfillmentRouteType")
+            or leg.get("warehouseRouteCategory")
+            or leg.get("routeCategory")
+        )
+        leg_row = {
+            "id": leg_order_id,
+            "orderId": leg_order_id,
+            "orderNumber": order.get("orderNumber") or leg.get("orderNumber"),
+            "status": "received_at_destination",
+            "transferStatus": "destination_warehouse_received",
+            "transferLegStatus": "received_at_destination",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "packingStatus": "packed_at_source",
+            "packingVerified": True,
+            "sourceMode": "warehouse_to_warehouse_transfer",
+            "qualityCheckRequired": False,
+            "customerName": display.get("customerName"),
+            "buyerName": display.get("customerName"),
+            "buyerType": display.get("buyerType"),
+            "items": display.get("items") or order.get("items") or [],
+            "productName": ((display.get("items") or [{}])[0]).get("productName") or "Multiple products",
+            "quantity": float(leg.get("quantity") or 0) or sum(
+                float(line.get("quantity") or line.get("packedQuantity") or 0)
+                for line in (display.get("items") or order.get("items") or [])
+                if isinstance(line, dict)
+            ),
+            "routeCategory": explicit_route or "route_review",
+            "warehouseRouteCategory": explicit_route or None,
+            "sourceWarehouseId": source_id,
+            "sourceWarehouseName": leg.get("sourceWarehouseName")
+                or (source_warehouse or {}).get("name")
+                or (source_warehouse or {}).get("warehouseName")
+                or order.get("sourceWarehouseName"),
+            "sourceWarehouseDistrict": source_district,
+            "sourceDistrict": source_district,
+            "destinationWarehouseId": str(warehouse["_id"]),
+            "destinationWarehouseName": warehouse.get("name")
+                or warehouse.get("warehouseName")
+                or leg.get("destinationWarehouseName"),
+            "destinationWarehouseDistrict": warehouse.get("district")
+                or leg.get("destinationWarehouseDistrict"),
+            "destinationDistrict": destination_district,
+            "deliveryDistrict": destination_district,
+            "customerDistrict": order.get("customerDistrict") or destination_district,
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress")
+                or leg.get("deliveryAddress"),
+            "deliveryLocality": order.get("deliveryLocality") or leg.get("deliveryLocality"),
+            "routeDataComplete": order.get("routeDataComplete"),
+            "routeDistanceKm": order.get("routeDistanceKm")
+                or order.get("warehouseToCustomerDistanceKm")
+                or leg.get("routeDistanceKm"),
+            "receivedAt": leg.get("receivedAtDestination") or leg.get("updatedAt") or datetime.utcnow(),
+            "warehouseTransferId": str(leg.get("_id") or ""),
+            "assignedTransferPartnerId": str(leg.get("assignedDeliveryPartnerId") or ""),
+            "assignedPartnerName": leg.get("assignedPartnerName") or "",
+            "transferVehicleNumber": leg.get("transferVehicleNumber") or "",
+            "transferVehicleType": leg.get("transferVehicleType") or "",
+        }
+        leg_row.update(await _classify_order_at_current_warehouse(order, warehouse))
+        matching = [
+            row for row in eligible_outgoing
+            if str(row.get("orderId") or "") == leg_order_id
+        ]
+        if matching:
+            for row in matching:
+                row.update(leg_row)
+        else:
+            eligible_outgoing.append(leg_row)
+
+    # Warehouse Fulfillment destination transfers use warehouse_order_transfers
+    # (not farmer_fulfillment_transfer_legs). Query that canonical collection
+    # directly: a received order may have no outgoing_stock row at this warehouse.
+    warehouse_transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+    destination_warehouse_transfers = await warehouse_transfer_collection.find({
+        "destinationWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+        "status": {"$in": [
+            "received", "received_at_destination", "destination_warehouse_received",
+        ]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("updatedAt", -1).to_list(length=5000)
+
+    for destination_transfer in destination_warehouse_transfers:
+        transfer_order_id = str(destination_transfer.get("orderId") or "")
+        if not ObjectId.is_valid(transfer_order_id):
+            logger.warning(
+                "Received warehouse transfer %s has invalid orderId %s",
+                destination_transfer.get("_id"), transfer_order_id,
+            )
+            continue
+        order = await order_repository.get_by_id(transfer_order_id)
+        if not order:
+            logger.warning(
+                "Received warehouse transfer %s references missing order %s",
+                destination_transfer.get("_id"), transfer_order_id,
+            )
+            continue
+        if bool(order.get("shortageResolutionRequired")):
+            continue
+
+        # Source-warehouse transfers are already packed and quality-checked.
+        # The destination warehouse only confirms physical receipt; do not
+        # require a second QC decision for Farmer or Other Warehouse transfers.
+        destination_receipt_rows = await incoming_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(transfer_order_id), transfer_order_id]},
+            "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        if destination_receipt_rows and any(
+            str(row.get("status") or "").strip().lower() not in {"received", "stored", "approved"}
+            for row in destination_receipt_rows
+        ):
+            continue
+
+        display = await _resolve_dispatch_order_display(order)
+        source_id = str(
+            destination_transfer.get("sourceWarehouseId")
+            or order.get("sourceWarehouseId")
+            or order.get("warehouseId")
+            or ""
+        )
+        source_warehouse = None
+        if ObjectId.is_valid(source_id):
+            source_warehouse = await warehouse_repository.get_by_id(source_id)
+        source_district = (
+            destination_transfer.get("sourceWarehouseDistrict")
+            or order.get("sourceWarehouseDistrict")
+            or order.get("sourceDistrict")
+            or (source_warehouse or {}).get("district")
+            or ((source_warehouse or {}).get("address") or {}).get("district")
+        )
+        destination_district = (
+            order.get("deliveryDistrict")
+            or order.get("destinationDistrict")
+            or order.get("customerDistrict")
+            or ((order.get("deliveryAddress") or {}).get("district")
+                if isinstance(order.get("deliveryAddress"), dict) else None)
+            or ((order.get("shippingAddress") or {}).get("district")
+                if isinstance(order.get("shippingAddress"), dict) else None)
+        )
+        explicit_route = (
+            order.get("warehouseRouteCategory")
+            or order.get("routeCategory")
+            or destination_transfer.get("warehouseRouteCategory")
+            or destination_transfer.get("routeCategory")
+        )
+        transfer_row = {
+            "id": transfer_order_id,
+            "orderId": transfer_order_id,
+            "orderNumber": order.get("orderNumber") or destination_transfer.get("orderNumber"),
+            "status": "received_at_destination",
+            "transferStatus": "destination_warehouse_received",
+            "transferLegStatus": "destination_warehouse_received",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "sourceMode": "warehouse_to_warehouse_transfer",
+            "qualityCheckRequired": False,
+            "customerName": display.get("customerName"),
+            "buyerName": display.get("customerName"),
+            "buyerType": display.get("buyerType"),
+            "items": display.get("items") or order.get("items") or [],
+            "productName": ((display.get("items") or [{}])[0]).get("productName") or "Multiple products",
+            "quantity": sum(
+                float(line.get("quantity") or line.get("packedQuantity") or 0)
+                for line in (display.get("items") or order.get("items") or [])
+                if isinstance(line, dict)
+            ),
+            "routeCategory": explicit_route or "route_review",
+            "warehouseRouteCategory": explicit_route or None,
+            "sourceWarehouseId": source_id,
+            "sourceWarehouseName": destination_transfer.get("sourceWarehouseName")
+                or (source_warehouse or {}).get("name")
+                or (source_warehouse or {}).get("warehouseName")
+                or order.get("sourceWarehouseName"),
+            "sourceWarehouseDistrict": source_district,
+            "sourceDistrict": source_district,
+            "destinationWarehouseId": str(warehouse["_id"]),
+            "destinationWarehouseName": warehouse.get("name")
+                or warehouse.get("warehouseName")
+                or destination_transfer.get("destinationWarehouseName"),
+            "destinationWarehouseDistrict": warehouse.get("district")
+                or destination_transfer.get("destinationWarehouseDistrict"),
+            "destinationDistrict": destination_district,
+            "deliveryDistrict": destination_district,
+            "customerDistrict": order.get("customerDistrict") or destination_district,
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress"),
+            "deliveryLocality": order.get("deliveryLocality"),
+            "routeDataComplete": order.get("routeDataComplete"),
+            "routeDistanceKm": order.get("routeDistanceKm")
+                or order.get("warehouseToCustomerDistanceKm"),
+            "receivedAt": destination_transfer.get("receivedAtDestination")
+                or destination_transfer.get("updatedAt") or datetime.utcnow(),
+            "warehouseTransferId": str(destination_transfer.get("_id") or ""),
+            "assignedTransferPartnerId": str(destination_transfer.get("assignedDeliveryPartnerId") or ""),
+            "assignedPartnerName": destination_transfer.get("assignedPartnerName") or "",
+            "transferVehicleNumber": destination_transfer.get("transferVehicleNumber") or "",
+            "transferVehicleType": destination_transfer.get("transferVehicleType") or "",
+        }
+        # This collection is the authoritative destination-receipt source for
+        # warehouse fulfillment transfers. Recompute the route directly from
+        # the authenticated receiving warehouse and the customer's saved
+        # checkout address before merging with any outgoing-stock row. Never
+        # let an old parent-order routeCategory overwrite this decision.
+        transfer_row.update(await _classify_order_at_current_warehouse(order, warehouse))
+        matching_rows = [
+            row for row in eligible_outgoing
+            if str(row.get("orderId") or "") == transfer_order_id
+        ]
+        if matching_rows:
+            for row in matching_rows:
+                row.update(transfer_row)
+        else:
+            eligible_outgoing.append(transfer_row)
+
+    # Paginate only after filtering. This guarantees that a page containing
+    # many ineligible/legacy rows does not suppress later valid dispatch orders.
+    total = len(eligible_outgoing)
+    skip = (page - 1) * limit
+    outgoing = eligible_outgoing[skip:skip + limit]
+
+    # Reconcile source outgoing rows with their warehouse-to-warehouse transfer
+    # state. This repairs older shipments whose transfer advanced but whose
+    # outgoing-stock row retained a stale Ready for Dispatch status.
     transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
-    dispatched_transfer_states = {
-        "dispatched", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"
+    for item in outgoing:
+        order_id = str(item.get("orderId") or "")
+        if not ObjectId.is_valid(order_id):
+            continue
+        transfer = await transfer_collection.find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+            "deletedAt": {"$in": [None, False, ""]},
+            "status": {"$in": ["in_transit", "arrived_at_destination"]},
+        }, sort=[("updatedAt", -1)])
+        if not transfer:
+            continue
+        transfer_status = str(transfer.get("status") or "")
+        display_status = "in_transit" if transfer_status == "in_transit" else "arrived_at_destination"
+        item.update({
+            "status": display_status,
+            "transferStatus": "destination_warehouse_transfer_in_transit" if transfer_status == "in_transit" else "destination_warehouse_arrived_pending_receipt",
+            "destinationWarehouseId": str(transfer.get("destinationWarehouseId") or ""),
+            "destinationWarehouseName": transfer.get("destinationWarehouseName") or item.get("destinationWarehouseName"),
+            "dispatchDate": transfer.get("startedAt") or transfer.get("transferStartedAt") or transfer.get("assignedAt"),
+            "transferArrivedAtDestination": transfer.get("arrivedAtDestination"),
+        })
+        outgoing_id = item.get("id") or item.get("_id")
+        if outgoing_id and ObjectId.is_valid(str(outgoing_id)):
+            await outgoing_stock_repository.update({"_id": ObjectId(str(outgoing_id))}, {
+                "status": display_status,
+                "transferStatus": item["transferStatus"],
+                "destinationWarehouseId": transfer.get("destinationWarehouseId"),
+                "destinationWarehouseName": item.get("destinationWarehouseName"),
+                "transferArrivedAtDestination": transfer.get("arrivedAtDestination"),
+                "updatedAt": datetime.utcnow(),
+            })
+
+    # Reconcile local-hub transfers only when the transfer lifecycle proves
+    # that a pickup partner has actually started or completed the journey.
+    # Legacy "dispatched" rows can mean warehouse-side preparation/assignment;
+    # they must never be promoted to In Transit without a partner and start time.
+    transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+    local_hub_transfer_states = {
+        "assigned", "dispatched", "in_transit", "arrived_at_destination",
+        "received", "ready_for_delivery",
     }
     for item in outgoing:
         order_id = str(item.get("orderId") or "")
@@ -8838,10 +12867,31 @@ async def get_my_outgoing_stock(
             "orderId": {"$in": [ObjectId(order_id), order_id]},
             "sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
             "deletedAt": None,
-            "status": {"$in": list(dispatched_transfer_states)},
+            "status": {"$in": list(local_hub_transfer_states)},
         }, sort=[("updatedAt", -1)])
         if not transfer:
             continue
+
+        transfer_state = str(transfer.get("status") or "").strip().lower()
+        partner_id = str(
+            transfer.get("assignedDeliveryPartnerId")
+            or transfer.get("transferTeamId")
+            or transfer.get("deliveryPartnerId")
+            or ""
+        ).strip()
+        # Treat only a real Mongo partner-profile ID as an assignment. Legacy
+        # string values such as "None", empty IDs, or display labels are not IDs.
+        has_valid_partner = ObjectId.is_valid(partner_id)
+        started_at = (
+            transfer.get("startedAt")
+            or transfer.get("transferStartedAt")
+            or transfer.get("partnerStartedAt")
+        )
+        arrived_at = (
+            transfer.get("arrivedAtDestination")
+            or transfer.get("arrivedAt")
+            or transfer.get("receivedAt")
+        )
         destination_id = transfer.get("destinationWarehouseId")
         destination_id_text = str(destination_id or "")
         destination_hub = await MongoDB.get_collection("warehouses").find_one({
@@ -8851,43 +12901,111 @@ async def get_my_outgoing_stock(
         })
         if not destination_hub:
             continue
-        dispatched_at = transfer.get("dispatchedAt") or transfer.get("updatedAt") or transfer.get("createdAt")
+
+        # An assignment is not departure. A bare legacy "dispatched" state
+        # without a partner and explicit start timestamp is reset to the
+        # warehouse's initial Ready for Dispatch stage.
+        if transfer_state in {"dispatched", "in_transit"} and (not has_valid_partner or not started_at):
+            item.update({
+                "status": "pending",
+                "transferStatus": "ready_for_dispatch",
+                "transferLegStatus": "ready_for_dispatch",
+                "destinationWarehouseId": destination_id_text,
+                "destinationFacilityType": "local_hub",
+                "localHubId": destination_id_text,
+                "localHubName": destination_hub.get("name") or destination_hub.get("warehouseName") or destination_hub.get("hubName") or "Local hub",
+                "transferStartedAt": None,
+                "startedAt": None,
+                "partnerStartedAt": None,
+            })
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "transferStatus": "ready_for_dispatch",
+                "warehouseFulfillmentStage": "ready_for_dispatch",
+                "transferStartedAt": None,
+            })
+            outgoing_id = item.get("id") or item.get("_id")
+            if outgoing_id and ObjectId.is_valid(str(outgoing_id)):
+                await outgoing_stock_repository.collection.update_one(
+                    {"_id": ObjectId(str(outgoing_id))},
+                    {"$set": {
+                        "status": "pending",
+                        "transferStatus": "ready_for_dispatch",
+                        "destinationWarehouseId": destination_hub["_id"],
+                        "destinationFacilityType": "local_hub",
+                        "localHubId": destination_hub["_id"],
+                        "localHubName": item["localHubName"],
+                        "updatedAt": datetime.utcnow(),
+                    }, "$unset": {"dispatchedAt": "", "transferStartedAt": ""}},
+                )
+            continue
+
+        # Only an assigned partner with an explicit start event can be shown
+        # as travelling. Arrival and receipt require their own persisted events.
+        if transfer_state in {"dispatched", "in_transit"} and has_valid_partner and started_at:
+            item.update({
+                "status": "in_transit",
+                "transferStatus": "local_hub_transfer_in_transit",
+                "transferLegStatus": "local_hub_transfer_in_transit",
+                "transferStartedAt": started_at,
+            })
+        elif transfer_state == "assigned" and has_valid_partner:
+            item.update({
+                "status": "pending",
+                "transferStatus": "local_hub_partner_assigned",
+                "transferLegStatus": "local_hub_partner_assigned",
+                "transferStartedAt": None,
+            })
+        elif transfer_state in {"arrived_at_destination"} and has_valid_partner and arrived_at:
+            item.update({
+                "status": "arrived_at_destination",
+                "transferStatus": "hub_arrived_pending_receipt",
+                "transferArrivedAtDestination": arrived_at,
+            })
+        elif transfer_state in {"received", "ready_for_delivery"} and has_valid_partner and arrived_at:
+            item.update({
+                "status": "received",
+                "transferStatus": "received_at_local_hub",
+                "transferArrivedAtDestination": arrived_at,
+            })
+        else:
+            continue
+
         item.update({
-            "status": "dispatched",
-            "transferStatus": "dispatched_to_local_hub",
             "destinationWarehouseId": destination_id_text,
+            "destinationFacilityType": "local_hub",
             "localHubId": destination_id_text,
             "localHubName": destination_hub.get("name") or destination_hub.get("warehouseName") or destination_hub.get("hubName") or "Local hub",
-            "dispatchDate": dispatched_at.isoformat() if hasattr(dispatched_at, "isoformat") else dispatched_at,
         })
         outgoing_id = item.get("id") or item.get("_id")
-        if outgoing_id:
-            try:
-                await outgoing_stock_repository.update({"_id": ObjectId(str(outgoing_id))}, {
-                    "status": "dispatched",
-                    "transferStatus": "dispatched_to_local_hub",
-                    "destinationWarehouseId": destination_hub["_id"],
-                    "destinationFacilityType": "local_hub",
-                    "localHubId": destination_hub["_id"],
-                    "localHubName": item["localHubName"],
-                    "localHubTransferId": transfer.get("_id"),
-                    "dispatchedAt": dispatched_at or datetime.utcnow(),
-                    "updatedAt": datetime.utcnow(),
-                })
-            except Exception as exc:
-                logger.warning("Could not reconcile outgoing status for order %s: %s", order_id, exc)
+        if outgoing_id and ObjectId.is_valid(str(outgoing_id)):
+            update_fields = {
+                "status": item["status"],
+                "transferStatus": item["transferStatus"],
+                "destinationWarehouseId": destination_hub["_id"],
+                "destinationFacilityType": "local_hub",
+                "localHubId": destination_hub["_id"],
+                "localHubName": item["localHubName"],
+                "updatedAt": datetime.utcnow(),
+            }
+            if item.get("transferStartedAt"):
+                update_fields["transferStartedAt"] = item["transferStartedAt"]
+            if item.get("transferArrivedAtDestination"):
+                update_fields["transferArrivedAtDestination"] = item["transferArrivedAtDestination"]
+            await outgoing_stock_repository.collection.update_one(
+                {"_id": ObjectId(str(outgoing_id))},
+                {"$set": update_fields},
+            )
+
+    await _reconcile_dispatched_packing_tasks(
+        str(warehouse["_id"]),
+        [str(item.get("orderId") or "") for item in outgoing],
+    )
 
     # Enrich ordinary warehouse dispatch rows with the same distance/district
     # classification used by Farmer Fulfillment Transfers. Resolve saved-address
     # snapshots for legacy orders before deciding location data is missing.
     warehouse_location = warehouse.get("location") or warehouse.get("coordinates") or (warehouse.get("address", {}).get("location") if isinstance(warehouse.get("address"), dict) else None) or {}
-    warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
-    warehouse_location_data = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
-    source_district = str(
-        warehouse.get("district") or warehouse.get("districtName") or warehouse_address.get("district")
-        or warehouse_address.get("districtName") or warehouse_location_data.get("district")
-        or warehouse_address.get("city") or warehouse_address.get("town") or ""
-    ).strip()
+    source_district = warehouse_district(warehouse)
 
     def _first_location(*values):
         for value in values:
@@ -8917,11 +13035,56 @@ async def get_my_outgoing_stock(
     for item in outgoing:
         order_id_for_route = str(item.get("orderId") or "")
         order_for_route = await order_repository.get_by_id(order_id_for_route) if ObjectId.is_valid(order_id_for_route) else None
+        if order_for_route:
+            display = await _resolve_dispatch_order_display(order_for_route)
+            item["customerName"] = display["customerName"]
+            item["buyerName"] = display["customerName"]
+            item["buyerType"] = display["buyerType"]
+            item["items"] = display["items"]
+            product_id = str(item.get("productId") or "")
+            matched_line = next(
+                (line for line in display["items"] if str(line.get("productId") or "") == product_id),
+                None,
+            )
+            if matched_line:
+                item["productName"] = matched_line.get("productName") or item.get("productName")
+                item["unit"] = matched_line.get("unit") or item.get("unit")
         if not order_for_route:
             item.update({"routeCategory": "needs_location", "routeDataComplete": False, "routeDecisionReason": "Order details are unavailable"})
             continue
+
+        # The outgoing-stock row stores MongoDB orderId for relationships and
+        # actions. The UI must show the customer-facing order number instead.
+        # Keep the database ID in orderId, and enrich a separate readable field.
+        customer_order_number = (
+            order_for_route.get("orderNumber")
+            or order_for_route.get("orderNo")
+            or order_for_route.get("referenceNumber")
+            or order_for_route.get("displayOrderNumber")
+        )
+        if customer_order_number:
+            item["orderNumber"] = str(customer_order_number)
+            item["customerOrderNumber"] = str(customer_order_number)
+
         # Farmer-packed transfers must never be routed from this queue.
-        if str(order_for_route.get("fulfillmentMethod") or "").strip().lower() == "farmer":
+        # Exception: an order explicitly represented by the warehouse-to-warehouse
+        # transfer workflow belongs to this warehouse dispatch queue after receipt,
+        # even if its legacy parent order still says fulfillmentMethod="farmer".
+        # The persisted transfer source mode is the stronger workflow signal here.
+        source_mode = str(
+            item.get("sourceMode") or order_for_route.get("sourceMode")
+            or order_for_route.get("source_mode") or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        is_warehouse_to_warehouse_transfer = source_mode in {
+            "warehouse_to_warehouse_transfer",
+            "warehouse_transfer",
+            "warehouse_fulfillment_transfer",
+        }
+        fulfillment_method = str(
+            order_for_route.get("fulfillmentMethod")
+            or order_for_route.get("fulfillment_method") or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        if fulfillment_method == "farmer" and not is_warehouse_to_warehouse_transfer:
             item.update({"routeCategory": "farmer_fulfillment_transfer", "routeDataComplete": False, "routeDecisionReason": "Continue in Farmer Fulfillment Transfers"})
             continue
 
@@ -8929,49 +13092,199 @@ async def get_my_outgoing_stock(
         address = address_value if isinstance(address_value, dict) else {}
         shipping = order_for_route.get("shippingAddress") if isinstance(order_for_route.get("shippingAddress"), dict) else {}
         saved_address = None
-        customer_id = str(order_for_route.get("customerId") or "")
+        customer_id = str(
+            order_for_route.get("customerId")
+            or order_for_route.get("userId")
+            or order_for_route.get("buyerUserId")
+            or ""
+        )
         address_id = str(order_for_route.get("deliveryAddressId") or order_for_route.get("shippingAddressId") or "")
-        if customer_id and ObjectId.is_valid(customer_id):
-            if address_id and ObjectId.is_valid(address_id):
-                try:
-                    saved_address = await address_repository.get_address_by_id(address_id, customer_id)
-                except Exception:
-                    saved_address = None
-            # The order snapshot may contain a city/district but still omit
-            # coordinates. Resolve a saved address whenever the explicit ID did
-            # not resolve; do not skip lookup just because partial text exists.
+        if customer_id and ObjectId.is_valid(customer_id) and address_id and ObjectId.is_valid(address_id):
+            try:
+                # Only hydrate the exact address selected at checkout. Never
+                # substitute the customer's current default address for an
+                # older order; that could silently reroute a paid shipment.
+                saved_address = await address_repository.get_address_by_id(address_id, customer_id)
+            except Exception:
+                logger.exception("Could not load saved delivery address for order %s", order_id_for_route)
+                saved_address = None
+
+            # Some legacy order records identify the buyer with userId/buyerUserId
+            # while customerId is a separate customer-profile reference. Retry
+            # through the user address service using the exact same address ID;
+            # do not fall back to a different/default address.
             if not saved_address:
                 try:
-                    saved_addresses = await address_repository.get_user_addresses(customer_id)
+                    saved_addresses = await UserService.get_addresses(customer_id)
+                    saved_address = next(
+                        (
+                            candidate for candidate in (saved_addresses or [])
+                            if isinstance(candidate, dict)
+                            and str(candidate.get("_id") or candidate.get("id") or "") == address_id
+                        ),
+                        None,
+                    )
                 except Exception:
-                    saved_addresses = []
-                saved_address = next((a for a in saved_addresses if a.get("isDefault") or a.get("is_default")), None)
-                if not saved_address and len(saved_addresses) == 1:
-                    saved_address = saved_addresses[0]
+                    logger.exception(
+                        "Could not resolve exact saved checkout address for order %s",
+                        order_id_for_route,
+                    )
 
-        # Keep the checkout snapshot as highest priority, then fill gaps from
-        # saved address records and legacy top-level delivery fields.
+        # Merge every address snapshot available on the order. Legacy
+        # checkout records may have a partial deliveryAddress while the
+        # complete street/locality/district is still in shippingAddress or
+        # customerAddress. Non-empty checkout values take precedence.
+        resolved_address: Dict[str, Any] = {}
+        address_sources = (
+            shipping,
+            order_for_route.get("customerAddress") if isinstance(order_for_route.get("customerAddress"), dict) else {},
+            saved_address if isinstance(saved_address, dict) else {},
+            address,
+        )
+        for source_address in address_sources:
+            for key, value in source_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    resolved_address[key] = value
+        nested_address = resolved_address.get("address")
+        if isinstance(nested_address, dict):
+            for key, value in nested_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    resolved_address.setdefault(key, value)
+        nested_address_text = (
+            resolved_address.get("address")
+            if isinstance(resolved_address.get("address"), str)
+            else ""
+        )
+        resolved_address["addressLine1"] = (
+            resolved_address.get("addressLine1") or resolved_address.get("address_line1")
+            or resolved_address.get("streetAddress") or resolved_address.get("street")
+            or resolved_address.get("line1") or resolved_address.get("fullAddress")
+            or resolved_address.get("formattedAddress") or nested_address_text or ""
+        )
+        resolved_address["addressLine2"] = (
+            resolved_address.get("addressLine2") or resolved_address.get("address_line2")
+            or resolved_address.get("line2") or ""
+        )
+        resolved_address["locality"] = (
+            resolved_address.get("locality") or resolved_address.get("area")
+            or resolved_address.get("village") or resolved_address.get("town")
+            or resolved_address.get("city") or resolved_address.get("municipality") or ""
+        )
+        resolved_address["city"] = resolved_address.get("city") or resolved_address.get("locality") or ""
+        # Keep district separate from locality/city. A town name is not
+        # proof of the administrative district and previously masked the
+        # corrected order.deliveryDistrict (e.g. Krishnagiri) during routing.
+        resolved_address["district"] = (
+            resolved_address.get("district") or resolved_address.get("districtName")
+            or resolved_address.get("district_name") or ""
+        )
+        resolved_address["state"] = resolved_address.get("state") or ""
+        resolved_address["zipCode"] = (
+            resolved_address.get("zipCode") or resolved_address.get("zip_code")
+            or resolved_address.get("postalCode") or resolved_address.get("postal_code") or resolved_address.get("pincode") or resolved_address.get("pinCode") or ""
+        )
+        resolved_address["country"] = resolved_address.get("country") or "India"
+
         destination_location = _first_location(
-            address.get("location"), address.get("coordinates"), address.get("geoLocation"), address.get("geo_location"), address.get("position"), address,
+            resolved_address.get("location"), resolved_address.get("coordinates"),
+            resolved_address.get("geoLocation"), resolved_address.get("geo_location"),
+            resolved_address.get("position"), resolved_address,
             shipping.get("location"), shipping.get("coordinates"), shipping.get("geoLocation"), shipping.get("geo_location"), shipping,
-            saved_address.get("location") if saved_address else None,
-            saved_address.get("coordinates") if saved_address else None,
             order_for_route.get("customerLocation"), order_for_route.get("deliveryLocation"),
         )
+
+        # Resolve missing/placeholder GPS from the best merged checkout
+        # address. A successful point is persisted so every later dispatch
+        # refresh reads the same coordinates instead of repeating geocoding.
+        if not destination_location:
+            geocode_input = dict(resolved_address)
+            locality = str(
+                resolved_address.get("locality") or resolved_address.get("city")
+                or resolved_address.get("town") or resolved_address.get("village")
+                or resolved_address.get("area") or ""
+            ).strip()
+            district_for_geocode = str(
+                resolved_address.get("district") or resolved_address.get("districtName")
+                or resolved_address.get("district_name") or order_for_route.get("deliveryDistrict")
+                or order_for_route.get("destinationDistrict") or ""
+            ).strip()
+            if district_for_geocode and district_for_geocode.casefold() != locality.casefold():
+                geocode_input["locality"] = ", ".join(
+                    value for value in (locality, district_for_geocode) if value
+                )
+            try:
+                resolved_point = await geocode_address_location(geocode_input)
+            except Exception:
+                logger.exception("Delivery address geocoding failed for order %s", order_id_for_route)
+                resolved_point = None
+            if resolved_point and distance_km(resolved_point, resolved_point) is not None:
+                destination_location = resolved_point
+                resolved_address["location"] = resolved_point
+                persisted_address = dict(
+                    order_for_route.get("deliveryAddress")
+                    if isinstance(order_for_route.get("deliveryAddress"), dict)
+                    else {}
+                )
+                persisted_address.update(resolved_address)
+                persisted_address["location"] = resolved_point
+                try:
+                    await order_repository.collection.update_one(
+                        {"_id": order_for_route["_id"]},
+                        {"$set": {
+                            "deliveryAddress": persisted_address,
+                            "deliveryLocation": resolved_point,
+                            "deliveryCoordinatesResolvedAt": datetime.utcnow(),
+                            "deliveryCoordinatesSource": resolved_point.get("source") or "address_geocoding",
+                            "updatedAt": datetime.utcnow(),
+                        }},
+                    )
+                    order_for_route["deliveryAddress"] = persisted_address
+                    order_for_route["deliveryLocation"] = resolved_point
+                except Exception:
+                    logger.exception("Could not persist geocoded delivery address for order %s", order_id_for_route)
+
+        # Explicit order-level delivery district is canonical: route correction
+        # writes it together with deliveryAddress. Never infer a district from
+        # city/locality because that can silently turn a Krishnagiri delivery
+        # into a Perambalur same-district route.
+        saved_address_district = (
+            saved_address.get("district") or saved_address.get("districtName")
+            or saved_address.get("district_name") or ""
+        ) if isinstance(saved_address, dict) else ""
         destination_district = str(
-            address.get("district") or address.get("districtName") or address.get("district_name")
+            order_for_route.get("deliveryDistrict")
+            or order_for_route.get("destinationDistrict")
+            or order_for_route.get("customerDistrict")
+            or address.get("district") or address.get("districtName") or address.get("district_name")
             or shipping.get("district") or shipping.get("districtName") or shipping.get("district_name")
-            or (saved_address or {}).get("district") or (saved_address or {}).get("districtName")
-            or (saved_address or {}).get("district_name")
-            or order_for_route.get("deliveryDistrict") or order_for_route.get("destinationDistrict")
-            or order_for_route.get("customerDistrict") or order_for_route.get("district")
-            or address.get("city") or address.get("town") or address.get("municipality")
-            or shipping.get("city") or shipping.get("town")
-            or (saved_address or {}).get("city") or (saved_address or {}).get("town")
-            or (saved_address or {}).get("municipality") or ""
+            or saved_address_district
+            or resolved_address.get("district") or ""
+        ).strip()
+        # Use order-level source district when older warehouse profiles omit it.
+        order_allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
+        order_source_district = str(
+            order_for_route.get("sourceWarehouseDistrict")
+            or order_for_route.get("sourceDistrict")
+            or order_for_route.get("currentWarehouseDistrict")
+            or item.get("sourceWarehouseDistrict")
+            or item.get("sourceDistrict")
+            or next((allocation.get("district") or allocation.get("warehouseDistrict")
+                     for allocation in order_allocations if isinstance(allocation, dict)
+                     and (allocation.get("district") or allocation.get("warehouseDistrict"))), "")
+            or source_district
         ).strip()
         threshold = float(order_for_route.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
-        calculated_distance = distance_km(warehouse_location, destination_location) if warehouse_location and destination_location else None
+        # A city-centre fallback is suitable for displaying a map pin but
+        # is not street-level evidence for the Nearby (15 km) decision.
+        approximate_delivery_point = (
+            isinstance(destination_location, dict)
+            and str(destination_location.get("source") or "").strip().lower() == "city-centre-fallback"
+        )
+        calculated_distance = (
+            distance_km(warehouse_location, destination_location)
+            if warehouse_location and destination_location and not approximate_delivery_point
+            else None
+        )
         allocations = order_for_route.get("warehouseAllocations") or order_for_route.get("sourceWarehouseAllocations") or []
         source_ids = {str(x.get("warehouseId") or x.get("sourceWarehouseId")) for x in allocations if isinstance(x, dict) and (x.get("warehouseId") or x.get("sourceWarehouseId"))}
         direct_configured = bool(
@@ -8980,30 +13293,242 @@ async def get_my_outgoing_stock(
             or order_for_route.get("deliveryMode") in ("direct", "direct_delivery", "warehouse_to_customer")
             or order_for_route.get("logisticsMode") in ("warehouse_to_customer", "warehouse_to_customer_direct", "direct_delivery")
         )
-        category = classify_farmer_fulfillment_route(
-            calculated_distance, threshold, source_district, destination_district,
-            direct_configured, len(source_ids) > 1,
+        address_line1 = str(resolved_address.get("addressLine1") or "").strip()
+        address_city = str(
+            resolved_address.get("locality") or resolved_address.get("city")
+            or resolved_address.get("town") or resolved_address.get("municipality")
+            or resolved_address.get("village") or resolved_address.get("area") or ""
+        ).strip()
+        address_state = str(
+            resolved_address.get("state") or resolved_address.get("stateName")
+            or resolved_address.get("state_name") or ""
+        ).strip()
+        address_pincode = re.sub(r"\s+", "", str(
+            resolved_address.get("zipCode") or resolved_address.get("zip_code")
+            or resolved_address.get("postalCode") or resolved_address.get("postal_code")
+            or resolved_address.get("pincode") or resolved_address.get("pinCode")
+            or resolved_address.get("postal") or ""
+        ))
+        # Route classification needs a usable street/locality and a verified
+        # delivery district. State and PIN are useful customer/contact metadata,
+        # but legacy checkout addresses may omit them; they must not block a
+        # district-based warehouse route or send an otherwise routable order
+        # to Route Review.
+        has_complete_delivery_address = bool(
+            address_line1 and address_city and destination_district
         )
-        route_data_complete = category in ("nearby", "same_district", "inter_district", "multi_warehouse")
+        transfer_status_values = {
+            str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+            for value in (
+                item.get("destinationTransferStatus"), item.get("transferStatus"),
+                item.get("transferLegStatus"), item.get("warehouseTransferStatus"),
+                item.get("status"),
+                order_for_route.get("destinationTransferStatus"), order_for_route.get("transferStatus"),
+                order_for_route.get("transferLegStatus"), order_for_route.get("warehouseTransferStatus"),
+                order_for_route.get("warehouseFulfillmentStage"), order_for_route.get("fulfillmentStage"),
+                order_for_route.get("status"),
+            )
+        }
+        destination_is_this_warehouse = (
+            str(item.get("destinationWarehouseId") or order_for_route.get("destinationWarehouseId") or "")
+            == str(warehouse.get("_id") or "")
+        )
+        received_transfer_states = {
+            "received", "stored", "received_transfer", "received_at_destination",
+            "destination_warehouse_received", "destination_received",
+            "received_at_warehouse",
+        }
+        # The received warehouse-transfer row is authoritative for physical
+        # receipt. Parent orders can retain the original farmer fulfillment
+        # status and stale source-warehouse fields, so do not depend on those
+        # legacy parent fields to recognize the receiving warehouse.
+        is_received_warehouse_transfer = bool(
+            source_mode in {
+                "warehouse_to_warehouse_transfer",
+                "warehouse_transfer",
+                "warehouse_fulfillment_transfer",
+            }
+            and destination_is_this_warehouse
+            and transfer_status_values.intersection(received_transfer_states)
+        )
+        destination_receipt_confirmed = bool(
+            is_received_warehouse_transfer
+            or (destination_is_this_warehouse and transfer_status_values.intersection(received_transfer_states))
+            or item.get("destinationWarehouseReceivedAt")
+            or item.get("destinationReceivedAt")
+            or item.get("physicalReceiptConfirmed") is True
+            or order_for_route.get("destinationWarehouseReceivedAt")
+            or order_for_route.get("destinationReceivedAt")
+            or order_for_route.get("physicalReceiptConfirmed") is True
+            or transfer_status_values.intersection({
+                "destination_warehouse_received", "received_at_destination",
+                "received_at_warehouse", "destination_received",
+            })
+        )
+        # Once a warehouse-to-warehouse shipment is received, classify the
+        # final-mile route from this warehouse's district. The order's
+        # sourceWarehouseDistrict/sourceDistrict still describe the original
+        # dispatch warehouse and must not control the receiving warehouse UI.
+        # This endpoint lists outgoing rows owned by the authenticated
+        # warehouse. Therefore that warehouse's registered district is the
+        # operational origin for every row in this response, not just rows
+        # whose legacy receipt flags happen to be populated. Parent order
+        # sourceWarehouseDistrict/sourceDistrict fields describe the original
+        # fulfillment source and may be stale after a warehouse transfer.
+        classification_origin_district = source_district or order_source_district
+        category = (
+            classify_farmer_fulfillment_route(
+                calculated_distance, threshold, classification_origin_district, destination_district,
+                direct_configured, len(source_ids) > 1,
+            )
+            if has_complete_delivery_address
+            else "needs_location"
+        )
+        # A confirmed destination receipt ends the inter-district warehouse
+        # leg. The logged-in warehouse is now the physical source for final-mile
+        # routing, so never look for another destination warehouse. Its own
+        # registered district must match the customer's delivery district;
+        # otherwise keep the order in Route Review for a genuine mismatch.
+        if destination_receipt_confirmed:
+            received_warehouse_district = (
+                source_district
+                or str(item.get("destinationWarehouseDistrict") or order_for_route.get("destinationWarehouseDistrict") or "").strip()
+            )
+            if has_complete_delivery_address and received_warehouse_district and destination_district:
+                order_source_district = received_warehouse_district
+                normalized_received_district = normalize_collection_district(received_warehouse_district)
+                normalized_customer_district = normalize_collection_district(destination_district)
+                if normalized_received_district and normalized_customer_district:
+                    # A complete address in another district is a valid
+                    # inter-district route, not missing location data. If the
+                    # previous receipt landed at the wrong district warehouse,
+                    # route it onward to the registered warehouse for the
+                    # customer's actual delivery district.
+                    category = (
+                        "same_district"
+                        if normalized_received_district == normalized_customer_district
+                        else "inter_district"
+                    )
+                item.update({
+                    "currentWarehouseRole": "destination",
+                    "currentWarehouseDistrict": received_warehouse_district,
+                    "dispatchOriginDistrict": received_warehouse_district,
+                    "destinationWarehouseDistrict": received_warehouse_district,
+                    "physicalReceiptConfirmed": True,
+                })
+        # For a complete address in the same verified district, missing or
+        # unusable coordinates must not force Route Review. The safe route is
+        # the district's Local Hub; only a verified distance <= threshold is
+        # eligible for Nearby Direct Delivery.
+        if (
+            has_complete_delivery_address
+            and not destination_receipt_confirmed
+            and category == "needs_location"
+            and order_source_district
+            and destination_district
+            and order_source_district.strip().casefold() == destination_district.strip().casefold()
+        ):
+            category = "same_district"
+        route_data_complete = (
+            has_complete_delivery_address
+            and category in ("nearby", "same_district", "inter_district", "multi_warehouse")
+        )
         reason = (
-            "Customer delivery coordinates or district could not be resolved from the order snapshot or saved address"
+            "Customer delivery address is incomplete. Verify the street address, locality and delivery district."
+            if not has_complete_delivery_address
+            else "Customer delivery coordinates or district could not be resolved from the order snapshot or saved address"
             if category == "needs_location"
             else "Nearby delivery is within the threshold, but direct warehouse-to-customer delivery is not configured"
             if category == "route_review"
             else None
         )
         item.update({
+            # Keep every route-category field consumed by legacy/current UI
+            # clients synchronized so an old same_district value cannot win.
             "routeCategory": category,
+            "warehouseRouteCategory": category,
+            "farmerFulfillmentRouteType": category,
+            "farmerFulfillmentRouteCategory": category,
+            "deliveryPartnerRoute": category,
             "routeDataComplete": route_data_complete,
             "routeDistanceKm": calculated_distance,
             "nearbyThresholdKm": threshold,
-            "sourceDistrict": source_district or None,
+            # Publish the authenticated warehouse as the current operational
+            # warehouse for every row in this queue. The browser must not fall
+            # back to the original source warehouse after destination receipt.
+            "currentWarehouseId": str(warehouse.get("_id") or ""),
+            "currentWarehouseDistrict": source_district or None,
+            "currentWarehouseRole": "destination" if destination_receipt_confirmed else "source",
+            "sourceDistrict": order_source_district or None,
+            "routeOriginDistrict": normalize_collection_district(classification_origin_district) or None,
+            "routeDestinationDistrict": normalize_collection_district(destination_district) or None,
+            "routeClassificationBasis": (
+                "receiving_warehouse_settings_vs_customer_delivery_address"
+                if destination_receipt_confirmed
+                else "assigned_warehouse_settings_vs_customer_delivery_address"
+            ),
+            "dispatchOriginDistrict": classification_origin_district or None,
             "destinationDistrict": destination_district or None,
+            "deliveryDistrict": destination_district or None,
+            "customerDistrict": destination_district or None,
+            "deliveryLocation": _make_json_safe(destination_location),
+            "deliveryCoordinatesApproximate": approximate_delivery_point,
+            "deliveryAddress": _make_json_safe(resolved_address),
             "directDeliveryConfigured": direct_configured,
             "routeDecisionReason": reason,
         })
+
+        # Resolve the inter-district destination from the registered physical
+        # warehouse district, not the customer address text or a service-area
+        # fallback. The dispatch UI must show the same warehouse that assignment
+        # will use; never silently select an unrelated regional warehouse.
+        if category == "inter_district" and destination_district:
+            resolved_destination = await warehouse_for_district(
+                destination_district,
+                exclude_warehouse_id=str(warehouse["_id"]),
+                allow_regional_fallback=False,
+                physical_district_only=True,
+            )
+            if resolved_destination:
+                resolved_id = str(resolved_destination.get("_id") or "")
+                resolved_name = resolved_destination.get("name") or resolved_destination.get("warehouseName") or "Destination Warehouse"
+                item.update({
+                    "destinationWarehouseId": resolved_id,
+                    "destinationWarehouseName": resolved_name,
+                    "assignedDestinationWarehouseId": resolved_id,
+                    "assignedDestinationWarehouseName": resolved_name,
+                    "destinationWarehouseDistrict": destination_district,
+                    "destinationWarehouseResolutionStatus": "verified",
+                    "destinationWarehouseResolutionSource": "warehouse_physical_district",
+                })
+            else:
+                item.update({
+                    "destinationWarehouseId": "",
+                    "destinationWarehouseName": "",
+                    "assignedDestinationWarehouseId": "",
+                    "assignedDestinationWarehouseName": "",
+                    "destinationWarehouseResolutionStatus": "not_found_or_ambiguous",
+                    "routeDataComplete": False,
+                    "routeDecisionReason": (
+                        f"No unique active warehouse is registered in {destination_district}. "
+                        "Verify Warehouse Settings before assigning this transfer."
+                    ),
+                })
     for item in outgoing:
-        item["id"] = str(item["_id"])
+        # Rows backed by outgoing_stock have MongoDB _id. Rows synthesized
+        # from a confirmed destination-warehouse receipt intentionally use the
+        # parent order ID as their stable UI ID and do not have an outgoing
+        # stock document at this warehouse. Preserve that ID instead of
+        # indexing item["_id"] and raising KeyError.
+        row_id = item.get("_id") or item.get("id") or item.get("orderId")
+        if row_id:
+            item["id"] = str(row_id)
+        else:
+            logger.warning(
+                "Skipping outgoing response ID for row without _id/id/orderId: %s",
+                item.get("orderNumber") or "unknown order",
+            )
+            item["id"] = ""
     # MongoDB documents contain ObjectId values in _id/orderId/productId and
     # optional references. Convert every nested value before FastAPI serializes
     # the response; otherwise this endpoint can raise a 500, which browsers
@@ -9598,8 +14123,44 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
         authorized = str(order.get("consolidationWarehouseId") or "") == warehouse_id
         ready = str(order.get("consolidationStatus") or "") == "hub_handoff_pending"
     elif mode == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        authorized = str(order.get("destinationWarehouseId") or "") == warehouse_id
-        ready = str(order.get("transferStatus") or "") == "hub_handoff_pending"
+        # Authorize against the received destination leg, not only the legacy
+        # denormalized order field. This keeps handoff and team assignment
+        # consistent for older orders with stale destinationWarehouseId values.
+        received_destination_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": ObjectId(order_id), "legType": "warehouse_to_destination_warehouse",
+            "destinationWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "status": "received_at_destination", "deletedAt": None,
+        })
+        receipt_snapshot_matches = (
+            str(order.get("currentWarehouseId") or "") == warehouse_id
+            and str(order.get("currentWarehouseRole") or "") == "destination"
+            and str(order.get("transferStatus") or "") == "destination_warehouse_received"
+            and bool(order.get("destinationWarehouseReceivedAt"))
+        )
+        operational_receipt = None
+        for collection_name in ("incoming_stock", "warehouse_collections"):
+            operational_receipt = await MongoDB.get_collection(collection_name).find_one({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "$or": [
+                    {"warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                    {"currentWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                ],
+                "status": {"$in": ["received", "stored", "quality_approved", "ready_for_dispatch"]},
+                "deletedAt": None,
+            })
+            if operational_receipt:
+                break
+        operational_receipt_matches = bool(operational_receipt) and (
+            str(operational_receipt.get("currentWarehouseId") or operational_receipt.get("warehouseId") or "") == warehouse_id
+            or str(operational_receipt.get("warehouseId") or "") == warehouse_id
+        )
+        authorized = bool(received_destination_leg) or receipt_snapshot_matches or operational_receipt_matches
+        ready = (
+            str(order.get("transferStatus") or "") == "hub_handoff_pending"
+            or bool(received_destination_leg)
+            or receipt_snapshot_matches
+            or operational_receipt_matches
+        )
     else:
         authorized = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "") == warehouse_id
         ready = str(order.get("transferStatus") or "") == "hub_handoff_pending"
@@ -9621,7 +14182,7 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
         raise HTTPException(status_code=409, detail="Create the local-hub transfer first, then assign the pickup team")
     if str(transfer.get("status") or "") == "received":
         raise HTTPException(status_code=409, detail="The local hub has already received this order")
-    if str(transfer.get("status") or "") not in ("in_transit", "assigned"):
+    if str(transfer.get("status") or "") not in ("awaiting_team_assignment", "in_transit", "assigned"):
         raise HTTPException(status_code=409, detail=f"Transfer cannot be assigned from status {transfer.get('status')}")
     required_capacity = float(transfer.get("quantity") or 0)
     vehicle_profile = await delivery_repository.get_by_id(profile_id)
@@ -9642,7 +14203,7 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
         raise HTTPException(status_code=409, detail="A pickup team is already assigned to this transfer")
     now = datetime.utcnow()
     await transfer_collection.update_one(
-        {"_id": transfer["_id"], "status": "in_transit"},
+        {"_id": transfer["_id"], "status": {"$in": ["awaiting_team_assignment", "in_transit", "assigned"]}},
         {"$set": {
             "status": "assigned",
             "assignedDeliveryPartnerId": ObjectId(profile_id),
@@ -9674,6 +14235,7 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
 @router.post("/me/outgoing/{outgoing_id}/inter-district-dispatch")
 async def dispatch_ordinary_inter_district_order(
     outgoing_id: str,
+    delivery_partner_id: Optional[str] = Query(None, alias="deliveryPartnerId"),
     current_user: dict = Depends(get_current_user),
 ):
     """Assign a real destination warehouse and approved transfer team before dispatching a warehouse order."""
@@ -9711,14 +14273,35 @@ async def dispatch_ordinary_inter_district_order(
         raise HTTPException(status_code=409, detail="Customer delivery district is missing. Complete the delivery address before dispatch.")
 
     all_outgoing = await outgoing_stock_repository.find_many({
-        "orderId": ObjectId(order_id), "warehouseId": ObjectId(warehouse_id), "deletedAt": None
+        "orderId": {"$in": [ObjectId(order_id), order_id]},
+        "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+        "deletedAt": None,
     }, skip=0, limit=1000)
     if not all_outgoing:
         raise HTTPException(status_code=409, detail="No outgoing shipment lines exist for this order.")
     if any(float(row.get("quantity") or 0) <= 0 for row in all_outgoing):
         raise HTTPException(status_code=409, detail="One or more shipment lines have an invalid quantity.")
-    if any(str(row.get("status") or "pending") not in {"pending", "packed", "dispatched"} for row in all_outgoing):
-        raise HTTPException(status_code=409, detail="Every shipment line must be packed and ready for dispatch.")
+    # Use the same authoritative packing audit as the single-order dispatch flow.
+    # Older outgoing rows may already be labelled ready_for_dispatch after packing;
+    # the verified packing task + complete outgoing quantities are the source of truth.
+    audit = await warehouse_fulfillment_check(order_id, current_user)
+    audit_data = audit.get("data") or {}
+    if not audit_data.get("readyForDispatch"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Packing is not fully verified for this order. Complete and verify every shipment line before assigning a transfer partner.",
+                "packingComplete": audit_data.get("packingComplete", False),
+                "allPackingVerified": audit_data.get("allPackingVerified", False),
+                "outgoingComplete": audit_data.get("outgoingComplete", False),
+                "shortagePending": audit_data.get("shortagePending", False),
+                "missingItems": audit_data.get("missingItems", []),
+                "missingOutgoing": audit_data.get("missingOutgoing", []),
+            },
+        )
+    dispatchable_line_statuses = {"pending", "packed", "ready_for_dispatch", "dispatched"}
+    if any(str(row.get("status") or "pending").strip().lower() not in dispatchable_line_statuses for row in all_outgoing):
+        raise HTTPException(status_code=409, detail="One or more shipment lines are not in a dispatchable packing state.")
 
     required_capacity = sum(float(row.get("quantity") or 0) for row in all_outgoing)
     destination = await warehouse_for_district(
@@ -9736,18 +14319,27 @@ async def dispatch_ordinary_inter_district_order(
         raise HTTPException(status_code=409, detail="A valid destination warehouse in the delivery district could not be resolved.")
 
     teams = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
+    if delivery_partner_id and not ObjectId.is_valid(delivery_partner_id):
+        raise HTTPException(status_code=400, detail="Invalid transfer partner ID")
     eligible_team = None
     for member in teams:
         partner_id = str(member.get("deliveryPartnerId") or "")
         user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or "")
         capacity = float(member.get("capacity") or member.get("vehicleCapacity") or 0)
+        if delivery_partner_id and partner_id != delivery_partner_id:
+            continue
         if ObjectId.is_valid(partner_id) and ObjectId.is_valid(user_id) and capacity >= required_capacity:
             eligible_team = member
             break
     if not eligible_team:
         raise HTTPException(
             status_code=409,
-            detail=f"Destination warehouse {destination.get('name') or destination.get('warehouseName') or destination_id} was found, but no approved source-warehouse transfer team has valid accounts and enough capacity for {required_capacity:g} units. Approve/configure a suitable team, then retry.",
+            detail=(
+                f"The selected transfer partner is not approved, does not have valid accounts, "
+                f"or lacks capacity for {required_capacity:g} units."
+                if delivery_partner_id
+                else f"Destination warehouse {destination.get('name') or destination.get('warehouseName') or destination_id} was found, but no approved source-warehouse transfer team has valid accounts and enough capacity for {required_capacity:g} units. Approve/configure a suitable team, then retry."
+            ),
         )
 
     now = datetime.utcnow()
@@ -9789,31 +14381,47 @@ async def dispatch_ordinary_inter_district_order(
             })
     await order_repository.update({"_id": ObjectId(order_id)}, {
         "destinationWarehouseId": ObjectId(destination_id),
+        "destinationWarehouseName": destination.get("name") or destination.get("warehouseName") or "Destination Warehouse",
         "destinationDistrict": destination_district,
         "warehouseTransferId": transfer["_id"],
         "warehouseTransferTeamId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
-        "warehouseFulfillmentStage": "delivery_decision",
+        "assignedTransferPartnerId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
+        "assignedTransferPartnerUserId": ObjectId(str(eligible_team.get("userId") or eligible_team.get("deliveryPartnerUserId"))),
+        "transferAssignedAt": now,
+        "transferStatus": "destination_warehouse_transfer_assigned",
+        "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
         "deliveryPartnerRoute": "long_distance",
         "updatedAt": now,
     })
 
-    refreshed_rows = await outgoing_stock_repository.find_many({
-        "orderId": ObjectId(order_id), "warehouseId": ObjectId(warehouse_id), "deletedAt": None
-    }, skip=0, limit=1000)
-    for row in refreshed_rows:
-        if str(row.get("status") or "pending") == "dispatched":
-            continue
-        updated = await WarehouseService.update_outgoing_status(
-            str(row["_id"]), "dispatched", warehouse_id,
-            {"notes": f"Inter-district transfer assigned to {destination.get('name') or destination.get('warehouseName') or destination_id}; transfer team assigned."},
-        )
-        if not updated:
-            raise HTTPException(status_code=409, detail="Destination and team were assigned, but warehouse dispatch could not be completed. Refresh the order and inspect its packing/route status before retrying.")
-    await transfers.update_one({"_id": transfer["_id"]}, {"$set": {"status": "in_transit", "dispatchedAt": now, "updatedAt": now}})
+    # Assignment is not departure. Keep outgoing stock in Ready for Dispatch;
+    # the delivery partner's explicit Start Transfer action changes it to dispatched.
+    await outgoing_stock_repository.collection.update_many(
+        {"orderId": {"$in": [ObjectId(order_id), order_id]},
+         "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+         "deletedAt": None},
+        {"$set": {
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationDistrict": destination_district,
+            "assignedTransferPartnerId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
+            "assignedPartnerUserId": ObjectId(str(eligible_team.get("userId") or eligible_team.get("deliveryPartnerUserId"))),
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "transferLegId": transfer["_id"],
+            "updatedAt": now,
+        }},
+    )
+    await transfers.update_one({"_id": transfer["_id"]}, {"$set": {
+        "status": "assigned",
+        "transferTeamId": ObjectId(str(eligible_team.get("deliveryPartnerId"))),
+        "transferTeamUserId": ObjectId(str(eligible_team.get("userId") or eligible_team.get("deliveryPartnerUserId"))),
+        "transferTeamName": eligible_team.get("name") or eligible_team.get("fullName") or "Warehouse Transfer Team",
+        "assignedAt": now,
+        "updatedAt": now,
+    }})
     await order_repository.append_tracking_event(
-        order_id, "warehouse_inter_district_dispatched",
-        "Inter-district warehouse transfer dispatched",
-        f"Shipment dispatched from source warehouse to {destination.get('name') or destination.get('warehouseName') or destination_id} in {destination_district}.",
+        order_id, "warehouse_inter_district_partner_assigned",
+        "Inter-district transfer partner assigned",
+        f"{eligible_team.get('name') or eligible_team.get('fullName') or 'Transfer partner'} was assigned to transfer this order from the source warehouse to {destination.get('name') or destination.get('warehouseName') or destination_id} in {destination_district}. The transfer has not started yet.",
         actor_id=str(current_user["_id"]), actor_role="warehouse",
         metadata={"transferId": str(transfer["_id"]), "destinationWarehouseId": destination_id, "destinationDistrict": destination_district, "transferTeamId": str(eligible_team.get("deliveryPartnerId"))},
     )
@@ -9826,8 +14434,645 @@ async def dispatch_ordinary_inter_district_order(
         "destinationDistrict": destination_district,
         "transferTeamId": str(eligible_team.get("deliveryPartnerId")),
         "transferTeamName": eligible_team.get("name") or eligible_team.get("fullName") or "Warehouse Transfer Team",
-        "status": "in_transit",
-    }, "message": "Destination warehouse and approved transfer team assigned; inter-district shipment dispatched."}
+        "status": "assigned",
+    }, "message": "Destination warehouse and approved transfer partner assigned. The transfer partner must start the trip from Delivery Partner > Warehouse Transfer Routes."}
+
+
+@router.post("/me/local-hubs/{hub_id}/assign-partner")
+async def assign_same_district_local_hub_partner(
+    hub_id: str,
+    data: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign a warehouse-approved transfer partner to move received orders to a Local Hub."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can assign Local Hub transfers")
+    if not ObjectId.is_valid(hub_id):
+        raise HTTPException(status_code=400, detail="Invalid Local Hub ID")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Source warehouse not found")
+    hub = await MongoDB.get_collection("fulfillment_hubs").find_one({
+        "_id": ObjectId(hub_id), "isLocalFulfillmentHub": True,
+        "isActive": True, "approvalStatus": "approved", "deletedAt": None,
+    })
+    if not hub:
+        raise HTTPException(status_code=404, detail="Approved and active Local Hub not found")
+
+    order_ids = data.get("orderIds") or []
+    partner_id = str(data.get("deliveryPartnerId") or "").strip()
+    if not order_ids or not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Select at least one order and an approved transfer partner")
+
+    warehouse_id = str(warehouse["_id"])
+    members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
+    member = next((row for row in members if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+    if not member:
+        raise HTTPException(status_code=403, detail="The selected partner is not an approved member of this warehouse pickup team")
+    partner_profile = await delivery_repository.get_by_id(partner_id)
+    if not partner_profile or partner_profile.get("deletedAt") or not partner_profile.get("isVerified"):
+        raise HTTPException(status_code=409, detail="The selected delivery partner is not verified or active")
+    partner_user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or partner_profile.get("userId") or "")
+    if not ObjectId.is_valid(partner_user_id):
+        raise HTTPException(status_code=409, detail="The selected delivery partner has no valid login account")
+
+    transfers = MongoDB.get_collection("warehouse_order_transfers")
+    outgoing = MongoDB.get_collection("outgoing_stock")
+    now = datetime.utcnow()
+    assignments = []
+    for raw_id in order_ids:
+        order_id = str(raw_id or "").strip()
+        if not ObjectId.is_valid(order_id):
+            raise HTTPException(status_code=400, detail="One or more selected orders has an invalid ID")
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or "")
+        if current_warehouse_id != warehouse_id and not outgoing_rows:
+            raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not currently assigned to this warehouse")
+        # Destination receipt / packing stage is the authoritative readiness
+        # signal here. transferStatus can still describe the previous
+        # warehouse-to-warehouse leg and must not block the next Local Hub leg.
+        order_status = str(
+            order.get("warehouseFulfillmentStage")
+            or order.get("transferStatus")
+            or order.get("status")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        if order_status not in {
+            "destination_warehouse_received", "destination_warehouse_transfer_received",
+            "received_at_destination", "destination_received", "received",
+            "ready_for_dispatch", "ready_to_dispatch", "packed",
+            "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
+            "destination_warehouse_quality_approved",
+        }:
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'}). Confirm destination receipt and packing readiness, then refresh.")
+
+        existing = await transfers.find_one({
+            "orderId": ObjectId(order_id), "sourceWarehouseId": ObjectId(warehouse_id),
+            "destinationFacilityType": "local_hub",
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1)])
+        if existing and str(existing.get("status") or "").lower() in {"in_transit", "arrived_at_destination", "received_at_destination", "received"}:
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} already has an active or completed Local Hub transfer")
+        transfer_doc = {
+            "orderId": ObjectId(order_id), "orderNumber": order.get("orderNumber") or order_id,
+            "sourceWarehouseId": ObjectId(warehouse_id),
+            "sourceWarehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Source Warehouse",
+            "destinationWarehouseId": ObjectId(hub_id),
+            "destinationWarehouseName": hub.get("name") or hub.get("hubName") or "Local Hub",
+            "destinationFacilityType": "local_hub", "localHubId": ObjectId(hub_id),
+            "localHubName": hub.get("name") or hub.get("hubName") or "Local Hub",
+            "transferTeamId": ObjectId(partner_id), "transferTeamUserId": ObjectId(partner_user_id),
+            "assignedDeliveryPartnerId": ObjectId(partner_id), "assignedPartnerUserId": ObjectId(partner_user_id),
+            "assignedPartnerName": partner_profile.get("name") or member.get("name") or "Delivery Partner",
+            "transferVehicleNumber": partner_profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
+            "transferVehicleType": partner_profile.get("vehicleType") or member.get("vehicleType") or "",
+            "status": "assigned", "assignedAt": now,
+            "assignedBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
+        }
+        if existing:
+            await transfers.update_one({"_id": existing["_id"]}, {"$set": transfer_doc})
+            transfer_id = str(existing["_id"])
+        else:
+            transfer_doc["createdAt"] = now
+            inserted = await transfers.insert_one(transfer_doc)
+            transfer_id = str(inserted.inserted_id)
+
+        await order_repository.update({"_id": ObjectId(order_id)}, {
+            "localHubId": ObjectId(hub_id), "localHubName": transfer_doc["localHubName"],
+            "destinationFacilityType": "local_hub",
+            "assignedTransferPartnerId": ObjectId(partner_id),
+            "assignedTransferPartnerUserId": ObjectId(partner_user_id),
+            "assignedTransferPartnerName": transfer_doc["assignedPartnerName"],
+            "transferStatus": "local_hub_partner_assigned",
+            "warehouseFulfillmentStage": "local_hub_partner_assigned",
+            "transferAssignedAt": now, "updatedAt": now,
+        })
+        await outgoing.update_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, {"$set": {
+            "destinationWarehouseId": ObjectId(hub_id),
+            "destinationWarehouseName": transfer_doc["localHubName"],
+            "destinationFacilityType": "local_hub",
+            "localHubId": ObjectId(hub_id), "localHubName": transfer_doc["localHubName"],
+            "assignedDeliveryPartnerId": ObjectId(partner_id),
+            "assignedPartnerUserId": ObjectId(partner_user_id),
+            "transferStatus": "local_hub_partner_assigned",
+            "transferId": ObjectId(transfer_id), "updatedAt": now,
+        }})
+        assignments.append({"orderId": order_id, "transferId": transfer_id, "status": "assigned", "localHubName": transfer_doc["localHubName"]})
+
+    return {"success": True, "data": {"assignments": assignments}, "message": f"Transfer partner assigned to {len(assignments)} order(s). The partner can now see them in Delivery Partner > Warehouse Transfer Routes."}
+
+
+@router.post("/me/local-hubs/{hub_id}/orders/{order_id}/dispatch")
+async def authorize_same_district_local_hub_dispatch(
+    hub_id: str,
+    order_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record dispatch authorization without marking the partner's trip as started."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can authorize Local Hub dispatch")
+    if not ObjectId.is_valid(hub_id) or not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid Local Hub or order ID")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    transfers = MongoDB.get_collection("warehouse_order_transfers")
+    transfer = await transfers.find_one({
+        "orderId": ObjectId(order_id),
+        "sourceWarehouseId": ObjectId(str(warehouse["_id"])),
+        "destinationWarehouseId": ObjectId(hub_id),
+        "destinationFacilityType": "local_hub",
+        "status": "assigned",
+        "deletedAt": {"$in": [None, False, ""]},
+    })
+    if not transfer:
+        raise HTTPException(status_code=409, detail="Assign a transfer partner before authorizing this Local Hub transfer")
+    now = datetime.utcnow()
+    await transfers.update_one({"_id": transfer["_id"], "status": "assigned"}, {
+        "$set": {"dispatchAuthorizedAt": now, "dispatchAuthorizedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}
+    })
+    return {"success": True, "data": {"transferId": str(transfer["_id"]), "status": "assigned"}, "message": "Local Hub transfer authorized. The partner must press Start Transfer to begin the journey."}
+
+
+@router.get("/me/warehouse-fulfillment-transfers/available-partners")
+@router.get("/me/farmer-fulfillment-warehouse-transfers/available-partners")
+async def get_warehouse_transfer_partners(current_user: dict = Depends(get_current_user)):
+    """Return only approved delivery partners attached to this source warehouse."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view transfer partners")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    warehouse_id = str(warehouse["_id"])
+    members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
+    result = []
+    seen = set()
+    for member in members:
+        partner_id = str(member.get("deliveryPartnerId") or "")
+        if not ObjectId.is_valid(partner_id) or partner_id in seen:
+            continue
+        seen.add(partner_id)
+        profile = await delivery_repository.get_by_id(partner_id)
+        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+            continue
+        user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or profile.get("userId") or "")
+        user = await UserService.get_user_by_id(user_id) if ObjectId.is_valid(user_id) else None
+        name = (
+            f"{(user or {}).get('firstName', '')} {(user or {}).get('lastName', '')}".strip()
+            or profile.get("name") or member.get("name") or "Delivery Partner"
+        )
+        capacity = (
+            member.get("capacity") or member.get("vehicleCapacity")
+            or profile.get("capacity") or profile.get("maxCapacityKg")
+            or profile.get("vehicleCapacity") or profile.get("maxWeightKg") or 0
+        )
+        result.append({
+            "id": partner_id,
+            "name": name,
+            "phone": (user or {}).get("phone") or profile.get("phone") or "",
+            "vehicleType": profile.get("vehicleType") or member.get("vehicleType") or "",
+            "vehicleNumber": profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
+            "vehicleCapacity": float(capacity or 0),
+            "isAvailable": bool(profile.get("isAvailable", True)) and profile.get("status") in ("available", None),
+            "membershipId": str(member.get("_id") or ""),
+        })
+    return {"success": True, "data": result}
+
+
+@router.post("/me/warehouse-fulfillment-transfers/assign-partner")
+@router.post("/me/farmer-fulfillment-warehouse-transfers/assign-partner")
+async def assign_warehouse_transfer_partners(
+    data: WarehouseTransferPartnerAssignmentRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign selected approved partners to one or more inter-district orders.
+
+    A transfer leg is the canonical record consumed by the Delivery Partner
+    Warehouse Transfer Routes screen and its existing start/arrival actions.
+    All validation is completed before any order or leg is mutated.
+    """
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can assign transfer partners")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    source_id = str(warehouse["_id"])
+    source_name = warehouse.get("name") or warehouse.get("warehouseName") or "Source Warehouse"
+    legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+    warehouses = MongoDB.get_collection("warehouses")
+    now = datetime.utcnow()
+
+    prepared = []
+    group_totals = {}
+    for selection in data.orders:
+        order_id = str(selection.orderId).strip()
+        partner_id = str(selection.deliveryPartnerId).strip()
+        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(partner_id):
+            raise HTTPException(status_code=400, detail="Every selected order and delivery partner must have a valid database ID")
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+
+        # A physically received destination-warehouse order has completed its
+        # inter-district leg. It must continue to Local Hub, never be assigned
+        # to another warehouse transfer partner.
+        received_destination_leg = await legs.find_one({
+            "orderId": ObjectId(order_id),
+            "legType": "warehouse_to_destination_warehouse",
+            "status": "received_at_destination",
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        received_destination_snapshot = (
+            str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+            and bool(order.get("destinationWarehouseReceivedAt"))
+            and str(order.get("transferStatus") or "").strip().lower() in {
+                "destination_warehouse_received", "received_at_destination", "destination_received",
+            }
+        )
+        if received_destination_leg or received_destination_snapshot:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Order {order.get('orderNumber') or order_id} has already been received at its destination district warehouse. Continue with the Local Hub transfer; another warehouse transfer is not allowed.",
+            )
+
+        actual_source_id = str(
+            order.get("sourceWarehouseId") or order.get("warehouseId")
+            or order.get("fulfillmentWarehouseId") or ""
+        )
+        if actual_source_id != source_id:
+            # Warehouse-fulfilled orders can establish source ownership through
+            # their outgoing-stock rows when the legacy order snapshot is stale.
+            outgoing_filter = {
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": None,
+            }
+            outgoing_rows = await outgoing_stock_repository.find_many(outgoing_filter, skip=0, limit=1000)
+            if not outgoing_rows:
+                raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not owned by this source warehouse")
+            actual_source_id = source_id
+        else:
+            outgoing_rows = await outgoing_stock_repository.find_many({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": None,
+            }, skip=0, limit=1000)
+
+        destination_address = order.get("deliveryAddress") if isinstance(order.get("deliveryAddress"), dict) else {}
+        shipping_address = order.get("shippingAddress") if isinstance(order.get("shippingAddress"), dict) else {}
+        destination_district = str(
+            order.get("destinationDistrict") or order.get("deliveryDistrict")
+            or destination_address.get("district") or destination_address.get("districtName")
+            or shipping_address.get("district") or shipping_address.get("districtName")
+            or order.get("customerDistrict") or ""
+        ).strip()
+        if not destination_district:
+            raise HTTPException(status_code=409, detail=f"Delivery district is missing for {order.get('orderNumber') or order_id}")
+
+        requested_destination_id = str(selection.destinationWarehouseId or order.get("destinationWarehouseId") or "")
+        # Always resolve by the warehouse's registered physical district. A
+        # stale but valid warehouse ID must not override the delivery district.
+        destination = await warehouse_for_district(
+            destination_district,
+            exclude_warehouse_id=source_id,
+            allow_regional_fallback=False,
+            physical_district_only=True,
+        )
+        destination_id = str((destination or {}).get("_id") or "")
+        if not destination or not ObjectId.is_valid(destination_id) or destination_id == source_id:
+            raise HTTPException(
+                status_code=409,
+                detail=f"No unique active physical warehouse is registered in {destination_district}. Correct Warehouse Settings before assigning this transfer.",
+            )
+        if requested_destination_id and requested_destination_id != destination_id:
+            logger.warning(
+                "Ignoring stale destination warehouse %s for order %s; district %s resolves to %s",
+                requested_destination_id, order_id, destination_district, destination_id,
+            )
+        resolved_destination_district = str(
+            destination.get("district") or destination.get("districtName")
+            or ((destination.get("address") or {}).get("district") if isinstance(destination.get("address"), dict) else "")
+            or destination_district
+        ).strip()
+        source_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        source_district = str(warehouse.get("district") or source_address.get("district") or "").strip()
+        if source_district and source_district.casefold() == resolved_destination_district.casefold():
+            raise HTTPException(status_code=409, detail=f"{order.get('orderNumber') or order_id} is not an inter-district transfer")
+
+        members = await warehouse_pickup_team_repository.get_approved_members(source_id)
+        member = next((row for row in members if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+        if not member:
+            raise HTTPException(status_code=403, detail=f"The selected partner is not an approved transfer partner for {source_name}")
+        profile = await delivery_repository.get_by_id(partner_id)
+        if not profile:
+            raise HTTPException(status_code=404, detail=f"Delivery partner profile {partner_id} was not found")
+        # The delivery-partner profile is the canonical link to the login account.
+        # Membership userId is retained as a legacy fallback only.
+        partner_user_id = str(profile.get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
+        if not ObjectId.is_valid(partner_user_id):
+            raise HTTPException(status_code=409, detail=f"The selected partner {partner_id} has no valid login account")
+        if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
+            raise HTTPException(status_code=409, detail=f"{profile.get('name') or 'Selected partner'} is currently unavailable")
+
+        is_farmer_fulfillment = str(order.get("logisticsMode") or "").strip().lower() == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner"
+        if is_farmer_fulfillment:
+            incoming = await _get_farmer_fulfillment_incoming_rows(order, source_id)
+            if not incoming:
+                raise HTTPException(status_code=409, detail=f"Confirm Incoming Stock receipt for {order.get('orderNumber') or order_id} before assigning its transfer partner")
+            for receipt in incoming:
+                receipt_status = str(receipt.get("status") or "").strip().lower()
+                received = next((receipt.get(key) for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty") if receipt.get(key) is not None), None)
+                expected = float(receipt.get("quantity") or receipt.get("expectedQuantity") or receipt.get("plannedQuantity") or 0)
+                if received is None:
+                    received = expected if receipt_status in ("received", "stored") else 0
+                if receipt_status not in ("received", "stored") or float(received or 0) + 1e-9 < expected:
+                    raise HTTPException(status_code=409, detail=f"Complete physical receipt for {order.get('orderNumber') or order_id} before assigning its transfer partner")
+            if not farmer_receipts_quality_approved(incoming):
+                raise HTTPException(status_code=409, detail=f"Quality approval is required for {order.get('orderNumber') or order_id} before transfer assignment")
+            quantity = sum(float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("actualReceivedQuantity") or row.get("actualQuantityReceived") or row.get("receivedQty") or row.get("quantity") or row.get("expectedQuantity") or 0) for row in incoming)
+        else:
+            reconciliation_lines = []
+            transfer_states = _normalized_transfer_statuses(order, *outgoing_rows)
+            arrived_states = {
+                "arrived",
+                "arrived_at_destination",
+                "destination_arrived",
+                "awaiting_destination_receipt",
+                "destination_warehouse_arrived_pending_receipt",
+                "received",
+                "received_at_destination",
+                "destination_warehouse_received",
+            }
+            in_transit_states = {
+                "in_transit",
+                "started",
+                "transfer_in_transit",
+                "destination_warehouse_transfer_in_transit",
+            }
+            if transfer_states.intersection(arrived_states):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Transfer for {order.get('orderNumber') or order_id} has already arrived at the destination warehouse and cannot be reassigned",
+                )
+            if transfer_states.intersection(in_transit_states):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Transfer for {order.get('orderNumber') or order_id} has already started and cannot be reassigned",
+                )
+            fulfillment_audit = await warehouse_fulfillment_check(order_id, current_user)
+            if not (fulfillment_audit.get("data") or {}).get("readyForDispatch"):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Packing is not fully verified for {order.get('orderNumber') or order_id}. Complete and verify every shipment line before assigning a transfer partner.",
+                )
+            if not outgoing_rows:
+                packing_tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+                linked_task_id = str(order.get("packingTaskId") or "")
+                reconciliation_task = next(
+                    (
+                        task for task in packing_tasks
+                        if str(task.get("warehouseId") or "") == source_id
+                        and str(task.get("_id") or task.get("id") or "") == linked_task_id
+                        and task.get("verified") is True
+                    ),
+                    None,
+                )
+                if reconciliation_task is None:
+                    reconciliation_task = next(
+                        (
+                            task for task in packing_tasks
+                            if str(task.get("warehouseId") or "") == source_id
+                            and task.get("verified") is True
+                        ),
+                        None,
+                    )
+                packing_lines = (reconciliation_task or {}).get("packingItems") or []
+                reconciliation_lines = []
+                for line in packing_lines:
+                    packed_quantity = float(line.get("packedQuantity") or 0)
+                    required_quantity = float(line.get("quantityRequired") or 0)
+                    if packed_quantity + 1e-9 < required_quantity:
+                        reconciliation_lines = []
+                        break
+                    if packed_quantity <= 0:
+                        continue
+                    reconciliation_lines.append({
+                        "productId": str(line.get("productId") or ""),
+                        "variantId": str(line.get("variantId") or "") if line.get("variantId") else None,
+                        "quantity": packed_quantity,
+                    })
+                if not reconciliation_lines:
+                    raise HTTPException(status_code=409, detail=f"No outgoing shipment rows are available and no verified complete packing record exists for {order.get('orderNumber') or order_id}")
+                outgoing_rows = reconciliation_lines
+            if any(not _is_outgoing_transfer_ready(row) for row in outgoing_rows):
+                raise HTTPException(status_code=409, detail=f"Outgoing shipment for {order.get('orderNumber') or order_id} is not ready for transfer")
+            quantity = sum(float(row.get("quantity") or 0) for row in outgoing_rows)
+        if quantity <= 0:
+            raise HTTPException(status_code=409, detail=f"Shipment quantity is missing for {order.get('orderNumber') or order_id}")
+
+        group_key = partner_id
+        group_totals[group_key] = group_totals.get(group_key, 0.0) + quantity
+        existing_leg = await legs.find_one({
+            "orderId": ObjectId(order_id),
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "destinationWarehouseId": ObjectId(destination_id),
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        if existing_leg and str(existing_leg.get("status") or "") in ("in_transit", "arrived_at_destination", "received_at_destination"):
+            raise HTTPException(status_code=409, detail=f"Transfer for {order.get('orderNumber') or order_id} has already started and cannot be reassigned")
+        if existing_leg and str(existing_leg.get("assignedDeliveryPartnerId") or "") not in ("", partner_id, "None"):
+            raise HTTPException(status_code=409, detail=f"A different partner is already assigned to {order.get('orderNumber') or order_id}")
+        prepared.append({
+            "order": order, "orderId": order_id, "partnerId": partner_id,
+            "partnerUserId": partner_user_id, "profile": profile, "member": member,
+            "destination": destination, "destinationId": destination_id,
+            "destinationDistrict": resolved_destination_district,
+            "quantity": quantity, "existingLeg": existing_leg,
+            "isFarmerFulfillment": is_farmer_fulfillment,
+            "reconciliationLines": reconciliation_lines if not is_farmer_fulfillment else [],
+        })
+
+    # Validate aggregate vehicle capacity per destination/partner before writes.
+    for partner_id, required_weight in group_totals.items():
+        profile = next(row["profile"] for row in prepared if row["partnerId"] == partner_id)
+        vehicle_data = {**profile}
+        matching_member = next(row["member"] for row in prepared if row["partnerId"] == partner_id)
+        vehicle_data.update(matching_member)
+        if not passes_vehicle_type(vehicle_data, required_weight):
+            raise HTTPException(status_code=409, detail=f"Selected vehicle for {profile.get('name') or 'partner'} cannot carry {required_weight:g} kg")
+        _, committed_weight = await partner_commitment(partner_id)
+        if not passes_capacity(vehicle_data, committed_weight, required_weight):
+            raise HTTPException(status_code=409, detail=f"Selected partner has insufficient remaining vehicle capacity for {required_weight:g} kg")
+
+    assigned = []
+    notified = set()
+    for row in prepared:
+        order = row["order"]
+        order_id = row["orderId"]
+        partner_id = row["partnerId"]
+        partner_user_id = row["partnerUserId"]
+        destination = row["destination"]
+        destination_id = row["destinationId"]
+        member = row["member"]
+        profile = row["profile"]
+        existing_leg = row["existingLeg"]
+        leg_update = {
+            "orderId": ObjectId(order_id),
+            "orderNumber": order.get("orderNumber") or order_id,
+            "legType": "warehouse_to_destination_warehouse",
+            "sourceWarehouseId": ObjectId(source_id),
+            "sourceWarehouseName": source_name,
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationWarehouseName": destination.get("name") or destination.get("warehouseName") or "Destination Warehouse",
+            "destinationDistrict": row["destinationDistrict"],
+            "quantity": row["quantity"],
+            "status": "assigned",
+            "assignedDeliveryPartnerId": ObjectId(partner_id),
+            "assignedPartnerUserId": ObjectId(partner_user_id),
+            "assignedPartnerName": profile.get("name") or member.get("name") or "Delivery Partner",
+            "transferVehicleType": profile.get("vehicleType") or member.get("vehicleType") or "",
+            "transferVehicleNumber": profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
+            "assignedAt": now,
+            "assignedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+            "deletedAt": None,
+        }
+        if existing_leg:
+            await legs.update_one({"_id": existing_leg["_id"]}, {"$set": leg_update})
+            leg_id = str(existing_leg["_id"])
+        else:
+            leg_update["createdAt"] = now
+            inserted = await legs.insert_one(leg_update)
+            leg_id = str(inserted.inserted_id)
+        order_update = {
+            "destinationWarehouseId": ObjectId(destination_id),
+            "destinationWarehouseName": leg_update["destinationWarehouseName"],
+            "destinationDistrict": row["destinationDistrict"],
+            "transferStatus": "destination_warehouse_transfer_assigned",
+            "warehouseFulfillmentStage": "destination_warehouse_transfer_assigned",
+            "assignedTransferPartnerId": ObjectId(partner_id),
+            "assignedTransferPartnerUserId": ObjectId(partner_user_id),
+            "transferAssignedAt": now,
+            "transferAssignedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }
+        order_updated = await order_repository.update({"_id": ObjectId(order_id)}, order_update)
+        persisted_order = await order_repository.get_by_id(order_id)
+        if not order_updated or not persisted_order or str(persisted_order.get("warehouseFulfillmentStage") or "") != "destination_warehouse_transfer_assigned":
+            raise HTTPException(status_code=500, detail=f"Transfer leg was assigned but order status could not be persisted for {order.get('orderNumber') or order_id}")
+
+        # The warehouse dispatch list is backed by outgoing_stock rows, not only
+        # the parent order. Move every source-warehouse outgoing line out of
+        # ready_for_dispatch at the same time as the transfer-leg assignment.
+        # Otherwise the order reappears in the Ready for Dispatch queue.
+        if not row["isFarmerFulfillment"]:
+            outgoing_collection = MongoDB.get_collection("outgoing_stock")
+            outgoing_refs = [ObjectId(order_id), order_id]
+            outgoing_documents = await outgoing_collection.find({
+                "orderId": {"$in": outgoing_refs},
+                "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }).to_list(length=2000)
+            if not outgoing_documents:
+                reconciliation_lines = row.get("reconciliationLines") or []
+                if not reconciliation_lines:
+                    raise HTTPException(status_code=409, detail=f"No source-warehouse outgoing records were found for {order.get('orderNumber') or order_id}; transfer assignment was not fully completed")
+                for line in reconciliation_lines:
+                    product_id = line.get("productId") or ""
+                    variant_id = line.get("variantId")
+                    product_value = ObjectId(product_id) if ObjectId.is_valid(product_id) else product_id
+                    variant_value = ObjectId(variant_id) if variant_id and ObjectId.is_valid(str(variant_id)) else variant_id
+                    await outgoing_collection.insert_one({
+                        "orderId": ObjectId(order_id),
+                        "orderNumber": order.get("orderNumber") or order_id,
+                        "warehouseId": ObjectId(source_id),
+                        "productId": product_value,
+                        "variantId": variant_value,
+                        "quantity": float(line.get("quantity") or 0),
+                        "status": "ready_for_dispatch",
+                        "transferStatus": "destination_warehouse_transfer_assigned",
+                        "destinationWarehouseId": ObjectId(destination_id),
+                        "destinationFacilityType": "warehouse",
+                        "assignedDeliveryPartnerId": ObjectId(partner_id),
+                        "assignedPartnerUserId": ObjectId(partner_user_id),
+                        "transferLegId": ObjectId(leg_id),
+                        "packingTaskId": ObjectId(str(order.get("packingTaskId"))) if ObjectId.is_valid(str(order.get("packingTaskId") or "")) else order.get("packingTaskId"),
+                        "createdAt": now,
+                        "updatedAt": now,
+                        "deletedAt": None,
+                    })
+                outgoing_documents = await outgoing_collection.find({
+                    "orderId": {"$in": outgoing_refs},
+                    "warehouseId": {"$in": [ObjectId(source_id), source_id]},
+                    "deletedAt": {"$in": [None, False, ""]},
+                }).to_list(length=2000)
+            for outgoing_document in outgoing_documents:
+                outgoing_result = await outgoing_collection.update_one(
+                    {"_id": outgoing_document["_id"]},
+                    {"$set": {
+                        # Partner assignment is not physical departure. Keep the
+                        # outgoing line dispatch-ready until the partner explicitly
+                        # starts the warehouse transfer from their login.
+                        "status": "ready_for_dispatch",
+                        "transferStatus": "destination_warehouse_transfer_assigned",
+                        "destinationWarehouseId": ObjectId(destination_id),
+                        "destinationFacilityType": "warehouse",
+                        "assignedDeliveryPartnerId": ObjectId(partner_id),
+                        "assignedPartnerUserId": ObjectId(partner_user_id),
+                        "transferLegId": ObjectId(leg_id),
+                        "updatedAt": now,
+                    }},
+                )
+                if outgoing_result.matched_count != 1:
+                    raise HTTPException(status_code=500, detail=f"Could not update outgoing shipment status for {order.get('orderNumber') or order_id}")
+
+        try:
+            await order_repository.append_tracking_event(
+                order_id, "warehouse_transfer_partner_assigned",
+                "Inter-district transfer partner assigned",
+                f"{profile.get('name') or 'Delivery Partner'} was assigned to transfer this order to {leg_update['destinationWarehouseName']} ({row['destinationDistrict']}).",
+                actor_id=str(current_user["_id"]), actor_role="warehouse",
+                metadata={"transferLegId": leg_id, "deliveryPartnerId": partner_id, "destinationWarehouseId": destination_id},
+            )
+        except Exception:
+            logger.exception("Unable to append transfer partner assignment tracking event for order %s", order_id)
+        if partner_user_id not in notified:
+            notified.add(partner_user_id)
+            try:
+                await NotificationService.send_custom_notification(
+                    partner_user_id,
+                    f"Inter-district warehouse transfer assigned: {order.get('orderNumber') or order_id}. Open Delivery Partner > Warehouse Transfer Routes to start the transfer.",
+                    title="Warehouse Transfer Assigned",
+                    data={"type": "farmer_fulfillment_warehouse_transfer_assigned", "transferLegId": leg_id, "orderId": order_id, "destinationWarehouseId": destination_id},
+                )
+            except Exception:
+                logger.exception("Unable to notify transfer partner %s", partner_user_id)
+        assigned.append({
+            "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+            "transferId": leg_id, "destinationWarehouseId": destination_id,
+            "destinationWarehouseName": leg_update["destinationWarehouseName"],
+            "destinationDistrict": row["destinationDistrict"],
+            "deliveryPartnerId": partner_id, "deliveryPartnerName": leg_update["assignedPartnerName"],
+            "status": "assigned", "quantity": row["quantity"],
+        })
+
+    return {
+        "success": True,
+        "data": {"assignments": assigned, "count": len(assigned)},
+        "message": f"Transfer partner assigned successfully to {len(assigned)} order(s). The orders are now visible in the selected partners' Warehouse Transfer Routes.",
+    }
 
 
 @router.get("/me/transfers/order-search")
@@ -9877,3 +15122,274 @@ async def search_warehouse_transfer_order(
         result["outgoingLines"] = [{"id": str(x.get("_id") or ""), "status": x.get("status"), "quantity": x.get("quantity"), "productId": str(x.get("productId") or "")} for x in outgoing_rows]
         results.append(_make_json_safe(result))
     return {"success": True, "data": {"orders": results, "count": len(results), "searchQuery": query}}
+
+@router.put("/me/orders/{order_id}/route-correction")
+async def correct_order_route_details(
+    order_id: str,
+    data: WarehouseRouteCorrectionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Allow the assigned warehouse manager to correct route-critical address fields."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can correct route details")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid order ID")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    warehouse_id = str(warehouse["_id"])
+    order = await order_repository.get_by_id(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    # Resolve ownership from every supported assignment shape. Farmer
+    # Fulfillment orders may be assigned through warehouseIds / allocations
+    # and incoming receipts, while ordinary Warehouse Fulfillment orders use
+    # outgoing_stock. A queue entry alone is not sufficient authorization;
+    # at least one persisted warehouse link must match this manager's warehouse.
+    # Match the same ownership fields used by GET /me/farmer-fulfillment-transfers.
+    # That queue includes source, destination and consolidation warehouses. The
+    # old save check only recognized source-side fields, so a destination
+    # warehouse could see the order but was rejected when saving its address.
+    assigned_warehouse_ids = {
+        str(order.get(key) or "")
+        for key in (
+            "warehouseId", "sourceWarehouseId", "fulfillmentWarehouseId",
+            "currentWarehouseId", "assignedWarehouseId", "destinationWarehouseId",
+            "consolidationWarehouseId",
+        )
+        if order.get(key)
+    }
+    for key in ("warehouseIds", "assignedWarehouseIds", "destinationWarehouseIds"):
+        values = order.get(key) or []
+        if isinstance(values, (list, tuple, set)):
+            for value in values:
+                if isinstance(value, dict):
+                    value = (
+                        value.get("warehouseId") or value.get("sourceWarehouseId")
+                        or value.get("destinationWarehouseId") or value.get("id") or value.get("_id")
+                    )
+                if value:
+                    assigned_warehouse_ids.add(str(value))
+    for key in ("warehouseAllocations", "sourceWarehouseAllocations", "fulfillmentAllocations"):
+        values = order.get(key) or []
+        if isinstance(values, (list, tuple)):
+            for allocation in values:
+                if isinstance(allocation, dict):
+                    for field in ("warehouseId", "sourceWarehouseId", "destinationWarehouseId", "consolidationWarehouseId"):
+                        value = allocation.get(field)
+                        if value:
+                            assigned_warehouse_ids.add(str(value))
+
+    delivery_pricing = order.get("deliveryPricing") if isinstance(order.get("deliveryPricing"), dict) else {}
+    route_snapshot = delivery_pricing.get("route") if isinstance(delivery_pricing.get("route"), dict) else {}
+    route_source_id = route_snapshot.get("sourceWarehouseId") or route_snapshot.get("warehouseId")
+    if route_source_id:
+        assigned_warehouse_ids.add(str(route_source_id))
+
+    outgoing_order_ids = [ObjectId(order_id), order_id]
+    outgoing_warehouse_ids = [ObjectId(warehouse_id), warehouse_id]
+    outgoing_assignment = await MongoDB.get_collection("outgoing_stock").find_one({
+        "orderId": {"$in": outgoing_order_ids},
+        "warehouseId": {"$in": outgoing_warehouse_ids},
+        "deletedAt": None,
+    })
+
+    fulfillment_method = str(
+        order.get("fulfillmentMethod") or order.get("fulfillment_method")
+        or order.get("fulfillment_route") or ""
+    ).strip().lower()
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower()
+    is_farmer_fulfillment = (
+        fulfillment_method in {
+            "farmer", "farm_direct", "farmer_fulfillment", "farmer-fulfillment",
+        }
+        or logistics_mode.startswith("farmer_to_")
+        or bool(order.get("farmerId"))
+        or bool(order.get("farmerName"))
+    )
+    # Resolve warehouse-scoped physical records independently of the
+    # fulfillmentMethod marker. Legacy queue entries can be admitted because
+    # of a packed receipt or transfer leg even when the parent order lacks
+    # farmerId / fulfillmentMethod / logisticsMode fields.
+    incoming_assignment = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+    order_numbers = [
+        str(value).strip()
+        for value in (order.get("orderNumber"), order.get("orderNo"))
+        if value is not None and str(value).strip()
+    ]
+    incoming_refs_query = {
+        "$and": [
+            {"warehouseId": {"$in": outgoing_warehouse_ids}},
+            {"deletedAt": None},
+            {"$or": [
+                {"orderId": {"$in": outgoing_order_ids}},
+                {"orderNumber": {"$in": order_numbers}} if order_numbers else {"_id": None},
+                {"orderNo": {"$in": order_numbers}} if order_numbers else {"_id": None},
+            ]},
+        ]
+    }
+    linked_incoming = await incoming_stock_repository.find_many(
+        incoming_refs_query, skip=0, limit=1000
+    )
+    incoming_assignment = list({
+        str(row.get("_id")): row
+        for row in [*incoming_assignment, *linked_incoming]
+        if row.get("_id")
+    }.values())
+    related_collections = await warehouse_collection_repository.get_by_order(order_id)
+    collection_assignment = [
+        row for row in related_collections
+        if str(row.get("warehouseId") or row.get("currentWarehouseId") or "") == warehouse_id
+        and row.get("deletedAt") in (None, False, "")
+    ]
+    transfer_leg_assignment = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+        "orderId": {"$in": outgoing_order_ids},
+        "$or": [
+            {"sourceWarehouseId": {"$in": outgoing_warehouse_ids}},
+            {"destinationWarehouseId": {"$in": outgoing_warehouse_ids}},
+            {"consolidationWarehouseId": {"$in": outgoing_warehouse_ids}},
+        ],
+        "deletedAt": {"$in": [None, False, ""]},
+    })
+
+    has_persisted_assignment = (
+        warehouse_id in assigned_warehouse_ids
+        or bool(outgoing_assignment)
+        or bool(incoming_assignment)
+        or bool(collection_assignment)
+        or bool(transfer_leg_assignment)
+    )
+    if not has_persisted_assignment:
+        raise HTTPException(status_code=403, detail="This order is not assigned to your warehouse")
+
+    raw_address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("address")
+    address = dict(raw_address) if isinstance(raw_address, dict) else (
+        {"addressLine1": raw_address} if isinstance(raw_address, str) and raw_address.strip() else {}
+    )
+    address.update({
+        "addressLine1": data.deliveryAddress.strip(),
+        "locality": data.deliveryLocality.strip(),
+        "city": data.deliveryLocality.strip(),
+        "district": data.deliveryDistrict.strip(),
+        "country": address.get("country") or "India",
+    })
+    if data.deliveryState:
+        address["state"] = data.deliveryState.strip()
+    if data.deliveryPincode:
+        address["zipCode"] = data.deliveryPincode.strip()
+
+    # Route correction must save coordinates together with the corrected text
+    # address so later classification and routing do not depend on repeated lookups.
+    if distance_km({"lat": 1, "lng": 1}, address.get("location") or address.get("coordinates") or {}) is None:
+        resolved_point = await geocode_address_location(address)
+        if resolved_point:
+            address["location"] = resolved_point
+
+    # Resolve the source district through the shared warehouse-location
+    # helper so current and legacy Warehouse Settings field shapes are handled.
+    source_district = warehouse_district(warehouse)
+    if not source_district:
+        raise HTTPException(
+            status_code=409,
+            detail="The source warehouse district is missing from Warehouse Settings. Update the warehouse address/district there, then retry.",
+        )
+    # A received inter-warehouse transfer is now physically at this
+    # warehouse. Final-mile routing must compare the customer district with
+    # this warehouse's district, not the original source warehouse district.
+    transfer_statuses = {
+        str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for value in (
+            (transfer_leg_assignment or {}).get("status"),
+            (transfer_leg_assignment or {}).get("transferStatus"),
+            *[row.get("status") for row in incoming_assignment if isinstance(row, dict)],
+        )
+    }
+    warehouse_transfer_assignment = await MongoDB.get_collection("warehouse_order_transfers").find_one({
+        "orderId": {"$in": outgoing_order_ids},
+        "destinationWarehouseId": {"$in": outgoing_warehouse_ids},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, sort=[("updatedAt", -1)])
+    if warehouse_transfer_assignment:
+        transfer_statuses.add(str(warehouse_transfer_assignment.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_"))
+    is_assigned_destination_warehouse = (
+        str(order.get("destinationWarehouseId") or "") == warehouse_id
+        or str((transfer_leg_assignment or {}).get("destinationWarehouseId") or "") == warehouse_id
+        or str((warehouse_transfer_assignment or {}).get("destinationWarehouseId") or "") == warehouse_id
+    )
+    received_statuses = {
+        "received", "received_at_destination", "destination_warehouse_received",
+    }
+    received_at_this_warehouse = bool(
+        is_assigned_destination_warehouse
+        and (
+            transfer_statuses.intersection(received_statuses)
+            or any(
+                str(row.get("status") or "").strip().lower() in {"received", "stored", "approved"}
+                for row in incoming_assignment if isinstance(row, dict)
+            )
+        )
+    )
+    operational_source_district = source_district if not received_at_this_warehouse else source_district
+    now = datetime.utcnow()
+    destination_district = data.deliveryDistrict.strip()
+    source_norm = normalize_collection_district(operational_source_district)
+    destination_norm = normalize_collection_district(destination_district)
+    route_category = (
+        "same_district" if source_norm and source_norm == destination_norm
+        else "inter_district"
+    )
+    update = {
+        "deliveryAddress": address,
+        "deliveryLocality": data.deliveryLocality.strip(),
+        "deliveryDistrict": destination_district,
+        "destinationDistrict": destination_district,
+        "sourceWarehouseDistrict": order.get("sourceWarehouseDistrict") or order.get("sourceDistrict") or source_district,
+        "sourceDistrict": order.get("sourceDistrict") or order.get("sourceWarehouseDistrict") or source_district,
+        "dispatchOriginDistrict": source_district,
+        "currentWarehouseId": warehouse_id,
+        "currentWarehouseDistrict": source_district,
+        "currentWarehouseRole": "destination" if received_at_this_warehouse else order.get("currentWarehouseRole") or "source",
+        "destinationWarehouseDistrict": source_district if received_at_this_warehouse else order.get("destinationWarehouseDistrict"),
+        "deliveryDistrict": destination_district,
+        "customerDistrict": destination_district,
+        "routeCategory": route_category,
+        "warehouseRouteCategory": route_category,
+        "farmerFulfillmentRouteType": route_category,
+        "farmerFulfillmentRouteCategory": route_category,
+        "routeDataComplete": route_category != "needs_location",
+        "routeReviewReason": (
+            "Customer delivery district does not match the receiving warehouse district."
+            if route_category == "needs_location" else None
+        ),
+        "routeReviewDetails": None,
+        "routeIssue": None,
+        "routeReviewRequired": False,
+        "requiresRouteReview": False,
+        "routeCorrection": {
+            "confirmed": True,
+            "warehouseId": warehouse_id,
+            "sourceWarehouseDistrict": source_district,
+            "operationalSourceDistrict": operational_source_district,
+            "receivedAtCurrentWarehouse": received_at_this_warehouse,
+            "destinationDistrict": destination_district,
+            "correctedAt": now,
+            "correctedBy": str(current_user["_id"]),
+        },
+        "updatedAt": now,
+    }
+    result = await order_repository.collection.update_one(
+        {"_id": ObjectId(order_id), "deletedAt": None},
+        {"$set": update},
+    )
+    if result.matched_count != 1:
+        raise HTTPException(status_code=404, detail="Order not found")
+    refreshed = await order_repository.get_by_id(order_id)
+    return {
+        "success": True,
+        "data": _make_json_safe(refreshed),
+        "message": (
+            "Delivery details saved successfully. Customer delivery details have been "
+            "updated and the route has been recalculated. The order is now ready for "
+            "route processing."
+        ),
+    }

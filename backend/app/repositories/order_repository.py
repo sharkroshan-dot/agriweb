@@ -170,6 +170,40 @@ class OrderRepository(BaseRepository):
             sort=[("orderDate", 1)]
         )
     
+    async def claim_for_delivery_partner(self, order_id: str, partner_id: str) -> bool:
+        """Atomically claim an unassigned ready order for exactly one delivery partner."""
+        try:
+            result = await self.collection.update_one(
+                {
+                    "_id": ObjectId(order_id),
+                    "orderStatus": OrderStatus.READY_FOR_DELIVERY,
+                    "deletedAt": None,
+                    "$or": [{"deliveryPartnerId": None}, {"deliveryPartnerId": {"$exists": False}}],
+                },
+                {"$set": {
+                    "deliveryPartnerId": ObjectId(partner_id),
+                    "orderStatus": "accepted",
+                    "assignedAt": datetime.utcnow(),
+                    "acceptedAt": datetime.utcnow(),
+                    "updatedAt": datetime.utcnow(),
+                }},
+            )
+            return result.modified_count == 1
+        except Exception as e:
+            logger.error("Error claiming delivery order %s: %s", order_id, e)
+            return False
+
+    async def release_delivery_partner_claim(self, order_id: str, partner_id: str) -> bool:
+        """Release a claim only if it is still owned by the partner that claimed it."""
+        try:
+            result = await self.collection.update_one(
+                {"_id": ObjectId(order_id), "deliveryPartnerId": ObjectId(partner_id), "orderStatus": "accepted", "deletedAt": None},
+                {"$set": {"deliveryPartnerId": None, "orderStatus": OrderStatus.READY_FOR_DELIVERY, "updatedAt": datetime.utcnow()}, "$unset": {"assignedAt": "", "acceptedAt": ""}},
+            )
+            return result.modified_count == 1
+        except Exception as e:
+            logger.error("Error releasing delivery order claim %s: %s", order_id, e)
+            return False
     async def get_ready_for_delivery(
         self,
         limit: int = 100
@@ -178,7 +212,10 @@ class OrderRepository(BaseRepository):
         return await self.find_many(
             {
                 "orderStatus": OrderStatus.READY_FOR_DELIVERY,
-                "deliveryPartnerId": None,
+                "$or": [
+                    {"deliveryPartnerId": None},
+                    {"deliveryPartnerId": {"$exists": False}},
+                ],
                 "deletedAt": None
             },
             limit=limit,
@@ -217,6 +254,23 @@ class OrderRepository(BaseRepository):
             logger.error(f"Error getting nearby ready orders: {str(e)}")
             return []
     
+    async def set_fulfillment_method(self, order_id: str, fulfillment_method: str) -> bool:
+        """Persist a normalized fulfillment route for a legacy order."""
+        try:
+            result = await self.collection.update_one(
+                {"_id": ObjectId(order_id), "deletedAt": None},
+                {"$set": {
+                    "fulfillmentMethod": fulfillment_method,
+                    "fulfillmentRouteSelected": True,
+                    "fulfillmentRouteVersion": 1,
+                    "updatedAt": datetime.utcnow(),
+                }},
+            )
+            return result.matched_count == 1
+        except Exception as exc:
+            logger.error("Could not normalize fulfillment route for order %s: %s", order_id, exc)
+            return False
+
     async def update_order_status(
         self,
         order_id: str,
@@ -241,6 +295,11 @@ class OrderRepository(BaseRepository):
                 status_entry["location"] = location
             
             update_data = {
+                # Keep both status aliases synchronized. The Farmer Orders UI
+                # reads `status` first while APIs and services historically
+                # read `orderStatus`; divergent values caused Pending orders
+                # to be displayed as Pending but skipped by bulk processing.
+                "status": status,
                 "orderStatus": status,
                 "updatedAt": datetime.utcnow()
             }

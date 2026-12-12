@@ -1,6 +1,6 @@
 import { getSession } from "next-auth/react";
 
-type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
+type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 let sessionPromise: Promise<any> | null = null;
 let sessionCache: { value: any; expiresAt: number } | null = null;
@@ -48,6 +48,27 @@ export interface ApiRequestOptions {
   params?: Record<string, string | number | boolean | undefined>;
   headers?: HeadersInit;
   body?: unknown;
+  /** Optional per-request timeout override for long-running bulk workflows. */
+  timeoutMs?: number;
+}
+
+function humanizeApiValidationError(fieldValue: unknown, messageValue: unknown): string {
+  const field = String(fieldValue || "").split(".").pop()?.replace(/^\\w+\\[\\d+\\]$/, "") || "";
+  const message = String(messageValue || "").toLowerCase();
+
+  if (field === "deliveryAddress") {
+    if (message.includes("at least") || message.includes("too short") || message.includes("string_too_short")) {
+      return "Please enter the full customer delivery address, including the house number and street or area. A single digit or short name is not enough.";
+    }
+    return "Please check the customer delivery address and enter the complete address.";
+  }
+  if (field === "deliveryLocality") {
+    return "Please enter a complete locality or city name.";
+  }
+  if (field === "deliveryDistrict") {
+    return "Please enter a complete delivery district.";
+  }
+  return "Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.";
 }
 
 function extractErrorMessage(text: string, fallback: string): string {
@@ -55,26 +76,46 @@ function extractErrorMessage(text: string, fallback: string): string {
   try {
     const parsed = JSON.parse(text);
     const err = parsed?.error;
-    if (err?.message) {
-      let msg = String(err.message);
-      if (Array.isArray(err.details) && err.details.length) {
-        const parts = err.details
-          .map((d: any) => (typeof d === "string" ? d : d?.message))
-          .filter(Boolean);
-        if (parts.length) msg = `${msg}: ${parts.join("; ")}`;
+    const details = Array.isArray(err?.details)
+      ? err.details
+      : Array.isArray(parsed?.details)
+        ? parsed.details
+        : Array.isArray(parsed?.detail)
+          ? parsed.detail
+          : [];
+
+    // Our FastAPI validation handler returns { error: { message, details } }.
+    // Do not concatenate raw Pydantic messages into a toast: translate them
+    // into clear instructions suitable for warehouse users.
+    if (String(err?.code || "").toUpperCase() === "VALIDATION_ERROR" ||
+        String(err?.message || "").toLowerCase() === "validation failed") {
+      if (details.length) {
+        const messages = details.map((item: any) =>
+          humanizeApiValidationError(item?.field || item?.loc?.[item.loc.length - 1], item?.message || item?.msg)
+        );
+        return [...new Set(messages)].join(" ");
       }
-      return msg;
+      return "Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.";
     }
+
+    if (err?.message) return String(err.message);
     if (typeof parsed?.detail === "string") return parsed.detail;
-    if (Array.isArray(parsed?.detail) && parsed.detail.length) {
-      const parts = parsed.detail
-        .map((d: any) => (typeof d === "string" ? d : d?.msg))
-        .filter(Boolean);
-      if (parts.length) return parts.join("; ");
+    if (parsed?.detail && typeof parsed.detail === "object" && parsed.detail.message) {
+      return String(parsed.detail.message);
+    }
+    if (details.length) {
+      const messages = details.map((item: any) =>
+        humanizeApiValidationError(item?.field || item?.loc?.[item.loc.length - 1], item?.message || item?.msg)
+      );
+      return [...new Set(messages)].join(" ");
     }
     if (parsed?.message) return String(parsed.message);
   } catch {
     // not JSON — fall through to raw text
+  }
+  const normalizedText = text.toLowerCase();
+  if (normalizedText.includes("validation failed") || normalizedText.includes("string should have at least 5 characters")) {
+    return "Some delivery details are incomplete or invalid. Please check the customer address, locality and district, then try again.";
   }
   return text || fallback;
 }
@@ -116,7 +157,7 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
   let response: Response;
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), Math.max(1000, options.timeoutMs ?? 15000));
     try {
       response = await fetch(url, {
         method,
@@ -129,19 +170,7 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
       if (firstError?.name === "AbortError") {
         throw new Error(`Request timeout: ${method} ${url}`);
       }
-      try {
-        response = await fetch(url, {
-          method,
-          headers,
-          credentials: "include",
-          // Keep the fallback attempt under the same deadline as the first
-          // request; otherwise a network failure can leave a page waiting.
-          signal: controller.signal,
-          body: options.body === undefined ? undefined : bodyIsFormData ? options.body as FormData : JSON.stringify(options.body),
-        });
-      } catch {
-        throw new Error(`Network error: ${method} ${url} (${firstError?.message || firstError})`);
-      }
+      throw new Error(`Network error: ${method} ${url} (${firstError?.message || firstError})`);
     } finally {
       clearTimeout(timeoutId);
     }
@@ -160,7 +189,9 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
 
 if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(extractErrorMessage(text, `Request failed with status ${response.status}`));
+    const error = new Error(extractErrorMessage(text, `Request failed with status ${response.status}`));
+    Object.assign(error, { status: response.status });
+    throw error;
   }
 
   if (response.status === 204) {
@@ -331,6 +362,8 @@ export const api = {
     request<T>("POST", path, { ...options, body }),
   put: <T = any>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "body">) =>
     request<T>("PUT", path, { ...options, body }),
+  patch: <T = any>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "body">) =>
+    request<T>("PATCH", path, { ...options, body }),
   delete: <T = any>(path: string, options?: ApiRequestOptions) => request<T>("DELETE", path, options),
   blob: (path: string, options?: ApiRequestOptions) => requestBlob(path, options),
   upload: (path: string, file: File) => uploadFile(path, file),
