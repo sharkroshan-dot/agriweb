@@ -300,6 +300,7 @@ export default function FarmerOrderMapPage() {
   const [manualPartnerIds, setManualPartnerIds] = useState<Record<string, string>>({});
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [capacityEditorOpen, setCapacityEditorOpen] = useState(false);
+  const [processAllConfirmOpen, setProcessAllConfirmOpen] = useState(false);
   const [capacityDraft, setCapacityDraft] = useState({ maxOrders: "20", maxWeightKg: "100", maxRouteMinutes: "180" });
   const [lastPlanResult, setLastPlanResult] = useState<any>(null);
   const [confirmedOrderIds, setConfirmedOrderIds] = useState<string[]>([]);
@@ -596,7 +597,8 @@ export default function FarmerOrderMapPage() {
     (selfDeliveryMethod === "radius"
       ? mapFilterMode === "radius"
       : mapFilterMode === "route" && Boolean(routeDestination));
-  const canConfirmDeliveryPlan = selectedRouteIds.length > 0 || emptyScopeAutomaticFallback;
+  // Allow processing with zero self-delivery selections: the backend will classify every eligible packed order automatically. When selections exist, those orders become self-delivery and all remaining eligible orders are auto-routed.
+  const canConfirmDeliveryPlan = selectedRouteIds.length > 0 || remainingAutomaticOrders.length > 0;
 
   const mapOrders = useMemo(() => {
     if (mapFilterMode === "radius") {
@@ -1336,9 +1338,9 @@ export default function FarmerOrderMapPage() {
                   <Button size="sm" variant="outline" onClick={selectVisibleOrdersForSelfDelivery} disabled={!deliveryInsideOrders.some((stop) => !isPickup(stop) && !isDone(stop) && stop?.assignment === "unassigned")}>
                     <ListChecks className="mr-1.5 h-3.5 w-3.5" /> Select Visible Orders
                   </Button>
-                  <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={deliverSelected} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
+                  <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
                     {deliverSelectedMutation.isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : emptyScopeAutomaticFallback ? <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> : <UserCheck className="mr-1.5 h-3.5 w-3.5" />}
-                    {emptyScopeAutomaticFallback ? "Process All Remaining Orders" : "Confirm Selection"}
+                    "Process All Packed Orders"
                   </Button>
                 </>
               )}
@@ -2129,7 +2131,7 @@ export default function FarmerOrderMapPage() {
                     {remainingAutomaticOrders.length} remaining order{remainingAutomaticOrders.length === 1 ? "" : "s"} will be automatic
                   </p>
                   <p className="mt-1 text-xs text-orange-700">
-                    This is every eligible packed customer-delivery order you have not selected for self-delivery — both inside and outside the current radius/route filter. Confirming selection starts automatic distance-based processing for all of them.
+                    This is every eligible packed customer-delivery order you have not selected for self-delivery — both inside and outside the current radius/route filter. Processing starts automatic distance-based classification for all of them.
                   </p>
                 </div>
                 {remainingAutomaticOrders.map((stop) => {
@@ -2172,7 +2174,7 @@ export default function FarmerOrderMapPage() {
                       {remainingAutomaticOrders.length} remaining packed order{remainingAutomaticOrders.length === 1 ? "" : "s"} will be processed automatically.
                     </p>
                     <p className="mt-2 text-xs leading-5 text-orange-700">
-                      After you click <strong>Confirm Selection</strong>, you do not need to select these orders or give any additional permission.
+                      After you click <strong>Process All Packed Orders</strong>, selected orders go to Farmer Self-Delivery and every remaining eligible packed order is classified automatically.
                       The system will automatically continue the delivery workflow.
                     </p>
                     <div className="mt-5 space-y-2 text-left">
@@ -2242,6 +2244,40 @@ export default function FarmerOrderMapPage() {
           </CardContent>
         </Card>
       )}
+
+      <Dialog open={processAllConfirmOpen} onOpenChange={setProcessAllConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Process All Packed Orders?</DialogTitle>
+            <DialogDescription>
+              Review the delivery plan before processing. Selected orders will be assigned to Farmer Self-Delivery. Every other eligible packed customer-delivery order will be classified automatically by the backend routing rules.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-3">
+            <SummaryStat label="Packed orders eligible" value={String(routeCandidates.length)} />
+            <SummaryStat label="Farmer Self-Delivery" value={String(selectedRouteIds.length)} tone="emerald" />
+            <SummaryStat label="Automatic routing" value={String(remainingAutomaticOrders.length)} tone="orange" />
+            <SummaryStat label="Needs address / route review" value={String(unlocated.length)} tone="amber" />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Customer-pickup orders are excluded. Orders with missing or invalid delivery details will not be dispatched; they remain pending for correction/review. Radius and route filters only control which orders you can select for self-delivery.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setProcessAllConfirmOpen(false)}>Cancel</Button>
+            <Button
+              className="bg-emerald-600 hover:bg-emerald-700"
+              disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}
+              onClick={() => {
+                setProcessAllConfirmOpen(false);
+                deliverSelected();
+              }}
+            >
+              {deliverSelectedMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+              Process All Packed Orders
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={capacityEditorOpen} onOpenChange={(v) => !v && setCapacityEditorOpen(false)}>
         <DialogContent>
