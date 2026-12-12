@@ -218,7 +218,60 @@ export default function PickupRoutesPage() {
   // Guard arrays so malformed/alternate responses cannot crash page rendering.
   const rawJobs = jobsQ.data?.data?.collections ?? jobsQ.data?.collections ?? jobsQ.data?.orders ?? jobsQ.data?.data?.orders;
   const rawTeams = teamsQ.data?.data?.members ?? teamsQ.data?.members ?? teamsQ.data?.teams ?? teamsQ.data?.data?.teams;
-  const allJobs: Job[] = Array.isArray(rawJobs) ? rawJobs.filter((job: unknown): job is Job => Boolean(job) && typeof job === "object") : [];
+  const allJobs: Job[] = useMemo(() => {
+    const rows: Job[] = Array.isArray(rawJobs)
+      ? rawJobs.filter((job: unknown): job is Job => Boolean(job) && typeof job === "object")
+      : [];
+    const statusRank: Record<string, number> = {
+      scheduled: 0, ready_for_pickup: 1, team_assigned: 2, en_route: 3,
+      arrived_at_farm: 4, collected: 5, departed_farm: 6, arrived_warehouse: 7,
+      received: 8, completed: 9,
+    };
+    const identityOf = (job: Job) => {
+      const eventId = String(job.eventFulfillmentId || "").trim();
+      if (eventId) return "event:" + eventId;
+      const incomingId = String(job.incomingStockId || job.incomingId || "").trim();
+      if (incomingId) return "incoming:" + incomingId;
+      const orderId = String(job.orderId || job.b2bOrderId || job.originalOrderId || "").trim();
+      const productId = String(job.productId || "").trim();
+      const variantId = String(job.variantId || "").trim();
+      const batchId = String(job.batchId || "").trim();
+      const collectionTypeValue = String(job.collectionType || "bulk_harvest").trim().toLowerCase();
+      if (orderId && (productId || variantId || batchId)) {
+        return ["order-line", orderId, productId, variantId, batchId, collectionTypeValue].join(":");
+      }
+      return "job:" + idOf(job);
+    };
+    const unique = new Map<string, Job>();
+    for (const original of rows) {
+      const status = String(original.status || "").toLowerCase();
+      const isReadyByFlag = Boolean(
+        original.readyForPickup || original.transferReadyForPickup ||
+        original.warehouseTransferReadyForPickup
+      );
+      // Some legacy collection jobs retain "scheduled" even though the linked
+      // incoming row has already been explicitly marked ready for pickup.
+      const job = status === "scheduled" && isReadyByFlag
+        ? { ...original, status: "ready_for_pickup" }
+        : original;
+      const key = identityOf(job);
+      const existing = unique.get(key);
+      if (!existing) {
+        unique.set(key, job);
+        continue;
+      }
+      const existingStatus = String(existing.status || "").toLowerCase();
+      const nextStatus = String(job.status || "").toLowerCase();
+      const existingRank = statusRank[existingStatus] ?? -1;
+      const nextRank = statusRank[nextStatus] ?? -1;
+      // Keep the furthest valid pickup progress and merge missing source fields,
+      // so duplicate legacy rows cannot hide an assigned/in-progress job.
+      const preferred = nextRank > existingRank ? job : existing;
+      const secondary = preferred === job ? existing : job;
+      unique.set(key, { ...secondary, ...preferred });
+    }
+    return Array.from(unique.values());
+  }, [rawJobs]);
   const teams: Job[] = Array.isArray(rawTeams) ? rawTeams.filter((team: unknown): team is Job => Boolean(team) && typeof team === "object") : [];
   // Resolve the signed-in warehouse's district from the authoritative
   // warehouse profile first, then use the same coverage returned by collections.
