@@ -210,6 +210,9 @@ export default function WarehouseIncomingPage() {
   const [selectedIncomingIds, setSelectedIncomingIds] = useState<string[]>([]);
   const [operationsView, setOperationsView] = useState<"groups" | "progress">("groups");
   const [selectedTransferId, setSelectedTransferId] = useState<string | null>(null);
+  const [transferReceiptStep, setTransferReceiptStep] = useState<"idle" | "review" | "verify_labels" | "ready_dispatch">("idle");
+  const [transferReceiptFlowIds, setTransferReceiptFlowIds] = useState<string[]>([]);
+  const [transferLabelsConfirmed, setTransferLabelsConfirmed] = useState(false);
   const [qualityNotes, setQualityNotes] = useState("");
   const [showBulkReceiveDialog, setShowBulkReceiveDialog] = useState(false);
   const [showBulkQualityDialog, setShowBulkQualityDialog] = useState(false);
@@ -221,6 +224,8 @@ export default function WarehouseIncomingPage() {
   const [transferActionBusy, setTransferActionBusy] = useState<string | null>(null);
   const [farmLabelPrintItems, setFarmLabelPrintItems] = useState<any[]>([]);
   const [labelPrintedIds, setLabelPrintedIds] = useState<string[]>([]);
+  const [farmerLabelPrintReadyIds, setFarmerLabelPrintReadyIds] = useState<string[]>([]);
+  const [farmerLabelVerificationChecked, setFarmerLabelVerificationChecked] = useState(false);
   const farmLabelPrintWindowRef = useRef<Window | null>(null);
 
   const { data: incomingData, isLoading, refetch } = useQuery({
@@ -527,17 +532,25 @@ export default function WarehouseIncomingPage() {
       ["received", "quality_check"].includes(status);
     return physicallyReceived && ["received", "quality_check"].includes(status) && !["passed", "failed"].includes(qc);
   };
+  const isFarmerLabelVerified = (item: any) => Boolean(item?.labelVerification?.verified === true || item?.labelsVerified === true || item?.farmerFulfillmentLabelVerification?.verified === true);
   const canSelectForNextProcess = (item: any) => {
     const status = String(item.status || item.displayStatus || "").toLowerCase();
     if (["rejected", "failed"].includes(status)) return false;
     const physicallyReceived = Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt || item.bulkShipmentReceivedAt) ||
-      ["received", "quality_check", "stored", "approved"].includes(status);
+      ["received", "quality_check", "stored", "approved", "completed"].includes(status);
+    if (isFarmerPackedIncoming(item)) return physicallyReceived && isFarmerLabelVerified(item);
     return requiresIncomingQualityCheck(item)
       ? isReceiptQualityPassed(item) && status !== "rejected"
       : physicallyReceived;
   };
+  const canSelectForFarmerLabelVerification = (item: any) => {
+    if (!isFarmerPackedIncoming(item) || isFarmerLabelVerified(item)) return false;
+    const status = String(item.status || item.displayStatus || "").toLowerCase();
+    const physicallyReceived = Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt) || ["received", "stored", "approved", "completed"].includes(status);
+    return physicallyReceived;
+  };
   const canSelectForBatchAction = (item: any) =>
-    canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForNextProcess(item) ||
+    canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForFarmerLabelVerification(item) || canSelectForNextProcess(item) ||
     String(item.status || "").toLowerCase() === "rejected";
   const allIncomingWarehouseEligible = allIncomingWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
   const allIncomingFarmerEligible = allIncomingFarmerItems.filter((item: any) => canSelectForBatchAction(item));
@@ -560,19 +573,32 @@ export default function WarehouseIncomingPage() {
     !selectedBatchOtherWarehouseItems.includes(item) && isFarmerPackedIncoming(item)
   );
   const selectedBatchWarehouseReceipts = batchEligibleItems.filter((item: any) =>
-    !selectedBatchOtherWarehouseItems.includes(item) && !isFarmerPackedIncoming(item)
+    !selectedBatchOtherWarehouseItems.includes(item) &&
+    !isFarmerPackedIncoming(item) &&
+    requiresIncomingQualityCheck(item)
   );
+  // Bulk QC is exclusive to warehouse-fulfillment stock. Farmer-packed,
+  // inter-warehouse and event-transfer records must never enter this stage.
   const selectedBatchQualityItems = selectedBatchItems.filter((item: any) =>
-    !selectedBatchOtherWarehouseItems.includes(item) && canSelectForBatchQuality(item)
+    requiresIncomingQualityCheck(item) &&
+    !selectedBatchOtherWarehouseItems.includes(item) &&
+    canSelectForBatchQuality(item)
   );
   const selectedBatchApprovedOtherWarehouse = selectedBatchItems.filter((item: any) =>
     selectedBatchOtherWarehouseItems.includes(item) && canSelectForNextProcess(item) && isCustomerOrderIncoming(item)
   );
+  const selectedBatchFarmerLabelItems = selectedBatchItems.filter((item: any) => {
+    if (selectedBatchOtherWarehouseItems.includes(item) || !isFarmerPackedIncoming(item) || isFarmerLabelVerified(item)) return false;
+    const status = String(item.status || item.displayStatus || "").toLowerCase();
+    return Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt || ["received", "stored", "approved", "completed"].includes(status));
+  });
   const selectedBatchApprovedFarmer = selectedBatchItems.filter((item: any) =>
     !selectedBatchOtherWarehouseItems.includes(item) && canSelectForNextProcess(item) && isFarmerPackedIncoming(item)
   );
   const selectedBatchApprovedWarehouse = selectedBatchItems.filter((item: any) =>
-    !selectedBatchOtherWarehouseItems.includes(item) && !isFarmerPackedIncoming(item) && canSelectForNextProcess(item)
+    requiresIncomingQualityCheck(item) &&
+    !selectedBatchOtherWarehouseItems.includes(item) &&
+    canSelectForNextProcess(item)
   );
   // Packed farmer and inter-warehouse orders continue directly to route classification.
   // Warehouse-fulfilled customer orders continue only after bulk receipt, QC and labels.
@@ -608,48 +634,53 @@ export default function WarehouseIncomingPage() {
       ? current.filter((id) => !eligibleIds.includes(id))
       : Array.from(new Set([...current, ...eligibleIds])));
   };
-  const processSelectedTransfers = async () => {
-    if (!selectedTransferRows.length) {
+  const beginTransferReceipt = (transfers: any[]) => {
+    const rows = (transfers || []).filter(Boolean);
+    if (!rows.length) {
       toast.error("Select at least one incoming warehouse transfer.");
       return;
     }
-
-    // Use the exact same destination-receipt workflow as the single-transfer action.
-    // These rows represent transfer orders, not ordinary incoming_stock receipt rows.
-    const pendingTransfers = selectedTransferRows.filter((transfer: any) => {
-      const rows = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length
-        ? transfer.incomingItems
-        : [transfer];
-      return rows.some((item: any) => canSelectForBatchReceipt(item));
-    });
-
-    // Other-warehouse transfers are already packed at the source. Once
-    // destination receipt is complete, their next step is route classification,
-    // exactly like Farmer Fulfillment. Do not send them through destination QC,
-    // relabeling, repacking, or inventory processing.
-    if (!pendingTransfers.length) {
-      const dispatchOrderIds = Array.from(new Set(
-        selectedTransferIncomingItems
-          .filter((item: any) => canSelectForNextProcess(item) && isCustomerOrderIncoming(item))
-          .map((item: any) => String(
-            item.orderId || item.order_id || item.order?.id || item.order?._id || ""
-          ).trim())
-          .filter(Boolean)
-      ));
-      if (dispatchOrderIds.length) {
-        window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(dispatchOrderIds.join(","));
-        return;
-      }
-      toast.error("The selected transfers are not awaiting receipt and are not yet eligible for Fulfillment & Dispatch. Refresh and check their status.");
+    const ids = rows.map((transfer: any) => String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim()).filter(Boolean);
+    if (!ids.length) {
+      toast.error("The selected transfer does not have a usable transfer ID.");
       return;
     }
+    const pending = rows.some((transfer: any) => {
+      const items = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer];
+      return items.some((item: any) => canSelectForBatchReceipt(item));
+    });
+    setTransferReceiptFlowIds(ids);
+    setTransferLabelsConfirmed(false);
+    setTransferReceiptStep(pending ? "review" : "verify_labels");
+  };
 
+  const processSelectedTransfers = async () => {
+    const rows = selectedTransferRows.length ? selectedTransferRows : selectedTransfer ? [selectedTransfer] : [];
+    beginTransferReceipt(rows);
+  };
+
+  const confirmSelectedTransferReceipt = async () => {
+    const rows = visibleReceivedWarehouseOrders.filter((transfer: any) =>
+      transferReceiptFlowIds.includes(String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim())
+    );
+    if (!rows.length) {
+      toast.error("The selected transfers could not be reloaded. Refresh the page and select them again.");
+      return;
+    }
+    const pending = rows.filter((transfer: any) => {
+      const items = Array.isArray(transfer.incomingItems) && transfer.incomingItems.length ? transfer.incomingItems : [transfer];
+      return items.some((item: any) => canSelectForBatchReceipt(item));
+    });
+    if (!pending.length) {
+      setTransferReceiptStep("verify_labels");
+      return;
+    }
     setIsSaving(true);
     let succeeded = 0;
     const failures: string[] = [];
     try {
-      for (const transfer of pendingTransfers) {
-        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "");
+      for (const transfer of pending) {
+        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "").trim();
         const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || orderId || "Unknown order");
         if (!orderId) {
           failures.push(orderLabel + ": missing transfer order ID");
@@ -666,18 +697,40 @@ export default function WarehouseIncomingPage() {
           failures.push(orderLabel + ": " + (error?.response?.data?.detail || error?.message || "Receipt failed"));
         }
       }
-
       await Promise.all([refetch(), refetchTransfers()]);
       if (failures.length) {
-        toast.error("Destination receipt confirmed for " + succeeded + " of " + pendingTransfers.length + " transfers. " + failures.join(" | "));
+        toast.error("Transfer receipt confirmed for " + succeeded + " of " + pending.length + ". " + failures.join(" | "));
+        if (succeeded > 0) setTransferReceiptStep("verify_labels");
       } else {
-        toast.success("Destination receipt confirmed for all " + succeeded + " selected transfer(s). They are already packed and will appear automatically in Fulfillment & Dispatch for route classification.");
+        toast.success("Physical receipt confirmed for " + succeeded + " transfer(s). Continue to label verification.");
+        setTransferReceiptStep("verify_labels");
       }
-      // Keep the selected transfers selected after receipt. The refreshed
-      // status changes the next available action from Receive to Dispatch.
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const confirmTransferLabelsAndContinue = () => {
+    if (!transferLabelsConfirmed) {
+      toast.error("Confirm that the existing package labels are present and readable before continuing.");
+      return;
+    }
+    setTransferReceiptStep("ready_dispatch");
+    toast.success("Label verification recorded for this session. Transfers are ready for route classification.");
+  };
+
+  const continueTransfersToDispatch = () => {
+    const rows = visibleReceivedWarehouseOrders.filter((transfer: any) =>
+      transferReceiptFlowIds.includes(String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim())
+    );
+    const orderIds = Array.from(new Set(rows.map((transfer: any) =>
+      String(transfer.orderId || transfer.order_id || transfer.order?.id || transfer.order?._id || "").trim()
+    ).filter(Boolean)));
+    if (!orderIds.length) {
+      toast.error("No customer order IDs are available for Fulfillment & Dispatch.");
+      return;
+    }
+    window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(orderIds.join(","));
   };
 
   // Keep receipt processing in the Operations panel; selecting Receive focuses the selected orders.
@@ -741,6 +794,32 @@ export default function WarehouseIncomingPage() {
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleBatchFarmerLabelVerification = async (targetItems?: any[]) => {
+    const candidates = targetItems || selectedBatchFarmerLabelItems;
+    const eligible = candidates.filter((item: any) => farmerLabelPrintReadyIds.includes(String(item.id || item._id)));
+    if (!eligible.length) { toast.error("Print or review the selected Farmer Fulfillment labels before confirming verification."); return; }
+    if (!farmerLabelVerificationChecked) { toast.error("Confirm that every package label is attached, readable and matches its order."); return; }
+    setIsSaving(true);
+    let succeeded = 0;
+    const failures: string[] = [];
+    try {
+      for (const item of eligible) {
+        const id = String(item.id || item._id);
+        try {
+          const response = await api.put("/warehouse/me/incoming/" + id + "/verify-labels", undefined, { params: { labelsVerified: true } });
+          const payload = response?.data?.data || response?.data || {};
+          if (response?.data?.success === false || payload?.labelsVerified !== true) throw new Error(response?.data?.message || "The server did not save label verification");
+          succeeded += 1;
+        } catch (error: any) { failures.push(String(item.displayOrderNumber || item.orderNumber || id) + ": " + (error?.response?.data?.detail || error?.message || "Verification failed")); }
+      }
+      setFarmerLabelPrintReadyIds([]);
+      setFarmerLabelVerificationChecked(false);
+      await refetch();
+      if (failures.length) toast.error("Labels verified for " + succeeded + " of " + eligible.length + " orders. " + failures.join(" | "));
+      else toast.success("Labels verified and saved for all " + succeeded + " Farmer Fulfillment order(s). They are ready for route classification.");
+    } finally { setIsSaving(false); }
   };
 
   const handleBatchFarmerReceipt = async () => {
@@ -807,6 +886,11 @@ export default function WarehouseIncomingPage() {
       await handleBatchFarmerReceipt();
       return;
     }
+    if (selectedBatchFarmerLabelItems.length > 0) {
+      const printed = printFarmPackingLabels(selectedBatchFarmerLabelItems);
+      if (printed) { setFarmerLabelPrintReadyIds(selectedBatchFarmerLabelItems.map((item: any) => String(item.id || item._id))); setFarmerLabelVerificationChecked(false); }
+      return;
+    }
     if (selectedWarehouseReceiptGroups.length > 0) {
       if (selectedWarehouseReceiptGroups.length > 1) {
         toast.error("The selected warehouse receipts belong to different farms. Select one farm group at a time so each bulk weight is recorded accurately.");
@@ -858,6 +942,8 @@ export default function WarehouseIncomingPage() {
     ? { label: "Receive Selected Other-Warehouse Transfers", count: selectedBatchOtherWarehouseReceipts.length }
     : selectedBatchFarmerReceipts.length > 0
       ? { label: "Receive Selected Farmer Orders", count: selectedBatchFarmerReceipts.length }
+      : selectedBatchFarmerLabelItems.length > 0
+        ? { label: "Verify / Print Farmer Order Labels", count: selectedBatchFarmerLabelItems.length }
       : selectedWarehouseReceiptGroups.length > 0
         ? { label: "Receive Selected Warehouse Bulk Stock", count: selectedBatchWarehouseReceipts.length }
         : selectedBatchQualityItems.length > 0
@@ -1491,7 +1577,19 @@ export default function WarehouseIncomingPage() {
                 <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-2">{selectedTransferRows.map((transfer: any) => <div key={String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber)} className="rounded-md bg-slate-50 px-3 py-2"><p className="text-xs font-semibold">{transfer.orderNumber || transfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-xs text-muted-foreground">{transfer.productName || "Packed customer order"} · {String(transfer.transferStatus || transfer.status || "received").replace(/_/g, " ")}</p></div>)}</div>
                 {selectedTransferPrimaryAction ? <Button type="button" className="w-full" disabled={isSaving} onClick={processSelectedTransfers}><Route className="mr-2 h-4 w-4" />{isSaving ? "Processing selected transfers…" : selectedTransferPrimaryAction.label + " (" + selectedTransferPrimaryAction.count + ")"}</Button> : <p className="rounded-lg border bg-slate-50 p-3 text-xs text-muted-foreground">No bulk action is available. Review the selected transfer's current status.</p>}
                 <Button type="button" variant="outline" className="w-full" onClick={() => setSelectedTransferIds([])}>Clear selection</Button>
-              </div> : fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openReceiveDialog(receivableItems[0])}><Package className="mr-2 h-4 w-4" />Receive Warehouse Transfer{receivableItems.length > 1 ? " (" + receivableItems.length + " lines)" : ""}</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
+              </div> : fulfillmentFilter === "received_warehouse" ? !selectedTransfer ? <p className="text-sm text-muted-foreground">Select a warehouse transfer to see its next action.</p> : (() => { const transferStatus = String(selectedTransfer.transferStatus || selectedTransfer.status || "").toLowerCase(); const incomingItems: any[] = selectedTransfer.incomingItems || []; const sourceWarehouseTransfer = incomingItems.some(isIncomingFromOtherWarehouse); const receivableItems = incomingItems.filter(canSelectForBatchReceipt); const qualityItems = incomingItems.filter(canSelectForBatchQuality); const receivedItems = incomingItems.filter((item: any) => ["received", "quality_check", "stored", "rejected"].includes(String(item.status || "").toLowerCase())); const qualityPassed = receivedItems.length > 0 && receivedItems.every(isReceiptQualityPassed); return <><div><p className="text-xs text-muted-foreground">Order number</p><p className="mt-1 break-words font-semibold">{selectedTransfer.orderNumber || selectedTransfer.displayOrderNumber || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{selectedTransfer.productName || "Packed customer order"}</p>{selectedTransfer.sourceWarehouseName && <p className="mt-1 text-xs text-muted-foreground">From {selectedTransfer.sourceWarehouseName}</p>}</div><div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current stage</p><p className="mt-1 font-semibold capitalize">{transferStatus.replace(/_/g, " ") || "Received"}</p><p className="mt-1 text-xs text-muted-foreground">{sourceWarehouseTransfer ? "Packed warehouse transfer · confirm receipt here; do not send it through warehouse packing." : "Already packed · No bulk receiving or repacking required."}</p></div>
+                  {transferReceiptStep !== "idle" && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3">
+                    <div><p className="text-sm font-semibold text-violet-950">Other-Warehouse Transfer Workflow</p><p className="text-xs text-violet-800">{transferReceiptFlowIds.length} selected transfer(s) · Already packed at source warehouse.</p></div>
+                    <ol className="space-y-2 text-xs">
+                      <li className={cn("rounded-md p-2",transferReceiptStep==="review"?"bg-white font-semibold text-violet-950":"text-slate-600")}>1. Receive Transfer — review and confirm physical arrival</li>
+                      <li className={cn("rounded-md p-2",transferReceiptStep==="verify_labels"?"bg-white font-semibold text-violet-950":transferReceiptStep==="ready_dispatch"?"text-emerald-700":"text-slate-500")}>2. Verify / Print Labels — confirm existing package labels</li>
+                      <li className={cn("rounded-md p-2",transferReceiptStep==="ready_dispatch"?"bg-white font-semibold text-emerald-800":"text-slate-500")}>3. Complete Transfer Receipt — continue to Fulfillment &amp; Dispatch</li>
+                    </ol>
+                    {transferReceiptStep==="review" && <><div className="rounded-md border bg-white p-2 text-xs text-slate-700">Confirm that the listed packed shipment has physically arrived at this destination warehouse. This action updates the saved destination-receipt status.</div><Button type="button" className="w-full" disabled={isSaving} onClick={()=>void confirmSelectedTransferReceipt()}>{isSaving?"Confirming receipt…":"Confirm Transfer Receipt"}</Button></>}
+                    {transferReceiptStep==="verify_labels" && <><div className="rounded-md border bg-white p-2 text-xs text-slate-700">These orders were packed at the source warehouse. Check that each package has its correct, readable customer label. Do not run quality inspection or repack.</div><label className="flex items-start gap-2 rounded-md border bg-white p-2 text-xs"><input type="checkbox" checked={transferLabelsConfirmed} onChange={event=>setTransferLabelsConfirmed(event.target.checked)} className="mt-0.5"/>I verified that the existing labels are attached and readable for all selected transfers.</label><Button type="button" className="w-full" disabled={!transferLabelsConfirmed} onClick={confirmTransferLabelsAndContinue}>Confirm Label Verification</Button></>}
+                    {transferReceiptStep==="ready_dispatch" && <><div className="rounded-md border border-emerald-200 bg-white p-2 text-xs text-emerald-800">Transfer receipt and label verification are complete. No destination QC or repacking is required.</div><Button type="button" className="w-full" onClick={continueTransfersToDispatch}><Route className="mr-2 h-4 w-4"/>Complete Transfer Receipt &amp; Go to Fulfillment &amp; Dispatch</Button></>}
+                    <Button type="button" variant="outline" className="w-full" onClick={()=>{setTransferReceiptStep("idle");setTransferReceiptFlowIds([]);setTransferLabelsConfirmed(false);}}>Close workflow</Button>
+                  </div>}{sourceWarehouseTransfer ? <>{receivableItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => beginTransferReceipt([selectedTransfer])}><Package className="mr-2 h-4 w-4" />Receive Transfer</Button>}{qualityItems.length > 0 && <Button type="button" className="w-full" disabled={isSaving} onClick={() => openQualityDialog(qualityItems[0])}><ShieldCheck className="mr-2 h-4 w-4" />Quality Check{qualityItems.length > 1 ? " (" + qualityItems.length + " lines)" : ""}</Button>}{receivedItems.length > 0 && qualityPassed && <Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button>}{!receivableItems.length && !qualityItems.length && !(receivedItems.length > 0 && qualityPassed) && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No receipt or quality action is currently available for this transfer. Refresh and verify its current shipment status.</p>}</> : <><Button asChild className="w-full"><Link href="/warehouse/fulfillment-dispatch"><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Link></Button><p className="text-xs leading-5 text-muted-foreground">This packed transfer is processed in the central Fulfillment &amp; Dispatch workspace. Continue delivery there; do not send it through Incoming Stock, Farmer Fulfillment or Order Packing.</p></>}</>; })() :
               selectedIncomingIds.length > 0 ? <>
                 <div className="space-y-3">
                   <div className="rounded-t-lg bg-emerald-700 px-3 py-2 text-white">
@@ -1526,9 +1624,10 @@ export default function WarehouseIncomingPage() {
                   <p className="rounded-md bg-blue-50 p-2 text-[10px] leading-4 text-blue-900"><Info className="mr-1 inline h-3 w-3"/>Quality check is only for Warehouse Fulfillment bulk stock. Farmer and Other Warehouse orders are already packed and only require receipt and label verification.</p>
                 </div>
                 <div className="space-y-3 border-t pt-3">
-                  <div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current workflow step</p><p className="mt-1 text-sm font-semibold">{selectedBatchPrimaryAction?.label||"No next action available"}</p><p className="mt-1 text-xs leading-5 text-slate-600">{selectedBatchFarmerReceipts.length>0?"Farmer orders are already packed. Confirm receipt; no destination QC or repacking is required.":selectedWarehouseReceiptGroups.length>0?"Receive the total bulk quantity for the warehouse lot. Bulk quality inspection follows receipt.":selectedBatchQualityItems.length>0?"Inspect the warehouse bulk lot and record one quality decision for the selected warehouse orders.":selectedBatchLabelItems.length>0?"Approved warehouse orders are ready for individual customer labels.":selectedBatchApprovedDispatch.length>0?"Packed orders are ready for route classification in Fulfillment & Dispatch.":selectedBatchApprovedStock.length>0?"Approved warehouse stock is ready for Order Packing.":selectedBatchRejected.length>0?"Rejected orders remain on hold.":"Review the selected order statuses."}</p></div>
+                  <div className="rounded-lg border bg-slate-50 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current workflow step</p><p className="mt-1 text-sm font-semibold">{selectedBatchPrimaryAction?.label||"No next action available"}</p><p className="mt-1 text-xs leading-5 text-slate-600">{selectedBatchFarmerReceipts.length>0?"Farmer orders are already packed. Confirm receipt; no destination QC or repacking is required.":selectedBatchFarmerLabelItems.length>0?"Receipt is saved. Verify or print the existing customer labels and persist the warehouse confirmation before route classification.":selectedWarehouseReceiptGroups.length>0?"Receive the total bulk quantity for the warehouse lot. Bulk quality inspection follows receipt.":selectedBatchQualityItems.length>0?"Inspect the warehouse bulk lot and record one quality decision for the selected warehouse orders.":selectedBatchLabelItems.length>0?"Approved warehouse orders are ready for individual customer labels.":selectedBatchApprovedDispatch.length>0?"Packed orders are ready for route classification in Fulfillment & Dispatch.":selectedBatchApprovedStock.length>0?"Approved warehouse stock is ready for Order Packing.":selectedBatchRejected.length>0?"Rejected orders remain on hold.":"Review the selected order statuses."}</p></div>
                   {selectedBatchOtherWarehouseReceipts.length>0 && <div className="space-y-2 rounded-lg border border-violet-200 bg-violet-50/60 p-3"><p className="text-sm font-semibold text-violet-950">Other-Warehouse Transfer Receipt</p><p className="text-xs text-violet-900">{selectedBatchOtherWarehouseReceipts.length} already-packed transfer order(s). Confirm destination receipt; skip quality inspection and repacking.</p><Button type="button" className="w-full" disabled={isSaving} onClick={()=>void handleBatchOtherWarehouseReceipt()}><Package className="mr-2 h-4 w-4"/>{isSaving?"Confirming receipt…":"Confirm Transfer Receipt ("+selectedBatchOtherWarehouseReceipts.length+")"}</Button></div>}
                   {selectedBatchFarmerReceipts.length>0 && <Button type="button" className="w-full" disabled={isSaving} onClick={()=>void handleBatchFarmerReceipt()}><Package className="mr-2 h-4 w-4"/>{isSaving?"Receiving…":"Confirm Receipt ("+selectedBatchFarmerReceipts.length+")"}</Button>}
+                   {selectedBatchFarmerLabelItems.length>0 && <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3"><p className="text-sm font-semibold text-emerald-950">Farmer Fulfillment · Verify / Print Labels</p><p className="text-xs text-emerald-900">{selectedBatchFarmerLabelItems.length} received, already-packed order(s). Print replacement labels if needed, then confirm that every package label is attached, readable and matches its order. No additional quality inspection or repacking is required.</p><Button type="button" variant="outline" className="w-full" disabled={isSaving} onClick={()=>{const ids=selectedBatchFarmerLabelItems.map((item:any)=>String(item.id||item._id));if(printFarmPackingLabels(selectedBatchFarmerLabelItems)){setFarmerLabelPrintReadyIds(ids);setFarmerLabelVerificationChecked(false);}}}><Package className="mr-2 h-4 w-4"/>Verify / Print Labels ({selectedBatchFarmerLabelItems.length})</Button>{farmerLabelPrintReadyIds.length>0 && selectedBatchFarmerLabelItems.some((item:any)=>farmerLabelPrintReadyIds.includes(String(item.id||item._id))) && <><label className="flex items-start gap-2 text-xs leading-5 text-emerald-950"><input type="checkbox" className="mt-1" checked={farmerLabelVerificationChecked} onChange={event=>setFarmerLabelVerificationChecked(event.target.checked)}/><span>I confirm that all selected package labels are attached, readable and match the correct customer orders.</span></label><Button type="button" className="w-full" disabled={isSaving||!farmerLabelVerificationChecked} onClick={()=>void handleBatchFarmerLabelVerification()}>{isSaving?"Saving verification…":"Confirm Label Verification ("+selectedBatchFarmerLabelItems.length+")"}</Button></>}</div>}
                   {selectedWarehouseReceiptGroups.length>0 && <>{selectedWarehouseReceiptGroups.length>1&&<p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">Different farm/product lots must be weighed and received separately.</p>}{selectedWarehouseReceiptGroups.map((group:any,index:number)=>{const declared=group.items.reduce((sum:number,item:any)=>sum+Number(item.quantity||0),0);return <form key={group.key||index} className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3" onSubmit={event=>{event.preventDefault();void handleInlineBulkReceive(group.items);}}><div><p className="text-sm font-semibold text-emerald-950">Bulk Receiving · {group.farmName||getFarmDisplayName(group.items[0]||{})}</p><p className="text-xs text-emerald-800">{group.items.length} order references · Expected {declared.toLocaleString()} kg</p></div><div><label className="text-xs font-medium">Actual bulk quantity received (kg)</label><Input type="number" min="0.01" step="0.01" value={bulkMeasuredTotal} onChange={event=>setBulkMeasuredTotal(event.target.value)} placeholder={String(declared)} required/></div><div><label className="text-xs font-medium">Discrepancy notes (required if weight differs)</label><Input value={bulkReceiveNotes} onChange={event=>setBulkReceiveNotes(event.target.value)} placeholder="Explain any shortage or excess"/></div><Button type="submit" className="w-full" disabled={isSaving}>{isSaving?"Saving receipt…":"Confirm Bulk Receipt"}</Button></form>;})}</>}
                   {selectedBatchQualityItems.length>0 && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3"><p className="text-sm font-semibold text-amber-950">Bulk Quality Inspection</p><p className="text-xs text-amber-900">{selectedBatchQualityItems.length} warehouse order references · inspect the received lot as one bulk batch.</p><div className="grid grid-cols-2 gap-2 text-xs"><div className="rounded bg-white p-2">Freshness / colour<br/><strong>Inspect bulk lot</strong></div><div className="rounded bg-white p-2">Damage / spoilage<br/><strong>Inspect bulk lot</strong></div><div className="rounded bg-white p-2">Size / uniformity<br/><strong>Inspect bulk lot</strong></div><div className="rounded bg-white p-2">Overall quality<br/><strong>Record decision</strong></div></div><Input value={qualityNotes} onChange={event=>setQualityNotes(event.target.value)} placeholder="Bulk quality inspection remarks"/><div className="grid grid-cols-2 gap-2"><Button type="button" variant="destructive" disabled={isSaving} onClick={()=>void handleBatchQuality("failed",selectedBatchQualityItems,qualityNotes)}>Reject / Hold</Button><Button type="button" disabled={isSaving} onClick={()=>void handleBatchQuality("passed",selectedBatchQualityItems,qualityNotes)}>Approve Bulk Quality</Button></div></div>}
                   {selectedBatchLabelItems.length>0 && <Button type="button" className="w-full" disabled={isSaving} onClick={()=>void processSelectedIncoming()}><Package className="mr-2 h-4 w-4"/>Print Labels ({selectedBatchLabelItems.length})</Button>}
@@ -1549,7 +1648,9 @@ export default function WarehouseIncomingPage() {
                   
                   {selectedReceiptComplete && <Button type="button" variant="outline" className="w-full" onClick={() => { setSelectedIncoming(selectedIncomingRow); setShowReceiptDialog(true); }}><Package className="mr-2 h-4 w-4" />View / Reprint Receipt</Button>}
                   {selectedReceiptComplete && (!requiresIncomingQualityCheck(selectedIncomingRow) || selectedQualityPassed) && requiresIncomingQualityCheck(selectedIncomingRow) && !labelPrintedIds.includes(String(selectedIncomingRow.id || selectedIncomingRow._id)) && <Button type="button" className="w-full" disabled={isSaving} onClick={() => { const printed = printFarmPackingLabels([selectedIncomingRow]); if (printed) { setLabelPrintedIds((current) => Array.from(new Set([...current, String(selectedIncomingRow.id || selectedIncomingRow._id)]))); toast.success("Order label opened for printing. Continue to the next process after printing."); } }}><Package className="mr-2 h-4 w-4" />Print Order Label</Button>}
-                  {!requiresIncomingQualityCheck(selectedIncomingRow) && selectedReceiptComplete && selectedStatus !== "rejected" && <Button type="button" className="w-full" onClick={() => { window.location.href = "/warehouse/fulfillment-dispatch"; }}><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Button>}
+                  {!selectedPackedFarmer && !requiresIncomingQualityCheck(selectedIncomingRow) && selectedReceiptComplete && selectedStatus !== "rejected" && <Button type="button" className="w-full" onClick={() => { window.location.href = "/warehouse/fulfillment-dispatch"; }}><Route className="mr-2 h-4 w-4" />Open Fulfillment &amp; Dispatch</Button>}
+                  {selectedPackedFarmer && selectedReceiptComplete && !isFarmerLabelVerified(selectedIncomingRow) && <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3"><p className="text-xs text-emerald-900">This order is already packed and quality-checked at the source. Verify its existing label or print a replacement; no destination quality inspection is required.</p><Button type="button" variant="outline" className="w-full" disabled={isSaving} onClick={()=>{if(printFarmPackingLabels([selectedIncomingRow])){setFarmerLabelPrintReadyIds([String(selectedIncomingRow.id||selectedIncomingRow._id)]);setFarmerLabelVerificationChecked(false);}}}><Package className="mr-2 h-4 w-4"/>Verify / Print Label</Button>{farmerLabelPrintReadyIds.includes(String(selectedIncomingRow.id||selectedIncomingRow._id))&&<><label className="flex items-start gap-2 text-xs leading-5"><input type="checkbox" className="mt-1" checked={farmerLabelVerificationChecked} onChange={event=>setFarmerLabelVerificationChecked(event.target.checked)}/><span>I confirm this package label is attached, readable and matches this order.</span></label><Button type="button" className="w-full" disabled={isSaving||!farmerLabelVerificationChecked} onClick={()=>void handleBatchFarmerLabelVerification([selectedIncomingRow])}>{isSaving?"Saving verification…":"Confirm Label Verification"}</Button></>}</div>}
+                  {selectedPackedFarmer && selectedReceiptComplete && isFarmerLabelVerified(selectedIncomingRow) && selectedStatus !== "rejected" && <Button type="button" className="w-full" onClick={() => { const orderId=String(selectedIncomingRow.orderId||selectedIncomingRow.order_id||selectedIncomingRow.order?._id||selectedIncomingRow.order?.id||""); window.location.href = "/warehouse/fulfillment-dispatch" + (orderId ? "?orderIds="+encodeURIComponent(orderId) : ""); }}><Route className="mr-2 h-4 w-4" />Go to Fulfillment &amp; Dispatch</Button>}
                   {requiresIncomingQualityCheck(selectedIncomingRow) && selectedReceiptComplete && selectedQualityPassed && labelPrintedIds.includes(String(selectedIncomingRow.id || selectedIncomingRow._id)) && <Button type="button" className="w-full" onClick={() => { window.location.href = selectedIncomingRow.orderId ? "/packing?orderId=" + encodeURIComponent(String(selectedIncomingRow.orderId)) : "/packing"; }}><ArrowRight className="mr-2 h-4 w-4" />Continue to Order Packing</Button>}
                   {!selectedCanReceive && !selectedReceiptComplete && !selectedStatus.includes("quality") && !selectedPhysicallyArrived && <p className="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">No receipt action is available until the delivery partner confirms warehouse arrival.</p>}
                   {selectedStatus === "rejected" && <p className="rounded-lg bg-red-50 p-3 text-xs text-red-700">This shipment is rejected or on hold. Contact the farm before further processing.</p>}

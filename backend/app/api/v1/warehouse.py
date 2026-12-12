@@ -10366,6 +10366,112 @@ async def receive_incoming_stock(
         )
     }
 
+@router.put("/me/incoming/{incoming_id}/verify-labels")
+async def verify_farmer_incoming_labels(
+    incoming_id: str,
+    labels_verified: bool = Query(True, alias="labelsVerified"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Persist the warehouse operator's label verification for a packed farmer order.
+
+    Printing is handled by the Incoming Stock UI. This endpoint records the
+    separate human confirmation that the printed/existing package labels are
+    attached, readable and match the selected customer orders.
+    """
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can verify incoming order labels")
+    if not labels_verified:
+        raise HTTPException(status_code=400, detail="Confirm that the package labels are attached and readable")
+
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    incoming = await incoming_stock_repository.get_by_id(incoming_id)
+    if not incoming or str(incoming.get("warehouseId")) != str(warehouse["_id"]):
+        raise HTTPException(status_code=404, detail="Incoming shipment was not found in this warehouse")
+
+    order_id = str(incoming.get("orderId") or "")
+    linked_order = None
+    if order_id and ObjectId.is_valid(order_id):
+        linked_order = await order_repository.get_by_id(order_id)
+    fulfillment_method = str(
+        incoming.get("fulfillmentMethod") or incoming.get("fulfillmentType")
+        or (linked_order or {}).get("fulfillmentMethod")
+        or (linked_order or {}).get("fulfillmentType") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    is_farmer_fulfillment = (
+        str(incoming.get("sourceMode") or "").strip().lower() == "farmer_fulfillment_transfer"
+        or fulfillment_method in {"farmer", "farm_direct", "farmer_fulfillment"}
+    )
+    if not is_farmer_fulfillment:
+        raise HTTPException(status_code=409, detail="Label verification in this step is only for Farmer Fulfillment orders")
+
+    incoming_status = str(incoming.get("status") or "").strip().lower()
+    physically_received = bool(
+        incoming.get("receivedAt") or incoming.get("receivedDate")
+        or incoming.get("warehouseReceivedAt")
+        or incoming_status in {"received", "stored", "approved", "completed"}
+    )
+    if not physically_received:
+        raise HTTPException(status_code=409, detail="Confirm physical receipt before verifying order labels")
+
+    now = datetime.utcnow()
+    verification = {
+        "verified": True,
+        "verifiedAt": now,
+        "verifiedBy": str(current_user.get("_id") or ""),
+        "warehouseId": str(warehouse["_id"]),
+        "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "",
+        "method": "warehouse_operator_confirmation",
+        "note": "Existing or reprinted customer label checked for attachment, readability and order reference.",
+    }
+    await incoming_stock_repository.update(
+        {"_id": ObjectId(incoming_id)},
+        {
+            "labelVerification": verification,
+            "labelsVerified": True,
+            "labelsVerifiedAt": now,
+            "updatedAt": now,
+        },
+    )
+    if order_id and ObjectId.is_valid(order_id):
+        await order_repository.update(
+            {"_id": ObjectId(order_id)},
+            {
+                "farmerFulfillmentLabelVerification": verification,
+                "updatedAt": now,
+            },
+        )
+        try:
+            await order_repository.append_tracking_event(
+                order_id,
+                "farmer_fulfillment_labels_verified",
+                "Farmer Fulfillment labels verified",
+                "The warehouse confirmed that the existing or reprinted package labels are attached, readable and match the customer order.",
+                actor_id=str(current_user.get("_id") or ""),
+                actor_role="warehouse",
+                metadata={"incomingStockId": incoming_id, "warehouseId": str(warehouse["_id"])},
+            )
+        except Exception:
+            logger.exception("Failed to append Farmer Fulfillment label verification event for order %s", order_id)
+
+    refreshed = await incoming_stock_repository.get_by_id(incoming_id) or {}
+    verified_at = refreshed.get("labelsVerifiedAt") or now
+    return {
+        "success": True,
+        "data": {
+            "incomingId": incoming_id,
+            "orderId": order_id or None,
+            "labelsVerified": True,
+            "labelVerification": {
+                **verification,
+                "verifiedAt": verified_at.isoformat() if isinstance(verified_at, datetime) else str(verified_at),
+            },
+        },
+        "message": "Farmer Fulfillment package labels verified successfully. The order is ready for Fulfillment & Dispatch.",
+    }
+
+
 @router.put("/me/incoming/{incoming_id}/quality")
 async def update_incoming_quality(
     incoming_id: str,
