@@ -300,6 +300,7 @@ export default function FarmerOrderMapPage() {
   const [manualPartnerIds, setManualPartnerIds] = useState<Record<string, string>>({});
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [capacityEditorOpen, setCapacityEditorOpen] = useState(false);
+  const [processAllConfirmOpen, setProcessAllConfirmOpen] = useState(false);
   const [capacityDraft, setCapacityDraft] = useState({ maxOrders: "20", maxWeightKg: "100", maxRouteMinutes: "180" });
   const [lastPlanResult, setLastPlanResult] = useState<any>(null);
   const [confirmedOrderIds, setConfirmedOrderIds] = useState<string[]>([]);
@@ -1337,7 +1338,7 @@ export default function FarmerOrderMapPage() {
                   <Button size="sm" variant="outline" onClick={selectVisibleOrdersForSelfDelivery} disabled={!deliveryInsideOrders.some((stop) => !isPickup(stop) && !isDone(stop) && stop?.assignment === "unassigned")}>
                     <ListChecks className="mr-1.5 h-3.5 w-3.5" /> Select Visible Orders
                   </Button>
-                  <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={deliverSelected} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
+                  <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={() => setProcessAllConfirmOpen(true)} disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}>
                     {deliverSelectedMutation.isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : emptyScopeAutomaticFallback ? <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> : <UserCheck className="mr-1.5 h-3.5 w-3.5" />}
                     "Process All Packed Orders"
                   </Button>
@@ -2243,6 +2244,40 @@ export default function FarmerOrderMapPage() {
           </CardContent>
         </Card>
       )}
+
+      <Dialog open={processAllConfirmOpen} onOpenChange={setProcessAllConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Process All Packed Orders?</DialogTitle>
+            <DialogDescription>
+              Review the delivery plan before processing. Selected orders will be assigned to Farmer Self-Delivery. Every other eligible packed customer-delivery order will be classified automatically by the backend routing rules.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-3">
+            <SummaryStat label="Packed orders eligible" value={String(routeCandidates.length)} />
+            <SummaryStat label="Farmer Self-Delivery" value={String(selectedRouteIds.length)} tone="emerald" />
+            <SummaryStat label="Automatic routing" value={String(remainingAutomaticOrders.length)} tone="orange" />
+            <SummaryStat label="Needs address / route review" value={String(unlocated.length)} tone="amber" />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Customer-pickup orders are excluded. Orders with missing or invalid delivery details will not be dispatched; they remain pending for correction/review. Radius and route filters only control which orders you can select for self-delivery.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setProcessAllConfirmOpen(false)}>Cancel</Button>
+            <Button
+              className="bg-emerald-600 hover:bg-emerald-700"
+              disabled={deliverSelectedMutation.isPending || !canConfirmDeliveryPlan}
+              onClick={() => {
+                setProcessAllConfirmOpen(false);
+                deliverSelected();
+              }}
+            >
+              {deliverSelectedMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+              Process All Packed Orders
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={capacityEditorOpen} onOpenChange={(v) => !v && setCapacityEditorOpen(false)}>
         <DialogContent>
