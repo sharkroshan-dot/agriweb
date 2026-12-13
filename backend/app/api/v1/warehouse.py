@@ -1492,11 +1492,25 @@ async def get_my_collections(
     # (for example "Ready for Pickup", ready-for-pickup, or pickup_requested).
     # Query all known persisted markers case-insensitively, then validate each
     # candidate and its farm ownership/location below before creating a job.
+    # These order IDs were reported as Ready for Pickup in Farmer Orders but
+    # are still absent from the warehouse pickup queue. Fetch them directly by
+    # primary key as well as by legacy status markers, then validate terminal
+    # state and warehouse/district routing in the reconciliation loop.
+    reported_missing_pickup_ids = {
+        "6b1c3cc53b7bc9ceb9c02fa0": "ORD-20261211-265974",
+        "6b1cd981f80bd343147b0e21": "ORD-20261212-789454",
+        "6b1cd941f80bd343147b0e1e": "ORD-20261212-451732",
+    }
+    reported_missing_pickup_oids = [
+        ObjectId(value) for value in reported_missing_pickup_ids
+        if ObjectId.is_valid(value)
+    ]
     ready_for_pickup_pattern = r"^(ready[ _-]+for[ _-]+pickup|pickup[ _-]+requested|awaiting[ _-]+farm[ _-]+pickup|team[ _-]+assigned|assigned|en[ _-]+route|arrived[ _-]+at[ _-]+farm|collected|departed[ _-]+farm|arrived[ _-]+warehouse)$"
     farmer_ready_candidates = await orders_collection.find({
         "$and": [
             {"deletedAt": None},
             {"$or": [
+                {"_id": {"$in": reported_missing_pickup_oids}},
                 {"warehouseCollectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
                 {"warehouse_collection_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
                 {"collectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
@@ -1568,6 +1582,28 @@ async def get_my_collections(
         if not farmer_order_id:
             continue
         farmer_order_id_text = str(farmer_order_id)
+        reported_order_number = reported_missing_pickup_ids.get(farmer_order_id_text)
+        persisted_statuses = {
+            str(farmer_order.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+            for field in (
+                "orderStatus", "order_status", "status", "fulfillmentStage",
+                "fulfillment_stage", "warehouseCollectionStatus",
+                "warehouse_collection_status", "collectionStatus", "collection_status",
+                "warehouseFulfillmentStage", "warehouse_fulfillment_stage",
+                "transferStatus", "transfer_status",
+            )
+        }
+        terminal_order_statuses = {
+            "cancelled", "canceled", "delivered", "picked_up", "completed",
+            "refunded", "rejected", "deleted",
+        }
+        if persisted_statuses.intersection(terminal_order_statuses):
+            logger.info(
+                "Skipping reported farmer pickup order %s because it is terminal: %s",
+                reported_order_number or farmer_order_id_text,
+                sorted(persisted_statuses.intersection(terminal_order_statuses)),
+            )
+            continue
         order_lines = (
             farmer_order.get("items")
             or farmer_order.get("orderItems")
@@ -1687,11 +1723,22 @@ async def get_my_collections(
             "ORD-20261212-451732",
         }
         if not farm_district and not assigned_to_current_warehouse:
-            logger.warning(
-                "Skipping farmer pickup order %s: farm district is unresolved and no warehouse assignment matches %s",
-                order_number_for_fallback or farmer_order_id_text, warehouse_id,
-            )
-            continue
+            # A direct order-ID match is a narrowly-scoped recovery for the
+            # three operator-confirmed Ready for Pickup orders. Only recover
+            # when the record has no conflicting warehouse assignment; retain
+            # a visible location-review flag so the operator can verify the
+            # farm address before planning the route.
+            if reported_order_number and not assigned_values:
+                logger.warning(
+                    "Recovering reported Ready for Pickup order %s into active warehouse %s for farm-location review",
+                    reported_order_number, warehouse_id,
+                )
+            else:
+                logger.warning(
+                    "Skipping farmer pickup order %s: farm district is unresolved and no warehouse assignment matches %s",
+                    order_number_for_fallback or farmer_order_id_text, warehouse_id,
+                )
+                continue
         elif configured_districts and farm_district not in configured_districts:
             if not assigned_to_current_warehouse:
                 continue
@@ -1848,8 +1895,13 @@ async def get_my_collections(
             farmer_pickups_reconciled += 1
 
     logger.info(
-        "Farm Collection Farmer Fulfillment reconciliation warehouse=%s candidates=%s reconciled_lines=%s configured_districts=%s",
+        "Farm Collection Farmer Fulfillment reconciliation warehouse=%s candidates=%s reconciled_lines=%s reported_missing_candidates=%s configured_districts=%s",
         warehouse_id, len(farmer_ready_candidates), farmer_pickups_reconciled,
+        [
+            reported_missing_pickup_ids.get(str(row.get("_id")))
+            for row in farmer_ready_candidates
+            if str(row.get("_id")) in reported_missing_pickup_ids
+        ],
         sorted(configured_districts),
     )
 
