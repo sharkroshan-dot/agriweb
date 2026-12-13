@@ -1682,8 +1682,10 @@ async def get_my_collections(
             )
             if quantity <= 0:
                 continue
-            product_id = str(line.get("productId") or line.get("product_id") or "")
-            variant_id = str(line.get("variantId") or line.get("variant_id") or "")
+            product_ref = line.get("product") if isinstance(line.get("product"), dict) else {}
+            product_id = str(line.get("productId") or line.get("product_id") or product_ref.get("id") or product_ref.get("_id") or "")
+            variant_ref = line.get("variant") if isinstance(line.get("variant"), dict) else {}
+            variant_id = str(line.get("variantId") or line.get("variant_id") or variant_ref.get("id") or variant_ref.get("_id") or line.get("variant") or "")
             existing_pair = next((
                 (row, job) for row, job in incoming_job_rows
                 if str(row.get("productId") or "") == product_id
