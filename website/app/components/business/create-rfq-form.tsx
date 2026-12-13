@@ -134,10 +134,15 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
 
   const applyAddressResult = (match: any) => {
     const address = match.address || {};
-    const city = address.suburb || address.neighbourhood || address.village || address.hamlet ||
-      address.town || address.city || address.municipality || address.city_district || "";
+    const addressParts = String(match.display_name || "").split(",").map((part: string) => part.trim()).filter(Boolean);
+    // In rural Indian addresses Nominatim commonly returns hamlet/village and
+    // county without a separate city field. Use the first meaningful locality
+    // token as locality, and keep district/state distinct.
+    const city = address.suburb || address.neighbourhood || address.quarter || address.village ||
+      address.hamlet || address.town || address.city || address.municipality ||
+      address.city_district || addressParts[0] || "";
     const district = address.state_district || address.district || address.county ||
-      address.municipality || address.city_district || "";
+      addressParts.find((part: string) => /district/i.test(part))?.replace(/district/i, "").trim() || "";
     const state = address.state || address.region || "";
     const latitude = Number(match.lat);
     const longitude = Number(match.lon);
@@ -189,11 +194,12 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
       setForm((current) => ({
         ...current,
         deliveryAddress: current.deliveryAddress.trim() || match.display_name || query,
-        deliveryCity: current.deliveryCity || address.suburb || address.neighbourhood || address.village ||
-          address.hamlet || address.town || address.city || address.municipality || address.city_district || "",
+        deliveryCity: current.deliveryCity || address.suburb || address.neighbourhood || address.quarter ||
+          address.village || address.hamlet || address.town || address.city || address.municipality ||
+          address.city_district || String(match.display_name || "").split(",")[0]?.trim() || "",
         deliveryState: current.deliveryState || address.state || address.region || "",
         deliveryDistrict: current.deliveryDistrict || address.state_district || address.district ||
-          address.county || address.municipality || address.city_district || "",
+          address.county || "",
         deliveryLocation: {
           type: "Point",
           coordinates: [longitude, latitude],
