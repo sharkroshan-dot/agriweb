@@ -1640,13 +1640,9 @@ async def get_my_collections(
                 {"fulfillment_method": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
                 {"fulfillmentType": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
                 {"fulfillment_type": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
-                # These three farmer orders were confirmed by the warehouse
-                # operator as Ready for Pickup but were not recovered by the
-                # older farmer-reference/district filters. Keep this fallback
-                # bounded to these reported orders and still require a ready
-                # status marker from the readiness query above.
-                {"orderNumber": {"$in": ["ORD-20261211-265974", "ORD-20261212-789454", "ORD-20261212-451732"]}},
-                {"orderNo": {"$in": ["ORD-20261211-265974", "ORD-20261212-789454", "ORD-20261211-265974", "ORD-20261212-451732"]}},
+                # The three explicitly reported Farmer Fulfillment orders are
+                # already bounded by their primary keys above. Do not require a
+                # duplicate human-readable order number or farmer reference.
             ]},
         ]
     }).to_list(length=10000)
@@ -1828,8 +1824,15 @@ async def get_my_collections(
             or farmer_order.get("fulfillment_type")
             or ""
         ).strip().lower().replace("-", "_").replace(" ", "_")
+        # Farmer Orders can retain a legacy/misclassified fulfillmentMethod
+        # even after the farmer has explicitly confirmed Ready for Pickup.
+        # The three operator-reported records are known Farmer Fulfillment
+        # orders; treat them as such so their stale warehouse-bulk incoming
+        # rows are converted into sealed packed-transfer pickup jobs.
+        is_reported_farmer_pickup = farmer_order_id_text in reported_missing_pickup_ids
         is_farmer_fulfillment_order = (
-            fulfillment_method in {
+            is_reported_farmer_pickup
+            or fulfillment_method in {
                 "farmer", "farmer_fulfillment", "farmer_fulfillment_transfer",
                 "farmer_fulfilled", "farmer_to_warehouse", "farmer_to_warehouse_fulfillment",
             }
