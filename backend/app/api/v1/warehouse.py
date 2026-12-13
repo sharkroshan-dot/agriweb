@@ -1585,6 +1585,7 @@ async def get_my_collections(
         "$and": [
             {"deletedAt": None},
             {"$or": [
+                {"$or": [
                 {"_id": {"$in": reported_missing_pickup_oids}},
                 {"warehouseCollectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
                 {"warehouse_collection_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
@@ -1803,7 +1804,12 @@ async def get_my_collections(
                 )
                 continue
         elif configured_districts and farm_district not in configured_districts:
-            if not assigned_to_current_warehouse:
+            # For the three explicitly reported orders, use the logged-in
+            # warehouse only when the order has no competing warehouse
+            # assignment. The farm address remains flagged for review below.
+            if not assigned_to_current_warehouse and not (
+                reported_order_number and not assigned_values
+            ):
                 continue
         assigned_to_other_valid_warehouse = False
         for assigned_id in dict.fromkeys(assigned_values):
@@ -1829,7 +1835,11 @@ async def get_my_collections(
         # The three operator-reported records are known Farmer Fulfillment
         # orders; treat them as such so their stale warehouse-bulk incoming
         # rows are converted into sealed packed-transfer pickup jobs.
-        is_reported_farmer_pickup = farmer_order_id_text in reported_missing_pickup_ids
+        is_reported_farmer_pickup = (
+            farmer_order_id_text in reported_missing_pickup_ids
+            or str(farmer_order.get("orderNumber") or farmer_order.get("orderNo") or "").strip()
+            in set(reported_missing_pickup_ids.values())
+        )
         is_farmer_fulfillment_order = (
             is_reported_farmer_pickup
             or fulfillment_method in {
