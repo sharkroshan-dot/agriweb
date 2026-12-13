@@ -644,7 +644,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
                 budgetMaxPerKg: form.budgetMaxPerKg ? Number(form.budgetMaxPerKg) : null,
                 deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
                 recurrenceFrequency: form.recurring ? form.recurrenceFrequency : null,
-                recurrenceInterval: form.recurring ? form.recurrenceInterval : null,
+                recurrenceInterval: Number.isInteger(Number(form.recurrenceInterval)) && Number(form.recurrenceInterval) >= 1 ? Number(form.recurrenceInterval) : 1,
                 scheduleStartDate: form.recurring && form.scheduleStartDate ? new Date(form.scheduleStartDate).toISOString() : null,
                 scheduleEndDate: form.recurring && form.scheduleEndDate ? new Date(form.scheduleEndDate).toISOString() : null,
                 contractRequired: form.recurring,
