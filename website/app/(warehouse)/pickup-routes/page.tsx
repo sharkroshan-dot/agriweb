@@ -367,7 +367,10 @@ export default function PickupRoutesPage() {
   // Keep assigned and in-progress jobs visible so B2B assignments made from
   // either page are reflected here; only ready, unassigned jobs are selectable.
   const PICKUP_VISIBLE = new Set([
-    "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm",
+    // Keep scheduled collection rows visible for reconciliation. They are
+    // displayed as Waiting for Farmer and remain non-selectable until the
+    // backend records an explicit ready flag/status.
+    "scheduled", "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm",
     "collected", "departed_farm", "arrived_warehouse", "received", "completed",
   ]);
   const jobs = districtJobs.filter((job) =>
