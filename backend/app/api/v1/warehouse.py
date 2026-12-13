@@ -1638,14 +1638,43 @@ async def get_my_collections(
         farm_district = farmer_collection_district(
             district_profile, farm_location, configured_districts
         )
+        warehouse_ref_fields = (
+            farmer_order.get("sourceWarehouse")
+            or farmer_order.get("assignedWarehouse")
+            or farmer_order.get("pickupWarehouse")
+            or {}
+        )
+        if not isinstance(warehouse_ref_fields, dict):
+            warehouse_ref_fields = {}
         assigned_values = [
             str(farmer_order.get("sourceWarehouseId") or farmer_order.get("source_warehouse_id") or ""),
             str(farmer_order.get("warehouseId") or farmer_order.get("warehouse_id") or ""),
             str(farmer_order.get("assignedWarehouseId") or farmer_order.get("assigned_warehouse_id") or ""),
             str(farmer_order.get("pickupWarehouseId") or farmer_order.get("pickup_warehouse_id") or ""),
+            str(warehouse_ref_fields.get("_id") or warehouse_ref_fields.get("id") or ""),
         ]
         assigned_values = [value for value in assigned_values if value and value not in {"None", ""}]
-        assigned_to_current_warehouse = warehouse_id in assigned_values
+        current_warehouse_names = {
+            str(value or "").strip().casefold()
+            for value in (warehouse.get("name"), warehouse.get("warehouseName"))
+            if str(value or "").strip()
+        }
+        assigned_warehouse_names = {
+            str(value or "").strip().casefold()
+            for value in (
+                farmer_order.get("sourceWarehouseName"),
+                farmer_order.get("warehouseName"),
+                farmer_order.get("assignedWarehouseName"),
+                farmer_order.get("pickupWarehouseName"),
+                warehouse_ref_fields.get("name"),
+                warehouse_ref_fields.get("warehouseName"),
+            )
+            if str(value or "").strip()
+        }
+        assigned_to_current_warehouse = (
+            warehouse_id in assigned_values
+            or bool(current_warehouse_names.intersection(assigned_warehouse_names))
+        )
         # Prefer a verified district match. If the farm district is missing,
         # retain an explicit assignment to this warehouse so legacy orders
         # remain visible instead of disappearing from the pickup queue.
@@ -1657,18 +1686,12 @@ async def get_my_collections(
             "ORD-20261212-789454",
             "ORD-20261212-451732",
         }
-        if not farm_district:
-            if not assigned_to_current_warehouse and order_number_for_fallback not in reported_missing_orders:
-                logger.warning(
-                    "Skipping farmer pickup order %s: farm district is unresolved and no warehouse assignment matches %s",
-                    order_number_for_fallback or farmer_order_id_text, warehouse_id,
-                )
-                continue
-            if not assigned_to_current_warehouse:
-                logger.warning(
-                    "Recovering reported missing farmer pickup %s into warehouse %s for location review",
-                    order_number_for_fallback, warehouse_id,
-                )
+        if not farm_district and not assigned_to_current_warehouse:
+            logger.warning(
+                "Skipping farmer pickup order %s: farm district is unresolved and no warehouse assignment matches %s",
+                order_number_for_fallback or farmer_order_id_text, warehouse_id,
+            )
+            continue
         elif configured_districts and farm_district not in configured_districts:
             if not assigned_to_current_warehouse:
                 continue
