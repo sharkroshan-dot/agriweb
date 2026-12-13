@@ -326,12 +326,22 @@ export default function FarmerOrdersPage() {
   // actually been requested. The warehouse workflow has its own lifecycle.
   const getStatus = (order: any) => String(order.status || order.orderStatus || "pending").toLowerCase();
   const isWarehousePickupRequested = (order: any) => {
-    if (String(order?.fulfillmentMethod || "").toLowerCase() !== "warehouse") return false;
-    const collectionStatus = String(order?.warehouseCollectionStatus || "").toLowerCase();
+    // Farmer-fulfillment orders can be routed to a warehouse after Order Map
+    // (for example, long-distance / inter-district handover). In that case
+    // fulfillmentMethod remains "farmer"; the explicit collection lifecycle
+    // fields, not fulfillmentMethod, determine the Ready for Pickup display.
+    const collectionStatus = String(order?.warehouseCollectionStatus || order?.collectionStatus || "").toLowerCase();
     const warehouseStage = String(order?.warehouseFulfillmentStage || "").toLowerCase();
-    return warehouseStage === "pickup_requested" || [
+    const handoverRequested = Boolean(
+      order?.warehouseCollectionRequestedAt ||
+      order?.warehousePickupRequestedAt ||
+      order?.farmCollectionRequestedAt
+    );
+    return handoverRequested || warehouseStage === "pickup_requested" || [
       "ready_for_pickup",
+      "pickup_requested",
       "team_assigned",
+      "assigned",
       "en_route",
       "arrived_at_farm",
       "collected",
