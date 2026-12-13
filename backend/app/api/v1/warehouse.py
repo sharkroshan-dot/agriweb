@@ -1214,7 +1214,12 @@ async def get_my_collections(
     incoming_refs = [ObjectId(warehouse_id), warehouse_id]
     incoming_candidates = await incoming_stock_repository.find_many({
         "$and": [
-            {"warehouseId": {"$in": incoming_refs}},
+            {
+                "$or": [
+                    {"warehouseId": {"$in": incoming_refs}},
+                    {"sourceWarehouseId": {"$in": incoming_refs}},
+                ]
+            },
             {"deletedAt": None},
             {"$or": [
                 {"readyForPickup": True},
@@ -1229,6 +1234,14 @@ async def get_my_collections(
 
     recovered_from_incoming = 0
     for incoming in incoming_candidates:
+        # Source warehouse is authoritative for farm pickup ownership.
+        source_warehouse_id = str(incoming.get("sourceWarehouseId") or "")
+        if source_warehouse_id == warehouse_id and str(incoming.get("warehouseId") or "") != warehouse_id:
+            incoming["warehouseId"] = ObjectId(warehouse_id)
+            await incoming_stock_repository.collection.update_one(
+                {"_id": incoming["_id"], "deletedAt": None},
+                {"$set": {"warehouseId": ObjectId(warehouse_id), "updatedAt": datetime.utcnow()}},
+            )
         incoming_status = str(incoming.get("status") or "").strip().lower()
         if incoming_status in {"received", "quality_check", "stored", "rejected", "cancelled", "delivered"}:
             continue
