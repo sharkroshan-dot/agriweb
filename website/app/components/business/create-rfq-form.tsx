@@ -619,6 +619,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
         )}
 
         <div className="sm:col-span-2">
+          <div className="flex flex-wrap items-center gap-3">
           <Button
             disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryDistrict.trim() || !form.deliveryState.trim() || !form.deliveryAddress.trim() || !form.deliveryLocation?.coordinates?.every(Number.isFinite) || !form.paymentTerms}
             onClick={() =>
@@ -656,6 +657,30 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
             {createMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
             Publish RFQ
           </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={createMutation.isPending}
+            onClick={() => {
+              setForm({ ...emptyForm });
+              setProductLines([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
+              setAiRec(null);
+              setProductSuggestions([]);
+              setActiveProductIndex(null);
+              setAddressSuggestions([]);
+              setAddressFocused(false);
+              createMutation.reset();
+              toast.success("Form cleared. You can create a new RFQ.");
+            }}
+          >
+            Clear Form
+          </Button>
+          </div>
+          {createMutation.isSuccess && (
+            <p className="mt-2 text-sm text-emerald-700" role="status">
+              RFQ published successfully. Your entered details are still here; clear the form when you are ready to create another RFQ.
+            </p>
+          )}
         </div>
       </CardContent>
     </Card>
