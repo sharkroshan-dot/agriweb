@@ -446,11 +446,30 @@ export default function PickupRoutesPage() {
       const matchedKey = explicitAreas.map((value) => areaAliases.get(areaKey(value))).find(Boolean)
         || addressParts.map((value) => areaAliases.get(value)).find(Boolean)
         || aliasMatches[0]?.[1];
-      // Only place a collection in a canonical pickup-area directory entry.
-      // Do not manufacture an area from generic order fields or destination
-      // address fragments when the farm locality cannot be verified.
-      const key = collectionToZone.get(id) || matchedKey;
-      if (!key || !groups.has(key)) return;
+      // Prefer a verified pickup-area directory entry. However, never hide a
+      // ready collection merely because legacy farm locality data cannot be
+      // matched to the area directory. Keep it visible in a dedicated review
+      // group so the warehouse can correct the pickup location before routing.
+      let key = collectionToZone.get(id) || matchedKey;
+      if (!key || !groups.has(key)) {
+        const reviewKey = "location-review-required";
+        if (!groups.has(reviewKey)) {
+          groups.set(reviewKey, {
+            key: reviewKey,
+            name: "Location review required",
+            areaType: "Farm locality needs confirmation before route planning",
+            jobs: [],
+            totalOrders: 0,
+            readyToAssign: 0,
+            collectionIds: [],
+            serviceAreas: [],
+            villages: [],
+            villageCount: 0,
+            pickupRadiusKm: 0,
+          });
+        }
+        key = reviewKey;
+      }
       const group = groups.get(key)!;
       group.jobs.push(job);
     });
