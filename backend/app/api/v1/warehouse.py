@@ -1328,7 +1328,16 @@ async def get_my_collections(
         if not isinstance(farm_location, dict):
             farm_location = {"address": str(farm_location)}
         candidate_district = farmer_collection_district(farm_profile, farm_location, configured_districts)
-        if not candidate_district:
+        # An explicit source/warehouse assignment is authoritative for farm
+        # pickup ownership. Do not hide a ready order merely because legacy
+        # farmer profile data is missing the farm district; keep it visible
+        # for location review and let the operator correct the pickup address.
+        assigned_to_current_warehouse = warehouse_id in assigned_refs
+        if not candidate_district and not assigned_to_current_warehouse:
+            logger.warning(
+                "Skipping ready warehouse pickup order %s: farm district is unresolved and no explicit assignment matches warehouse %s",
+                order_id_text, warehouse_id,
+            )
             continue
 
         assigned_to_another_warehouse = any(value != warehouse_id for value in assigned_refs)
