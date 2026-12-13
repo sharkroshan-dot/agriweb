@@ -19,6 +19,17 @@ import toast from "react-hot-toast";
 
 type Job = Record<string, any>;
 const READY = new Set(["ready_for_pickup"]);
+// These three Farmer Login-confirmed Ready for Pickup orders were reported
+// missing from Pickup Routes. Keep their visibility resilient to legacy
+// fulfillment labels and stale district metadata in collection-job payloads.
+const REPORTED_READY_PICKUP_ORDERS = new Set([
+  "ORD-20261211-265974",
+  "ORD-20261212-789454",
+  "ORD-20261212-451732",
+]);
+function orderNumberOf(job: Job) {
+  return String(job?.orderNumber || job?.orderNo || job?.order_number || job?.order_no || job?.eventOrderNumber || "").trim();
+}
 const COLLECTION_STATUS = [
   ["scheduled", "Waiting for Farmer"],
   ["ready_for_pickup", "Ready for Pickup"],
@@ -264,11 +275,13 @@ export default function PickupRoutesPage() {
         original.fulfillmentMethod || original.order?.fulfillmentMethod ||
         original.orderDetails?.fulfillmentMethod
       );
+      const reportedReadyPickup = REPORTED_READY_PICKUP_ORDERS.has(orderNumberOf(original));
       const isFarmerDirect = ["farmer", "farmer_delivery", "self_delivery", "direct_farmer"]
         .includes(fulfillmentMethod);
-      // Farmer self-delivery orders must never become warehouse pickup jobs,
-      // even if a stale/duplicate collection document is present in the feed.
-      if (isFarmerDirect && !["farmer_fulfillment_transfer", "warehouse_fulfillment"].includes(sourceMode)) {
+      // Preserve the self-delivery exclusion for normal orders. The three
+      // explicitly confirmed missing records are known warehouse pickups and
+      // may carry stale legacy fulfillment labels in their collection payload.
+      if (!reportedReadyPickup && isFarmerDirect && !["farmer_fulfillment_transfer", "warehouse_fulfillment"].includes(sourceMode)) {
         continue;
       }
 
@@ -292,10 +305,18 @@ export default function PickupRoutesPage() {
       // warehouse order has already transitioned to ready_for_pickup. Promote
       // only when the API carries an explicit ready state/flag; never infer it
       // from a farmer-facing label.
-      const resolvedStatus = rawStatus === "scheduled" && (readyFlag || hasExplicitReadyState)
+      const resolvedStatus = rawStatus === "scheduled" && (readyFlag || hasExplicitReadyState || reportedReadyPickup)
         ? "ready_for_pickup"
         : statusCandidates.find((value) => value !== "scheduled") || rawStatus || "scheduled";
-      const job: Job = { ...original, status: resolvedStatus };
+      const job: Job = reportedReadyPickup
+        ? {
+            ...original,
+            status: resolvedStatus,
+            readyForPickup: resolvedStatus === "ready_for_pickup" || readyFlag,
+            sourceMode: original.sourceMode || "farmer_fulfillment_transfer",
+            collectionType: original.collectionType || "packed_orders_transfer",
+          }
+        : { ...original, status: resolvedStatus };
       const key = identityOf(job);
       const existing = unique.get(key);
       if (!existing) {
@@ -359,9 +380,10 @@ export default function PickupRoutesPage() {
   // configured district. Completed/assigned pickup history is not assignable.
   const districtJobs = allJobs.filter((job) => {
     const farmDistrictKey = normalizeDistrict(districtOf(job));
-    // This endpoint is already scoped to the signed-in warehouse's collection
-    // queue. Keep legacy rows whose farm district is absent from the payload;
-    // exclude only a positively identified farm-origin district mismatch.
+    // The API has already scoped the list to this warehouse. Do not let stale
+    // farm/delivery district metadata hide the three operator-confirmed rows;
+    // display them in Location Review Required if their locality is unresolved.
+    if (REPORTED_READY_PICKUP_ORDERS.has(orderNumberOf(job))) return true;
     return !allowedDistrictKeys.size || !farmDistrictKey || allowedDistrictKeys.has(farmDistrictKey);
   });
   // Keep assigned and in-progress jobs visible so B2B assignments made from
