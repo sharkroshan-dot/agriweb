@@ -69,42 +69,42 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
 
   const [locationLoading, setLocationLoading] = useState(false);
 
-  // Product suggestions are scoped to the selected category and match from the
-  // first typed character (including a single letter).
+  // Load the selected category's product catalogue and filter locally. This
+  // deliberately does not send a one-character query to the API because some
+  // search indexes ignore very short terms; one-letter and partial matches
+  // therefore behave consistently.
   useEffect(() => {
     const activeLine = activeProductIndex === null ? null : productLines[activeProductIndex];
     if (!activeLine?.category || !activeLine.productName.trim()) {
       setProductSuggestions([]);
       return;
     }
-    const controller = new AbortController();
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        // FastAPI expects the search term as "query" (not "q"). Category
-        // on the RFQ form is a display label, while product records may expose
-        // category as either a string or a populated object. Search by name
-        // first, then apply a tolerant category-name filter in the browser.
         const response: any = await api.get("/products/search", {
-          params: { query: activeLine.productName.trim(), limit: 100, sortBy: "createdAt", sortOrder: "desc" },
+          params: { limit: 100, sortBy: "createdAt", sortOrder: "desc" },
         });
-        const rows = response?.products || response?.data?.products || response?.data?.data?.products || [];
+        const rows = response?.products || response?.data?.products || response?.data?.data?.products ||
+          (Array.isArray(response?.data) ? response.data : Array.isArray(response) ? response : []);
         const needle = activeLine.productName.trim().toLocaleLowerCase();
         const selectedCategory = activeLine.category.trim().toLocaleLowerCase();
         const normalize = (value: any) => String(
           typeof value === "object" && value !== null
             ? value.name || value.title || value.label || value.categoryName || ""
             : value || ""
-        ).trim().toLocaleLowerCase();
-        setProductSuggestions(rows.filter((item: any) => {
+        ).trim().toLocaleLowerCase().replace(/s$/, "");
+        const matches = rows.filter((item: any) => {
           const name = String(item.name || item.productName || item.title || "").trim().toLocaleLowerCase();
           const category = normalize(item.category || item.categoryName || item.categoryDetails);
-          return name.includes(needle) && (!category || category === selectedCategory);
-        }).slice(0, 10));
+          return name.includes(needle) && category === normalize(selectedCategory);
+        }).slice(0, 10);
+        if (!cancelled) setProductSuggestions(matches);
       } catch {
-        if (!controller.signal.aborted) setProductSuggestions([]);
+        if (!cancelled) setProductSuggestions([]);
       }
-    }, 180);
-    return () => { window.clearTimeout(timer); controller.abort(); };
+    }, 120);
+    return () => { cancelled = true; window.clearTimeout(timer); };
   }, [activeProductIndex, productLines]);
 
   // Address autocomplete is only a suggestion list. Coordinates and address
@@ -134,8 +134,10 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
 
   const applyAddressResult = (match: any) => {
     const address = match.address || {};
-    const city = address.city || address.town || address.village || address.municipality || address.suburb || address.county || "";
-    const district = address.state_district || address.district || address.county || address.city_district || address.municipality || "";
+    const city = address.suburb || address.neighbourhood || address.village || address.hamlet ||
+      address.town || address.city || address.municipality || address.city_district || "";
+    const district = address.state_district || address.district || address.county ||
+      address.municipality || address.city_district || "";
     const state = address.state || address.region || "";
     const latitude = Number(match.lat);
     const longitude = Number(match.lon);
@@ -187,9 +189,11 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
       setForm((current) => ({
         ...current,
         deliveryAddress: current.deliveryAddress.trim() || match.display_name || query,
-        deliveryCity: current.deliveryCity || address.city || address.town || address.village || address.municipality || address.county || "",
+        deliveryCity: current.deliveryCity || address.suburb || address.neighbourhood || address.village ||
+          address.hamlet || address.town || address.city || address.municipality || address.city_district || "",
         deliveryState: current.deliveryState || address.state || address.region || "",
-        deliveryDistrict: current.deliveryDistrict || address.state_district || address.county || address.city_district || "",
+        deliveryDistrict: current.deliveryDistrict || address.state_district || address.district ||
+          address.county || address.municipality || address.city_district || "",
         deliveryLocation: {
           type: "Point",
           coordinates: [longitude, latitude],
@@ -309,7 +313,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Category *</label>
-                <select value={line.category} onChange={(e) => setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, category: e.target.value } : row))} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
+                <select value={line.category} onChange={(e) => { setActiveProductIndex(index); setProductSuggestions([]); setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, category: e.target.value } : row)); }} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
                   <option value="">Select category</option>
                   {PRODUCT_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
                 </select>
