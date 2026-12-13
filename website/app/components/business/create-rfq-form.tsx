@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, Loader2, Plus, MapPin, LocateFixed } from "lucide-react";
 import { api } from "../../lib/api/client";
@@ -45,6 +45,10 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
   const [form, setForm] = useState(emptyForm);
   const [productLines, setProductLines] = useState([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
   const [aiRec, setAiRec] = useState<any>(null);
+  const [productSuggestions, setProductSuggestions] = useState<any[]>([]);
+  const [activeProductIndex, setActiveProductIndex] = useState<number | null>(null);
+  const [addressSuggestions, setAddressSuggestions] = useState<any[]>([]);
+  const [addressFocused, setAddressFocused] = useState(false);
 
   const createMutation = useMutation({
     mutationFn: (payload: any) => api.post("/b2b/rfqs", payload),
@@ -64,6 +68,80 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
   });
 
   const [locationLoading, setLocationLoading] = useState(false);
+
+  // Product suggestions are scoped to the selected category and match from the
+  // first typed character (including a single letter).
+  useEffect(() => {
+    const activeLine = activeProductIndex === null ? null : productLines[activeProductIndex];
+    if (!activeLine?.category || !activeLine.productName.trim()) {
+      setProductSuggestions([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response: any = await api.get("/products/search", {
+          params: { q: activeLine.productName.trim(), category: activeLine.category, limit: 12 },
+          signal: controller.signal,
+        });
+        const rows = response?.data?.products || response?.products || [];
+        const needle = activeLine.productName.trim().toLocaleLowerCase();
+        setProductSuggestions(rows.filter((item: any) =>
+          String(item.category || "").toLocaleLowerCase() === activeLine.category.toLocaleLowerCase()
+          && String(item.name || item.productName || "").toLocaleLowerCase().includes(needle)
+        ).slice(0, 10));
+      } catch {
+        if (!controller.signal.aborted) setProductSuggestions([]);
+      }
+    }, 180);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [activeProductIndex, productLines]);
+
+  // Address autocomplete is only a suggestion list. Coordinates and address
+  // fields are committed after the buyer selects a suggestion or clicks Find.
+  useEffect(() => {
+    const query = form.deliveryAddress.trim();
+    if (!addressFocused || query.length < 2) {
+      setAddressSuggestions([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&countrycodes=in&q=${encodeURIComponent(query)}`,
+          { headers: { Accept: "application/json" }, signal: controller.signal },
+        );
+        if (!response.ok) return;
+        const rows = await response.json();
+        setAddressSuggestions(Array.isArray(rows) ? rows : []);
+      } catch {
+        if (!controller.signal.aborted) setAddressSuggestions([]);
+      }
+    }, 350);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [form.deliveryAddress, addressFocused]);
+
+  const applyAddressResult = (match: any) => {
+    const address = match.address || {};
+    const city = address.city || address.town || address.village || address.municipality || address.suburb || address.county || "";
+    const district = address.state_district || address.district || address.county || address.city_district || address.municipality || "";
+    const state = address.state || address.region || "";
+    const latitude = Number(match.lat);
+    const longitude = Number(match.lon);
+    setForm((current) => ({
+      ...current,
+      deliveryAddress: match.display_name || current.deliveryAddress,
+      deliveryCity: city || current.deliveryCity,
+      deliveryDistrict: district || current.deliveryDistrict || city,
+      deliveryState: state || current.deliveryState,
+      deliveryLocation: Number.isFinite(latitude) && Number.isFinite(longitude) ? {
+        type: "Point", coordinates: [longitude, latitude], latitude, longitude,
+      } : current.deliveryLocation,
+    }));
+    setAddressSuggestions([]);
+    setAddressFocused(false);
+  };
 
   const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -206,7 +284,18 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
             <div key={index} className="grid gap-3 rounded-lg border bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Product {index + 1} *</label>
-                <Input value={line.productName} onChange={(e) => setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: e.target.value } : row))} placeholder="e.g. Brinjal" />
+                <div className="relative">
+                  <Input value={line.productName} onFocus={() => setActiveProductIndex(index)} onChange={(e) => { setActiveProductIndex(index); setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: e.target.value } : row)); }} placeholder="Type product name…" autoComplete="off" />
+                  {activeProductIndex === index && productSuggestions.length > 0 && (
+                    <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
+                      {productSuggestions.map((item: any) => (
+                        <button key={item._id || item.id || item.name} type="button" className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-emerald-50" onMouseDown={(event) => event.preventDefault()} onClick={() => { setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: item.name || item.productName } : row)); setProductSuggestions([]); setActiveProductIndex(null); }}>
+                          <span className="font-medium text-slate-800">{item.name || item.productName}</span><span className="text-xs text-slate-500">{item.category}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Category *</label>
@@ -376,11 +465,30 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
               </Button>
             </div>
           </div>
-          <Input
-            value={form.deliveryAddress}
-            onChange={(e) => setForm((current) => ({ ...current, deliveryAddress: e.target.value, deliveryLocation: null }))}
-            placeholder="Enter full business delivery address manually"
-          />
+          <div className="relative">
+            <Input
+              value={form.deliveryAddress}
+              onFocus={() => setAddressFocused(true)}
+              onBlur={() => window.setTimeout(() => setAddressFocused(false), 160)}
+              onChange={(e) => setForm((current) => ({ ...current, deliveryAddress: e.target.value, deliveryLocation: null, deliveryCity: "", deliveryDistrict: "", deliveryState: "" }))}
+              placeholder="Start typing street, locality, city or PIN code"
+              autoComplete="off"
+            />
+            {addressFocused && addressSuggestions.length > 0 && (
+              <div className="absolute z-40 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
+                {addressSuggestions.map((match: any) => (
+                  <button key={match.place_id} type="button" className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-emerald-50" onMouseDown={(event) => event.preventDefault()} onClick={() => applyAddressResult(match)}>
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /><span>{match.display_name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input value={form.deliveryCity} onChange={(e) => set("deliveryCity", e.target.value)} placeholder="City / locality *" />
+            <Input value={form.deliveryDistrict} onChange={(e) => set("deliveryDistrict", e.target.value)} placeholder="District *" />
+            <Input value={form.deliveryState} onChange={(e) => set("deliveryState", e.target.value)} placeholder="State *" />
+          </div>
           <p className="text-xs text-gray-500">
             Enter the complete address manually, choose Find address on map to save coordinates for distance routing, or use live location. Verify the address before publishing.
           </p>
@@ -492,7 +600,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
 
         <div className="sm:col-span-2">
           <Button
-            disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryAddress.trim() || !form.paymentTerms}
+            disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryDistrict.trim() || !form.deliveryState.trim() || !form.deliveryAddress.trim() || !form.deliveryLocation?.coordinates?.every(Number.isFinite) || !form.paymentTerms}
             onClick={() =>
               createMutation.mutate({
                 ...form,
