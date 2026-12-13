@@ -132,7 +132,11 @@ def farmer_collection_district(
 
 async def ensure_collection_job(incoming: Dict[str, Any], collection_type: str, source_mode: str) -> Optional[Dict[str, Any]]:
     """Create one farm collection job for an incoming stock record."""
-    if not incoming or not incoming.get("_id") or not incoming.get("warehouseId"):
+    if not incoming or not incoming.get("_id"):
+        return None
+    # Legacy rows may retain only the explicit source warehouse assignment.
+    warehouse_id = incoming.get("sourceWarehouseId") or incoming.get("warehouseId")
+    if not warehouse_id:
         return None
     ready_for_pickup = bool(
         incoming.get("readyForPickup")
@@ -154,7 +158,7 @@ async def ensure_collection_job(incoming: Dict[str, Any], collection_type: str, 
     night_end = (next_night_start + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
     packing_required = bool(incoming.get("packingRequired", True))
     job_fields = {
-        "warehouseId": incoming["warehouseId"],
+        "warehouseId": warehouse_id,
         "incomingStockId": incoming["_id"],
         "orderId": incoming.get("orderId"),
         "eventRequestId": incoming.get("eventRequestId"),

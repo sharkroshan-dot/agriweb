@@ -228,21 +228,17 @@ export default function PickupRoutesPage() {
       received: 8, completed: 9,
     };
     const identityOf = (job: Job) => {
+      // One incoming-stock row represents one physical farm pickup line.
+      // Collapse duplicate collection documents linked to that same row, but
+      // preserve separate farms/stock rows for the same order and product.
+      const incomingId = String(job.incomingStockId || job.incomingId || "").trim();
+      if (incomingId) return "incoming:" + incomingId;
+
       const eventId = String(job.eventFulfillmentId || "").trim();
       if (eventId) return "event:" + eventId;
 
-      // A single customer order can have multiple incoming-stock/collection
-      // documents due to legacy reconciliation. Those document IDs must not
-      // make the same order line appear more than once in Pickup Routes.
-      const orderId = String(job.orderId || job.b2bOrderId || job.originalOrderId || "").trim();
-      const productId = String(job.productId || "").trim();
-      const variantId = String(job.variantId || "").trim();
-      if (orderId) {
-        return ["order-line", orderId, productId || "no-product", variantId || "no-variant"].join(":");
-      }
-
-      const incomingId = String(job.incomingStockId || job.incomingId || "").trim();
-      if (incomingId) return "incoming:" + incomingId;
+      // Do not deduplicate by order/product alone: one order line can be
+      // fulfilled by multiple farms and each farm needs its own pickup.
       return "job:" + idOf(job);
     };
     const unique = new Map<string, Job>();
