@@ -1763,16 +1763,41 @@ async def get_my_collections(
             continue
 
         order_refs = [farmer_order_id, farmer_order_id_text]
+        fulfillment_method = str(
+            farmer_order.get("fulfillmentMethod")
+            or farmer_order.get("fulfillment_method")
+            or farmer_order.get("fulfillmentType")
+            or farmer_order.get("fulfillment_type")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        is_farmer_fulfillment_order = (
+            fulfillment_method in {
+                "farmer", "farmer_fulfillment", "farmer_fulfillment_transfer",
+                "farmer_fulfilled", "farmer_to_warehouse", "farmer_to_warehouse_fulfillment",
+            }
+            or str(farmer_order.get("logisticsMode") or "").strip().lower().startswith("farmer_to_")
+        )
+        incoming_mode_filters = [
+            {"sourceMode": "farmer_fulfillment_transfer"},
+            {"collectionType": "packed_orders_transfer"},
+            {"fulfillmentType": {"$in": ["farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+            {"shipmentType": {"$in": ["farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+        ]
+        # Older Farmer Fulfillment orders can have a stale warehouse_fulfillment
+        # incoming row created by the previous workflow. Reuse that same physical
+        # row (and its collection job) when the parent order is explicitly a
+        # Farmer Fulfillment order, instead of leaving a scheduled bulk-harvest
+        # record that can never become eligible for pickup.
+        if is_farmer_fulfillment_order:
+            incoming_mode_filters.extend([
+                {"sourceMode": {"$in": ["warehouse_fulfillment", "warehouse_fulfillment_bulk"]}},
+                {"collectionType": "bulk_harvest"},
+            ])
         incoming_rows = await incoming_stock_repository.find_many({
             "$and": [
                 {"orderId": {"$in": order_refs}},
                 {"deletedAt": None},
-                {"$or": [
-                    {"sourceMode": "farmer_fulfillment_transfer"},
-                    {"collectionType": "packed_orders_transfer"},
-                    {"fulfillmentType": {"$in": ["farmer_fulfillment", "farmer_fulfillment_transfer"]}},
-                    {"shipmentType": {"$in": ["farmer_fulfillment", "farmer_fulfillment_transfer"]}},
-                ]},
+                {"$or": incoming_mode_filters},
                 {"status": {"$nin": ["received", "quality_check", "stored", "rejected", "cancelled", "delivered"]}},
             ]
         }, skip=0, limit=1000)
@@ -1840,6 +1865,10 @@ async def get_my_collections(
                     {"_id": incoming["_id"]},
                     {
                         "warehouseId": warehouse["_id"],
+                        "sourceMode": "farmer_fulfillment_transfer",
+                        "collectionType": "packed_orders_transfer",
+                        "fulfillmentType": "farmer_fulfillment",
+                        "shipmentType": "farmer_fulfillment",
                         "readyForPickup": True,
                         "transferReadyForPickup": True,
                         "packingRequired": False,
@@ -1850,6 +1879,10 @@ async def get_my_collections(
                 )
                 incoming.update({
                     "warehouseId": warehouse["_id"],
+                    "sourceMode": "farmer_fulfillment_transfer",
+                    "collectionType": "packed_orders_transfer",
+                    "fulfillmentType": "farmer_fulfillment",
+                    "shipmentType": "farmer_fulfillment",
                     "readyForPickup": True,
                     "transferReadyForPickup": True,
                     "packingRequired": False,
