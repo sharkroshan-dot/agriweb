@@ -1651,13 +1651,44 @@ async def get_my_collections(
         ]
     }).to_list(length=10000)
 
+    # Explicitly recover the three operator-reported orders by their public
+    # order number as well as their historical ObjectIds. Older order records
+    # can lack the newer pickup-status and farmer-reference fields used by the
+    # broad query above, so those records must not be discarded before the
+    # per-order terminal/self-delivery/warehouse checks below.
+    reported_order_number_values = list(reported_missing_pickup_ids.values())
+    explicit_reported_candidates = await orders_collection.find({
+        "deletedAt": None,
+        "$or": [
+            {"_id": {"$in": reported_missing_pickup_oids}},
+            {"orderNumber": {"$in": reported_order_number_values}},
+            {"orderNo": {"$in": reported_order_number_values}},
+            {"order_number": {"$in": reported_order_number_values}},
+            {"order_no": {"$in": reported_order_number_values}},
+        ],
+    }).to_list(length=100)
+    candidate_by_id = {
+        str(row.get("_id")): row
+        for row in farmer_ready_candidates
+        if row.get("_id")
+    }
+    for reported_candidate in explicit_reported_candidates:
+        if reported_candidate.get("_id"):
+            candidate_by_id[str(reported_candidate["_id"])] = reported_candidate
+    farmer_ready_candidates = list(candidate_by_id.values())
+
     farmer_pickups_reconciled = 0
     for farmer_order in farmer_ready_candidates:
         farmer_order_id = farmer_order.get("_id")
         if not farmer_order_id:
             continue
         farmer_order_id_text = str(farmer_order_id)
-        reported_order_number = reported_missing_pickup_ids.get(farmer_order_id_text)
+        reported_order_number = (
+            reported_missing_pickup_ids.get(farmer_order_id_text)
+            or str(farmer_order.get("orderNumber") or farmer_order.get("orderNo") or farmer_order.get("order_number") or farmer_order.get("order_no") or "").strip()
+        )
+        if reported_order_number not in set(reported_missing_pickup_ids.values()):
+            reported_order_number = None
         persisted_statuses = {
             str(farmer_order.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
             for field in (
@@ -1840,7 +1871,7 @@ async def get_my_collections(
         # rows are converted into sealed packed-transfer pickup jobs.
         is_reported_farmer_pickup = (
             farmer_order_id_text in reported_missing_pickup_ids
-            or str(farmer_order.get("orderNumber") or farmer_order.get("orderNo") or "").strip()
+            or str(farmer_order.get("orderNumber") or farmer_order.get("orderNo") or farmer_order.get("order_number") or farmer_order.get("order_no") or "").strip()
             in set(reported_missing_pickup_ids.values())
         )
         is_farmer_fulfillment_order = (
