@@ -63,7 +63,10 @@ const STATUS_LABEL: Record<string, string> = {
   completed: "Pickup completed", received: "Received at warehouse", cancelled: "Cancelled",
 };
 
-function idOf(job: Job) { return String(job.id || job._id || ""); }
+function idOf(job: Job) {
+  const mongoId = job?._id && typeof job._id === "object" ? job._id.$oid : job?._id;
+  return String(job?.id || mongoId || job?.collectionJobId || job?.jobId || job?.collectionId || "");
+}
 function areaOf(job: Job) {
   // Only read farm-origin fields. Generic order fields such as area, town,
   // locality or district can describe the buyer/delivery destination.
@@ -216,12 +219,23 @@ export default function PickupRoutesPage() {
 
   // Accept both direct API payloads and { data: ... } response envelopes.
   // Guard arrays so malformed/alternate responses cannot crash page rendering.
-  const rawJobs = jobsQ.data?.data?.collections ?? jobsQ.data?.collections ?? jobsQ.data?.orders ?? jobsQ.data?.data?.orders;
+  // The API client normally unwraps one Axios response layer, but older
+  // deployments return an additional { data: ... } envelope. Accept both
+  // without treating an unrelated object as a collection list.
+  const rawJobs =
+    jobsQ.data?.data?.data?.collections ??
+    jobsQ.data?.data?.collections ??
+    jobsQ.data?.collections ??
+    jobsQ.data?.data?.data?.orders ??
+    jobsQ.data?.data?.orders ??
+    jobsQ.data?.orders;
   const rawTeams = teamsQ.data?.data?.members ?? teamsQ.data?.members ?? teamsQ.data?.teams ?? teamsQ.data?.data?.teams;
   const allJobs: Job[] = useMemo(() => {
     const rows: Job[] = Array.isArray(rawJobs)
       ? rawJobs.filter((job: unknown): job is Job => Boolean(job) && typeof job === "object")
       : [];
+    const normalizeStatus = (value: unknown) => String(value || "")
+      .trim().toLowerCase().replace(/[\\s-]+/g, "_");
     const statusRank: Record<string, number> = {
       scheduled: 0, ready_for_pickup: 1, team_assigned: 2, en_route: 3,
       arrived_at_farm: 4, collected: 5, departed_farm: 6, arrived_warehouse: 7,
@@ -243,24 +257,53 @@ export default function PickupRoutesPage() {
     };
     const unique = new Map<string, Job>();
     for (const original of rows) {
-      const status = String(original.status || "").toLowerCase();
-      const isReadyByFlag = Boolean(
-        original.readyForPickup || original.transferReadyForPickup ||
-        original.warehouseTransferReadyForPickup
+      const sourceMode = normalizeStatus(
+        original.sourceMode || original.incomingStock?.sourceMode || original.incoming?.sourceMode
       );
-      // Some legacy collection jobs retain "scheduled" even though the linked
-      // incoming row has already been explicitly marked ready for pickup.
-      const job = status === "scheduled" && isReadyByFlag
-        ? { ...original, status: "ready_for_pickup" }
-        : original;
+      const fulfillmentMethod = normalizeStatus(
+        original.fulfillmentMethod || original.order?.fulfillmentMethod ||
+        original.orderDetails?.fulfillmentMethod
+      );
+      const isFarmerDirect = ["farmer", "farmer_delivery", "self_delivery", "direct_farmer"]
+        .includes(fulfillmentMethod);
+      // Farmer self-delivery orders must never become warehouse pickup jobs,
+      // even if a stale/duplicate collection document is present in the feed.
+      if (isFarmerDirect && !["farmer_fulfillment_transfer", "warehouse_fulfillment"].includes(sourceMode)) {
+        continue;
+      }
+
+      const statusCandidates = [
+        original.status,
+        original.collectionStatus,
+        original.pickupStatus,
+        original.warehouseCollectionStatus,
+        original.incomingStock?.status,
+        original.incoming?.status,
+      ].map(normalizeStatus).filter(Boolean);
+      const rawStatus = normalizeStatus(original.status);
+      const readyFlag = [
+        original.readyForPickup, original.transferReadyForPickup,
+        original.warehouseTransferReadyForPickup,
+        original.incomingStock?.readyForPickup,
+        original.incoming?.readyForPickup,
+      ].some((value) => value === true || value === 1 || value === "true");
+      const hasExplicitReadyState = statusCandidates.includes("ready_for_pickup");
+      // Some legacy collection jobs remain "scheduled" while the linked
+      // warehouse order has already transitioned to ready_for_pickup. Promote
+      // only when the API carries an explicit ready state/flag; never infer it
+      // from a farmer-facing label.
+      const resolvedStatus = rawStatus === "scheduled" && (readyFlag || hasExplicitReadyState)
+        ? "ready_for_pickup"
+        : statusCandidates.find((value) => value !== "scheduled") || rawStatus || "scheduled";
+      const job: Job = { ...original, status: resolvedStatus };
       const key = identityOf(job);
       const existing = unique.get(key);
       if (!existing) {
         unique.set(key, job);
         continue;
       }
-      const existingStatus = String(existing.status || "").toLowerCase();
-      const nextStatus = String(job.status || "").toLowerCase();
+      const existingStatus = normalizeStatus(existing.status);
+      const nextStatus = normalizeStatus(job.status);
       const existingRank = statusRank[existingStatus] ?? -1;
       const nextRank = statusRank[nextStatus] ?? -1;
       // Keep the furthest valid pickup progress and merge missing source fields,
@@ -324,11 +367,14 @@ export default function PickupRoutesPage() {
   // Keep assigned and in-progress jobs visible so B2B assignments made from
   // either page are reflected here; only ready, unassigned jobs are selectable.
   const PICKUP_VISIBLE = new Set([
-    "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm",
+    // Keep scheduled collection rows visible for reconciliation. They are
+    // displayed as Waiting for Farmer and remain non-selectable until the
+    // backend records an explicit ready flag/status.
+    "scheduled", "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm",
     "collected", "departed_farm", "arrived_warehouse", "received", "completed",
   ]);
   const jobs = districtJobs.filter((job) =>
-    PICKUP_VISIBLE.has(String(job.status || "").toLowerCase())
+    PICKUP_VISIBLE.has(String(job.status || "").trim().toLowerCase().replace(/[\\s-]+/g, "_"))
   );
   const eligibleTeams = teams.filter((team) => Number(team.capacity || team.vehicleCapacity || 0) > 0);
   const selectedTeam = eligibleTeams.find((team) => String(team.id) === teamId);
