@@ -1527,11 +1527,24 @@ async def get_my_collections(
         if not farmer_order_id:
             continue
         farmer_order_id_text = str(farmer_order_id)
-        farmer_profile = await get_farmer(str(farmer_order.get("farmerId") or ""))
+        farmer_id_value = (
+            farmer_order.get("farmerId")
+            or farmer_order.get("farmer_id")
+            or next((
+                item.get("farmerId") or item.get("farmer_id")
+                for item in (farmer_order.get("items") or [])
+                if isinstance(item, dict) and (item.get("farmerId") or item.get("farmer_id"))
+            ), None)
+        )
+        farmer_profile = await get_farmer(str(farmer_id_value or ""))
         farm_location = (
             farmer_order.get("farmLocation")
+            or farmer_order.get("farm_location")
             or farmer_order.get("farmerLocation")
+            or farmer_order.get("farmerAddress")
+            or farmer_order.get("farmAddress")
             or farmer_order.get("pickupLocation")
+            or farmer_order.get("originLocation")
             or (farmer_profile or {}).get("farmLocation")
             or (farmer_profile or {}).get("farmAddress")
             or (farmer_profile or {}).get("location")
@@ -1540,12 +1553,25 @@ async def get_my_collections(
         )
         if not isinstance(farm_location, dict):
             farm_location = {"address": str(farm_location)}
+        # Older order records keep farm district/address fields on the order
+        # instead of the farmer profile. Merge those fields for district
+        # resolution while retaining the canonical profile as the first source.
+        district_profile = dict(farmer_profile or {})
+        for key in (
+            "farmDistrict", "farm_district", "farmerDistrict", "farmer_district",
+            "district", "farmCity", "farm_city", "city", "farmAddress",
+            "farm_address", "farmerAddress", "farmer_address", "address",
+        ):
+            if farmer_order.get(key) not in (None, "") and district_profile.get(key) in (None, ""):
+                district_profile[key] = farmer_order.get(key)
         farm_district = farmer_collection_district(
-            farmer_profile, farm_location, configured_districts
+            district_profile, farm_location, configured_districts
         )
         assigned_values = [
-            str(farmer_order.get("sourceWarehouseId") or ""),
-            str(farmer_order.get("warehouseId") or ""),
+            str(farmer_order.get("sourceWarehouseId") or farmer_order.get("source_warehouse_id") or ""),
+            str(farmer_order.get("warehouseId") or farmer_order.get("warehouse_id") or ""),
+            str(farmer_order.get("assignedWarehouseId") or farmer_order.get("assigned_warehouse_id") or ""),
+            str(farmer_order.get("pickupWarehouseId") or farmer_order.get("pickup_warehouse_id") or ""),
         ]
         assigned_values = [value for value in assigned_values if value and value not in {"None", ""}]
         assigned_to_current_warehouse = warehouse_id in assigned_values
@@ -1574,7 +1600,12 @@ async def get_my_collections(
             "$and": [
                 {"orderId": {"$in": order_refs}},
                 {"deletedAt": None},
-                {"sourceMode": "farmer_fulfillment_transfer"},
+                {"$or": [
+                    {"sourceMode": "farmer_fulfillment_transfer"},
+                    {"collectionType": "packed_orders_transfer"},
+                    {"fulfillmentType": {"$in": ["farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+                    {"shipmentType": {"$in": ["farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+                ]},
                 {"status": {"$nin": ["received", "quality_check", "stored", "rejected", "cancelled", "delivered"]}},
             ]
         }, skip=0, limit=1000)
@@ -1646,7 +1677,7 @@ async def get_my_collections(
                     "warehouseId": warehouse["_id"],
                     "orderId": farmer_order_id,
                     "orderNumber": farmer_order.get("orderNumber") or farmer_order.get("orderNo"),
-                    "farmerId": ObjectId(str(farmer_order.get("farmerId"))) if ObjectId.is_valid(str(farmer_order.get("farmerId") or "")) else farmer_order.get("farmerId"),
+                    "farmerId": ObjectId(str(farmer_id_value)) if ObjectId.is_valid(str(farmer_id_value or "")) else farmer_id_value,
                     "productId": ObjectId(product_id) if ObjectId.is_valid(product_id) else product_id,
                     "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else (variant_id or None),
                     "productName": line.get("productName") or line.get("name") or "Product",
