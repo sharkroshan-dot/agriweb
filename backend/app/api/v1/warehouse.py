@@ -1152,6 +1152,34 @@ async def get_my_collections(
             return None
         return text
 
+    def pickup_order_lines(order_doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+        # Farmer and warehouse order writers have used several line-array
+        # names. Read the first populated array so valid farmer-confirmed
+        # orders are not skipped just because they use a legacy schema.
+        for field in ("items", "orderItems", "order_items", "products", "lines", "orderLines", "order_lines"):
+            value = order_doc.get(field)
+            if isinstance(value, list) and value:
+                return [line for line in value if isinstance(line, dict)]
+        return []
+
+    def pickup_line_quantity(line: Dict[str, Any]) -> float:
+        for field in (
+            "actualPackedQuantity", "actual_packed_quantity",
+            "packedQuantity", "packed_quantity",
+            "quantity", "orderedQuantity", "ordered_quantity",
+            "requestedQuantity", "requested_quantity", "qty",
+        ):
+            value = line.get(field)
+            if value in (None, ""):
+                continue
+            try:
+                quantity = float(value)
+            except (TypeError, ValueError):
+                continue
+            if quantity > 0:
+                return quantity
+        return 0.0
+
     configured_districts = warehouse_collection_districts(warehouse)
     # Explicit farm-collection coverage wins; otherwise the Settings location
     # district is used as this warehouse's default coverage.
@@ -1448,19 +1476,25 @@ async def get_my_collections(
             )
         current_rows = await incoming_stock_repository.find_many({
             "$and": [
-                {"warehouseId": {"$in": warehouse_refs}},
+                {
+                    "$or": [
+                        {"warehouseId": {"$in": warehouse_refs}},
+                        {"sourceWarehouseId": {"$in": warehouse_refs}},
+                    ]
+                },
                 {"orderId": {"$in": [order_oid, order_id_text]}},
                 {"deletedAt": None},
             ]
         }, skip=0, limit=1000)
         now = datetime.utcnow()
-        for line in (ready_order.get("items") or []):
-            qty = float(line.get("actualPackedQuantity", line.get("packedQuantity", line.get("quantity", 0))) or 0)
+        for line in pickup_order_lines(ready_order):
+            qty = pickup_line_quantity(line)
             if qty <= 0:
                 continue
             product_ref = line.get("product") if isinstance(line.get("product"), dict) else {}
+            variant_ref = line.get("variant") if isinstance(line.get("variant"), dict) else {}
             product_id = str(line.get("productId") or line.get("product_id") or product_ref.get("id") or product_ref.get("_id") or "")
-            variant_id = str(line.get("variantId") or line.get("variant_id") or line.get("variant") or "")
+            variant_id = str(line.get("variantId") or line.get("variant_id") or variant_ref.get("id") or variant_ref.get("_id") or (line.get("variant") if not isinstance(line.get("variant"), dict) else "") or "")
             current = next((
                 row for row in current_rows
                 if str(row.get("productId") or row.get("product_id") or "") == product_id
@@ -1479,10 +1513,10 @@ async def get_my_collections(
                 "farmerId": ObjectId(str(ready_order.get("farmerId"))) if ObjectId.is_valid(str(ready_order.get("farmerId") or "")) else ready_order.get("farmerId"),
                 "productId": ObjectId(product_id) if ObjectId.is_valid(product_id) else product_id,
                 "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else (variant_id or None),
-                "productName": line.get("productName") or line.get("name") or "Product",
+                "productName": line.get("productName") or line.get("product_name") or line.get("name") or product_ref.get("name") or "Product",
                 "quantity": qty,
                 "expectedQuantity": qty,
-                "unit": line.get("unit") or "kg",
+                "unit": line.get("unit") or line.get("measurementUnit") or line.get("measurement_unit") or "kg",
                 "sourceMode": "warehouse_fulfillment",
                 "collectionType": "bulk_harvest",
                 "fulfillmentType": "warehouse_fulfillment",
@@ -1626,15 +1660,7 @@ async def get_my_collections(
                 sorted(persisted_statuses.intersection(terminal_order_statuses)),
             )
             continue
-        order_lines = (
-            farmer_order.get("items")
-            or farmer_order.get("orderItems")
-            or farmer_order.get("order_items")
-            or farmer_order.get("products")
-            or farmer_order.get("lines")
-            or farmer_order.get("orderLines")
-            or []
-        )
+        order_lines = pickup_order_lines(farmer_order)
         farmer_ref = farmer_order.get("farmer") if isinstance(farmer_order.get("farmer"), dict) else {}
         farmer_id_value = (
             farmer_order.get("farmerId")
@@ -1806,12 +1832,14 @@ async def get_my_collections(
                 {"sourceMode": {"$in": ["warehouse_fulfillment", "warehouse_fulfillment_bulk"]}},
                 {"collectionType": "bulk_harvest"},
             ])
+        # Include received rows too. Excluding them here caused a stale
+        # ready-for-pickup record to be recreated for orders whose goods had
+        # already reached the warehouse.
         incoming_rows = await incoming_stock_repository.find_many({
             "$and": [
                 {"orderId": {"$in": order_refs}},
                 {"deletedAt": None},
                 {"$or": incoming_mode_filters},
-                {"status": {"$nin": ["received", "quality_check", "stored", "rejected", "cancelled", "delivered"]}},
             ]
         }, skip=0, limit=1000)
 
@@ -1823,14 +1851,34 @@ async def get_my_collections(
             incoming_job_rows.append((incoming_row, job))
 
         now = datetime.utcnow()
+        # A farmer-confirmed self-delivery order must never be converted into
+        # warehouse pickup merely because a stale pickup-request marker remains.
+        delivery_decision = str(farmer_order.get("deliveryDecision") or "").strip().lower()
+        if bool(farmer_order.get("selfDelivery")) or delivery_decision == "self_delivery":
+            logger.info("Skipping farmer self-delivery order %s during warehouse pickup reconciliation", farmer_order_id_text)
+            continue
+
+        received_order_statuses = {
+            "received", "received_at_warehouse", "warehouse_received",
+            "arrived_warehouse", "arrived_at_warehouse", "stored",
+        }
+        order_progress = {
+            str(farmer_order.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+            for field in (
+                "warehouseCollectionStatus", "warehouse_collection_status",
+                "warehouseFulfillmentStage", "warehouse_fulfillment_stage",
+                "transferStatus", "transfer_status", "deliveryDecisionStatus",
+            )
+        }
+        order_already_received = bool(order_progress.intersection(received_order_statuses))
         await orders_collection.update_one(
             {"_id": farmer_order_id},
             {"$set": {
                 "warehouseId": warehouse["_id"],
                 "sourceWarehouseId": warehouse["_id"],
                 "sourceWarehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
-                "warehouseCollectionStatus": "ready_for_pickup",
-                "warehouseFulfillmentStage": "pickup_requested",
+                "warehouseCollectionStatus": "arrived_warehouse" if order_already_received else "ready_for_pickup",
+                "warehouseFulfillmentStage": "arrived_warehouse" if order_already_received else "pickup_requested",
                 **({
                     "pickupResolutionStatus": "needs_location_review",
                     "pickupResolutionMessage": "Confirm the farm pickup district/address before dispatching the collection partner.",
@@ -1840,25 +1888,13 @@ async def get_my_collections(
         )
 
         for line in order_lines:
-            if not isinstance(line, dict):
-                continue
-            quantity = float(
-                line.get("actualPackedQuantity")
-                or line.get("actual_packed_quantity")
-                or line.get("packedQuantity")
-                or line.get("packed_quantity")
-                or line.get("quantity")
-                or line.get("orderedQuantity")
-                or line.get("requestedQuantity")
-                or line.get("qty")
-                or 0
-            )
+            quantity = pickup_line_quantity(line)
             if quantity <= 0:
                 continue
             product_ref = line.get("product") if isinstance(line.get("product"), dict) else {}
-            product_id = str(line.get("productId") or line.get("product_id") or product_ref.get("id") or product_ref.get("_id") or "")
             variant_ref = line.get("variant") if isinstance(line.get("variant"), dict) else {}
-            variant_id = str(line.get("variantId") or line.get("variant_id") or variant_ref.get("id") or variant_ref.get("_id") or line.get("variant") or "")
+            product_id = str(line.get("productId") or line.get("product_id") or product_ref.get("id") or product_ref.get("_id") or "")
+            variant_id = str(line.get("variantId") or line.get("variant_id") or variant_ref.get("id") or variant_ref.get("_id") or (line.get("variant") if not isinstance(line.get("variant"), dict) else "") or "")
             existing_pair = next((
                 (row, job) for row, job in incoming_job_rows
                 if str(row.get("productId") or "") == product_id
@@ -1866,6 +1902,41 @@ async def get_my_collections(
             ), None)
             if existing_pair:
                 incoming, existing_job = existing_pair
+                incoming_status = str(incoming.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                if incoming_status in {"received", "quality_check", "stored", "arrived_warehouse", "received_at_warehouse", "warehouse_received"}:
+                    # The physical shipment has already arrived. Keep it in
+                    # the page for tracking, but never make it assignable again.
+                    if existing_job:
+                        job_status = str(existing_job.get("status") or "").strip().lower()
+                        if job_status not in {"arrived_warehouse", "received", "completed"}:
+                            await warehouse_collection_repository.update_job(str(existing_job["_id"]), {
+                                "status": "arrived_warehouse",
+                                "readyForPickup": False,
+                                "updatedAt": now,
+                            })
+                    else:
+                        await warehouse_collection_repository.create_job({
+                            "warehouseId": warehouse["_id"],
+                            "incomingStockId": incoming["_id"],
+                            "orderId": farmer_order_id,
+                            "orderNumber": farmer_order.get("orderNumber") or farmer_order.get("orderNo"),
+                            "farmerId": ObjectId(str(farmer_id_value)) if ObjectId.is_valid(str(farmer_id_value or "")) else farmer_id_value,
+                            "productId": incoming.get("productId"),
+                            "variantId": incoming.get("variantId"),
+                            "productName": incoming.get("productName") or line.get("productName") or line.get("name") or product_ref.get("name") or "Product",
+                            "quantity": float(incoming.get("quantity") or quantity),
+                            "packageCount": int(incoming.get("packageCount") or 1),
+                            "collectionType": "packed_orders_transfer",
+                            "sourceMode": "farmer_fulfillment_transfer",
+                            "packingRequired": False,
+                            "packingVerified": True,
+                            "readyForPickup": False,
+                            "status": "arrived_warehouse",
+                            "pickupLocation": incoming.get("pickupLocation") or farm_location,
+                        })
+                    continue
+                if incoming_status in {"rejected", "cancelled", "canceled", "delivered"}:
+                    continue
                 # Never create a second pickup for a shipment already reserved
                 # to a route, assigned to a team, or being collected.
                 if existing_job and (
