@@ -26,9 +26,20 @@ class WarehouseCollectionRepository(BaseRepository):
             return None
 
     async def get_by_warehouse(self, warehouse_id: str, status: Optional[str] = None, limit: int = 500) -> List[Dict[str, Any]]:
-        query = {"warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}, "deletedAt": None}
+        warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+        query = {
+            "$and": [
+                {
+                    "$or": [
+                        {"warehouseId": {"$in": warehouse_refs}},
+                        {"sourceWarehouseId": {"$in": warehouse_refs}},
+                    ]
+                },
+                {"deletedAt": None},
+            ]
+        }
         if status and status != "all":
-            query["status"] = status
+            query["$and"].append({"status": status})
         return await self.find_many(query, skip=0, limit=limit, sort=[("createdAt", 1)])
 
     async def get_by_incoming(self, incoming_id: str) -> Optional[Dict[str, Any]]:
