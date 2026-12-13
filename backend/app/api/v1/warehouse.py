@@ -1585,8 +1585,9 @@ async def get_my_collections(
         "$and": [
             {"deletedAt": None},
             {"$or": [
-                {"$or": [
                 {"_id": {"$in": reported_missing_pickup_oids}},
+                {"orderNumber": {"$in": list(reported_missing_pickup_ids.values())}},
+                {"orderNo": {"$in": list(reported_missing_pickup_ids.values())}},
                 {"warehouseCollectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
                 {"warehouse_collection_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
                 {"collectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
