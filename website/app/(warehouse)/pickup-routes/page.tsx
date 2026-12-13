@@ -512,7 +512,12 @@ export default function PickupRoutesPage() {
     week.setDate(week.getDate() - ((week.getDay() + 6) % 7));
     const month = new Date(now.getFullYear(), now.getMonth(), 1);
     return jobs.filter((job) => {
-      const areaMatch = selectedArea === "all" || orderIds.has(idOf(job)) || zone?.jobs.some((item) => idOf(item) === idOf(job));
+      // An explicit order search must search the complete warehouse pickup
+      // queue, not only the currently selected taluk/area. Otherwise an order
+      // that belongs to another farm locality appears to be missing even
+      // though it is present in this warehouse's collections response.
+      const term = search.trim().toLowerCase();
+      const areaMatch = Boolean(term) || selectedArea === "all" || orderIds.has(idOf(job)) || zone?.jobs.some((item) => idOf(item) === idOf(job));
       const statusMatch = statusFilter === "all" || String(job.status || "") === statusFilter;
       const typeMatch = collectionType === "all" || String(job.collectionType || "bulk_harvest") === collectionType;
       const rawDate = job.readyAt || job.readyForPickupAt || job.scheduledAt || job.createdAt || job.updatedAt;
@@ -528,8 +533,14 @@ export default function PickupRoutesPage() {
           : datePeriod === "week" ? (jobDate as Date) >= week && (jobDate as Date) < tomorrow
           : (jobDate as Date) >= month && (jobDate as Date) < tomorrow);
       }
-      const term = search.trim().toLowerCase();
-      const text = [job.farmerName, job.orderNumber, job.orderId, job.productName, job.pickupAddress, areaOf(job), districtOf(job), job.status].join(" ").toLowerCase();
+      const searchableOrderReferences = [
+        job.orderNumber, job.orderNo, job.order_number, job.referenceNumber,
+        job.b2bOrderNumber, job.orderId, job.originalOrderId,
+      ];
+      const text = [
+        job.farmerName, ...searchableOrderReferences, job.productName,
+        job.pickupAddress, job.farmAddress, areaOf(job), districtOf(job), job.status,
+      ].filter((value) => value !== null && value !== undefined).join(" ").toLowerCase();
       return areaMatch && statusMatch && typeMatch && dateMatch && (!term || text.includes(term));
     });
   }, [jobs, areas, taluks, selectedArea, statusFilter, collectionType, datePeriod, search]);
