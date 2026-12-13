@@ -1642,6 +1642,8 @@ async def get_my_collections(
                 {"fulfillment_method": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
                 {"fulfillmentType": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
                 {"fulfillment_type": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
+                {"orderNumber": {"$in": list(reported_missing_pickup_ids.values())}},
+                {"orderNo": {"$in": list(reported_missing_pickup_ids.values())}},
                 # The three explicitly reported Farmer Fulfillment orders are
                 # already bounded by their primary keys above. Do not require a
                 # duplicate human-readable order number or farmer reference.
