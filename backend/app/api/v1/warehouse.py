@@ -1436,12 +1436,13 @@ async def get_my_collections(
             qty = float(line.get("actualPackedQuantity", line.get("packedQuantity", line.get("quantity", 0))) or 0)
             if qty <= 0:
                 continue
-            product_id = str(line.get("productId") or line.get("product_id") or "")
-            variant_id = str(line.get("variantId") or line.get("variant_id") or "")
+            product_ref = line.get("product") if isinstance(line.get("product"), dict) else {}
+            product_id = str(line.get("productId") or line.get("product_id") or product_ref.get("id") or product_ref.get("_id") or "")
+            variant_id = str(line.get("variantId") or line.get("variant_id") or line.get("variant") or "")
             current = next((
                 row for row in current_rows
-                if str(row.get("productId") or "") == product_id
-                and str(row.get("variantId") or "") == variant_id
+                if str(row.get("productId") or row.get("product_id") or "") == product_id
+                and str(row.get("variantId") or row.get("variant_id") or "") == variant_id
             ), None)
             if current:
                 current["readyForPickup"] = True
@@ -1487,39 +1488,63 @@ async def get_my_collections(
     # can create a valid collection job against an older/stale warehouse
     # assignment; without this district pass that job is invisible to the
     # warehouse manager whose configured coverage actually serves the farm.
+    # Legacy Farmer Orders use different status field names and spellings
+    # (for example "Ready for Pickup", ready-for-pickup, or pickup_requested).
+    # Query all known persisted markers case-insensitively, then validate each
+    # candidate and its farm ownership/location below before creating a job.
+    ready_for_pickup_pattern = r"^(ready[ _-]+for[ _-]+pickup|pickup[ _-]+requested|awaiting[ _-]+farm[ _-]+pickup|team[ _-]+assigned|assigned|en[ _-]+route|arrived[ _-]+at[ _-]+farm|collected|departed[ _-]+farm|arrived[ _-]+warehouse)$"
     farmer_ready_candidates = await orders_collection.find({
         "$and": [
             {"deletedAt": None},
             {"$or": [
-                {"warehouseCollectionStatus": {"$in": ["ready_for_pickup", "pickup_requested"]}},
-                {"collectionStatus": {"$in": ["ready_for_pickup", "pickup_requested", "team_assigned", "assigned", "en_route", "arrived_at_farm", "collected", "departed_farm", "arrived_warehouse"]}},
-                {"warehouseFulfillmentStage": {"$in": ["pickup_requested", "ready_for_pickup"]}},
-                {"orderStatus": "ready_for_pickup"},
-                {"status": "ready_for_pickup"},
-                {"fulfillmentStage": {"$in": ["ready_for_pickup", "pickup_requested"]}},
-                {"warehouseCollectionRequestedAt": {"$exists": True, "$ne": None}},
-                {"warehousePickupRequestedAt": {"$exists": True, "$ne": None}},
-                {"farmCollectionRequestedAt": {"$exists": True, "$ne": None}},
-                {"transferStatus": {"$in": ["awaiting_farm_pickup", "ready_for_pickup", "pickup_requested"]}},
+                {"warehouseCollectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"warehouse_collection_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"collectionStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"collection_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"warehouseFulfillmentStage": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"warehouse_fulfillment_stage": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"orderStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"order_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"fulfillmentStage": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"fulfillment_stage": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"transferStatus": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"transfer_status": {"$regex": ready_for_pickup_pattern, "$options": "i"}},
+                {"warehouseCollectionRequestedAt": {"$exists": True, "$nin": [None, ""]}},
+                {"warehouse_collection_requested_at": {"$exists": True, "$nin": [None, ""]}},
+                {"warehousePickupRequestedAt": {"$exists": True, "$nin": [None, ""]}},
+                {"warehouse_pickup_requested_at": {"$exists": True, "$nin": [None, ""]}},
+                {"farmCollectionRequestedAt": {"$exists": True, "$nin": [None, ""]}},
+                {"farm_collection_requested_at": {"$exists": True, "$nin": [None, ""]}},
+                {"warehouseCollectionRequested": True},
+                {"pickupRequested": True},
                 {"readyForPickup": True},
+                {"ready_for_pickup": True},
                 {"transferReadyForPickup": True},
+                {"transfer_ready_for_pickup": True},
                 {"warehouseTransferReadyForPickup": True},
+                {"warehouse_transfer_ready_for_pickup": True},
             ]},
-            # Farmer Orders can contain legacy/missing or differently-labelled
-            # fulfillmentMethod values. The farmer ownership reference is the
-            # reliable discriminator for farm collection; district routing
-            # below decides which warehouse is allowed to claim the pickup.
+            # Accept both explicit farmer ownership and all known Farmer
+            # Fulfillment labels. This avoids dropping legacy orders whose
+            # farmer reference is nested or whose fulfillment method is absent.
             {"$or": [
                 {"farmerId": {"$exists": True, "$nin": [None, ""]}},
                 {"farmer_id": {"$exists": True, "$nin": [None, ""]}},
+                {"farmer.id": {"$exists": True, "$nin": [None, ""]}},
+                {"farmer._id": {"$exists": True, "$nin": [None, ""]}},
+                {"farmer.userId": {"$exists": True, "$nin": [None, ""]}},
                 {"items.farmerId": {"$exists": True, "$nin": [None, ""]}},
                 {"items.farmer_id": {"$exists": True, "$nin": [None, ""]}},
+                {"orderItems.farmerId": {"$exists": True, "$nin": [None, ""]}},
+                {"orderItems.farmer_id": {"$exists": True, "$nin": [None, ""]}},
                 {"fulfillmentMethod": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
+                {"fulfillment_method": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
                 {"fulfillmentType": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
                 {"fulfillment_type": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
             ]},
         ]
-    }).to_list(length=2000)
+    }).to_list(length=10000)
 
     farmer_pickups_reconciled = 0
     for farmer_order in farmer_ready_candidates:
@@ -1527,12 +1552,23 @@ async def get_my_collections(
         if not farmer_order_id:
             continue
         farmer_order_id_text = str(farmer_order_id)
+        order_lines = (
+            farmer_order.get("items")
+            or farmer_order.get("orderItems")
+            or farmer_order.get("products")
+            or farmer_order.get("lines")
+            or []
+        )
+        farmer_ref = farmer_order.get("farmer") if isinstance(farmer_order.get("farmer"), dict) else {}
         farmer_id_value = (
             farmer_order.get("farmerId")
             or farmer_order.get("farmer_id")
+            or farmer_ref.get("userId")
+            or farmer_ref.get("id")
+            or farmer_ref.get("_id")
             or next((
                 item.get("farmerId") or item.get("farmer_id")
-                for item in (farmer_order.get("items") or [])
+                for item in order_lines
                 if isinstance(item, dict) and (item.get("farmerId") or item.get("farmer_id"))
             ), None)
         )
@@ -1630,9 +1666,20 @@ async def get_my_collections(
             }},
         )
 
-        order_items = farmer_order.get("items") or []
-        for line in order_items:
-            quantity = float(line.get("actualPackedQuantity", line.get("packedQuantity", line.get("quantity", 0))) or 0)
+        for line in order_lines:
+            if not isinstance(line, dict):
+                continue
+            quantity = float(
+                line.get("actualPackedQuantity")
+                or line.get("actual_packed_quantity")
+                or line.get("packedQuantity")
+                or line.get("packed_quantity")
+                or line.get("quantity")
+                or line.get("orderedQuantity")
+                or line.get("requestedQuantity")
+                or line.get("qty")
+                or 0
+            )
             if quantity <= 0:
                 continue
             product_id = str(line.get("productId") or line.get("product_id") or "")
@@ -1680,10 +1727,10 @@ async def get_my_collections(
                     "farmerId": ObjectId(str(farmer_id_value)) if ObjectId.is_valid(str(farmer_id_value or "")) else farmer_id_value,
                     "productId": ObjectId(product_id) if ObjectId.is_valid(product_id) else product_id,
                     "variantId": ObjectId(variant_id) if ObjectId.is_valid(variant_id) else (variant_id or None),
-                    "productName": line.get("productName") or line.get("name") or "Product",
+                    "productName": line.get("productName") or line.get("product_name") or line.get("name") or product_ref.get("name") or "Product",
                     "quantity": quantity,
                     "expectedQuantity": quantity,
-                    "unit": line.get("unit") or "kg",
+                    "unit": line.get("unit") or line.get("measurementUnit") or line.get("measurement_unit") or "kg",
                     "sourceMode": "farmer_fulfillment_transfer",
                     "collectionType": "packed_orders_transfer",
                     "fulfillmentType": "farmer_fulfillment",
@@ -1696,7 +1743,7 @@ async def get_my_collections(
                     "readyForPickupAt": farmer_order.get("warehouseCollectionRequestedAt") or now,
                     "pickupLocation": farm_location,
                     "farmLocation": farm_location,
-                    "packageCount": 1,
+                    "packageCount": int(line.get("packageCount") or line.get("package_count") or 1),
                     "status": "scheduled",
                     "expectedDate": now,
                     "createdAt": now,
