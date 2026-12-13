@@ -1332,9 +1332,10 @@ async def get_my_collections(
                 {"warehouseTransferReadyForPickup": True},
             ]},
             {"$or": [
-                {"fulfillmentMethod": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer"]}},
-                {"fulfillmentType": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer"]}},
-                {"fulfillment_type": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer"]}},
+                {"fulfillmentMethod": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer", "warehouse_fulfilled", "warehouse_fulfillment_order"]}},
+                {"fulfillment_method": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer", "warehouse_fulfilled", "warehouse_fulfillment_order"]}},
+                {"fulfillmentType": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer", "warehouse_fulfilled", "warehouse_fulfillment_order"]}},
+                {"fulfillment_type": {"$in": ["warehouse", "warehouse_fulfillment", "warehouse_transfer", "warehouse_fulfilled", "warehouse_fulfillment_order"]}},
             ]},
             {"deletedAt": None},
         ]
@@ -2058,6 +2059,7 @@ async def get_my_collections(
             "farm_direct", "farmer", "farm_direct_delivery",
             "farmer_fulfillment", "farmer_fulfillment_transfer",
             "warehouse", "warehouse_fulfillment", "warehouse_transfer",
+            "warehouse_fulfilled", "warehouse_fulfillment_order",
         }
         if fulfillment_method and fulfillment_method not in eligible_fulfillment_methods:
             continue
@@ -2117,9 +2119,9 @@ async def get_my_collections(
             ]
         }, skip=0, limit=1000)
 
-        items = order_doc.get("items") or []
+        items = pickup_order_lines(order_doc)
         for line in items:
-            quantity = float(line.get("actualPackedQuantity", line.get("packedQuantity", line.get("quantity", 0))) or 0)
+            quantity = pickup_line_quantity(line)
             if quantity <= 0:
                 continue
             product_id = str(line.get("productId") or line.get("product_id") or "")
