@@ -80,16 +80,26 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
+        // FastAPI expects the search term as "query" (not "q"). Category
+        // on the RFQ form is a display label, while product records may expose
+        // category as either a string or a populated object. Search by name
+        // first, then apply a tolerant category-name filter in the browser.
         const response: any = await api.get("/products/search", {
-          params: { q: activeLine.productName.trim(), category: activeLine.category, limit: 12 },
-          signal: controller.signal,
+          params: { query: activeLine.productName.trim(), limit: 100, sortBy: "createdAt", sortOrder: "desc" },
         });
-        const rows = response?.data?.products || response?.products || [];
+        const rows = response?.products || response?.data?.products || response?.data?.data?.products || [];
         const needle = activeLine.productName.trim().toLocaleLowerCase();
-        setProductSuggestions(rows.filter((item: any) =>
-          String(item.category || "").toLocaleLowerCase() === activeLine.category.toLocaleLowerCase()
-          && String(item.name || item.productName || "").toLocaleLowerCase().includes(needle)
-        ).slice(0, 10));
+        const selectedCategory = activeLine.category.trim().toLocaleLowerCase();
+        const normalize = (value: any) => String(
+          typeof value === "object" && value !== null
+            ? value.name || value.title || value.label || value.categoryName || ""
+            : value || ""
+        ).trim().toLocaleLowerCase();
+        setProductSuggestions(rows.filter((item: any) => {
+          const name = String(item.name || item.productName || item.title || "").trim().toLocaleLowerCase();
+          const category = normalize(item.category || item.categoryName || item.categoryDetails);
+          return name.includes(needle) && (!category || category === selectedCategory);
+        }).slice(0, 10));
       } catch {
         if (!controller.signal.aborted) setProductSuggestions([]);
       }
@@ -160,7 +170,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
     setLocationLoading(true);
     try {
       const response = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&q=${encodeURIComponent(query)}`,
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&countrycodes=in&q=${encodeURIComponent(query)}`,
         { headers: { Accept: "application/json" } },
       );
       if (!response.ok) throw new Error("Address lookup failed");
