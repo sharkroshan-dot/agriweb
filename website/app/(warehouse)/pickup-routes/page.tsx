@@ -246,7 +246,7 @@ export default function PickupRoutesPage() {
       ? rawJobs.filter((job: unknown): job is Job => Boolean(job) && typeof job === "object")
       : [];
     const normalizeStatus = (value: unknown) => String(value || "")
-      .trim().toLowerCase().replace(/[\\s-]+/g, "_");
+      .trim().toLowerCase().replace(/[\s-]+/g, "_");
     const statusRank: Record<string, number> = {
       scheduled: 0, ready_for_pickup: 1, team_assigned: 2, en_route: 3,
       arrived_at_farm: 4, collected: 5, departed_farm: 6, arrived_warehouse: 7,
@@ -396,7 +396,7 @@ export default function PickupRoutesPage() {
     "collected", "departed_farm", "arrived_warehouse", "received", "completed",
   ]);
   const jobs = districtJobs.filter((job) =>
-    PICKUP_VISIBLE.has(String(job.status || "").trim().toLowerCase().replace(/[\\s-]+/g, "_"))
+    PICKUP_VISIBLE.has(String(job.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_"))
   );
   const eligibleTeams = teams.filter((team) => Number(team.capacity || team.vehicleCapacity || 0) > 0);
   const selectedTeam = eligibleTeams.find((team) => String(team.id) === teamId);
@@ -586,7 +586,7 @@ export default function PickupRoutesPage() {
       // though it is present in this warehouse's collections response.
       const term = search.trim().toLowerCase();
       const areaMatch = Boolean(term) || selectedArea === "all" || orderIds.has(idOf(job)) || zone?.jobs.some((item) => idOf(item) === idOf(job));
-      const statusMatch = statusFilter === "all" || String(job.status || "") === statusFilter;
+      const statusMatch = statusFilter === "all" || String(job.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_") === statusFilter;
       const typeMatch = collectionType === "all" || String(job.collectionType || "bulk_harvest") === collectionType;
       const rawDate = job.readyAt || job.readyForPickupAt || job.scheduledAt || job.createdAt || job.updatedAt;
       const jobDate = rawDate ? new Date(rawDate) : null;
