@@ -1143,6 +1143,24 @@ async def get_my_collections(
     partner_cache: Dict[str, Optional[Dict[str, Any]]] = {}
     route_cache: Dict[str, Optional[Dict[str, Any]]] = {}
     event_request_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    incoming_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    incoming_stock_collection = MongoDB.get_collection("incoming_stock")
+
+    async def get_incoming_stock(incoming_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        key = str(incoming_id or "").strip()
+        if not key or not ObjectId.is_valid(key):
+            return None
+        if key not in incoming_cache:
+            incoming_cache[key] = await incoming_stock_collection.find_one({
+                "_id": ObjectId(key),
+                "deletedAt": None,
+            })
+            if not incoming_cache[key]:
+                incoming_cache[key] = await incoming_stock_collection.find_one({
+                    "_id": key,
+                    "deletedAt": None,
+                })
+        return incoming_cache[key]
 
     def readable(value: Any) -> Optional[str]:
         if value is None:
@@ -2478,6 +2496,22 @@ async def get_my_collections(
             or readable((order or {}).get("orderNumber"))
             or readable((order or {}).get("orderNo"))
             or readable((order or {}).get("referenceNumber"))
+        )
+        incoming_record = await get_incoming_stock(
+            str(job.get("incomingStockId") or job.get("incomingId") or "")
+        )
+        # Legacy pickup jobs may not carry orderNumber, and the linked order
+        # lookup can be unavailable for older farmer-order records. The
+        # incoming-stock row is created from that same order and preserves its
+        # human-readable order reference; use it as a search/display fallback.
+        order_number = (
+            order_number
+            or readable((incoming_record or {}).get("orderNumber"))
+            or readable((incoming_record or {}).get("orderNo"))
+            or readable((incoming_record or {}).get("order_number"))
+            or readable((incoming_record or {}).get("referenceNumber"))
+            or readable((order or {}).get("order_number"))
+            or readable((order or {}).get("orderCode"))
         )
         event_order_number = (
             readable(job.get("eventOrderNumber"))
