@@ -20,7 +20,7 @@ from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from bson import ObjectId
 import logging
 import os
@@ -1666,6 +1666,29 @@ class RFQCreate(BaseModel):
     recurring: bool = False
     recurrenceFrequency: Optional[str] = None
     recurrenceInterval: int = Field(1, ge=1, le=12)
+
+    @field_validator("recurrenceInterval", mode="before")
+    @classmethod
+    def normalize_recurrence_interval(cls, value: Any) -> int:
+        """Accept numeric form values while keeping the API field an integer."""
+        if value is None or value == "":
+            return 1
+        if isinstance(value, bool):
+            raise ValueError("recurrenceInterval must be a whole number between 1 and 12")
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            if value.is_integer():
+                return int(value)
+            raise ValueError("recurrenceInterval must be a whole number between 1 and 12")
+        if isinstance(value, str):
+            token = value.strip()
+            if not token:
+                return 1
+            if token.isdigit():
+                return int(token)
+        raise ValueError("recurrenceInterval must be a whole number between 1 and 12")
+
     scheduleStartDate: Optional[datetime] = None
     scheduleEndDate: Optional[datetime] = None
     contractRequired: bool = False
