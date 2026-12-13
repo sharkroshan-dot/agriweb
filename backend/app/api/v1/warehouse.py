@@ -1283,6 +1283,8 @@ async def get_my_collections(
                 {"warehouseCollectionStatus": {"$in": ["ready_for_pickup", "pickup_requested"]}},
                 {"warehouseFulfillmentStage": {"$in": ["pickup_requested", "ready_for_pickup"]}},
                 {"orderStatus": "ready_for_pickup"},
+                {"status": "ready_for_pickup"},
+                {"fulfillmentStage": {"$in": ["ready_for_pickup", "pickup_requested"]}},
                 {"transferStatus": {"$in": ["awaiting_farm_pickup", "ready_for_pickup", "pickup_requested"]}},
                 {"readyForPickup": True},
                 {"transferReadyForPickup": True},
@@ -1492,6 +1494,11 @@ async def get_my_collections(
                 {"warehouseCollectionStatus": {"$in": ["ready_for_pickup", "pickup_requested"]}},
                 {"warehouseFulfillmentStage": {"$in": ["pickup_requested", "ready_for_pickup"]}},
                 {"orderStatus": "ready_for_pickup"},
+                {"status": "ready_for_pickup"},
+                {"fulfillmentStage": {"$in": ["ready_for_pickup", "pickup_requested"]}},
+                {"warehouseCollectionRequestedAt": {"$exists": True, "$ne": None}},
+                {"warehousePickupRequestedAt": {"$exists": True, "$ne": None}},
+                {"farmCollectionRequestedAt": {"$exists": True, "$ne": None}},
                 {"transferStatus": {"$in": ["awaiting_farm_pickup", "ready_for_pickup", "pickup_requested"]}},
                 {"readyForPickup": True},
                 {"transferReadyForPickup": True},
@@ -1527,17 +1534,21 @@ async def get_my_collections(
         farm_district = farmer_collection_district(
             farmer_profile, farm_location, configured_districts
         )
-        # A manager may only claim a farm when it belongs to this warehouse's
-        # configured district coverage. Unknown districts stay visible through
-        # the originally assigned warehouse and are never guessed/reassigned.
-        if not farm_district or farm_district not in configured_districts:
-            continue
-
         assigned_values = [
             str(farmer_order.get("sourceWarehouseId") or ""),
             str(farmer_order.get("warehouseId") or ""),
         ]
         assigned_values = [value for value in assigned_values if value and value not in {"None", ""}]
+        assigned_to_current_warehouse = warehouse_id in assigned_values
+        # Prefer a verified district match. If the farm district is missing,
+        # retain an explicit assignment to this warehouse so legacy orders
+        # remain visible instead of disappearing from the pickup queue.
+        if not farm_district:
+            if not assigned_to_current_warehouse:
+                continue
+        elif configured_districts and farm_district not in configured_districts:
+            if not assigned_to_current_warehouse:
+                continue
         assigned_to_other_valid_warehouse = False
         for assigned_id in dict.fromkeys(assigned_values):
             if assigned_id == warehouse_id or not ObjectId.is_valid(assigned_id):
@@ -1561,16 +1572,10 @@ async def get_my_collections(
 
         # Do not move a shipment after a pickup team has accepted it or a
         # collection route has started. Such an assignment remains authoritative.
-        movable_rows = []
+        incoming_job_rows = []
         for incoming_row in incoming_rows:
             job = await warehouse_collection_repository.get_by_incoming(str(incoming_row.get("_id") or ""))
-            if job and (
-                job.get("pickupRouteId")
-                or job.get("collectionTeamId")
-                or str(job.get("status") or "") not in {"", "scheduled", "ready_for_pickup"}
-            ):
-                continue
-            movable_rows.append((incoming_row, job))
+            incoming_job_rows.append((incoming_row, job))
 
         now = datetime.utcnow()
         await orders_collection.update_one(
@@ -1592,12 +1597,21 @@ async def get_my_collections(
                 continue
             product_id = str(line.get("productId") or line.get("product_id") or "")
             variant_id = str(line.get("variantId") or line.get("variant_id") or "")
-            incoming = next((
-                row for row, _job in movable_rows
+            existing_pair = next((
+                (row, job) for row, job in incoming_job_rows
                 if str(row.get("productId") or "") == product_id
                 and str(row.get("variantId") or "") == variant_id
             ), None)
-            if incoming:
+            if existing_pair:
+                incoming, existing_job = existing_pair
+                # Never create a second pickup for a shipment already reserved
+                # to a route, assigned to a team, or being collected.
+                if existing_job and (
+                    existing_job.get("pickupRouteId")
+                    or existing_job.get("collectionTeamId")
+                    or str(existing_job.get("status") or "") not in {"", "scheduled", "ready_for_pickup"}
+                ):
+                    continue
                 await incoming_stock_repository.update(
                     {"_id": incoming["_id"]},
                     {
@@ -1703,12 +1717,17 @@ async def get_my_collections(
         stage_marker = str(order_doc.get("warehouseFulfillmentStage") or "").strip().lower()
         explicitly_ready = (
             order_status == "ready_for_pickup"
+            or str(order_doc.get("status") or "").strip().lower() == "ready_for_pickup"
+            or str(order_doc.get("fulfillmentStage") or "").strip().lower() in {"ready_for_pickup", "pickup_requested"}
             or pickup_marker in {"ready_for_pickup", "pickup_requested"}
             or transfer_marker in {"awaiting_farm_pickup", "ready_for_pickup", "pickup_requested"}
             or stage_marker in {"pickup_requested", "ready_for_pickup"}
             or bool(order_doc.get("readyForPickup"))
             or bool(order_doc.get("transferReadyForPickup"))
             or bool(order_doc.get("warehouseTransferReadyForPickup"))
+            or bool(order_doc.get("warehouseCollectionRequestedAt"))
+            or bool(order_doc.get("warehousePickupRequestedAt"))
+            or bool(order_doc.get("farmCollectionRequestedAt"))
         )
         if not explicitly_ready:
             continue
