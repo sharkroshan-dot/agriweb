@@ -1492,6 +1492,7 @@ async def get_my_collections(
             {"deletedAt": None},
             {"$or": [
                 {"warehouseCollectionStatus": {"$in": ["ready_for_pickup", "pickup_requested"]}},
+                {"collectionStatus": {"$in": ["ready_for_pickup", "pickup_requested", "team_assigned", "assigned", "en_route", "arrived_at_farm", "collected", "departed_farm", "arrived_warehouse"]}},
                 {"warehouseFulfillmentStage": {"$in": ["pickup_requested", "ready_for_pickup"]}},
                 {"orderStatus": "ready_for_pickup"},
                 {"status": "ready_for_pickup"},
@@ -1504,10 +1505,18 @@ async def get_my_collections(
                 {"transferReadyForPickup": True},
                 {"warehouseTransferReadyForPickup": True},
             ]},
+            # Farmer Orders can contain legacy/missing or differently-labelled
+            # fulfillmentMethod values. The farmer ownership reference is the
+            # reliable discriminator for farm collection; district routing
+            # below decides which warehouse is allowed to claim the pickup.
             {"$or": [
-                {"fulfillmentMethod": {"$in": ["farm_direct", "farmer", "farm_direct_delivery", "farmer_fulfillment", "farmer_fulfillment_transfer"]}},
-                {"fulfillmentType": {"$in": ["farm_direct", "farmer", "farm_direct_delivery", "farmer_fulfillment", "farmer_fulfillment_transfer"]}},
-                {"fulfillment_type": {"$in": ["farm_direct", "farmer", "farm_direct_delivery", "farmer_fulfillment", "farmer_fulfillment_transfer"]}},
+                {"farmerId": {"$exists": True, "$nin": [None, ""]}},
+                {"farmer_id": {"$exists": True, "$nin": [None, ""]}},
+                {"items.farmerId": {"$exists": True, "$nin": [None, ""]}},
+                {"items.farmer_id": {"$exists": True, "$nin": [None, ""]}},
+                {"fulfillmentMethod": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
+                {"fulfillmentType": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
+                {"fulfillment_type": {"$regex": "^(farmer|farm_direct)", "$options": "i"}},
             ]},
         ]
     }).to_list(length=2000)
