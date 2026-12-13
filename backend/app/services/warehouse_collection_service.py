@@ -88,16 +88,19 @@ def farmer_collection_district(
 ) -> Optional[str]:
     """Resolve a farmer's district only when it matches warehouse farm coverage."""
     if profile:
-        for key in ("farmDistrict", "district", "farmCity", "city"):
+        for key in (
+            "farmDistrict", "farm_district", "farmerDistrict", "farmer_district",
+            "district", "farmCity", "farm_city", "city", "village", "taluk",
+        ):
             value = profile.get(key)
             if isinstance(value, str) and value.strip():
                 candidate = normalize_collection_district(value)
                 if candidate in configured_districts:
                     return candidate
-        for address_key in ("farmAddress", "address"):
+        for address_key in ("farmAddress", "farm_address", "farmLocation", "farm_location", "pickupLocation", "address"):
             address = profile.get(address_key)
             if isinstance(address, dict):
-                for key in ("district", "city", "village"):
+                for key in ("district", "city", "village", "taluk", "town", "locality"):
                     value = address.get(key)
                     if isinstance(value, str) and value.strip():
                         candidate = normalize_collection_district(value)
@@ -114,7 +117,10 @@ def farmer_collection_district(
     if isinstance(pickup_location, dict):
         address_text = " ".join(
             str(pickup_location.get(key) or "")
-            for key in ("district", "city", "address", "formattedAddress", "farmAddress", "streetAddress")
+            for key in (
+                "district", "city", "village", "taluk", "town", "locality",
+                "address", "formattedAddress", "farmAddress", "streetAddress",
+            )
         )
         normalized_address = normalize_collection_district(address_text)
         for district in configured_districts:
