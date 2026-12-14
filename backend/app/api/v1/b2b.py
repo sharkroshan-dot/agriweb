@@ -4811,7 +4811,7 @@ async def list_b2b_destination_warehouses(
     orderId: str = Query(...),
     current_user: dict = Depends(get_current_user),
 ):
-    """Return active destination warehouses with known spare capacity for this B2B order."""
+    """Return active, sufficiently-capacitated warehouses in the buyer's delivery district."""
     role = str(current_user.get("role") or "").lower()
     if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Only warehouse staff can select a destination warehouse")
@@ -4825,30 +4825,21 @@ async def list_b2b_destination_warehouses(
     required_kg = float(order.get("receivedQuantityKg") or order.get("packedQuantityKg") or order.get("quantityKg") or 0)
     if required_kg <= 0:
         raise HTTPException(status_code=400, detail="Order quantity is required before selecting a destination")
+
+    warehouses = await warehouse_repo.find_many({"deletedAt": None}, limit=500)
+    buyer_district = _normalized_b2b_business_district(order, warehouses)
+    if not buyer_district:
+        return {
+            "success": True,
+            "data": {
+                "warehouses": [],
+                "requiredCapacityKg": round(required_kg, 2),
+                "deliveryDistrict": "",
+                "message": "The business delivery district could not be identified from its saved address. Correct the delivery district before selecting a destination warehouse.",
+            },
+        }
+
     buyer_coords = _location_coords_from_doc({"location": order.get("deliveryLocation")}) or _location_coords_from_doc(order)
-    warehouses = await warehouse_repo.find_many({"deletedAt": None}, limit=500)
-    known_districts = {_normalized_district(row) for row in warehouses if _normalized_district(row)}
-    delivery_location = order.get("deliveryLocation")
-    district_values = [
-        order.get("deliveryDistrict"), order.get("district"), order.get("districtName"),
-        delivery_location.get("district") if isinstance(delivery_location, dict) else None,
-        delivery_location.get("deliveryDistrict") if isinstance(delivery_location, dict) else None,
-    ]
-    buyer_district = next((re.sub(r"[^a-z0-9]", "", str(value).lower()) for value in district_values if str(value or "").strip()), "")
-    address_values = [order.get("deliveryAddress"), order.get("businessAddress"), order.get("shippingAddress"), delivery_location]
-    address_tokens = set()
-    for value in address_values:
-        if isinstance(value, str):
-            address_tokens.update(re.sub(r"[^a-z0-9]", "", part.lower()) for part in value.split(","))
-        elif isinstance(value, dict):
-            for key in ("formattedAddress", "addressLine1", "address_line1", "city", "district", "state", "country"):
-                part = value.get(key)
-                if isinstance(part, str):
-                    address_tokens.update(re.sub(r"[^a-z0-9]", "", token.lower()) for token in part.split(","))
-    matching_districts = address_tokens.intersection(known_districts)
-    if matching_districts:
-        buyer_district = next(iter(matching_districts))
-    warehouses = await warehouse_repo.find_many({"deletedAt": None}, limit=500)
     options = []
     for warehouse in warehouses:
         wid = str(warehouse.get("_id") or warehouse.get("id") or "")
@@ -4857,36 +4848,63 @@ async def list_b2b_destination_warehouses(
         state = str(warehouse.get("status") or warehouse.get("operationalStatus") or "active").lower()
         if state not in ("active", "operational", "enabled", "open"):
             continue
+
+        # Resolve the warehouse district from its explicit profile fields first,
+        # then from its configured district/service-area list.
+        warehouse_district = _normalized_district(warehouse)
+        if not warehouse_district:
+            for field in ("serviceAreas", "serviceDistricts", "supportedDistricts", "districts", "operatingDistricts"):
+                configured = warehouse.get(field)
+                if isinstance(configured, str):
+                    configured = [configured]
+                if not isinstance(configured, (list, tuple, set)):
+                    continue
+                for entry in configured:
+                    if isinstance(entry, dict):
+                        entry = entry.get("district") or entry.get("districtName") or entry.get("name") or entry.get("city")
+                    candidate = str(entry or "").strip()
+                    if candidate and not candidate.isdigit() and _district_key(candidate) == buyer_district:
+                        warehouse_district = buyer_district
+                        break
+                if warehouse_district:
+                    break
+        if not warehouse_district or _district_key(warehouse_district) != buyer_district:
+            continue
+
         total = warehouse.get("totalCapacity", warehouse.get("capacity"))
         used = warehouse.get("usedCapacity", warehouse.get("occupiedCapacity", 0))
         try:
             spare = float(total) - float(used or 0)
         except (TypeError, ValueError):
-            # Never treat an unknown capacity as available capacity.
+            # Do not present a warehouse as eligible when capacity is unknown.
             continue
         if spare < required_kg:
             continue
-        warehouse_district = _normalized_district(warehouse)
-        if not buyer_district or not warehouse_district or warehouse_district != buyer_district:
-            continue
+
         coords = _location_coords_from_doc(warehouse)
         distance = None
         if buyer_coords and coords:
             distance = round(haversine_km(buyer_coords[1], buyer_coords[0], coords[1], coords[0]), 1)
-        # Require known destination and buyer locations for route suitability.
-        if distance is None:
-            continue
         options.append({
             "id": wid,
             "name": warehouse.get("name") or warehouse.get("warehouseName") or warehouse.get("code") or f"Warehouse {wid[-6:]}",
-            "district": warehouse.get("district") or warehouse.get("districtName"),
+            "district": warehouse_district,
             "city": warehouse.get("city"),
             "availableCapacityKg": round(spare, 2),
             "requiredCapacityKg": round(required_kg, 2),
             "distanceToBusinessKm": distance,
         })
-    options.sort(key=lambda item: item["distanceToBusinessKm"])
-    return {"success": True, "data": {"warehouses": options, "requiredCapacityKg": round(required_kg, 2)}}
+
+    options.sort(key=lambda item: (item["distanceToBusinessKm"] is None, item["distanceToBusinessKm"] or 0, item["name"].lower()))
+    return {
+        "success": True,
+        "data": {
+            "warehouses": options,
+            "requiredCapacityKg": round(required_kg, 2),
+            "deliveryDistrict": buyer_district,
+            "message": None if options else f"No active warehouse in {buyer_district} has at least {required_kg:g} kg of available capacity.",
+        },
+    }
 
 
 def _district_key(value: Any) -> str:
