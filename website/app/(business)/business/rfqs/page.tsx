@@ -19,7 +19,12 @@ const RFQ_STATUSES = ["", "open", "awarded", "closed", "cancelled"];
 function formatRfqDeadline(rfq: any): string | null {
   const raw = rfq.deadline ?? rfq.closesAt ?? rfq.closingAt ?? rfq.closingDate ?? null;
   if (!raw) return null;
-  const date = new Date(raw);
+  // API timestamps without an offset are legacy UTC values (Mongo strips tzinfo).
+  // Explicitly mark them UTC instead of letting the browser parse them as local time.
+  const timestamp = typeof raw === "string" && !/(Z|[+-]\\d{2}:\\d{2})$/i.test(raw.trim())
+    ? `${raw.trim().replace(" ", "T")}Z`
+    : raw;
+  const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return null;
   return new Intl.DateTimeFormat("en-IN", {
     day: "2-digit",
