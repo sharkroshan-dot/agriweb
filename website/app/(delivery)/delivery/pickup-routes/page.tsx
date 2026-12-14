@@ -112,17 +112,14 @@ const isCarryoverRoute = (route: any) => {
 };
 
 const isPickupCompleted = (item: any) => {
-  // Some APIs expose warehouse handover as "received" on the route/order,
-  // while older pickup routes use returned_to_warehouse or arrived_warehouse.
-  // All of these confirm the partner's work reached the warehouse; "completed"
-  // alone is deliberately excluded because it can mean farm collection only.
+  // Physical arrival is not a completed handover. Keep the route active for
+  // the delivery partner while the warehouse receipt is pending. Only a
+  // warehouse-confirmed receipt (or subsequent storage) completes the job.
   const status = String(item?.status || item?.orderStatus || item?.collectionStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
   return [
     "received",
     "warehouse_received",
     "received_at_warehouse",
-    "arrived_warehouse",
-    "returned_to_warehouse",
     "stored",
   ].includes(status);
 };
