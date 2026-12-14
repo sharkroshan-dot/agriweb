@@ -4254,9 +4254,22 @@ def _normalized_b2b_business_district(
     """
     known_by_key: Dict[str, str] = {}
     for warehouse in known_warehouses or []:
+        # Warehouse profiles may identify their district only through service-area settings.
         district = _normalized_district(warehouse)
         if district:
             known_by_key[_district_key(district)] = district
+        for field in ("serviceAreas", "serviceDistricts", "supportedDistricts", "districts", "operatingDistricts"):
+            configured = warehouse.get(field)
+            if isinstance(configured, str):
+                configured = [configured]
+            if isinstance(configured, (list, tuple, set)):
+                for entry in configured:
+                    if isinstance(entry, dict):
+                        entry = entry.get("district") or entry.get("districtName") or entry.get("name") or entry.get("city")
+                    candidate = str(entry or "").strip()
+                    token = re.sub(r"[^a-z0-9]", "", candidate.casefold())
+                    if token and not token.isdigit():
+                        known_by_key[_district_key(candidate)] = candidate
 
     explicit_values = [
         order.get("deliveryDistrict"),
@@ -4264,25 +4277,28 @@ def _normalized_b2b_business_district(
         order.get("shippingDistrict"),
     ]
     address_values: List[Any] = []
-    for key in ("deliveryLocation", "deliveryAddress", "businessAddress", "shippingAddress"):
+    for key in ("deliveryLocation", "deliveryAddress", "businessAddress", "shippingAddress", "address"):
         value = order.get(key)
         if value is not None:
             address_values.append(value)
         if isinstance(value, dict):
             explicit_values.extend(value.get(k) for k in (
-                "deliveryDistrict", "district", "districtName", "administrativeDistrict",
-                "city", "cityName", "town", "municipality", "locality",
+                "deliveryDistrict", "businessDeliveryDistrict", "district", "districtName",
+                "administrativeDistrict", "city", "cityName", "town", "municipality", "locality",
             ))
             for address_key in (
                 "formattedAddress", "fullAddress", "addressLine1", "address_line1",
-                "addressLine2", "address_line2", "street", "village",
+                "addressLine2", "address_line2", "street", "village", "taluk",
             ):
                 if value.get(address_key):
                     address_values.append(value.get(address_key))
 
     # The RFQ stores city separately; it is a useful candidate only when it
     # actually matches a configured warehouse district.
-    explicit_values.extend((order.get("deliveryCity"), order.get("city")))
+    explicit_values.extend((
+        order.get("deliveryCity"), order.get("city"),
+        order.get("deliveryAddressDistrict"), order.get("businessDistrict"),
+    ))
 
     address_tokens: List[str] = []
     for value in address_values:
@@ -4333,7 +4349,7 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
     if not isinstance(doc, dict):
         return ""
     nested_values = []
-    for key in ("deliveryLocation", "location", "address", "deliveryAddress", "shippingAddress"):
+    for key in ("deliveryLocation", "location", "address", "deliveryAddress", "shippingAddress", "warehouseAddress", "addressDetails"):
         value = doc.get(key)
         if isinstance(value, dict):
             nested_values.append(value)
@@ -4354,12 +4370,12 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
             if token:
                 return token
     raw_values = []
-    for key in ("deliveryAddress", "businessAddress", "shippingAddress", "address", "deliveryLocation", "formattedAddress"):
+    for key in ("deliveryAddress", "businessAddress", "shippingAddress", "address", "deliveryLocation", "formattedAddress", "warehouseAddress", "addressDetails"):
         value = doc.get(key)
         if isinstance(value, str) and value.strip():
             raw_values.append(value)
         elif isinstance(value, dict):
-            for address_key in ("formattedAddress", "addressLine1", "address_line1", "street", "city", "town", "municipality", "locality"):
+            for address_key in ("formattedAddress", "fullAddress", "addressLine1", "address_line1", "street", "city", "district", "districtName", "town", "municipality", "locality", "village", "taluk"):
                 part = value.get(address_key)
                 if isinstance(part, str) and part.strip():
                     raw_values.append(part)
