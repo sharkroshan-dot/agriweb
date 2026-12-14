@@ -4450,7 +4450,7 @@ async def recommend_b2b_fulfillment_route(
     def district_tokens(doc: Dict[str, Any]) -> set:
         tokens = set()
         sources = [doc]
-        for key in ("address", "location", "deliveryLocation", "shippingAddress", "serviceArea", "warehouseAddress"):
+        for key in ("address", "location", "deliveryLocation", "shippingAddress", "serviceArea", "warehouseAddress", "addressDetails", "warehouseLocation"):
             value = doc.get(key)
             if isinstance(value, dict):
                 sources.append(value)
@@ -4467,7 +4467,7 @@ async def recommend_b2b_fulfillment_route(
                     if token:
                         tokens.add(token)
             # A few legacy address records only contain a formatted address.
-            for key in ("formattedAddress", "fullAddress", "addressLine1", "address_line1", "address", "street"):
+            for key in ("formattedAddress", "fullAddress", "addressLine1", "address_line1", "address", "street", "village", "taluk"):
                 value = item.get(key)
                 if isinstance(value, str) and value.strip():
                     for part in value.split(","):
