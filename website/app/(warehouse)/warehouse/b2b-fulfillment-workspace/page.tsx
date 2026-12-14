@@ -130,14 +130,22 @@ export default function B2BFulfillmentPage() {
     };
     return names[route] || (route ? label(route) : "Route not classified");
   };
+  const normalizedStatus = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[ -]+/g, "_");
+  const isRoutingRequired = (o: any) =>
+    normalizedStatus(o.status) === "warehouse_received"
+    && normalizedStatus(o.warehouseQualityCheck || o.qualityCheck) === "passed"
+    && !String(o.fulfillmentRoute || "").trim();
   const stageOf = (o: any) => {
-    const status = String(o.status || "").toLowerCase();
+    const status = normalizedStatus(o.status);
     if (["delivered", "completed"].includes(status)) return "delivered";
     if (status === "in_transit") return "delivery_transit";
     if (status === "transfer_in_transit") return "transfer_transit";
     if (status === "destination_warehouse_received") return Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt ? "consolidation" : "ready_delivery";
-    if (status === "warehouse_received") return o.warehouseQualityCheck === "passed" ? (o.fulfillmentRoute ? "routing" : "routing_required") : "warehouse_received";
-    if (["picked_up", "warehouse_arrived", "arrived_warehouse", "departed_farm", "collected"].includes(status) || ["warehouse_arrived", "arrived_warehouse", "departed_farm", "collected"].includes(String(o.warehouseFulfillmentStage || o.warehouseCollectionStatus || "").toLowerCase())) return "collected";
+    if (status === "warehouse_received") {
+      if (normalizedStatus(o.warehouseQualityCheck || o.qualityCheck) !== "passed") return "warehouse_received";
+      return isRoutingRequired(o) ? "routing_required" : "routing";
+    }
+    if (["picked_up", "warehouse_arrived", "arrived_warehouse", "departed_farm", "collected"].includes(status) || ["warehouse_arrived", "arrived_warehouse", "departed_farm", "collected"].includes(normalizedStatus(o.warehouseFulfillmentStage || o.warehouseCollectionStatus))) return "collected";
     if (status === "ready_for_pickup" && o.pickupTeam) return "pickup_assigned";
     return "ready_pickup";
   };
@@ -161,7 +169,13 @@ export default function B2BFulfillmentPage() {
     const matchesDelivery = deliveryFilter === "all"
       || (deliveryFilter === "direct" && route === "nearby_single_farmer")
       || (deliveryFilter === "consolidation" && ["nearby_multi_farmer", "long_distance", "to_warehouse", "routing_required"].includes(route));
-    const matchesStage = stageFilter === "all" || stageOf(o) === stageFilter;
+    // The Routing dashboard intentionally combines two operational states:
+    // orders that still need route classification and orders with a route saved
+    // but not yet dispatched. Keep both visible when the Routing filter is used.
+    const orderStage = stageOf(o);
+    const matchesStage = stageFilter === "all"
+      || (stageFilter === "routing" && (["routing", "routing_required"].includes(orderStage) || isRoutingRequired(o)))
+      || orderStage === stageFilter;
     return matchesSearch && matchesFarm && matchesProduct && matchesDelivery && matchesStage;
   });
   const selectedOrder = filteredOrders.find((o: any) => o.id === selectedOrderId) || filteredOrders[0] || null;
@@ -197,7 +211,7 @@ export default function B2BFulfillmentPage() {
         {label:"Ready for Direct Delivery",key:"readyForDirectDelivery",fallback:stageCounts.ready_delivery,color:"emerald"},
         {label:"In Transit (Delivery)",key:"directDeliveryInTransit",fallback:stageCounts.delivery_transit,color:"sky"},
         {label:"Delivered to Business",key:"deliveredToBusiness",fallback:stageCounts.delivered,color:"green"},
-      ].map((s:any)=><button key={s.key} type="button" onClick={()=>{setView("active");setStageFilter(({readyForFarmPickup:"ready_pickup",pickupAssigned:"pickup_assigned",collectedFromFarm:"collected",warehouseReceived:"warehouse_received",routingRequired:"routing",warehouseTransferInTransit:"transfer_transit",readyForDirectDelivery:"ready_delivery",directDeliveryInTransit:"delivery_transit",deliveredToBusiness:"delivered"} as any)[s.key]);}} className="min-h-[104px] rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"><p className="min-h-8 text-[11px] font-semibold leading-tight text-slate-600">{s.label}</p><p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{Number(query.data?.data?.summary?.[s.key] ?? s.fallback)}</p><p className="mt-1 text-[10px] text-slate-500">View orders <ArrowRight className="ml-1 inline h-3 w-3"/></p></button>)}
+      ].map((s:any)=><button key={s.key} type="button" onClick={()=>{setView("active");setSearchText("");setFarmFilter("all");setProductFilter("all");setDeliveryFilter("all");setSelectedOrderId("");setStageFilter(({readyForFarmPickup:"ready_pickup",pickupAssigned:"pickup_assigned",collectedFromFarm:"collected",warehouseReceived:"warehouse_received",routingRequired:"routing",warehouseTransferInTransit:"transfer_transit",readyForDirectDelivery:"ready_delivery",directDeliveryInTransit:"delivery_transit",deliveredToBusiness:"delivered"} as any)[s.key]);}} className="min-h-[104px] rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"><p className="min-h-8 text-[11px] font-semibold leading-tight text-slate-600">{s.label}</p><p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{Number(query.data?.data?.summary?.[s.key] ?? s.fallback)}</p><p className="mt-1 text-[10px] text-slate-500">View orders <ArrowRight className="ml-1 inline h-3 w-3"/></p></button>)}
     </div>
     <div className="border-b border-slate-200 pb-3">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9">
