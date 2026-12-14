@@ -323,60 +323,70 @@ export default function B2BFulfillmentPage() {
                 {(routingMode[o.id] || "automatic") === "automatic" ? (
                   <div className="space-y-3">
                     <p className="text-sm text-slate-600">Automatic routing compares the source warehouse district with the business delivery district. The 15 km threshold is not used for B2B orders.</p>
-                    {recommendationQuery.isLoading ? <p className="rounded-lg border bg-white p-3 text-sm">Calculating route…</p> :
-                     recommendationQuery.isError ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"><p>{(recommendationQuery.error as any)?.message || "Automatic route lookup failed."}</p><Button variant="outline" onClick={() => recommendationQuery.refetch()}>Retry</Button></div> :
-                     !routeRecommendations[o.id]?.available ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{routeRecommendations[o.id]?.reason || "Delivery address or warehouse coordinates are missing."}</p><Button variant="outline" disabled={recommendationQuery.isFetching} onClick={() => recommendationQuery.refetch()}>Retry Automatic Route</Button></div> :
-                      <div className="space-y-3 rounded-lg border border-emerald-200 bg-white p-3 text-sm text-slate-800">
+                    {recommendationQuery.isLoading ? (
+                      <p className="rounded-lg border bg-white p-3 text-sm">Calculating route…</p>
+                    ) : recommendationQuery.isError ? (
+                      <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                        <p>{(recommendationQuery.error as any)?.message || "Automatic route lookup failed."}</p>
+                        <Button variant="outline" onClick={() => recommendationQuery.refetch()}>Retry</Button>
+                      </div>
+                    ) : !routeRecommendations[o.id]?.available ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                        <p>{routeRecommendations[o.id]?.reason || "Delivery address or warehouse details are missing."}</p>
+                        <Button variant="outline" disabled={recommendationQuery.isFetching} onClick={() => recommendationQuery.refetch()}>Retry Automatic Route</Button>
+                      </div>
+                    ) : (
+                      <section className="space-y-3 rounded-lg border border-emerald-200 bg-white p-3 text-sm text-slate-800">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                          <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Automatic route recommendation</p><p className="mt-0.5 text-base font-bold text-emerald-800">{label(routeRecommendations[o.id].fulfillmentRoute)}</p></div>
+                          <div>
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Automatic route recommendation</p>
+                            <p className="mt-0.5 text-base font-bold text-emerald-800">{label(routeRecommendations[o.id].fulfillmentRoute)}</p>
+                          </div>
                           <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">District matched</Badge>
                         </div>
-                        <section className="space-y-2">
-                          <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Warehouse & delivery route</h4>
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            <div className="rounded-md border border-slate-200 bg-slate-50 p-2"><p className="text-xs text-slate-500">Actual source warehouse</p><p className="mt-1 font-semibold text-slate-900">{routeRecommendations[o.id].sourceWarehouseName || o.sourceWarehouseName || o.sourceWarehouseId || "Source warehouse not recorded"}</p><p className="mt-1 text-xs text-slate-600">District: {routeRecommendations[o.id].sourceDistrict || "Not configured"}</p></div>
-                            <div className="rounded-md border border-slate-200 bg-slate-50 p-2"><p className="text-xs text-slate-500">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? "Destination warehouse" : "Final destination"}</p><p className="mt-1 font-semibold text-slate-900">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? routeRecommendations[o.id].destinationWarehouseName || "No active warehouse matched this district" : "Business delivery address"}</p><p className="mt-1 text-xs text-slate-600">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? `Business district: ${routeRecommendations[o.id].businessDistrict || "Not configured"}` : "Delivered directly from the source warehouse"}</p></div>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <div className="rounded-md border bg-slate-50 p-2">
+                            <p className="text-xs text-slate-500">Source warehouse</p>
+                            <p className="font-semibold">{routeRecommendations[o.id].sourceWarehouseName || o.sourceWarehouseName || "Not recorded"}</p>
+                            <p className="text-xs text-slate-600">District: {routeRecommendations[o.id].sourceDistrict || "Not configured"}</p>
                           </div>
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            <div className="rounded-md border border-slate-200 p-2"><p className="text-xs text-slate-500">Routing basis</p><p className="font-semibold">Administrative district</p></div>
-                            {routeRecommendations[o.id].destinationAvailableCapacityKg != null && <div className="rounded-md border border-slate-200 p-2"><p className="text-xs text-slate-500">Destination available capacity</p><p className="font-semibold">{routeRecommendations[o.id].destinationAvailableCapacityKg} kg</p></div>}
+                          <div className="rounded-md border bg-slate-50 p-2">
+                            <p className="text-xs text-slate-500">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? "Destination warehouse" : "Business delivery"}</p>
+                            <p className="font-semibold">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? (routeRecommendations[o.id].destinationWarehouseName || "No matching warehouse") : "Deliver directly to business"}</p>
+                            <p className="text-xs text-slate-600">Business district: {routeRecommendations[o.id].businessDistrict || "Not recorded"}</p>
                           </div>
-                          <p className="rounded-md bg-emerald-50 p-2 text-sm leading-relaxed text-emerald-950">{routeRecommendations[o.id].reason}</p>
-                        </section>
-                        <section className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                          <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Order movement & next steps</h4>
+                        </div>
+                        {routeRecommendations[o.id].destinationAvailableCapacityKg != null && <p className="rounded-md border p-2">Destination available capacity: <strong>{routeRecommendations[o.id].destinationAvailableCapacityKg} kg</strong></p>}
+                        <p className="rounded-md bg-emerald-50 p-2 leading-relaxed text-emerald-950">{routeRecommendations[o.id].reason}</p>
+                        <div className="rounded-md border bg-slate-50 p-3">
+                          <h4 className="font-semibold">Order movement & next steps</h4>
                           {routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? (
-                            <ol className="grid gap-2 sm:grid-cols-2">
-                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">1</span><span className="font-semibold">Source warehouse</span><p className="mt-1 pl-7 text-xs text-slate-500">Confirm the route and prepare the order.</p></li>
-                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">2</span><span className="font-semibold">Transfer partner</span><p className="mt-1 pl-7 text-xs text-slate-500">Assign a registered team and vehicle.</p></li>
-                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">3</span><span className="font-semibold">Destination warehouse</span><p className="mt-1 pl-7 text-xs text-slate-500">Receive, inspect and prepare the order.</p></li>
-                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">4</span><span className="font-semibold">Final delivery partner</span><p className="mt-1 pl-7 text-xs text-slate-500">Assign last-mile delivery to the business.</p></li>
-                            </ol>
+                            <p className="mt-1 text-sm">Source warehouse → Transfer partner → Destination warehouse → Final delivery partner → Business.</p>
                           ) : (
-                            <ol className="grid gap-2 sm:grid-cols-2">
-                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">1</span><span className="font-semibold">Source warehouse</span><p className="mt-1 pl-7 text-xs text-slate-500">Prepare the order for direct dispatch.</p></li>
-                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">2</span><span className="font-semibold">Delivery partner</span><p className="mt-1 pl-7 text-xs text-slate-500">Assign a registered team and vehicle.</p></li>
-                            </ol>
+                            <p className="mt-1 text-sm">Source warehouse → Delivery partner → Business.</p>
                           )}
-                          <p className="rounded-md border border-emerald-200 bg-emerald-50 p-2 text-sm font-medium text-emerald-950">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? "Next action: Confirm this district route. Then assign the transfer partner and vehicle for delivery to the destination warehouse." : "Next action: Confirm this district route. Then assign the delivery partner for direct delivery to the business."}</p>
-                        </section>
-                        {routeRecommendations[o.id].schedulePlan && <section className={`space-y-2 rounded-lg border p-3 ${routeRecommendations[o.id].schedulePlan.status === "urgent" ? "border-red-300 bg-red-50 text-red-950" : routeRecommendations[o.id].schedulePlan.status === "needs_review" ? "border-amber-300 bg-amber-50 text-amber-950" : "border-blue-200 bg-blue-50 text-blue-950"}`}>
-                          <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-bold">Delivery timing & feasibility</h4><Badge className={routeRecommendations[o.id].schedulePlan.status === "urgent" ? "border-red-300 bg-white text-red-800" : routeRecommendations[o.id].schedulePlan.status === "needs_review" ? "border-amber-300 bg-white text-amber-800" : "border-blue-300 bg-white text-blue-800"}>{routeRecommendations[o.id].schedulePlan.status === "urgent" ? "URGENT" : routeRecommendations[o.id].schedulePlan.status === "feasible" ? "ON TIME" : String(routeRecommendations[o.id].schedulePlan.status).replaceAll("_", " ").toUpperCase()}</Badge></div>
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            {routeRecommendations[o.id].schedulePlan.currentTime && <div><p className="text-xs opacity-70">Current time</p><p className="font-medium">{new Date(routeRecommendations[o.id].schedulePlan.currentTime + (routeRecommendations[o.id].schedulePlan.currentTime.endsWith("Z") ? "" : "Z")).toLocaleString("en-IN")}</p></div>}
-                            {routeRecommendations[o.id].schedulePlan.estimatedTransitHours != null && <div><p className="text-xs opacity-70">Estimated warehouse transfer time</p><p className="font-medium">{routeRecommendations[o.id].schedulePlan.estimatedTransitHours} hours <span className="text-xs font-normal">({routeRecommendations[o.id].schedulePlan.transitEstimateBasis === "configured" ? "configured estimate" : "distance-based estimate"})</span></p></div>}
-                            {routeRecommendations[o.id].schedulePlan.estimatedArrivalAt && <div><p className="text-xs opacity-70">Estimated arrival at destination warehouse</p><p className="font-medium">{new Date(routeRecommendations[o.id].schedulePlan.estimatedArrivalAt + (routeRecommendations[o.id].schedulePlan.estimatedArrivalAt.endsWith("Z") ? "" : "Z")).toLocaleString("en-IN")}</p></div>}
-                            {routeRecommendations[o.id].schedulePlan.deliveryDeadline && <div><p className="text-xs opacity-70">Business delivery deadline</p><p className="font-medium">{new Date(routeRecommendations[o.id].schedulePlan.deliveryDeadline + (routeRecommendations[o.id].schedulePlan.deliveryDeadline.endsWith("Z") ? "" : "Z")).toLocaleString("en-IN")}</p></div>}
-                            {routeRecommendations[o.id].schedulePlan.transferDistanceKm != null && <div><p className="text-xs opacity-70">Warehouse-to-warehouse distance</p><p className="font-medium">{routeRecommendations[o.id].schedulePlan.transferDistanceKm} km</p></div>}
-                            {routeRecommendations[o.id].schedulePlan.recommendedDispatchDate && <div><p className="text-xs opacity-70">Target dispatch date</p><p className="font-medium">{routeRecommendations[o.id].schedulePlan.recommendedDispatchDate}</p></div>}
+                        </div>
+                        {routeRecommendations[o.id].schedulePlan && (
+                          <div className="rounded-md border p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h4 className="font-semibold">Delivery timing & feasibility</h4>
+                              <Badge>{routeRecommendations[o.id].schedulePlan.status === "feasible" ? "ON TIME" : String(routeRecommendations[o.id].schedulePlan.status || "REVIEW").replaceAll("_", " ").toUpperCase()}</Badge>
+                            </div>
+                            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                              {routeRecommendations[o.id].schedulePlan.estimatedTransitHours != null && <p>Estimated transfer: <strong>{routeRecommendations[o.id].schedulePlan.estimatedTransitHours} hours</strong></p>}
+                              {routeRecommendations[o.id].schedulePlan.estimatedArrivalAt && <p>Estimated destination arrival: <strong>{new Date(routeRecommendations[o.id].schedulePlan.estimatedArrivalAt).toLocaleString("en-IN")}</strong></p>}
+                              {routeRecommendations[o.id].schedulePlan.deliveryDeadline && <p>Business deadline: <strong>{new Date(routeRecommendations[o.id].schedulePlan.deliveryDeadline).toLocaleString("en-IN")}</strong></p>}
+                              {routeRecommendations[o.id].schedulePlan.transferDistanceKm != null && <p>Warehouse transfer distance: <strong>{routeRecommendations[o.id].schedulePlan.transferDistanceKm} km</strong></p>}
+                              {routeRecommendations[o.id].schedulePlan.recommendedDispatchDate && <p>Target dispatch date: <strong>{routeRecommendations[o.id].schedulePlan.recommendedDispatchDate}</strong></p>}
+                            </div>
+                            <p className="mt-2 text-sm">{routeRecommendations[o.id].schedulePlan.reason}</p>
+                            {routeRecommendations[o.id].fulfillmentRoute === "long_distance" && <p className="mt-2 rounded-md bg-blue-50 p-2 text-xs">This estimate is for arrival at the destination warehouse. The destination warehouse must still receive, inspect and arrange final delivery.</p>}
                           </div>
-                          {routeRecommendations[o.id].schedulePlan.arrivalComparison && <p className="rounded-md border border-current/15 bg-white/70 p-2 font-semibold">Estimated arrival at the destination warehouse is {routeRecommendations[o.id].schedulePlan.arrivalComparison === "after_deadline" ? "AFTER" : "BEFORE"} the business delivery deadline.</p>}
-                          <p className="text-sm leading-relaxed">{routeRecommendations[o.id].schedulePlan.reason}</p>
-                          {routeRecommendations[o.id].fulfillmentRoute === "long_distance" && <p className="rounded-md border border-blue-200 bg-white/80 p-2 text-xs leading-relaxed">Important: This forecast is for arrival at the destination warehouse, not proof of final business delivery. The destination warehouse must still receive and process the order, then assign a last-mile delivery partner before the buyer's deadline.</p>}
-                        </section>}
-                        <p className="text-xs leading-relaxed text-slate-500">B2B route selection is based on source and business districts. The 15 km local-delivery threshold does not determine this route; the displayed distance is planning information.</p>
-                      </div>
-                     <Button disabled={mutation.isPending || !routeRecommendations[o.id]?.available} onClick={() => act(o.id, { action: "set_fulfillment_route", fulfillmentRoute: routeRecommendations[o.id]?.fulfillmentRoute, destinationWarehouseId: routeRecommendations[o.id]?.destinationWarehouseId, estimatedTransferHours: f.estimatedTransferHours ? Number(f.estimatedTransferHours) : (routeRecommendations[o.id]?.schedulePlan?.estimatedTransitHours != null ? Number(routeRecommendations[o.id].schedulePlan.estimatedTransitHours) : undefined), transferDispatchCutoff: f.transferDispatchCutoff ? new Date(f.transferDispatchCutoff).toISOString() : undefined, notes: "Automatic district-based route confirmed for B2B business order." })}>Confirm District Route</Button>
+                        )}
+                        <p className="text-xs text-slate-500">B2B routing uses district matching, not the 15 km local-delivery threshold.</p>
+                      </section>
+                    )}
+                    <Button disabled={mutation.isPending || !routeRecommendations[o.id]?.available} onClick={() => act(o.id, { action: "set_fulfillment_route", fulfillmentRoute: routeRecommendations[o.id]?.fulfillmentRoute, destinationWarehouseId: routeRecommendations[o.id]?.destinationWarehouseId, estimatedTransferHours: f.estimatedTransferHours ? Number(f.estimatedTransferHours) : (routeRecommendations[o.id]?.schedulePlan?.estimatedTransitHours != null ? Number(routeRecommendations[o.id].schedulePlan.estimatedTransitHours) : undefined), transferDispatchCutoff: f.transferDispatchCutoff ? new Date(f.transferDispatchCutoff).toISOString() : undefined, notes: "Automatic district-based route confirmed for B2B business order." })}>Confirm District Route</Button>
                   </div>
                 ) : (
                   <div className="space-y-3 rounded-lg border bg-white p-3">
