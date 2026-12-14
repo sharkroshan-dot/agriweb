@@ -4241,30 +4241,101 @@ def _parse_b2b_delivery_deadline(order: Dict[str, Any]) -> Optional[datetime]:
     return parsed
 
 
-def _normalized_b2b_business_district(order: Dict[str, Any]) -> str:
-    """Read only the B2B buyer's delivery district, never the farmer/order source district."""
-    explicit = [
+def _normalized_b2b_business_district(
+    order: Dict[str, Any],
+    known_warehouses: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Resolve the buyer's administrative district without mistaking a PIN for one.
+
+    Prefer a district token that matches a registered warehouse district anywhere
+    in the structured or formatted delivery address. A six-digit Indian PIN is
+    never accepted as a district. If no warehouse match exists, retain a valid
+    non-numeric explicit district so the UI can report the missing destination.
+    """
+    known_by_key: Dict[str, str] = {}
+    for warehouse in known_warehouses or []:
+        # Warehouse profiles may identify their district only through service-area settings.
+        district = _normalized_district(warehouse)
+        if district:
+            known_by_key[_district_key(district)] = district
+        for field in ("serviceAreas", "serviceDistricts", "supportedDistricts", "districts", "operatingDistricts"):
+            configured = warehouse.get(field)
+            if isinstance(configured, str):
+                configured = [configured]
+            if isinstance(configured, (list, tuple, set)):
+                for entry in configured:
+                    if isinstance(entry, dict):
+                        entry = entry.get("district") or entry.get("districtName") or entry.get("name") or entry.get("city")
+                    candidate = str(entry or "").strip()
+                    token = re.sub(r"[^a-z0-9]", "", candidate.casefold())
+                    if token and not token.isdigit():
+                        known_by_key[_district_key(candidate)] = candidate
+
+    explicit_values = [
         order.get("deliveryDistrict"),
         order.get("businessDeliveryDistrict"),
         order.get("shippingDistrict"),
     ]
-    for key in ("deliveryLocation", "deliveryAddress", "businessAddress", "shippingAddress"):
+    address_values: List[Any] = []
+    for key in ("deliveryLocation", "deliveryAddress", "businessAddress", "shippingAddress", "address"):
         value = order.get(key)
+        if value is not None:
+            address_values.append(value)
         if isinstance(value, dict):
-            explicit.extend(value.get(k) for k in ("deliveryDistrict", "district", "districtName", "administrativeDistrict"))
-    for value in explicit:
-        token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-        if token:
-            return token
-    # A string address can be used only as a fallback when a district field was
-    # not stored. Remove state/country-like trailing values; never use order.district.
-    for key in ("deliveryAddress", "businessAddress", "shippingAddress"):
-        value = order.get(key)
-        if isinstance(value, str) and value.strip():
-            parts = [re.sub(r"[^a-z0-9]", "", p.lower()) for p in value.split(",")]
-            parts = [p for p in parts if p and p not in {"india", "tamilnadu", "tn"}]
-            if len(parts) >= 2:
-                return parts[-1]
+            explicit_values.extend(value.get(k) for k in (
+                "deliveryDistrict", "businessDeliveryDistrict", "district", "districtName",
+                "administrativeDistrict", "city", "cityName", "town", "municipality", "locality",
+            ))
+            for address_key in (
+                "formattedAddress", "fullAddress", "addressLine1", "address_line1",
+                "addressLine2", "address_line2", "street", "village", "taluk",
+            ):
+                if value.get(address_key):
+                    address_values.append(value.get(address_key))
+
+    # The RFQ stores city separately; it is a useful candidate only when it
+    # actually matches a configured warehouse district.
+    explicit_values.extend((
+        order.get("deliveryCity"), order.get("city"),
+        order.get("deliveryAddressDistrict"), order.get("businessDistrict"),
+    ))
+
+    address_tokens: List[str] = []
+    for value in address_values:
+        if isinstance(value, str):
+            address_tokens.extend(value.split(","))
+        elif isinstance(value, dict):
+            for key in ("formattedAddress", "fullAddress", "city", "district", "districtName", "locality", "town"):
+                if isinstance(value.get(key), str):
+                    address_tokens.extend(value[key].split(","))
+
+    def token_of(value: Any) -> str:
+        return re.sub(r"[^a-z0-9]", "", str(value or "").strip().casefold())
+
+    # Address match wins over a stale/mis-mapped explicit field such as
+    # deliveryDistrict='621104' when the full address contains 'Perambalur'.
+    for value in [*explicit_values, *address_tokens]:
+        token = token_of(value)
+        if not token or token.isdigit():
+            continue
+        district_key = _district_key(token)
+        if district_key in known_by_key:
+            return district_key
+
+    for value in explicit_values:
+        token = token_of(value)
+        if token and not token.isdigit():
+            return _district_key(token)
+
+    # Last-resort parsing is safe only when the address component is textual;
+    # PIN codes, state and country are deliberately excluded.
+    ignored = {"india", "tamilnadu", "tn"}
+    for value in address_tokens:
+        token = token_of(value)
+        if token and not token.isdigit() and token not in ignored:
+            district_key = _district_key(token)
+            if district_key in known_by_key:
+                return district_key
     return ""
 
 
@@ -4278,7 +4349,7 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
     if not isinstance(doc, dict):
         return ""
     nested_values = []
-    for key in ("deliveryLocation", "location", "address", "deliveryAddress", "shippingAddress"):
+    for key in ("deliveryLocation", "location", "address", "deliveryAddress", "shippingAddress", "warehouseAddress", "addressDetails"):
         value = doc.get(key)
         if isinstance(value, dict):
             nested_values.append(value)
@@ -4287,8 +4358,9 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
         for key in explicit_keys:
             value = source.get(key)
             token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-            if token:
-                return token
+            # Never interpret a six-digit PIN or other numeric postal value as a district.
+            if token and not token.isdigit():
+                return _district_key(token)
     # Legacy warehouse records often have only city/town. This allows a registered
     # warehouse with city=Perambalur to match a business address ending in Perambalur.
     locality_keys = ("city", "town", "municipality", "locality", "deliveryCity")
@@ -4296,23 +4368,24 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
         for key in locality_keys:
             value = source.get(key)
             token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-            if token:
-                return token
+            # A legacy city/locality field can also contain a postal code.
+            if token and not token.isdigit():
+                return _district_key(token)
     raw_values = []
-    for key in ("deliveryAddress", "businessAddress", "shippingAddress", "address", "deliveryLocation", "formattedAddress"):
+    for key in ("deliveryAddress", "businessAddress", "shippingAddress", "address", "deliveryLocation", "formattedAddress", "warehouseAddress", "addressDetails"):
         value = doc.get(key)
         if isinstance(value, str) and value.strip():
             raw_values.append(value)
         elif isinstance(value, dict):
-            for address_key in ("formattedAddress", "addressLine1", "address_line1", "street", "city", "town", "municipality", "locality"):
+            for address_key in ("formattedAddress", "fullAddress", "addressLine1", "address_line1", "street", "city", "district", "districtName", "town", "municipality", "locality", "village", "taluk"):
                 part = value.get(address_key)
                 if isinstance(part, str) and part.strip():
                     raw_values.append(part)
     for raw in raw_values:
         parts = [re.sub(r"[^a-z0-9]", "", part.lower()) for part in raw.split(",")]
-        parts = [part for part in parts if part and part not in {"india", "tamilnadu"}]
+        parts = [part for part in parts if part and not part.isdigit() and part not in {"india", "tamilnadu", "tn"}]
         if len(parts) >= 2:
-            return parts[-1]
+            return _district_key(parts[-1])
     return ""
 
 
@@ -4345,24 +4418,17 @@ async def recommend_b2b_fulfillment_route(
     if source_status not in ("active", "operational", "enabled", "open"):
         return {"success": True, "data": {"available": False, "reason": "The source warehouse is not active."}}
 
-    # District fields are authoritative. _normalized_district supports legacy
-    # nested address fields; no geocoding or distance calculation is needed.
-    buyer_district = _normalized_b2b_business_district(order)
-    if not buyer_district:
-        delivery = order.get("deliveryLocation") or order.get("deliveryAddress") or order.get("businessAddress") or order.get("shippingAddress")
-        if isinstance(delivery, dict):
-            for key in ("deliveryDistrict", "district", "districtName", "administrativeDistrict"):
-                value = delivery.get(key)
-                if value:
-                    buyer_district = re.sub(r"[^a-z0-9]", "", str(value).lower())
-                    break
-    source_district = _normalized_district(source)
+    # Resolve against the actual registered warehouse districts. This also
+    # recovers the district from a full address when a legacy field contains a
+    # PIN code (for example deliveryDistrict='621104').
+    warehouses = await warehouse_repo.find_many({"deletedAt": None}, limit=1000)
+    buyer_district = _normalized_b2b_business_district(order, warehouses)
+    source_district = _district_key(_normalized_district(source))
     if not buyer_district:
         return {"success": True, "data": {"available": False, "reason": "The B2B business delivery district is missing. Add the district to the business delivery address before routing."}}
     if not source_district:
         return {"success": True, "data": {"available": False, "reason": "The source warehouse has no configured district. Add its official district before routing."}}
 
-    warehouses = await warehouse_repo.find_many({"deletedAt": None}, limit=1000)
     def is_active_warehouse(w: Dict[str, Any]) -> bool:
         # Support the status variants used by older warehouse records while
         # still excluding explicitly disabled/deleted warehouses.
@@ -4386,10 +4452,15 @@ async def recommend_b2b_fulfillment_route(
     def district_tokens(doc: Dict[str, Any]) -> set:
         tokens = set()
         sources = [doc]
-        for key in ("address", "location", "deliveryLocation", "shippingAddress", "serviceArea", "warehouseAddress"):
+        for key in ("address", "location", "deliveryLocation", "shippingAddress", "serviceArea", "warehouseAddress", "addressDetails", "warehouseLocation"):
             value = doc.get(key)
             if isinstance(value, dict):
                 sources.append(value)
+            elif isinstance(value, str) and value.strip():
+                for part in value.split(","):
+                    token = _district_key(part)
+                    if token and not token.isdigit() and token not in {"india", "tamilnadu", "tn"}:
+                        tokens.add(token)
 
         district_keys = (
             "district", "districtName", "administrativeDistrict", "deliveryDistrict",
@@ -4399,16 +4470,16 @@ async def recommend_b2b_fulfillment_route(
             for key in district_keys:
                 value = item.get(key)
                 if isinstance(value, str) and value.strip():
-                    token = re.sub(r"[^a-z0-9]", "", value.lower())
+                    token = _district_key(value)
                     if token:
                         tokens.add(token)
             # A few legacy address records only contain a formatted address.
-            for key in ("formattedAddress", "fullAddress", "addressLine1", "address_line1", "address", "street"):
+            for key in ("formattedAddress", "fullAddress", "addressLine1", "address_line1", "address", "street", "village", "taluk"):
                 value = item.get(key)
                 if isinstance(value, str) and value.strip():
                     for part in value.split(","):
-                        token = re.sub(r"[^a-z0-9]", "", part.lower())
-                        if token and token not in {"india", "tamilnadu", "tn"}:
+                        token = _district_key(part)
+                        if token and not token.isdigit() and token not in {"india", "tamilnadu", "tn"}:
                             tokens.add(token)
 
         for key in ("serviceAreas", "serviceDistricts", "supportedDistricts", "districts", "operatingDistricts"):
@@ -4419,8 +4490,8 @@ async def recommend_b2b_fulfillment_route(
                 for value in values:
                     if isinstance(value, dict):
                         value = value.get("district") or value.get("districtName") or value.get("name") or value.get("city")
-                    token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-                    if token:
+                    token = _district_key(value)
+                    if token and not token.isdigit():
                         tokens.add(token)
         return tokens
 
@@ -5467,18 +5538,12 @@ async def update_b2b_warehouse_fulfillment(
         source_for_route = await warehouse_repo.find_one({"_id": ObjectId(source_id_for_route), "deletedAt": None})
         if not source_for_route:
             raise HTTPException(status_code=400, detail="Actual source warehouse is not registered.")
-        source_district_for_route = _normalized_district(source_for_route)
-        business_district_for_route = _normalized_b2b_business_district(order)
-        if not business_district_for_route:
-            delivery_doc = order.get("deliveryLocation") or order.get("deliveryAddress") or order.get("businessAddress") or order.get("shippingAddress")
-            if isinstance(delivery_doc, dict):
-                for district_key in ("deliveryDistrict", "district", "districtName", "administrativeDistrict"):
-                    if delivery_doc.get(district_key):
-                        business_district_for_route = re.sub(r"[^a-z0-9]", "", str(delivery_doc[district_key]).lower())
-                        break
+        route_warehouses = await warehouse_repo.find_many({"deletedAt": None}, limit=1000)
+        source_district_for_route = _district_key(_normalized_district(source_for_route))
+        business_district_for_route = _normalized_b2b_business_district(order, route_warehouses)
         if not source_district_for_route or not business_district_for_route:
-            raise HTTPException(status_code=409, detail="Source warehouse district and business delivery district must both be configured before routing.")
-        same_district_for_route = source_district_for_route == business_district_for_route
+            raise HTTPException(status_code=409, detail="Could not verify both districts. Check the business delivery address (district must be a district name, not a PIN code) and the source warehouse district before routing.")
+        same_district_for_route = source_district_for_route == _district_key(business_district_for_route)
         if same_district_for_route and data.fulfillmentRoute == "long_distance":
             raise HTTPException(status_code=409, detail="The business and source warehouse are in the same district. Select the same-district delivery/consolidation route.")
         if not same_district_for_route and data.fulfillmentRoute in ("nearby_single_farmer", "nearby_multi_farmer"):
@@ -5501,8 +5566,8 @@ async def update_b2b_warehouse_fulfillment(
                 raise HTTPException(status_code=400, detail="Destination warehouse capacity is missing or invalid")
             if required_kg <= 0 or available_kg < required_kg:
                 raise HTTPException(status_code=409, detail="Destination warehouse does not have enough available capacity")
-            destination_district = _normalized_district(destination)
-            business_district = _normalized_b2b_business_district(order)
+            destination_district = _district_key(_normalized_district(destination))
+            business_district = _normalized_b2b_business_district(order, route_warehouses)
             if not business_district:
                 delivery_doc = order.get("deliveryLocation") or order.get("deliveryAddress") or order.get("businessAddress") or order.get("shippingAddress")
                 if isinstance(delivery_doc, dict):
@@ -5510,7 +5575,7 @@ async def update_b2b_warehouse_fulfillment(
                         if delivery_doc.get(district_key):
                             business_district = re.sub(r"[^a-z0-9]", "", str(delivery_doc[district_key]).lower())
                             break
-            if not business_district or not destination_district or destination_district != business_district:
+            if not business_district or not destination_district or destination_district != _district_key(business_district):
                 raise HTTPException(status_code=409, detail="Destination warehouse must be the designated warehouse in the business delivery district. Verify the district fields on the business address and warehouse record.")
             update["destinationWarehouseId"] = str(data.destinationWarehouseId)
         else:
