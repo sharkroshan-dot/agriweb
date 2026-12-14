@@ -252,7 +252,6 @@ export default function B2BFulfillmentPage() {
         </div>
         {o.pickupTeam && <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-800">Pickup partner: {o.pickupTeamName || team?.name || "Assigned"} · Vehicle: {vehicle || "Registered vehicle"} · Status: {label(o.warehouseCollectionStatus || "team_assigned")}</p>}
         {o.status === "transfer_in_transit" && <div className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-xs text-blue-950"><p className="font-semibold">{o.warehouseTransferSide === "source_outgoing" ? "Transfer sent from source warehouse" : o.warehouseTransferSide === "destination_incoming" ? "Transfer arriving at destination warehouse" : "Warehouse transfer in progress"}</p><p>From: {sourceWarehouse} · To: {destinationWarehouse}</p><p>Dispatched: {o.transferDispatchedAt ? new Date(o.transferDispatchedAt).toLocaleString("en-IN") : "Time not recorded"} · B2B order: {orderName}</p></div>}
-        </div>
 
         {view === "completed" ? <section className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
           <h3 className="font-semibold"><CheckCircle2 className="mr-2 inline h-4 w-4"/>Completed workflow — read only</h3>
