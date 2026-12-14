@@ -285,6 +285,9 @@ export default function BusinessRfqsPage() {
                         <Badge variant="outline">{r.recurring ? "Recurring supply" : "One-off order"}</Badge>
                         <Badge variant="outline">{String(r.visibility || "state").replace(/^./, (v: string) => v.toUpperCase())} reach</Badge>
                       </div>
+                      <p className="text-xs font-semibold tracking-wide text-emerald-700">
+                        B2B RFQ ID: {r.rfqNumber || `RFQ-${String(r.id || "").slice(-8).toUpperCase()}`}
+                      </p>
                       <p className="text-sm text-slate-500">
                         {r.recurring
                           ? `Regular supply: ${r.quantityPerWeekKg ?? r.quantityKg ?? "—"} kg per week`
