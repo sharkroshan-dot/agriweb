@@ -343,6 +343,23 @@ export default function B2BFulfillmentPage() {
                           </div>
                           <p className="rounded-md bg-emerald-50 p-2 text-sm leading-relaxed text-emerald-950">{routeRecommendations[o.id].reason}</p>
                         </section>
+                        <section className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                          <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Order movement & next steps</h4>
+                          {routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? (
+                            <ol className="grid gap-2 sm:grid-cols-2">
+                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">1</span><span className="font-semibold">Source warehouse</span><p className="mt-1 pl-7 text-xs text-slate-500">Confirm the route and prepare the order.</p></li>
+                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">2</span><span className="font-semibold">Transfer partner</span><p className="mt-1 pl-7 text-xs text-slate-500">Assign a registered team and vehicle.</p></li>
+                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">3</span><span className="font-semibold">Destination warehouse</span><p className="mt-1 pl-7 text-xs text-slate-500">Receive, inspect and prepare the order.</p></li>
+                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">4</span><span className="font-semibold">Final delivery partner</span><p className="mt-1 pl-7 text-xs text-slate-500">Assign last-mile delivery to the business.</p></li>
+                            </ol>
+                          ) : (
+                            <ol className="grid gap-2 sm:grid-cols-2">
+                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">1</span><span className="font-semibold">Source warehouse</span><p className="mt-1 pl-7 text-xs text-slate-500">Prepare the order for direct dispatch.</p></li>
+                              <li className="rounded-md border bg-white p-2"><span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">2</span><span className="font-semibold">Delivery partner</span><p className="mt-1 pl-7 text-xs text-slate-500">Assign a registered team and vehicle.</p></li>
+                            </ol>
+                          )}
+                          <p className="rounded-md border border-emerald-200 bg-emerald-50 p-2 text-sm font-medium text-emerald-950">{routeRecommendations[o.id].fulfillmentRoute === "long_distance" ? "Next action: Confirm this district route. Then assign the transfer partner and vehicle for delivery to the destination warehouse." : "Next action: Confirm this district route. Then assign the delivery partner for direct delivery to the business."}</p>
+                        </section>
                         {routeRecommendations[o.id].schedulePlan && <section className={`space-y-2 rounded-lg border p-3 ${routeRecommendations[o.id].schedulePlan.status === "urgent" ? "border-red-300 bg-red-50 text-red-950" : routeRecommendations[o.id].schedulePlan.status === "needs_review" ? "border-amber-300 bg-amber-50 text-amber-950" : "border-blue-200 bg-blue-50 text-blue-950"}`}>
                           <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-bold">Delivery timing & feasibility</h4><Badge className={routeRecommendations[o.id].schedulePlan.status === "urgent" ? "border-red-300 bg-white text-red-800" : routeRecommendations[o.id].schedulePlan.status === "needs_review" ? "border-amber-300 bg-white text-amber-800" : "border-blue-300 bg-white text-blue-800"}>{routeRecommendations[o.id].schedulePlan.status === "urgent" ? "URGENT" : routeRecommendations[o.id].schedulePlan.status === "feasible" ? "ON TIME" : String(routeRecommendations[o.id].schedulePlan.status).replaceAll("_", " ").toUpperCase()}</Badge></div>
                           <div className="grid gap-2 sm:grid-cols-2">
@@ -353,8 +370,9 @@ export default function B2BFulfillmentPage() {
                             {routeRecommendations[o.id].schedulePlan.transferDistanceKm != null && <div><p className="text-xs opacity-70">Warehouse-to-warehouse distance</p><p className="font-medium">{routeRecommendations[o.id].schedulePlan.transferDistanceKm} km</p></div>}
                             {routeRecommendations[o.id].schedulePlan.recommendedDispatchDate && <div><p className="text-xs opacity-70">Target dispatch date</p><p className="font-medium">{routeRecommendations[o.id].schedulePlan.recommendedDispatchDate}</p></div>}
                           </div>
-                          {routeRecommendations[o.id].schedulePlan.arrivalComparison && <p className="rounded-md border border-current/15 bg-white/70 p-2 font-semibold">Estimated destination arrival is {routeRecommendations[o.id].schedulePlan.arrivalComparison === "after_deadline" ? "AFTER" : "BEFORE"} the business delivery deadline.</p>}
+                          {routeRecommendations[o.id].schedulePlan.arrivalComparison && <p className="rounded-md border border-current/15 bg-white/70 p-2 font-semibold">Estimated arrival at the destination warehouse is {routeRecommendations[o.id].schedulePlan.arrivalComparison === "after_deadline" ? "AFTER" : "BEFORE"} the business delivery deadline.</p>}
                           <p className="text-sm leading-relaxed">{routeRecommendations[o.id].schedulePlan.reason}</p>
+                          {routeRecommendations[o.id].fulfillmentRoute === "long_distance" && <p className="rounded-md border border-blue-200 bg-white/80 p-2 text-xs leading-relaxed">Important: This forecast is for arrival at the destination warehouse, not proof of final business delivery. The destination warehouse must still receive and process the order, then assign a last-mile delivery partner before the buyer's deadline.</p>}
                         </section>}
                         <p className="text-xs leading-relaxed text-slate-500">B2B route selection is based on source and business districts. The 15 km local-delivery threshold does not determine this route; the displayed distance is planning information.</p>
                       </div>
