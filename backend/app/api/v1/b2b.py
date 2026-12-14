@@ -4368,8 +4368,9 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
         for key in locality_keys:
             value = source.get(key)
             token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-            if token:
-                return token
+            # A legacy city/locality field can also contain a postal code.
+            if token and not token.isdigit():
+                return _district_key(token)
     raw_values = []
     for key in ("deliveryAddress", "businessAddress", "shippingAddress", "address", "deliveryLocation", "formattedAddress", "warehouseAddress", "addressDetails"):
         value = doc.get(key)
