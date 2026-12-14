@@ -4456,6 +4456,11 @@ async def recommend_b2b_fulfillment_route(
             value = doc.get(key)
             if isinstance(value, dict):
                 sources.append(value)
+            elif isinstance(value, str) and value.strip():
+                for part in value.split(","):
+                    token = _district_key(part)
+                    if token and not token.isdigit() and token not in {"india", "tamilnadu", "tn"}:
+                        tokens.add(token)
 
         district_keys = (
             "district", "districtName", "administrativeDistrict", "deliveryDistrict",
