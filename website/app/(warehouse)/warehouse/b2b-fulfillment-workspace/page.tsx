@@ -161,7 +161,13 @@ export default function B2BFulfillmentPage() {
     const matchesDelivery = deliveryFilter === "all"
       || (deliveryFilter === "direct" && route === "nearby_single_farmer")
       || (deliveryFilter === "consolidation" && ["nearby_multi_farmer", "long_distance", "to_warehouse", "routing_required"].includes(route));
-    const matchesStage = stageFilter === "all" || stageOf(o) === stageFilter;
+    // The Routing dashboard intentionally combines two operational states:
+    // orders that still need route classification and orders with a route saved
+    // but not yet dispatched. Keep both visible when the Routing filter is used.
+    const orderStage = stageOf(o);
+    const matchesStage = stageFilter === "all"
+      || (stageFilter === "routing" && ["routing", "routing_required"].includes(orderStage))
+      || orderStage === stageFilter;
     return matchesSearch && matchesFarm && matchesProduct && matchesDelivery && matchesStage;
   });
   const selectedOrder = filteredOrders.find((o: any) => o.id === selectedOrderId) || filteredOrders[0] || null;
