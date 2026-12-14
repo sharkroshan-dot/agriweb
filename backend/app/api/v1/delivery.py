@@ -3274,6 +3274,38 @@ async def get_my_pickup_routes(
                 routes.append(created_route)
                 existing_b2b_ids.add(order_id)
 
+    # A B2B pickup route must remain visible to the assigned partner after
+    # physical return to the warehouse. Arrival is not receipt: only the
+    # warehouse's Confirm Warehouse Receipt action writes warehouseReceivedAt
+    # on the original B2B order. Project that confirmed state onto the route
+    # response so the partner assignment is completed only after warehouse
+    # staff has accepted the goods.
+    b2b_collection = MongoDB.db.b2b_orders if MongoDB.db is not None else None
+    if b2b_collection is not None:
+        for route in routes:
+            route_type = str(route.get("routeType") or "").strip().lower()
+            if not (route.get("isB2BPickup") or route_type == "b2b_farm_pickup" or route.get("b2bOrderId")):
+                continue
+            b2b_order_id = str(route.get("b2bOrderId") or "")
+            if not ObjectId.is_valid(b2b_order_id):
+                continue
+            b2b_order = await b2b_collection.find_one({
+                "_id": ObjectId(b2b_order_id),
+                "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}],
+            })
+            if not b2b_order:
+                continue
+            b2b_status = str(b2b_order.get("status") or "").strip().lower()
+            warehouse_receipt_confirmed = bool(b2b_order.get("warehouseReceivedAt")) or b2b_status in {
+                "warehouse_received", "transfer_in_transit", "destination_warehouse_received",
+                "in_transit", "delivered", "completed",
+            }
+            if warehouse_receipt_confirmed:
+                route["status"] = "warehouse_received"
+                route["warehouseReceivedAt"] = b2b_order.get("warehouseReceivedAt")
+            # Otherwise preserve returned_to_warehouse / arrived_warehouse:
+            # the frontend keeps these as active, awaiting warehouse receipt.
+
     display_routes = []
     for route in routes:
         display_routes.append(await enrich_pickup_route_display(route))
