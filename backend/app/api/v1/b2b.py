@@ -4358,8 +4358,9 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
         for key in explicit_keys:
             value = source.get(key)
             token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-            if token:
-                return token
+            # Never interpret a six-digit PIN or other numeric postal value as a district.
+            if token and not token.isdigit():
+                return _district_key(token)
     # Legacy warehouse records often have only city/town. This allows a registered
     # warehouse with city=Perambalur to match a business address ending in Perambalur.
     locality_keys = ("city", "town", "municipality", "locality", "deliveryCity")
@@ -4381,9 +4382,9 @@ def _normalized_district(doc: Optional[Dict[str, Any]]) -> str:
                     raw_values.append(part)
     for raw in raw_values:
         parts = [re.sub(r"[^a-z0-9]", "", part.lower()) for part in raw.split(",")]
-        parts = [part for part in parts if part and part not in {"india", "tamilnadu"}]
+        parts = [part for part in parts if part and not part.isdigit() and part not in {"india", "tamilnadu", "tn"}]
         if len(parts) >= 2:
-            return parts[-1]
+            return _district_key(parts[-1])
     return ""
 
 
@@ -4483,8 +4484,8 @@ async def recommend_b2b_fulfillment_route(
                 for value in values:
                     if isinstance(value, dict):
                         value = value.get("district") or value.get("districtName") or value.get("name") or value.get("city")
-                    token = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
-                    if token:
+                    token = _district_key(value)
+                    if token and not token.isdigit():
                         tokens.add(token)
         return tokens
 
