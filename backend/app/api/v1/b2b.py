@@ -745,6 +745,12 @@ async def _stringify_rfq(rfq: Dict[str, Any]) -> Dict[str, Any]:
     rfq["offerCount"] = await offer_repo.count(offer_count_filter)
     rfq["remainingQuantityKg"] = round(max(0.0, _rfq_quantity(rfq) - float(rfq.get("acceptedQuantityKg") or 0)), 2)
     rfq["closingIn"] = _closing_in(rfq.get("deadline"))
+    # Mongo stores UTC datetimes as naive values. Expose an explicit Z suffix so
+    # browsers never interpret the UTC timestamp as the viewer's local timezone.
+    raw_deadline = rfq.get("deadline")
+    if isinstance(raw_deadline, datetime):
+        utc_deadline = raw_deadline.replace(tzinfo=timezone.utc) if raw_deadline.tzinfo is None else raw_deadline.astimezone(timezone.utc)
+        rfq["deadline"] = utc_deadline.isoformat().replace("+00:00", "Z")
     if rfq.get("rfqNumber") is None:
         rfq["rfqNumber"] = f"RFQ-{str(rfq['_id'])[-6:]}"
     return rfq
@@ -1695,6 +1701,26 @@ class RFQCreate(BaseModel):
     paymentTerms: Optional[str] = None
     cancellationTerms: Optional[str] = None
     deadline: Optional[datetime] = None
+
+    @field_validator("deadline", mode="before")
+    @classmethod
+    def normalize_rfq_deadline_timezone(cls, value: Any) -> Any:
+        """Treat timezone-naive browser datetime-local values as India time."""
+        if value is None or value == "":
+            return None
+        parsed = value
+        if isinstance(value, str):
+            token = value.strip()
+            if not token:
+                return None
+            try:
+                parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
+            except ValueError:
+                return value
+        if isinstance(parsed, datetime) and parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+        return parsed
+
     visibility: str = "state"
     notes: Optional[str] = None
 
