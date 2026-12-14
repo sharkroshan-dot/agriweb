@@ -21,7 +21,7 @@ function formatRfqDeadline(rfq: any): string | null {
   if (!raw) return null;
   // API timestamps without an offset are legacy UTC values (Mongo strips tzinfo).
   // Explicitly mark them UTC instead of letting the browser parse them as local time.
-  const timestamp = typeof raw === "string" && !/(Z|[+-]\\d{2}:\\d{2})$/i.test(raw.trim())
+  const timestamp = typeof raw === "string" && !/(Z|[+-]\d{2}:\d{2})$/i.test(raw.trim())
     ? `${raw.trim().replace(" ", "T")}Z`
     : raw;
   const date = new Date(timestamp);
