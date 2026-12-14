@@ -189,6 +189,7 @@ export default function B2BFulfillmentPage() {
       ].map((s:any)=><button key={s.key} type="button" onClick={()=>{setView("active");setStageFilter(({readyForFarmPickup:"ready_pickup",pickupAssigned:"pickup_assigned",collectedFromFarm:"collected",warehouseReceived:"warehouse_received",routingRequired:"routing",warehouseTransferInTransit:"transfer_transit",readyForDirectDelivery:"ready_delivery",directDeliveryInTransit:"delivery_transit",deliveredToBusiness:"delivered"} as any)[s.key]);}} className="min-h-[104px] rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"><p className="min-h-8 text-[11px] font-semibold leading-tight text-slate-600">{s.label}</p><p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{Number(query.data?.data?.summary?.[s.key] ?? s.fallback)}</p><p className="mt-1 text-[10px] text-slate-500">View orders <ArrowRight className="ml-1 inline h-3 w-3"/></p></button>)}
     </div>
     <div className="border-b border-slate-200 pb-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9">
       {[
         {key:"ready_pickup",label:"Ready for Pickup",count:stageCounts.ready_pickup+stageCounts.pickup_assigned},
         {key:"pickup_assigned",label:"Assigned",count:stageCounts.pickup_assigned},
