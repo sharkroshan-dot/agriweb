@@ -5280,16 +5280,11 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         transfer_order_id = str(transfer.get("orderId") or "")
         if transfer_order_id:
             canonical_warehouse_order_ids.add(transfer_order_id)
-        # A legacy assignment path marked a transfer in_transit at assignment
-        # time. A real partner departure always writes startedAt. Repair those
-        # stale records so the partner sees the Start Transfer action.
+        # The canonical warehouse transfer status is authoritative. Do not
+        # downgrade in_transit to assigned merely because an older record lacks
+        # a timestamp; that made the Start Transfer action reappear after a
+        # successful departure update.
         transfer_status = str(transfer.get("status") or "assigned").strip().lower()
-        if transfer_status == "in_transit" and not (transfer.get("startedAt") or transfer.get("transferStartedAt")):
-            transfer_status = "assigned"
-            await warehouse_transfers.update_one(
-                {"_id": transfer["_id"], "status": "in_transit"},
-                {"$set": {"status": "assigned", "updatedAt": datetime.utcnow()}},
-            )
         rows.append({
             **transfer,
             "legType": "warehouse_to_destination_warehouse",
@@ -5904,7 +5899,17 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         updated = await warehouse_transfers.update_one(
             {"_id": warehouse_transfer["_id"], "status": current_status},
             {
-                "$set": {"status": next_status, time_field: now, "updatedAt": now},
+                "$set": {
+                    "status": next_status,
+                    "transferStatus": (
+                        "destination_warehouse_transfer_in_transit"
+                        if transfer_status == "started"
+                        else "destination_warehouse_arrived_pending_receipt"
+                    ),
+                    time_field: now,
+                    **({"transferStartedAt": now} if transfer_status == "started" else {"transferArrivedAtDestination": now}),
+                    "updatedAt": now,
+                },
                 "$push": {"routeTimeline": {
                     "status": next_status,
                     "label": "Transfer started" if transfer_status == "started" else "Arrived at destination warehouse",
