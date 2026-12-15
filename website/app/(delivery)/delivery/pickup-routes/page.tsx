@@ -529,14 +529,6 @@ export default function DeliveryPickupRoutesPage() {
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const rawSelectedDestinationStops = Array.from(new Map(selectedWarehouseTransfers.map((item:any)=>[String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item])).values());
-  const selectedDestinationStops = optimizedWarehouseStopIds.length
-    ? [...rawSelectedDestinationStops].sort((a:any,b:any) => {
-        const aId=String(a.destinationWarehouseId||a.destinationWarehouseName||a.id);
-        const bId=String(b.destinationWarehouseId||b.destinationWarehouseName||b.id);
-        const ai=optimizedWarehouseStopIds.indexOf(aId), bi=optimizedWarehouseStopIds.indexOf(bId);
-        return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
-      })
-    : rawSelectedDestinationStops;
   // Preserve the actual workflow order on the map and in the operation panel.
   // Completed stops stay first, the stop currently in transit stays next, and
   // waiting/assigned destinations follow. Re-optimizing all stops by distance
@@ -553,7 +545,7 @@ export default function DeliveryPickupRoutesPage() {
     stops.map((stop:any,index:number)=>({stop,index}))
       .sort((a:any,b:any)=>getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop)||a.index-b.index)
       .map((entry:any)=>entry.stop);
-  const selectedDestinationStops = sortWarehouseStopsByWorkflow(rawSelectedDestinationStops);
+  const workflowOrderedDestinationStops = sortWarehouseStopsByWorkflow(rawSelectedDestinationStops);
 
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
@@ -593,7 +585,7 @@ export default function DeliveryPickupRoutesPage() {
     const sourceDistrict = getWarehouseDistrict(first,"source");
     const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
     const source = getWarehousePointForTransfer(first,"source",warehouseMapCoordinates[sourceKey]);
-    const destinations = selectedDestinationStops.map((stop:any) => {
+    const destinations = workflowOrderedDestinationStops.map((stop:any) => {
       const id = String(stop.destinationWarehouseId || stop.destinationWarehouseName || stop.id);
       const district = getWarehouseDistrict(stop,"destination");
       const key = getWarehouseMapCoordinateKey(id,district);
@@ -615,7 +607,7 @@ export default function DeliveryPickupRoutesPage() {
       if(aSource!==bSource) return aSource-bSource;
       const stopOrder=(marker:any)=>{
         const id=String(marker.id||"").replace(/^warehouse-/,"");
-        return selectedDestinationStops.findIndex((stop:any)=>
+        return workflowOrderedDestinationStops.findIndex((stop:any)=>
           String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id)===id
         );
       };
@@ -1306,7 +1298,7 @@ export default function DeliveryPickupRoutesPage() {
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b py-3"><CardTitle className="text-base">Route & Orders</CardTitle><p className="text-xs text-slate-500">Source collection followed by numbered destination stops.</p></CardHeader><CardContent className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
               {selectedWarehouseRoute?<><div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><Badge className="bg-emerald-700">S · Source</Badge><p className="font-bold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-600">Collect {selectedWarehouseTransfers.length} assigned orders</p></div>
                 <div className="space-y-3">
-                  {selectedDestinationStops.map((stop:any,i:number)=>{
+                  {workflowOrderedDestinationStops.map((stop:any,i:number)=>{
                     const stopKey=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
                     const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===stopKey);
                     const assigned=rows.filter((x:any)=>x.status==="assigned").length;
@@ -1359,7 +1351,7 @@ export default function DeliveryPickupRoutesPage() {
             <Card className="flex h-full min-h-0 flex-col overflow-hidden border-emerald-200"><CardHeader className="shrink-0 border-b bg-emerald-50/60 py-3"><div className="flex items-center justify-between gap-2"><CardTitle className="text-base">Route Review · Live Timeline</CardTitle><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live":"GPS unavailable"}</Badge></div><p className="text-xs text-slate-600">Partner position and warehouse transfer progress.</p></CardHeader><CardContent className="min-h-0 flex-1 overflow-y-auto p-4">{selectedWarehouseRoute?<ol className="relative ml-2 space-y-4 border-l-2 border-emerald-200 pl-5">
               <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-blue-600"/><p className="text-sm font-semibold">Your live location</p><p className="text-xs text-slate-500">{partnerLiveLocation?partnerLiveLocation.lat.toFixed(5)+", "+partnerLiveLocation.lng.toFixed(5):"Allow browser location access to enable live tracking."}</p></li>
               <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-emerald-700"/><p className="text-sm font-semibold">Collect at {selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-500">{selectedWarehouseTransfers.length} assigned orders · Source pickup</p><Badge variant="outline">{selectedAssignedCount===selectedWarehouseTransfers.length?"Waiting to start":selectedAssignedCount?"Partially started":"Transfer started"}</Badge>{(()=>{const started=selectedWarehouseTransfers.map((x:any)=>x.transferPartnerStartedAt||x.startedAt||x.transferStartedAt).filter(Boolean).sort((a:any,b:any)=>new Date(a).getTime()-new Date(b).getTime())[0];return started?<p className="mt-1 text-[11px] text-slate-500">Started: {new Date(started).toLocaleString()}</p>:null;})()}</li>
-              {selectedDestinationStops.map((stop:any,i:number)=>{const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));const arrived=rows.length>0&&rows.every((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(x.status));const moving=rows.some((x:any)=>x.status==="in_transit");const latestArrival=rows.map((x:any)=>x.transferPartnerArrivedAtDestination||x.arrivedAtDestination||x.transferArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];return <li key={String(stop.destinationWarehouseId||stop.id)} className="relative"><span className={"absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white "+(arrived?"bg-emerald-600":moving?"bg-blue-600":"bg-slate-300")}/><p className="text-sm font-semibold">{i+1}. {getWarehouseDisplayName(stop,"destination")}</p><p className="text-xs text-slate-500">{rows.length} orders · {stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"}</p><Badge variant="outline">{arrived?"Arrived · Receipt Pending":moving?"In Transit":"Partner Assigned"}</Badge>{latestArrival&&<p className="mt-1 text-[11px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</li>;})}
+              {workflowOrderedDestinationStops.map((stop:any,i:number)=>{const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));const arrived=rows.length>0&&rows.every((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(x.status));const moving=rows.some((x:any)=>x.status==="in_transit");const latestArrival=rows.map((x:any)=>x.transferPartnerArrivedAtDestination||x.arrivedAtDestination||x.transferArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];return <li key={String(stop.destinationWarehouseId||stop.id)} className="relative"><span className={"absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white "+(arrived?"bg-emerald-600":moving?"bg-blue-600":"bg-slate-300")}/><p className="text-sm font-semibold">{i+1}. {getWarehouseDisplayName(stop,"destination")}</p><p className="text-xs text-slate-500">{rows.length} orders · {stop.distanceKm!=null?stop.distanceKm+" km":"Distance not recorded"}</p><Badge variant="outline">{arrived?"Arrived · Receipt Pending":moving?"In Transit":"Partner Assigned"}</Badge>{latestArrival&&<p className="mt-1 text-[11px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</li>;})}
             </ol>:<p className="text-sm text-slate-500">Select a route to review the timeline.</p>}</CardContent></Card>
           </div>
         </section>
