@@ -301,7 +301,14 @@ export function Map({
       const requestId = ++routeRequestId;
       clearRouteLine();
       const remainingStops = route.length >= 2 ? stops : markerStops;
-      const points = route.length > 0 ? remainingStops : user ? [user, ...remainingStops] : remainingStops;
+      // A warehouse route may temporarily have no explicit coordinates while
+      // address geocoding completes. In that case connect the ordered warehouse
+      // markers; only prepend live GPS for maps explicitly tracking a user route.
+      const points = route.length > 0
+        ? remainingStops
+        : trackUserLocation && user
+          ? [user, ...remainingStops]
+          : remainingStops;
       if (points.length < 2) return;
       const origin = { lat: points[0].lat, lng: points[0].lng };
       const destination = { lat: points[points.length - 1].lat, lng: points[points.length - 1].lng };
