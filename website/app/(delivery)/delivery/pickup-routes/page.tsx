@@ -625,8 +625,8 @@ export default function DeliveryPickupRoutesPage() {
         ? item.sourceWarehouseAddress || item.sourceWarehouse?.address
         : item.destinationWarehouseAddress || item.destinationWarehouse?.address);
       const state=kind==="source"?item.sourceWarehouseState:item.destinationWarehouseState;
-      const markerAddress=!point
-        ? address || [kind==="source"?(item.sourceWarehouseName||item.sourceWarehouse?.name):(item.destinationWarehouseName||item.destinationWarehouse?.name),district,state,"India"].filter(Boolean).join(", ")
+      const markerAddress=!point && address
+        ? [address,district,state,"India"].filter(Boolean).join(", ")
         : undefined;
       const old=markers.get(id);
       if(old){old.orderCount+=count;old.routeKeys=Array.from(new Set([...old.routeKeys,group.key]));if(!old.roles.includes(kind))old.roles.push(kind);old.markerType=old.roles.length>1?"both":old.roles[0];old.color=old.markerType==="both"?"#7c3aed":kind==="source"?"#15803d":"#dc2626";old.label=String(old.orderCount);}
@@ -816,11 +816,12 @@ export default function DeliveryPickupRoutesPage() {
           const sourceDistrict = getWarehouseDistrict(transfer,"source");
           const sourceState = transfer.sourceWarehouseState || transfer.sourceWarehouse?.state || "";
           const sourceName = String(transfer.sourceWarehouseName || transfer.sourceWarehouse?.name || "Source warehouse").trim();
+          // Never geocode a warehouse using only its display name or district:
+          // names such as "shark" are ambiguous and district centroids are not
+          // the physical warehouse. Use its full registered address only.
           const sourceQuery = sourceAddress
             ? [sourceAddress, sourceDistrict, sourceState, "India"].filter(Boolean).join(", ")
-            : sourceDistrict
-              ? [sourceName, sourceDistrict, sourceState, "India"].filter(Boolean).join(", ")
-              : sourceName;
+            : "";
           const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
           if (!sourcePoint && sourceQuery && !seen.has(sourceKey)) {
             pending.push({key:sourceKey,address:sourceQuery});
@@ -838,11 +839,11 @@ export default function DeliveryPickupRoutesPage() {
           const destinationDistrict = getWarehouseDistrict(transfer,"destination");
           const destinationState = transfer.destinationWarehouseState || transfer.destinationWarehouse?.state || "";
           const destinationName = String(transfer.destinationWarehouseName || transfer.destinationWarehouse?.name || "Destination warehouse").trim();
+          // The destination warehouse must also resolve from its registered
+          // address, not a generic warehouse name or district centroid.
           const destinationQuery = destinationAddress
             ? [destinationAddress, destinationDistrict, destinationState, "India"].filter(Boolean).join(", ")
-            : destinationDistrict
-              ? [destinationName, destinationDistrict, destinationState, "India"].filter(Boolean).join(", ")
-              : destinationName;
+            : "";
           const destinationKey = getWarehouseMapCoordinateKey(destinationId,destinationDistrict);
           if (!destinationPoint && destinationQuery && !seen.has(destinationKey)) {
             pending.push({key:destinationKey,address:destinationQuery});
