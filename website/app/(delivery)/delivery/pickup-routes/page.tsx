@@ -529,14 +529,6 @@ export default function DeliveryPickupRoutesPage() {
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const rawSelectedDestinationStops = Array.from(new Map(selectedWarehouseTransfers.map((item:any)=>[String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item])).values());
-  const selectedDestinationStops = optimizedWarehouseStopIds.length
-    ? [...rawSelectedDestinationStops].sort((a:any,b:any) => {
-        const aId=String(a.destinationWarehouseId||a.destinationWarehouseName||a.id);
-        const bId=String(b.destinationWarehouseId||b.destinationWarehouseName||b.id);
-        const ai=optimizedWarehouseStopIds.indexOf(aId), bi=optimizedWarehouseStopIds.indexOf(bId);
-        return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
-      })
-    : rawSelectedDestinationStops;
   // Preserve the actual workflow order on the map and in the operation panel.
   // Completed stops stay first, the stop currently in transit stays next, and
   // waiting/assigned destinations follow. Re-optimizing all stops by distance
