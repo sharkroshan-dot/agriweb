@@ -40,6 +40,37 @@ const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | nul
 const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
   normalizeWarehousePoint(value) !== null;
 
+const getStoredPartnerPoint = (transfer: any) => {
+  const candidates = [
+    transfer?.transferPartnerLocation,
+    transfer?.partnerLiveLocation,
+    transfer?.deliveryPartnerLocation,
+    transfer?.currentPartnerLocation,
+    transfer?.lastKnownPartnerLocation,
+    transfer?.partnerLocation,
+    transfer?.driverLocation,
+    transfer?.lastKnownLocation,
+    transfer?.currentLocation,
+    transfer?.partner?.location,
+    transfer?.deliveryPartner?.location,
+  ];
+  for (const candidate of candidates) {
+    const point = normalizeWarehousePoint(candidate);
+    if (point) return point;
+  }
+  const lat = transfer?.transferPartnerLatitude ?? transfer?.partnerLatitude ?? transfer?.driverLatitude ?? transfer?.currentLatitude;
+  const lng = transfer?.transferPartnerLongitude ?? transfer?.partnerLongitude ?? transfer?.driverLongitude ?? transfer?.currentLongitude;
+  return normalizeWarehousePoint({ lat, lng });
+};
+
+const formatTravelMinutes = (minutes: number | null | undefined) => {
+  if (minutes == null || !Number.isFinite(minutes) || minutes < 0) return "Not recorded";
+  const rounded = Math.round(minutes);
+  const hours = Math.floor(rounded / 60);
+  const remaining = rounded % 60;
+  return hours ? (remaining ? hours + " hr " + remaining + " min" : hours + " hr") : remaining + " min";
+};
+
 const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) =>
   district
     ? normalizeWarehousePoint(districtPoint)
@@ -319,6 +350,8 @@ export default function DeliveryPickupRoutesPage() {
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
   const [optimizedWarehouseStopIds, setOptimizedWarehouseStopIds] = useState<string[]>([]);
   const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy?:number} | null>(null);
+  const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
+  const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
   const lastWarehouseLocationSentAt = useRef(0);
   const marketplaceQ = useQuery({
     queryKey: ["warehousePickupJobs"],
@@ -456,6 +489,8 @@ export default function DeliveryPickupRoutesPage() {
   const selectedWarehouseRoute = warehouseRouteGroups.find((group) => group.key === selectedWarehouseRouteKey) || warehouseRouteGroups[0] || null;
   const selectedWarehouseTransfers = selectedWarehouseRoute?.transfers || [];
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
+  const storedPartnerLocation = selectedWarehouseTransfers.map((item:any)=>getStoredPartnerPoint(item)).find(Boolean) || null;
+  const displayedPartnerLocation = partnerLiveLocation || storedPartnerLocation;
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const rawSelectedDestinationStops = Array.from(new Map(selectedWarehouseTransfers.map((item:any)=>[String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item])).values());
@@ -566,6 +601,65 @@ export default function DeliveryPickupRoutesPage() {
     if (!isPlausibleWarehousePoint(source) || destinations.some((point:any)=>!isPlausibleWarehousePoint(point))) return [];
     return [source,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
   })();
+  const selectedWarehouseRoutePointsKey = selectedWarehouseRoutePoints.map((point:any)=>point.lat+","+point.lng).join("|");
+  useEffect(() => {
+    let cancelled = false;
+    const routeKey = selectedWarehouseRoute?.key || "";
+    if (!routeKey) {
+      setWarehouseRouteMetrics({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
+      return;
+    }
+    const transfers = selectedWarehouseRoute?.transfers || [];
+    const storedDistances = rawSelectedDestinationStops.map((stop:any) => Number(stop.distanceKm ?? stop.distance));
+    const storedDistanceKm = storedDistances.length && storedDistances.every((value:number)=>Number.isFinite(value)&&value>0)
+      ? storedDistances.reduce((sum:number,value:number)=>sum+value,0)
+      : null;
+    const storedDurations = rawSelectedDestinationStops.map((stop:any) => {
+      const direct = Number(stop.estimatedDurationMinutes ?? stop.estimatedTravelMinutes ?? stop.durationMinutes);
+      if (Number.isFinite(direct) && direct > 0) return direct;
+      const value = String(stop.estimatedDuration ?? stop.estimatedTime ?? "").trim();
+      if (!value) return null;
+      const hours = value.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hour)/i);
+      const minutes = value.match(/(\d+(?:\.\d+)?)\s*(?:m|min|minute)/i);
+      if (hours || minutes) return Number(hours?.[1] || 0) * 60 + Number(minutes?.[1] || 0);
+      const numeric = Number(value);
+      return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+    });
+    const storedDurationMinutes = storedDurations.length && storedDurations.every((value:any)=>value != null)
+      ? storedDurations.reduce((sum:number,value:any)=>sum+Number(value),0)
+      : null;
+    const points = selectedWarehouseRoutePoints;
+    if (points.length < 2) {
+      setWarehouseRouteMetrics({routeKey,distanceKm:storedDistanceKm,durationMinutes:storedDurationMinutes,source:storedDistanceKm != null || storedDurationMinutes != null ? "stored" : null});
+      return;
+    }
+    const coordinates = points.map((point:any)=>point.lng+","+point.lat).join(";");
+    fetch("https://router.project-osrm.org/route/v1/driving/"+coordinates+"?overview=false&steps=false")
+      .then((response)=>{if(!response.ok) throw new Error("Driving route service unavailable");return response.json();})
+      .then((data)=>{
+        if(cancelled) return;
+        const route = data?.code === "Ok" ? data?.routes?.[0] : null;
+        if (route && Number.isFinite(Number(route.distance)) && Number.isFinite(Number(route.duration))) {
+          setWarehouseRouteMetrics({routeKey,distanceKm:Number(route.distance)/1000,durationMinutes:Number(route.duration)/60,source:"driving"});
+          return;
+        }
+        throw new Error("No driving route returned");
+      })
+      .catch(()=>{
+        if(cancelled) return;
+        if (storedDistanceKm != null || storedDurationMinutes != null) {
+          setWarehouseRouteMetrics({routeKey,distanceKm:storedDistanceKm,durationMinutes:storedDurationMinutes,source:"stored"});
+          return;
+        }
+        let straightLineKm = 0;
+        for (let index=1; index<points.length; index+=1) {
+          straightLineKm += distanceBetweenWarehousePointsKm(points[index-1],points[index]);
+        }
+        setWarehouseRouteMetrics({routeKey,distanceKm:straightLineKm,durationMinutes:null,source:"straight_line"});
+      });
+    return ()=>{cancelled=true;};
+  },[selectedWarehouseRoute?.key,selectedWarehouseRoutePointsKey,warehouseMapCoordinates]);
+
   // Bulk actions apply to the entire selected source route, not one map pin.
   const operationWarehouseTransfers = selectedWarehouseTransfers;
   const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
@@ -679,16 +773,29 @@ export default function DeliveryPickupRoutesPage() {
   }, [warehouseTransfersQ.data]);
 
   useEffect(() => {
-    if (routeView!=="transfers" || !warehouseTransfers.length || !navigator.geolocation) return;
+    if (routeView!=="transfers" || !warehouseTransfers.length) return;
+    if (!navigator.geolocation) {
+      setPartnerLocationStatus("This browser does not support GPS location");
+      return;
+    }
+    setPartnerLocationStatus("Requesting GPS permission…");
     const watch=navigator.geolocation.watchPosition(position=>{
       const point={lat:position.coords.latitude,lng:position.coords.longitude,accuracy:position.coords.accuracy};
-      if(!isPlausibleWarehousePoint(point)) return;
+      if(!isPlausibleWarehousePoint(point)) {
+        setPartnerLocationStatus("GPS returned an invalid location");
+        return;
+      }
       setPartnerLiveLocation(point);
+      setPartnerLocationStatus("Live GPS active");
       if(Date.now()-lastWarehouseLocationSentAt.current<15000) return;
       lastWarehouseLocationSentAt.current=Date.now();
       void api.post("/delivery/me/warehouse-fulfillment-transfers/location",undefined,{params:{latitude:point.lat,longitude:point.lng,accuracy:point.accuracy}})
         .catch((error:any)=>console.warn("Unable to sync live transfer location",error));
-    },error=>console.warn("Live location unavailable",error.message),{enableHighAccuracy:true,maximumAge:10000,timeout:15000});
+    },error=>{
+      const message = error.code === 1 ? "Location permission denied — allow location access in the browser" : error.code === 2 ? "Device location unavailable" : error.code === 3 ? "GPS request timed out" : "GPS unavailable";
+      setPartnerLocationStatus(message);
+      console.warn("Live location unavailable",error.message);
+    },{enableHighAccuracy:true,maximumAge:10000,timeout:15000});
     return ()=>navigator.geolocation.clearWatch(watch);
   },[routeView,warehouseTransfers.length]);
 
@@ -1135,10 +1242,10 @@ export default function DeliveryPickupRoutesPage() {
                   ].map((metric:any)=><div key={metric.label} className={ "rounded-xl border p-3 "+metric.tone }><p className="text-[11px] text-slate-500">{metric.label}</p><p className={"mt-1 text-2xl font-extrabold "+metric.valueTone}>{metric.value}</p>{metric.label==="Total Quantity"&&<p className="text-[10px] text-slate-500">Units / quantity</p>}</div>)}
                 </div>
                 <div className="space-y-2 rounded-xl border p-3">
-                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto text-right">{partnerLiveLocation?"GPS active":"Waiting for permission"}</strong></div>
+                  <div className="flex items-start gap-2 text-sm"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto max-w-[65%] text-right">{displayedPartnerLocation?(partnerLiveLocation?"Live GPS":"Last reported")+" · "+displayedPartnerLocation.lat.toFixed(5)+", "+displayedPartnerLocation.lng.toFixed(5):partnerLocationStatus}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationRouteComplete?"All destinations completed":activeOperationInTransit.length?"In Transit · "+(activeOperationStop?.stop?.destinationWarehouseName||"Current destination"):activeOperationAssigned.length?"Ready for "+(activeOperationStop?.stop?.destinationWarehouseName||"next destination"):operationArrivedCount?"Arrival recorded":"Awaiting transfer"}</strong></div>
-                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{(()=>{const ds=operationDestinationStops.map((x:any)=>Number(x.distanceKm)).filter((x:number)=>Number.isFinite(x)&&x>0);return ds.length===operationDestinationStops.length&&ds.length?ds.reduce((a:number,b:number)=>a+b,0).toFixed(1)+" km":"Not recorded";})()}</strong></div>
-                  <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{operationDestinationStops.map((x:any)=>x.estimatedDuration||x.estimatedTime).filter(Boolean).join(" + ")||"Not recorded"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Total distance</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key&&warehouseRouteMetrics.distanceKm!=null?warehouseRouteMetrics.distanceKm.toFixed(1)+" km"+(warehouseRouteMetrics.source==="straight_line"?" (approx.)":warehouseRouteMetrics.source==="driving"?" (driving estimate)":""):"Calculating route…"}</strong></div>
+                  <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Estimated time</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key?formatTravelMinutes(warehouseRouteMetrics.durationMinutes):"Calculating…"}</strong></div>
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
