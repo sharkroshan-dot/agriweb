@@ -71,11 +71,11 @@ const formatTravelMinutes = (minutes: number | null | undefined) => {
   return hours ? (remaining ? hours + " hr " + remaining + " min" : hours + " hr") : remaining + " min";
 };
 
-const getWarehouseMapPoint = (stored: any, districtPoint?: any, _district?: string) => {
-  // Canonical warehouse GPS/address coordinates must win over a district
-  // centroid. A district can cover a large area, so its center is not a valid
-  // substitute for the actual warehouse and can create misleading road routes.
-  return normalizeWarehousePoint(stored) || normalizeWarehousePoint(districtPoint);
+const getWarehouseMapPoint = (stored: any, addressPoint?: any, _district?: string) => {
+  // A point resolved from the registered warehouse address is authoritative.
+  // Older warehouse GPS fields may be stale or copied from a partner device;
+  // prefer the address-derived point whenever it has been resolved.
+  return normalizeWarehousePoint(addressPoint) || normalizeWarehousePoint(stored);
 };
 
 const getWarehousePointForTransfer = (
@@ -795,8 +795,9 @@ export default function DeliveryPickupRoutesPage() {
     }
   }, [selectedWarehouseRoute?.key, warehouseMapMarkers.map((marker:any)=>marker.id).join("|"), selectedWarehouseMarkerId]);
 
-  // Use canonical warehouse GPS when present. Without GPS, geocode the district
-  // rather than the full address so the fallback lands in the district center.
+  // Resolve the registered warehouse address even when GPS exists. Some legacy
+  // warehouse records contain stale coordinates (including a partner's GPS);
+  // address-derived coordinates must take precedence for map pins and routes.
   useEffect(() => {
     let cancelled = false;
     const resolveWarehouseLocations = async () => {
@@ -805,7 +806,6 @@ export default function DeliveryPickupRoutesPage() {
       warehouseRouteGroups.forEach(({transfers}) => {
         transfers.forEach((transfer:any) => {
           const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
-          const sourcePoint = normalizeWarehousePoint(transfer.sourceWarehouseLocation) || normalizeWarehousePoint(transfer.sourceWarehouse?.location);
           const sourceAddress = getWarehouseAddressText(
             transfer.sourceWarehouseAddress ||
             transfer.sourceWarehouse?.address ||
@@ -823,13 +823,12 @@ export default function DeliveryPickupRoutesPage() {
             ? [sourceAddress, sourceDistrict, sourceState, "India"].filter(Boolean).join(", ")
             : "";
           const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
-          if (!sourcePoint && sourceQuery && !seen.has(sourceKey)) {
+          if (sourceQuery && !seen.has(sourceKey)) {
             pending.push({key:sourceKey,address:sourceQuery});
             seen.add(sourceKey);
           }
 
           const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
-          const destinationPoint = normalizeWarehousePoint(transfer.destinationWarehouseLocation) || normalizeWarehousePoint(transfer.destinationWarehouse?.location);
           const destinationAddress = getWarehouseAddressText(
             transfer.destinationWarehouseAddress ||
             transfer.destinationWarehouse?.address ||
@@ -845,7 +844,7 @@ export default function DeliveryPickupRoutesPage() {
             ? [destinationAddress, destinationDistrict, destinationState, "India"].filter(Boolean).join(", ")
             : "";
           const destinationKey = getWarehouseMapCoordinateKey(destinationId,destinationDistrict);
-          if (!destinationPoint && destinationQuery && !seen.has(destinationKey)) {
+          if (destinationQuery && !seen.has(destinationKey)) {
             pending.push({key:destinationKey,address:destinationQuery});
             seen.add(destinationKey);
           }
