@@ -72,10 +72,11 @@ const formatTravelMinutes = (minutes: number | null | undefined) => {
 };
 
 const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) =>
-  // Prefer the warehouse's own GPS/address coordinates. A district centroid
-  // is only a fallback: using it first can place every warehouse in the same
-  // district at an approximate town center and distort the driving route.
-  normalizeWarehousePoint(stored) || normalizeWarehousePoint(districtPoint);
+  // The API can contain stale or mis-mapped coordinates (including a driver's
+  // live GPS copied into a warehouse location field). The geocoded warehouse
+  // address/district is refreshed for every route and must take precedence.
+  // Use the stored point only when no verified geocoded fallback is available.
+  normalizeWarehousePoint(districtPoint) || normalizeWarehousePoint(stored);
 
 const getWarehouseDistrict = (item: any, kind: "source" | "destination") => {
   const prefix = kind === "source" ? "sourceWarehouse" : "destinationWarehouse";
@@ -1196,10 +1197,10 @@ export default function DeliveryPickupRoutesPage() {
           <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-xl font-bold"><Truck className="h-6 w-6 text-emerald-700"/>Warehouse Transfer Routes</h2><p className="text-sm text-slate-600">Collect at the source warehouse, then visit the assigned destination warehouses.</p></div><div className="flex gap-2"><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live GPS active":"GPS unavailable"}</Badge><Button variant="outline" size="sm" onClick={()=>void warehouseTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
-              <InteractiveMap height="100%" zoom={7} center={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7}}
+              <InteractiveMap height="100%" zoom={7} center={selectedWarehouseRoutePoints[0] || (partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7})}
                 markers={warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||""))}
                 route={selectedWarehouseRoutePoints}
-                drawRoute={selectedWarehouseRoutePoints.length===selectedDestinationStops.length+1&&selectedWarehouseRoutePoints.length>1}
+                drawRoute={selectedWarehouseRoutePoints.length>1}
                 trackUserLocation
                 userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:null}
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
