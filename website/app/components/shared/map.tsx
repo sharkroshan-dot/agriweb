@@ -74,6 +74,7 @@ export function Map({
   const userPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const stopsRef = useRef<Array<{ lat: number; lng: number }>>([]);
   const routeLineRef = useRef<any>(null);
+  const routeRequestIdRef = useRef(0);
   const originDrawnRef = useRef<{ lat: number; lng: number } | null>(null);
   const drawRouteRef = useRef<() => void>(() => {});
   const libsRef = useRef<any>(null);
@@ -242,10 +243,10 @@ export function Map({
 
     const { maps: _maps, core, marker: markerLib } = libs;
     let cancelled = false;
-    // Ignore late OSRM responses from earlier marker updates. Without this
-    // guard, each marker can launch a request and older responses can paint
-    // additional stale route lines over the selected route.
-    let routeRequestId = 0;
+    // Keep a monotonically increasing request id across effect executions.
+    // React can rerun this effect as markers/geocoded points update; a local
+    // counter resets on every run and permits stale route responses to win.
+    const effectRequestId = ++routeRequestIdRef.current;
 
     const clearRouteLine = () => {
       if (routeLineRef.current) {
@@ -265,7 +266,9 @@ export function Map({
       rendererRef.current.setMap(null);
       rendererRef.current = null;
     }
-    clearRouteLine();
+    // Keep the last valid road route visible while the replacement route is
+    // being requested. Removing it before each network response causes the
+    // visible route to blink during marker/GPS updates.
     stopsRef.current = [];
     originDrawnRef.current = null;
 
@@ -298,8 +301,7 @@ export function Map({
         if (moved < 0.0005) return;
       }
 
-      const requestId = ++routeRequestId;
-      clearRouteLine();
+      const requestId = ++routeRequestIdRef.current;
       const remainingStops = route.length >= 2 ? stops : markerStops;
       // A warehouse route may temporarily have no explicit coordinates while
       // address geocoding completes. In that case connect the ordered warehouse
@@ -330,7 +332,7 @@ export function Map({
             const response = await fetch(endpoint);
             if (!response.ok) throw new Error("Driving router returned " + response.status);
             const data = await response.json();
-            if (cancelled || requestId !== routeRequestId) return;
+            if (cancelled || requestId !== routeRequestIdRef.current) return;
             const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
             const validGeometry = Array.isArray(geom) && geom.length > 1 &&
               geom.every((coordinate: any) => Array.isArray(coordinate) &&
@@ -354,13 +356,12 @@ export function Map({
             inst.fitBounds(bounds, 56);
             return;
           } catch (error) {
-            if (cancelled || requestId !== routeRequestId) return;
+            if (cancelled || requestId !== routeRequestIdRef.current) return;
             // Try the second road router before reporting that no route exists.
           }
         }
-        // Leave the map free of a misleading straight line when both road
-        // routers fail. Warehouse markers remain visible for manual inspection.
-        clearRouteLine();
+        // Preserve the last verified road route if both providers are
+        // temporarily unavailable; never replace it with a straight line.
       };
       void drawRoadRoute();
     };
@@ -527,6 +528,10 @@ export function Map({
 
     return () => {
       cancelled = true;
+      // Invalidate in-flight requests from this effect before the next update.
+      if (routeRequestIdRef.current === effectRequestId || routeRequestIdRef.current > effectRequestId) {
+        routeRequestIdRef.current += 1;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGoogleMapsKey, mapReady, markersKey, routeKey]);
