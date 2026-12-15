@@ -242,6 +242,10 @@ export function Map({
 
     const { maps: _maps, core, marker: markerLib } = libs;
     let cancelled = false;
+    // Ignore late OSRM responses from earlier marker updates. Without this
+    // guard, each marker can launch a request and older responses can paint
+    // additional stale route lines over the selected route.
+    let routeRequestId = 0;
 
     const clearRouteLine = () => {
       if (routeLineRef.current) {
@@ -279,20 +283,25 @@ export function Map({
       if (stops.length === 0) return;
       const user = userPosRef.current;
 
-      // A delivery marker is a destination, never a route origin. Wait for
-      // the browser GPS fix when this map is tracking the driver's location.
-      if (trackUserLocation && !user) return;
+      // An explicit route is an authoritative planned sequence (for example,
+      // source warehouse -> optimized destination warehouses). Never prepend
+      // the driver's live GPS to it: doing so creates a long detour and can
+      // make the warehouse route look like several crossing journeys.
+      if (route.length === 0 && trackUserLocation && !user) return;
 
-      // Throttle: don't re-request unless the origin moved materially.
-      if (user && originDrawnRef.current && routeLineRef.current) {
+      // Only use GPS as the origin when the caller has not supplied an
+      // explicit route. The planned warehouse route always starts at its
+      // source warehouse and follows its optimized stop order.
+      if (route.length === 0 && user && originDrawnRef.current && routeLineRef.current) {
         const prev = originDrawnRef.current;
         const moved = Math.abs(prev.lat - user.lat) + Math.abs(prev.lng - user.lng);
         if (moved < 0.0005) return;
       }
 
+      const requestId = ++routeRequestId;
       clearRouteLine();
       const remainingStops = route.length >= 2 ? stops : markerStops;
-      const points = user ? [user, ...remainingStops] : remainingStops;
+      const points = route.length > 0 ? remainingStops : user ? [user, ...remainingStops] : remainingStops;
       if (points.length < 2) return;
       const origin = { lat: points[0].lat, lng: points[0].lng };
       const destination = { lat: points[points.length - 1].lat, lng: points[points.length - 1].lng };
@@ -302,7 +311,7 @@ export function Map({
       }));
 
       const drawStraight = () => {
-        if (points.length < 2) return;
+        if (cancelled || requestId !== routeRequestId || points.length < 2) return;
         if (routeLineRef.current) return;
         const line = new _maps.Polyline({
           path: points,
@@ -333,8 +342,8 @@ export function Map({
         fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
           .then((r) => r.json())
           .then((data) => {
-            if (cancelled) return;
-            const geom = data?.routes?.[0]?.geometry?.coordinates;
+            if (cancelled || requestId !== routeRequestId) return;
+            const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
             if (!geom || geom.length === 0) {
               drawStraight();
               return;
@@ -351,7 +360,9 @@ export function Map({
             routeLineRef.current = line;
             originDrawnRef.current = user || origin;
           })
-          .catch(() => drawStraight());
+          .catch(() => {
+            if (!cancelled && requestId === routeRequestId) drawStraight();
+          });
       };
 
       // Use the key-free OSRM route directly. Google Directions can return
@@ -730,7 +741,11 @@ export function Map({
     const fallbackMarkers = markers.filter((m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))).map((m) => ({ id: String(m.id), lat: Number(m.lat), lng: Number(m.lng), title: String(m.title || ""), displayLabel: m.displayLabel ? String(m.displayLabel) : "", label: String(m.label || ""), markerType: String(m.markerType || "source"), color: String(m.color || "#15803d"), info: String(m.info || "") }));
     const fallbackUser = userLocation ? { lat: Number(userLocation.lat), lng: Number(userLocation.lng) } : null;
     const fallbackRouteStops = route.filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
-    const fallbackRoute = drawRoute && fallbackUser ? [fallbackUser, ...fallbackRouteStops] : fallbackRouteStops;
+    // Explicit route props already contain the planned origin and ordered
+    // stops; only add live GPS when the caller supplied no route sequence.
+    const fallbackRoute = drawRoute && fallbackRouteStops.length === 0 && fallbackUser
+      ? [fallbackUser]
+      : fallbackRouteStops;
     const fallbackRouteSegments = routeSegments.map((segment) => ({ ...segment, points: (segment.points || []).filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({lat:Number(p.lat),lng:Number(p.lng)})) }));
     const fallbackCenter = { lat: Number(center.lat), lng: Number(center.lng) };
     const fallbackCircle = circle ? { lat: Number(circle.center.lat), lng: Number(circle.center.lng), radiusKm: Number(circle.radiusKm || 0) } : null;
