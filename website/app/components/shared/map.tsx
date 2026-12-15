@@ -301,7 +301,14 @@ export function Map({
       const requestId = ++routeRequestId;
       clearRouteLine();
       const remainingStops = route.length >= 2 ? stops : markerStops;
-      const points = route.length > 0 ? remainingStops : user ? [user, ...remainingStops] : remainingStops;
+      // A warehouse route may temporarily have no explicit coordinates while
+      // address geocoding completes. In that case connect the ordered warehouse
+      // markers; only prepend live GPS for maps explicitly tracking a user route.
+      const points = route.length > 0
+        ? remainingStops
+        : trackUserLocation && user
+          ? [user, ...remainingStops]
+          : remainingStops;
       if (points.length < 2) return;
       const origin = { lat: points[0].lat, lng: points[0].lng };
       const destination = { lat: points[points.length - 1].lat, lng: points[points.length - 1].lng };
@@ -338,6 +345,9 @@ export function Map({
       };
 
       const drawOsrmFallback = () => {
+        // Paint the planned connection immediately. Do not leave the map blank
+        // while the public road-routing service is loading or unavailable.
+        drawStraight();
         const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
         fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false`)
           .then((r) => {
@@ -347,24 +357,26 @@ export function Map({
           .then((data) => {
             if (cancelled || requestId !== routeRequestId) return;
             const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
-            if (!Array.isArray(geom) || geom.length < 2) {
-              drawStraight();
-              return;
-            }
-            const path = geom.map((c: number[]) => ({ lat: c[1], lng: c[0] }));
+            const validGeometry = Array.isArray(geom) && geom.length > 1 &&
+              geom.every((coordinate: any) => Array.isArray(coordinate) &&
+                Number.isFinite(Number(coordinate[0])) && Number.isFinite(Number(coordinate[1])));
+            if (!validGeometry) return; // Keep the already-visible fallback line.
+            const path = geom.map((coordinate: number[]) => ({ lat: coordinate[1], lng: coordinate[0] }));
+            clearRouteLine();
             const line = new _maps.Polyline({
               path,
               geodesic: true,
               strokeColor: "#2563EB",
-              strokeWeight: 5,
-              strokeOpacity: 0.9,
+              strokeWeight: 6,
+              strokeOpacity: 1,
+              zIndex: 1000,
               map: inst,
             });
             routeLineRef.current = line;
             originDrawnRef.current = user || origin;
           })
           .catch(() => {
-            if (!cancelled && requestId === routeRequestId) drawStraight();
+            // The immediate fallback remains visible if OSRM cannot respond.
           });
       };
 

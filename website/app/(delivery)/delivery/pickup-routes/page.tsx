@@ -650,6 +650,25 @@ export default function DeliveryPickupRoutesPage() {
     return [source,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
   })();
   const selectedWarehouseRoutePointsKey = selectedWarehouseRoutePoints.map((point:any)=>point.lat+","+point.lng).join("|");
+  // Keep the map marker order aligned with the selected route: source first,
+  // then destinations in the same optimized order used by the operation panel.
+  // The map can use these markers to draw a route while a missing warehouse
+  // coordinate is being geocoded asynchronously.
+  const selectedWarehouseRouteMarkers = warehouseMapMarkers
+    .filter((marker:any)=>marker.routeKeys.includes(selectedWarehouseRoute?.key||""))
+    .sort((a:any,b:any)=>{
+      const aSource=a.roles?.includes("source")?0:1;
+      const bSource=b.roles?.includes("source")?0:1;
+      if(aSource!==bSource) return aSource-bSource;
+      const stopOrder=(marker:any)=>{
+        const id=String(marker.id||"").replace(/^warehouse-/,"");
+        return selectedDestinationStops.findIndex((stop:any)=>
+          String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id)===id
+        );
+      };
+      return stopOrder(a)-stopOrder(b);
+    });
+
   useEffect(() => {
     let cancelled = false;
     const routeKey = selectedWarehouseRoute?.key || "";
@@ -1244,10 +1263,12 @@ export default function DeliveryPickupRoutesPage() {
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap height="100%" zoom={7} center={selectedWarehouseRoutePoints[0] || (partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7})}
-                markers={warehouseMapMarkers.filter((m:any)=>m.routeKeys.includes(selectedWarehouseRoute?.key||""))}
+                markers={selectedWarehouseRouteMarkers}
                 route={selectedWarehouseRoutePoints}
-                drawRoute={selectedWarehouseRoutePoints.length>1}
-                trackUserLocation
+                drawRoute={Boolean(selectedWarehouseRoute)}
+                // The planned route is warehouse-to-warehouse, not from the
+                // partner's live GPS. GPS remains visible as a separate marker.
+                trackUserLocation={false}
                 userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:null}
                 onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
