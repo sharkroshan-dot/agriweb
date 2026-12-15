@@ -71,21 +71,11 @@ const formatTravelMinutes = (minutes: number | null | undefined) => {
   return hours ? (remaining ? hours + " hr " + remaining + " min" : hours + " hr") : remaining + " min";
 };
 
-const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) => {
-  const storedPoint = normalizeWarehousePoint(stored);
-  const resolvedPoint = normalizeWarehousePoint(districtPoint);
-  if (!storedPoint) return resolvedPoint;
-  if (!resolvedPoint) return storedPoint;
-  // Prefer exact warehouse GPS when it is geographically consistent with the
-  // district. Reject stale coordinates (for example, a partner's Chennai GPS
-  // accidentally stored against a Tiruchirappalli warehouse).
-  const radians = (degrees: number) => degrees * Math.PI / 180;
-  const dLat = radians(resolvedPoint.lat - storedPoint.lat);
-  const dLng = radians(resolvedPoint.lng - storedPoint.lng);
-  const h = Math.sin(dLat / 2) ** 2 +
-    Math.cos(radians(storedPoint.lat)) * Math.cos(radians(resolvedPoint.lat)) * Math.sin(dLng / 2) ** 2;
-  const separationKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-  return separationKm > 80 ? resolvedPoint : storedPoint;
+const getWarehouseMapPoint = (stored: any, districtPoint?: any, _district?: string) => {
+  // Canonical warehouse GPS/address coordinates must win over a district
+  // centroid. A district can cover a large area, so its center is not a valid
+  // substitute for the actual warehouse and can create misleading road routes.
+  return normalizeWarehousePoint(stored) || normalizeWarehousePoint(districtPoint);
 };
 
 const getWarehousePointForTransfer = (
@@ -586,21 +576,38 @@ export default function DeliveryPickupRoutesPage() {
     if (stopPoints.length < 2) return () => { cancelled=true; };
     const coordinates = [sourcePoint,...stopPoints.map((item:any)=>item.point)]
       .map((point:any)=>point.lng+","+point.lat).join(";");
-    fetch("https://router.project-osrm.org/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false")
-      .then((response)=>{if(!response.ok) throw new Error("Route optimizer unavailable");return response.json();})
-      .then((data)=>{
-        if(cancelled) return;
-        const waypoints=data?.waypoints;
-        if(data?.code!=="Ok"||!Array.isArray(waypoints)||waypoints.length!==stopPoints.length+1) return;
-        const ordered=waypoints
-          .map((waypoint:any,inputIndex:number)=>({inputIndex,waypointIndex:Number(waypoint.waypoint_index)}))
-          .filter((item:any)=>item.inputIndex>0&&Number.isFinite(item.waypointIndex))
-          .sort((a:any,b:any)=>a.waypointIndex-b.waypointIndex)
-          .map((item:any)=>stopPoints[item.inputIndex-1]?.id)
-          .filter(Boolean);
-        if(ordered.length===stopPoints.length) setOptimizedWarehouseStopIds(ordered);
-      })
-      .catch(()=>{/* Keep the deterministic backend-provided order if optimization is unavailable. */});
+    const tripEndpoints = [
+      "https://router.project-osrm.org/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false",
+      "https://routing.openstreetmap.de/routed-car/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false",
+    ];
+    const optimizeDrivingOrder = async () => {
+      for (const endpoint of tripEndpoints) {
+        try {
+          const response = await fetch(endpoint);
+          if (!response.ok) throw new Error("Driving route optimizer returned " + response.status);
+          const data = await response.json();
+          if (cancelled) return;
+          const waypoints=data?.waypoints;
+          if(data?.code!=="Ok"||!Array.isArray(waypoints)||waypoints.length!==stopPoints.length+1) {
+            throw new Error("Driving route optimizer returned incomplete stops");
+          }
+          const ordered=waypoints
+            .map((waypoint:any,inputIndex:number)=>({inputIndex,waypointIndex:Number(waypoint.waypoint_index)}))
+            .filter((item:any)=>item.inputIndex>0&&Number.isFinite(item.waypointIndex))
+            .sort((a:any,b:any)=>a.waypointIndex-b.waypointIndex)
+            .map((item:any)=>stopPoints[item.inputIndex-1]?.id)
+            .filter(Boolean);
+          if(ordered.length!==stopPoints.length) throw new Error("Driving route optimizer returned invalid stop order");
+          setOptimizedWarehouseStopIds(ordered);
+          return;
+        } catch {
+          if (cancelled) return;
+          // Retry with the second public driving router before keeping the
+          // nearest-neighbour fallback order.
+        }
+      }
+    };
+    void optimizeDrivingOrder();
     return () => { cancelled=true; };
   }, [selectedWarehouseRoute?.key, warehouseMapCoordinates, rawSelectedDestinationStops.map((stop:any)=>String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id)).join("|")]);
 
@@ -618,7 +625,9 @@ export default function DeliveryPickupRoutesPage() {
         ? item.sourceWarehouseAddress || item.sourceWarehouse?.address
         : item.destinationWarehouseAddress || item.destinationWarehouse?.address);
       const state=kind==="source"?item.sourceWarehouseState:item.destinationWarehouseState;
-      const markerAddress=!point&&district?getDistrictGeocodeQuery(district,state):!point?address||undefined:undefined;
+      const markerAddress=!point
+        ? address || [kind==="source"?(item.sourceWarehouseName||item.sourceWarehouse?.name):(item.destinationWarehouseName||item.destinationWarehouse?.name),district,state,"India"].filter(Boolean).join(", ")
+        : undefined;
       const old=markers.get(id);
       if(old){old.orderCount+=count;old.routeKeys=Array.from(new Set([...old.routeKeys,group.key]));if(!old.roles.includes(kind))old.roles.push(kind);old.markerType=old.roles.length>1?"both":old.roles[0];old.color=old.markerType==="both"?"#7c3aed":kind==="source"?"#15803d":"#dc2626";old.label=String(old.orderCount);}
       else markers.set(id,{id:"warehouse-"+id,lat:point?.lat!=null?Number(point.lat):undefined,lng:point?.lng!=null?Number(point.lng):undefined,address:markerAddress,title:name||"Warehouse",markerType:kind,roles:[kind],color:kind==="source"?"#15803d":"#dc2626",label:String(count),info:(kind==="source"?"Source · Collect":"Destination · Transfer")+" · "+count+" order(s)",routeKey:group.key,routeKeys:[group.key],orderCount:count});
@@ -806,11 +815,14 @@ export default function DeliveryPickupRoutesPage() {
           );
           const sourceDistrict = getWarehouseDistrict(transfer,"source");
           const sourceState = transfer.sourceWarehouseState || transfer.sourceWarehouse?.state || "";
+          const sourceName = String(transfer.sourceWarehouseName || transfer.sourceWarehouse?.name || "Source warehouse").trim();
           const sourceQuery = sourceAddress
             ? [sourceAddress, sourceDistrict, sourceState, "India"].filter(Boolean).join(", ")
-            : sourceDistrict ? getDistrictGeocodeQuery(sourceDistrict,sourceState) : "";
+            : sourceDistrict
+              ? [sourceName, sourceDistrict, sourceState, "India"].filter(Boolean).join(", ")
+              : sourceName;
           const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
-          if ((sourceDistrict || !sourcePoint) && sourceQuery && !seen.has(sourceKey)) {
+          if (!sourcePoint && sourceQuery && !seen.has(sourceKey)) {
             pending.push({key:sourceKey,address:sourceQuery});
             seen.add(sourceKey);
           }
@@ -825,11 +837,14 @@ export default function DeliveryPickupRoutesPage() {
           );
           const destinationDistrict = getWarehouseDistrict(transfer,"destination");
           const destinationState = transfer.destinationWarehouseState || transfer.destinationWarehouse?.state || "";
+          const destinationName = String(transfer.destinationWarehouseName || transfer.destinationWarehouse?.name || "Destination warehouse").trim();
           const destinationQuery = destinationAddress
             ? [destinationAddress, destinationDistrict, destinationState, "India"].filter(Boolean).join(", ")
-            : destinationDistrict ? getDistrictGeocodeQuery(destinationDistrict,destinationState) : "";
+            : destinationDistrict
+              ? [destinationName, destinationDistrict, destinationState, "India"].filter(Boolean).join(", ")
+              : destinationName;
           const destinationKey = getWarehouseMapCoordinateKey(destinationId,destinationDistrict);
-          if ((destinationDistrict || !destinationPoint) && destinationQuery && !seen.has(destinationKey)) {
+          if (!destinationPoint && destinationQuery && !seen.has(destinationKey)) {
             pending.push({key:destinationKey,address:destinationQuery});
             seen.add(destinationKey);
           }
