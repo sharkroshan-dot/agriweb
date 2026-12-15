@@ -72,9 +72,10 @@ const formatTravelMinutes = (minutes: number | null | undefined) => {
 };
 
 const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) =>
-  district
-    ? normalizeWarehousePoint(districtPoint)
-    : normalizeWarehousePoint(stored) || normalizeWarehousePoint(districtPoint);
+  // Prefer the warehouse's own GPS/address coordinates. A district centroid
+  // is only a fallback: using it first can place every warehouse in the same
+  // district at an approximate town center and distort the driving route.
+  normalizeWarehousePoint(stored) || normalizeWarehousePoint(districtPoint);
 
 const getWarehouseDistrict = (item: any, kind: "source" | "destination") => {
   const prefix = kind === "source" ? "sourceWarehouse" : "destinationWarehouse";
@@ -732,9 +733,9 @@ export default function DeliveryPickupRoutesPage() {
           ).trim();
           const sourceDistrict = getWarehouseDistrict(transfer,"source");
           const sourceState = transfer.sourceWarehouseState || transfer.sourceWarehouse?.state || "";
-          const sourceQuery = sourceDistrict
-            ? getDistrictGeocodeQuery(sourceDistrict,sourceState)
-            : sourceAddress ? [sourceAddress, sourceState, "India"].filter(Boolean).join(", ") : "";
+          const sourceQuery = sourceAddress
+            ? [sourceAddress, sourceDistrict, sourceState, "India"].filter(Boolean).join(", ")
+            : sourceDistrict ? getDistrictGeocodeQuery(sourceDistrict,sourceState) : "";
           const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
           if ((sourceDistrict || !sourcePoint) && sourceQuery && !seen.has(sourceKey)) {
             pending.push({key:sourceKey,address:sourceQuery});
@@ -751,9 +752,9 @@ export default function DeliveryPickupRoutesPage() {
           ).trim();
           const destinationDistrict = getWarehouseDistrict(transfer,"destination");
           const destinationState = transfer.destinationWarehouseState || transfer.destinationWarehouse?.state || "";
-          const destinationQuery = destinationDistrict
-            ? getDistrictGeocodeQuery(destinationDistrict,destinationState)
-            : destinationAddress ? [destinationAddress, destinationState, "India"].filter(Boolean).join(", ") : "";
+          const destinationQuery = destinationAddress
+            ? [destinationAddress, destinationDistrict, destinationState, "India"].filter(Boolean).join(", ")
+            : destinationDistrict ? getDistrictGeocodeQuery(destinationDistrict,destinationState) : "";
           const destinationKey = getWarehouseMapCoordinateKey(destinationId,destinationDistrict);
           if ((destinationDistrict || !destinationPoint) && destinationQuery && !seen.has(destinationKey)) {
             pending.push({key:destinationKey,address:destinationQuery});
