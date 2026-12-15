@@ -71,12 +71,34 @@ const formatTravelMinutes = (minutes: number | null | undefined) => {
   return hours ? (remaining ? hours + " hr " + remaining + " min" : hours + " hr") : remaining + " min";
 };
 
-const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) =>
-  // The API can contain stale or mis-mapped coordinates (including a driver's
-  // live GPS copied into a warehouse location field). The geocoded warehouse
-  // address/district is refreshed for every route and must take precedence.
-  // Use the stored point only when no verified geocoded fallback is available.
-  normalizeWarehousePoint(districtPoint) || normalizeWarehousePoint(stored);
+const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: string) => {
+  const storedPoint = normalizeWarehousePoint(stored);
+  const resolvedPoint = normalizeWarehousePoint(districtPoint);
+  if (!storedPoint) return resolvedPoint;
+  if (!resolvedPoint) return storedPoint;
+  // Prefer exact warehouse GPS when it is geographically consistent with the
+  // district. Reject stale coordinates (for example, a partner's Chennai GPS
+  // accidentally stored against a Tiruchirappalli warehouse).
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const dLat = radians(resolvedPoint.lat - storedPoint.lat);
+  const dLng = radians(resolvedPoint.lng - storedPoint.lng);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(radians(storedPoint.lat)) * Math.cos(radians(resolvedPoint.lat)) * Math.sin(dLng / 2) ** 2;
+  const separationKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  return separationKm > 80 ? resolvedPoint : storedPoint;
+};
+
+const getWarehouseAddressText = (value: any): string => {
+  if (typeof value === "string") return value.trim();
+  if (!value || typeof value !== "object") return "";
+  const direct = value.formattedAddress || value.formatted_address || value.fullAddress || value.full_address;
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  return [
+    value.addressLine1, value.addressLine2, value.street, value.locality,
+    value.village, value.town, value.city, value.district, value.state,
+    value.postalCode, value.pincode,
+  ].filter((part) => typeof part === "string" && part.trim()).join(", ");
+};
 
 const getWarehouseDistrict = (item: any, kind: "source" | "destination") => {
   const prefix = kind === "source" ? "sourceWarehouse" : "destinationWarehouse";
@@ -563,12 +585,16 @@ export default function DeliveryPickupRoutesPage() {
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
       const id=kind==="source"?String(item.sourceWarehouseId||item.warehouseId||item.sourceWarehouseName||"source"):String(item.destinationWarehouseId||item.destinationWarehouseName||item.id);
-      const stored=kind==="source"?item.sourceWarehouseLocation:item.destinationWarehouseLocation;
+      const stored=kind==="source"
+        ? item.sourceWarehouseLocation || item.sourceWarehouse?.location
+        : item.destinationWarehouseLocation || item.destinationWarehouse?.location;
       const district=getWarehouseDistrict(item,kind);
       const coordinateKey=getWarehouseMapCoordinateKey(id,district);
       const point=getWarehouseMapPoint(stored,warehouseMapCoordinates[coordinateKey],district);
       const name=getWarehouseDisplayName(item,kind);
-      const address=kind==="source"?item.sourceWarehouseAddress:item.destinationWarehouseAddress;
+      const address=getWarehouseAddressText(kind==="source"
+        ? item.sourceWarehouseAddress || item.sourceWarehouse?.address
+        : item.destinationWarehouseAddress || item.destinationWarehouse?.address);
       const state=kind==="source"?item.sourceWarehouseState:item.destinationWarehouseState;
       const markerAddress=!point&&district?getDistrictGeocodeQuery(district,state):!point?address||undefined:undefined;
       const old=markers.get(id);
@@ -725,13 +751,13 @@ export default function DeliveryPickupRoutesPage() {
         transfers.forEach((transfer:any) => {
           const sourceId = String(transfer.sourceWarehouseId || transfer.warehouseId || transfer.sourceWarehouseName || "source");
           const sourcePoint = normalizeWarehousePoint(transfer.sourceWarehouseLocation) || normalizeWarehousePoint(transfer.sourceWarehouse?.location);
-          const sourceAddress = String(
+          const sourceAddress = getWarehouseAddressText(
             transfer.sourceWarehouseAddress ||
             transfer.sourceWarehouse?.address ||
             transfer.sourceWarehouseLocation?.address ||
             transfer.warehouseAddress ||
             ""
-          ).trim();
+          );
           const sourceDistrict = getWarehouseDistrict(transfer,"source");
           const sourceState = transfer.sourceWarehouseState || transfer.sourceWarehouse?.state || "";
           const sourceQuery = sourceAddress
@@ -745,12 +771,12 @@ export default function DeliveryPickupRoutesPage() {
 
           const destinationId = String(transfer.destinationWarehouseId || transfer.destinationWarehouseName || "destination");
           const destinationPoint = normalizeWarehousePoint(transfer.destinationWarehouseLocation) || normalizeWarehousePoint(transfer.destinationWarehouse?.location);
-          const destinationAddress = String(
+          const destinationAddress = getWarehouseAddressText(
             transfer.destinationWarehouseAddress ||
             transfer.destinationWarehouse?.address ||
             transfer.destinationWarehouseLocation?.address ||
             ""
-          ).trim();
+          );
           const destinationDistrict = getWarehouseDistrict(transfer,"destination");
           const destinationState = transfer.destinationWarehouseState || transfer.destinationWarehouse?.state || "";
           const destinationQuery = destinationAddress
