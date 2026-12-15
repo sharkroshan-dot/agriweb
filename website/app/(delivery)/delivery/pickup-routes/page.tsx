@@ -701,29 +701,36 @@ export default function DeliveryPickupRoutesPage() {
       return;
     }
     const coordinates = points.map((point:any)=>point.lng+","+point.lat).join(";");
-    fetch("https://router.project-osrm.org/route/v1/driving/"+coordinates+"?overview=false&steps=false")
-      .then((response)=>{if(!response.ok) throw new Error("Driving route service unavailable");return response.json();})
-      .then((data)=>{
-        if(cancelled) return;
-        const route = data?.code === "Ok" ? data?.routes?.[0] : null;
-        if (route && Number.isFinite(Number(route.distance)) && Number.isFinite(Number(route.duration))) {
+    const endpoints = [
+      "https://router.project-osrm.org/route/v1/driving/"+coordinates+"?overview=false&steps=false&alternatives=false",
+      "https://routing.openstreetmap.de/routed-car/route/v1/driving/"+coordinates+"?overview=false&steps=false&alternatives=false",
+    ];
+    const loadDrivingMetrics = async () => {
+      for (const endpoint of endpoints) {
+        try {
+          const response = await fetch(endpoint);
+          if (!response.ok) throw new Error("Driving router returned " + response.status);
+          const data = await response.json();
+          if (cancelled) return;
+          const route = data?.code === "Ok" ? data?.routes?.[0] : null;
+          if (!route || !Number.isFinite(Number(route.distance)) || !Number.isFinite(Number(route.duration))) {
+            throw new Error("No driving route returned");
+          }
           setWarehouseRouteMetrics({routeKey,distanceKm:Number(route.distance)/1000,durationMinutes:Number(route.duration)/60,source:"driving"});
           return;
+        } catch {
+          if (cancelled) return;
         }
-        throw new Error("No driving route returned");
-      })
-      .catch(()=>{
-        if(cancelled) return;
-        if (storedDistanceKm != null || storedDurationMinutes != null) {
-          setWarehouseRouteMetrics({routeKey,distanceKm:storedDistanceKm,durationMinutes:storedDurationMinutes,source:"stored"});
-          return;
-        }
-        let straightLineKm = 0;
-        for (let index=1; index<points.length; index+=1) {
-          straightLineKm += distanceBetweenWarehousePointsKm(points[index-1],points[index]);
-        }
-        setWarehouseRouteMetrics({routeKey,distanceKm:straightLineKm,durationMinutes:null,source:"straight_line"});
-      });
+      }
+      if (cancelled) return;
+      if (storedDistanceKm != null || storedDurationMinutes != null) {
+        setWarehouseRouteMetrics({routeKey,distanceKm:storedDistanceKm,durationMinutes:storedDurationMinutes,source:"stored"});
+        return;
+      }
+      // Do not present straight-line distance as a driving estimate.
+      setWarehouseRouteMetrics({routeKey,distanceKm:null,durationMinutes:null,source:null});
+    };
+    void loadDrivingMetrics();
     return ()=>{cancelled=true;};
   },[selectedWarehouseRoute?.key,selectedWarehouseRoutePointsKey,warehouseMapCoordinates]);
 
