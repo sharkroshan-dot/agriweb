@@ -625,6 +625,20 @@ export default function DeliveryPickupRoutesPage() {
   );
   const selectedWarehouseRouteDisplayPointsKey = selectedWarehouseRouteDisplayPoints
     .map((point:any)=>point.lat+","+point.lng).join("|");
+  // Native Google Maps directions give the transfer map the same road-route
+  // presentation as the farm pickup map, including ordered stops and ETAs.
+  const selectedWarehouseRouteMapUrl = selectedWarehouseRouteDisplayPoints.length > 1
+    ? "https://www.google.com/maps?output=embed&saddr=" +
+      encodeURIComponent(selectedWarehouseRouteDisplayPoints[0].lat + "," + selectedWarehouseRouteDisplayPoints[0].lng) +
+      "&daddr=" +
+      encodeURIComponent(selectedWarehouseRouteDisplayPoints[selectedWarehouseRouteDisplayPoints.length - 1].lat + "," + selectedWarehouseRouteDisplayPoints[selectedWarehouseRouteDisplayPoints.length - 1].lng) +
+      (selectedWarehouseRouteDisplayPoints.length > 2
+        ? "&waypoints=" + encodeURIComponent(selectedWarehouseRouteDisplayPoints.slice(1, -1).map((point:any)=>point.lat + "," + point.lng).join("|"))
+        : "")
+    : "";
+  const selectedWarehouseRouteOpenUrl = selectedWarehouseRouteMapUrl
+    ? selectedWarehouseRouteMapUrl.replace("output=embed&", "")
+    : "";
 
   useEffect(() => {
     let cancelled = false;
@@ -1224,16 +1238,18 @@ export default function DeliveryPickupRoutesPage() {
         <section className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-xl font-bold"><Truck className="h-6 w-6 text-emerald-700"/>Warehouse Transfer Routes</h2><p className="text-sm text-slate-600">Collect at the source warehouse, then visit the assigned destination warehouses.</p></div><div className="flex gap-2"><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live GPS active":"GPS unavailable"}</Badge><Button variant="outline" size="sm" onClick={()=>void warehouseTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
-            <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
-              <InteractiveMap height="100%" zoom={7} center={selectedWarehouseRouteDisplayPoints[0] || (partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7})}
-                markers={selectedWarehouseRouteMarkers}
-                route={selectedWarehouseRoutePoints}
-                drawRoute={Boolean(selectedWarehouseRoute)}
-                // The planned route is warehouse-to-warehouse, not from the
-                // partner's live GPS. GPS remains visible as a separate marker.
-                trackUserLocation={false}
-                userLocation={partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:null}
-                onMarkerClick={(m:any)=>{if(m?.routeKey)setSelectedWarehouseRouteKey(m.routeKey);if(m?.id)setSelectedWarehouseMarkerId(m.id);}} onRouteClick={()=>{}} className="h-full min-h-[420px] w-full rounded-none border-0"/>
+            <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><div className="flex items-center justify-between gap-3"><div><CardTitle className="text-base">Live warehouse route map</CardTitle><p className="mt-1 text-xs text-slate-500">Source warehouse and ordered destination stops</p></div>{selectedWarehouseRouteOpenUrl && <a href={selectedWarehouseRouteOpenUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-semibold text-emerald-700 hover:underline">Open in Maps</a>}</div></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
+              {selectedWarehouseRouteMapUrl ? (
+                <iframe title="Warehouse transfer driving route map" src={selectedWarehouseRouteMapUrl}
+                  className="h-full min-h-[420px] w-full border-0" loading="lazy"
+                  referrerPolicy="no-referrer-when-downgrade"/>
+              ) : (
+                <div className="flex h-full min-h-[420px] flex-col items-center justify-center bg-gradient-to-br from-emerald-50 via-white to-sky-50 px-6 text-center">
+                  <MapPin className="h-9 w-9 text-emerald-700"/>
+                  <p className="mt-3 text-sm font-semibold">Warehouse route locations are not available yet</p>
+                  <p className="mt-1 max-w-sm text-xs leading-5 text-slate-500">The source warehouse and every destination warehouse need valid map coordinates before Google Maps can draw the driving route.</p>
+                </div>
+              )}
               <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow">● Source / Collect</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-red-700 shadow">● Numbered destinations</span><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">● You / Live GPS</span></div>
             </div></CardContent></Card>
             <Card className="flex h-full min-h-[520px] flex-col overflow-hidden border-emerald-200 shadow-sm">
