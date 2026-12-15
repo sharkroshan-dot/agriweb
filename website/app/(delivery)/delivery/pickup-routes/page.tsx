@@ -88,6 +88,28 @@ const getWarehouseMapPoint = (stored: any, districtPoint?: any, district?: strin
   return separationKm > 80 ? resolvedPoint : storedPoint;
 };
 
+const getWarehousePointForTransfer = (
+  item: any,
+  kind: "source" | "destination",
+  districtPoint?: any
+): { lat: number; lng: number } | null => {
+  const isSource = kind === "source";
+  const prefix = isSource ? "sourceWarehouse" : "destinationWarehouse";
+  const nested = isSource ? item?.sourceWarehouse : item?.destinationWarehouse;
+  const location = isSource
+    ? item?.sourceWarehouseLocation || nested?.location
+    : item?.destinationWarehouseLocation || nested?.location;
+  const stored = normalizeWarehousePoint(location) || normalizeWarehousePoint(nested);
+  const latitude = item?.[prefix + "Latitude"] ?? item?.[prefix + "Lat"] ??
+    item?.[prefix + "latitude"] ?? nested?.latitude ?? nested?.lat ??
+    (isSource ? item?.sourceLatitude : item?.destinationLatitude);
+  const longitude = item?.[prefix + "Longitude"] ?? item?.[prefix + "Lng"] ??
+    item?.[prefix + "longitude"] ?? nested?.longitude ?? nested?.lng ?? nested?.lon ??
+    (isSource ? item?.sourceLongitude : item?.destinationLongitude);
+  const scalarPoint = normalizeWarehousePoint({ lat: latitude, lng: longitude });
+  return getWarehouseMapPoint(stored || scalarPoint, districtPoint, getWarehouseDistrict(item, kind));
+};
+
 const getWarehouseAddressText = (value: any): string => {
   if (typeof value === "string") return value.trim();
   if (!value || typeof value !== "object") return "";
@@ -536,13 +558,13 @@ export default function DeliveryPickupRoutesPage() {
     const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
     const sourceDistrict = getWarehouseDistrict(first,"source");
     const sourceCoordinateKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
-    const sourcePoint = getWarehouseMapPoint(first.sourceWarehouseLocation,warehouseMapCoordinates[sourceCoordinateKey],sourceDistrict) || getWarehouseMapPoint(first.sourceWarehouse?.location,warehouseMapCoordinates[sourceCoordinateKey],sourceDistrict);
+    const sourcePoint = getWarehousePointForTransfer(first,"source",warehouseMapCoordinates[sourceCoordinateKey]);
     const stops = rawSelectedDestinationStops;
     const stopPoints = stops.map((stop:any) => {
       const id=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
       const district=getWarehouseDistrict(stop,"destination");
       const coordinateKey=getWarehouseMapCoordinateKey(id,district);
-      return {id,point:getWarehouseMapPoint(stop.destinationWarehouseLocation,warehouseMapCoordinates[coordinateKey],district)||getWarehouseMapPoint(stop.destinationWarehouse?.location,warehouseMapCoordinates[coordinateKey],district)};
+      return {id,point:getWarehousePointForTransfer(stop,"destination",warehouseMapCoordinates[coordinateKey])};
     });
     if (!sourcePoint || !stopPoints.length || stopPoints.some((item:any)=>!item.point)) return () => { cancelled=true; };
     const remaining = [...stopPoints];
@@ -590,7 +612,7 @@ export default function DeliveryPickupRoutesPage() {
         : item.destinationWarehouseLocation || item.destinationWarehouse?.location;
       const district=getWarehouseDistrict(item,kind);
       const coordinateKey=getWarehouseMapCoordinateKey(id,district);
-      const point=getWarehouseMapPoint(stored,warehouseMapCoordinates[coordinateKey],district);
+      const point=getWarehousePointForTransfer(item,kind,warehouseMapCoordinates[coordinateKey]);
       const name=getWarehouseDisplayName(item,kind);
       const address=getWarehouseAddressText(kind==="source"
         ? item.sourceWarehouseAddress || item.sourceWarehouse?.address
@@ -617,14 +639,12 @@ export default function DeliveryPickupRoutesPage() {
     const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
     const sourceDistrict = getWarehouseDistrict(first,"source");
     const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
-    const source = getWarehouseMapPoint(first.sourceWarehouseLocation,warehouseMapCoordinates[sourceKey],sourceDistrict) ||
-      getWarehouseMapPoint(first.sourceWarehouse?.location,warehouseMapCoordinates[sourceKey],sourceDistrict);
+    const source = getWarehousePointForTransfer(first,"source",warehouseMapCoordinates[sourceKey]);
     const destinations = selectedDestinationStops.map((stop:any) => {
       const id = String(stop.destinationWarehouseId || stop.destinationWarehouseName || stop.id);
       const district = getWarehouseDistrict(stop,"destination");
       const key = getWarehouseMapCoordinateKey(id,district);
-      return getWarehouseMapPoint(stop.destinationWarehouseLocation,warehouseMapCoordinates[key],district) ||
-        getWarehouseMapPoint(stop.destinationWarehouse?.location,warehouseMapCoordinates[key],district);
+      return getWarehousePointForTransfer(stop,"destination",warehouseMapCoordinates[key]);
     });
     if (!isPlausibleWarehousePoint(source) || destinations.some((point:any)=>!isPlausibleWarehousePoint(point))) return [];
     return [source,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));

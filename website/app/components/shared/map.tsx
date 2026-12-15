@@ -339,12 +339,15 @@ export function Map({
 
       const drawOsrmFallback = () => {
         const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
-        fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
-          .then((r) => r.json())
+        fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false`)
+          .then((r) => {
+            if (!r.ok) throw new Error("Road routing service returned " + r.status);
+            return r.json();
+          })
           .then((data) => {
             if (cancelled || requestId !== routeRequestId) return;
             const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
-            if (!geom || geom.length === 0) {
+            if (!Array.isArray(geom) || geom.length < 2) {
               drawStraight();
               return;
             }
@@ -455,6 +458,19 @@ export function Map({
     markers
       .filter((m) => m.lat != null && m.lng != null)
       .forEach(addMarker);
+
+    // An explicit planned route must render even when there are no marker
+    // objects (or while address-only markers are still being geocoded).
+    // Fit the viewport to the actual ordered route, not to the driver's GPS.
+    const explicitRoutePoints = route.filter((point) =>
+      Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
+    ).map((point) => ({lat:Number(point.lat),lng:Number(point.lng)}));
+    if (explicitRoutePoints.length > 1) {
+      const bounds = new core.LatLngBounds();
+      explicitRoutePoints.forEach((point) => bounds.extend(point));
+      mapInstance.fitBounds(bounds, 56);
+      drawRouteNow();
+    }
 
     const toGeocode = markers.filter(
       (m) => (m.lat == null || m.lng == null) && m.address
