@@ -384,7 +384,6 @@ export default function DeliveryPickupRoutesPage() {
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
-  const [optimizedWarehouseStopIds, setOptimizedWarehouseStopIds] = useState<string[]>([]);
   const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy?:number} | null>(null);
   const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
   const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
@@ -538,78 +537,23 @@ export default function DeliveryPickupRoutesPage() {
         return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
       })
     : rawSelectedDestinationStops;
-  // Keep the source first, then visit destinations in the nearest driving
-  // order. OSRM may improve the destination order; straight-line distance is
-  // the deterministic fallback when its route optimizer is unavailable.
-  useEffect(() => {
-    let cancelled = false;
-    setOptimizedWarehouseStopIds([]);
-    const first = selectedWarehouseTransfers[0] || {};
-    const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
-    const sourceDistrict = getWarehouseDistrict(first,"source");
-    const sourceCoordinateKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
-    const sourcePoint = getWarehousePointForTransfer(first,"source",warehouseMapCoordinates[sourceCoordinateKey]);
-    const stops = rawSelectedDestinationStops;
-    const stopPoints = stops.map((stop:any) => {
-      const id=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
-      const district=getWarehouseDistrict(stop,"destination");
-      const coordinateKey=getWarehouseMapCoordinateKey(id,district);
-      return {id,point:getWarehousePointForTransfer(stop,"destination",warehouseMapCoordinates[coordinateKey])};
-    });
-    if (!sourcePoint || !stopPoints.length || stopPoints.some((item:any)=>!item.point)) return () => { cancelled=true; };
-    const remaining = [...stopPoints];
-    const nearestFirst: typeof stopPoints = [];
-    let currentPoint = sourcePoint;
-    while (remaining.length) {
-      let nearestIndex = 0;
-      for (let index = 1; index < remaining.length; index += 1) {
-        if (distanceBetweenWarehousePointsKm(currentPoint,remaining[index].point) <
-            distanceBetweenWarehousePointsKm(currentPoint,remaining[nearestIndex].point)) {
-          nearestIndex = index;
-        }
-      }
-      const [nearest] = remaining.splice(nearestIndex,1);
-      nearestFirst.push(nearest);
-      currentPoint = nearest.point;
-    }
-    setOptimizedWarehouseStopIds(nearestFirst.map((item:any)=>item.id));
-    if (stopPoints.length < 2) return () => { cancelled=true; };
-    const coordinates = [sourcePoint,...stopPoints.map((item:any)=>item.point)]
-      .map((point:any)=>point.lng+","+point.lat).join(";");
-    const tripEndpoints = [
-      "https://router.project-osrm.org/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false",
-      "https://routing.openstreetmap.de/routed-car/trip/v1/driving/"+coordinates+"?roundtrip=false&source=first&destination=any&overview=false&steps=false",
-    ];
-    const optimizeDrivingOrder = async () => {
-      for (const endpoint of tripEndpoints) {
-        try {
-          const response = await fetch(endpoint);
-          if (!response.ok) throw new Error("Driving route optimizer returned " + response.status);
-          const data = await response.json();
-          if (cancelled) return;
-          const waypoints=data?.waypoints;
-          if(data?.code!=="Ok"||!Array.isArray(waypoints)||waypoints.length!==stopPoints.length+1) {
-            throw new Error("Driving route optimizer returned incomplete stops");
-          }
-          const ordered=waypoints
-            .map((waypoint:any,inputIndex:number)=>({inputIndex,waypointIndex:Number(waypoint.waypoint_index)}))
-            .filter((item:any)=>item.inputIndex>0&&Number.isFinite(item.waypointIndex))
-            .sort((a:any,b:any)=>a.waypointIndex-b.waypointIndex)
-            .map((item:any)=>stopPoints[item.inputIndex-1]?.id)
-            .filter(Boolean);
-          if(ordered.length!==stopPoints.length) throw new Error("Driving route optimizer returned invalid stop order");
-          setOptimizedWarehouseStopIds(ordered);
-          return;
-        } catch {
-          if (cancelled) return;
-          // Retry with the second public driving router before keeping the
-          // nearest-neighbour fallback order.
-        }
-      }
-    };
-    void optimizeDrivingOrder();
-    return () => { cancelled=true; };
-  }, [selectedWarehouseRoute?.key, warehouseMapCoordinates, rawSelectedDestinationStops.map((stop:any)=>String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id)).join("|")]);
+  // Preserve the actual workflow order on the map and in the operation panel.
+  // Completed stops stay first, the stop currently in transit stays next, and
+  // waiting/assigned destinations follow. Re-optimizing all stops by distance
+  // can move a completed or active stop and make the blue route disagree with
+  // the sequential transfer controls.
+  const getWarehouseStopPriority = (item:any) => {
+    const status=String(item?.status || "").toLowerCase().replace(/[ -]+/g,"_");
+    if (["arrived_at_destination","completed","received_at_destination","destination_warehouse_arrived_pending_receipt"].includes(status)) return 0;
+    if (["in_transit","destination_warehouse_in_transit","destination_warehouse_transfer_in_transit"].includes(status)) return 1;
+    if (["assigned","accepted","partner_assigned","destination_warehouse_transfer_assigned","destination_warehouse_partner_assigned"].includes(status)) return 2;
+    return 3;
+  };
+  const sortWarehouseStopsByWorkflow = (stops:any[]) =>
+    stops.map((stop:any,index:number)=>({stop,index}))
+      .sort((a:any,b:any)=>getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop)||a.index-b.index)
+      .map((entry:any)=>entry.stop);
+  const selectedDestinationStops = sortWarehouseStopsByWorkflow(rawSelectedDestinationStops);
 
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
@@ -751,14 +695,7 @@ export default function DeliveryPickupRoutesPage() {
   const rawOperationDestinationStops = Array.from(new Map(operationWarehouseTransfers.map((item:any)=>[
     String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item
   ])).values());
-  const operationDestinationStops = optimizedWarehouseStopIds.length
-    ? [...rawOperationDestinationStops].sort((a:any,b:any) => {
-        const aId=String(a.destinationWarehouseId||a.destinationWarehouseName||a.id);
-        const bId=String(b.destinationWarehouseId||b.destinationWarehouseName||b.id);
-        const ai=optimizedWarehouseStopIds.indexOf(aId), bi=optimizedWarehouseStopIds.indexOf(bId);
-        return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
-      })
-    : rawOperationDestinationStops;
+  const operationDestinationStops = sortWarehouseStopsByWorkflow(rawOperationDestinationStops);
   // Visit one destination at a time. The next stop opens only after every
   // transfer assigned to the current destination has recorded physical arrival.
   const operationStopRows = operationDestinationStops.map((stop:any) => {
