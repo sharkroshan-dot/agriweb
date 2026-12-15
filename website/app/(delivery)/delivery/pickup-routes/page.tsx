@@ -613,6 +613,18 @@ export default function DeliveryPickupRoutesPage() {
       };
       return stopOrder(a)-stopOrder(b);
     });
+  // The marker list is built from each warehouse's resolved coordinates. Use it
+  // as a resilient route fallback when one transfer record lacks a coordinate
+  // field even though its corresponding map marker has a valid resolved point.
+  const selectedWarehouseRouteDisplayPoints = (
+    selectedWarehouseRoutePoints.length > 1
+      ? selectedWarehouseRoutePoints
+      : selectedWarehouseRouteMarkers
+          .filter((marker:any)=>Number.isFinite(Number(marker.lat))&&Number.isFinite(Number(marker.lng)))
+          .map((marker:any)=>({lat:Number(marker.lat),lng:Number(marker.lng)}))
+  );
+  const selectedWarehouseRouteDisplayPointsKey = selectedWarehouseRouteDisplayPoints
+    .map((point:any)=>point.lat+","+point.lng).join("|");
 
   useEffect(() => {
     let cancelled = false;
@@ -640,7 +652,7 @@ export default function DeliveryPickupRoutesPage() {
     const storedDurationMinutes = storedDurations.length && storedDurations.every((value:any)=>value != null)
       ? storedDurations.reduce((sum:number,value:any)=>sum+Number(value),0)
       : null;
-    const points = selectedWarehouseRoutePoints;
+    const points = selectedWarehouseRouteDisplayPoints;
     if (points.length < 2) {
       setWarehouseRouteMetrics({routeKey,distanceKm:storedDistanceKm,durationMinutes:storedDurationMinutes,source:storedDistanceKm != null || storedDurationMinutes != null ? "stored" : null});
       return;
@@ -677,7 +689,7 @@ export default function DeliveryPickupRoutesPage() {
     };
     void loadDrivingMetrics();
     return ()=>{cancelled=true;};
-  },[selectedWarehouseRoute?.key,selectedWarehouseRoutePointsKey,warehouseMapCoordinates]);
+  },[selectedWarehouseRoute?.key,selectedWarehouseRouteDisplayPointsKey,warehouseMapCoordinates]);
 
   // Bulk actions apply to the entire selected source route, not one map pin.
   const operationWarehouseTransfers = selectedWarehouseTransfers;
@@ -1213,7 +1225,7 @@ export default function DeliveryPickupRoutesPage() {
           <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-xl font-bold"><Truck className="h-6 w-6 text-emerald-700"/>Warehouse Transfer Routes</h2><p className="text-sm text-slate-600">Collect at the source warehouse, then visit the assigned destination warehouses.</p></div><div className="flex gap-2"><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live GPS active":"GPS unavailable"}</Badge><Button variant="outline" size="sm" onClick={()=>void warehouseTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><CardTitle className="text-base">Live warehouse route map</CardTitle></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
-              <InteractiveMap height="100%" zoom={7} center={selectedWarehouseRoutePoints[0] || (partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7})}
+              <InteractiveMap height="100%" zoom={7} center={selectedWarehouseRouteDisplayPoints[0] || (partnerLiveLocation?{lat:partnerLiveLocation.lat,lng:partnerLiveLocation.lng}:{lat:10.9,lng:78.7})}
                 markers={selectedWarehouseRouteMarkers}
                 route={selectedWarehouseRoutePoints}
                 drawRoute={Boolean(selectedWarehouseRoute)}
