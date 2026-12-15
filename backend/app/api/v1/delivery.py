@@ -5348,10 +5348,18 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         parent_order = await order_repository.get_by_id(order_id)
         raw_status = str(shipment.get("transferStatus") or "").strip().lower()
         shipment_status = str(shipment.get("status") or "").strip().lower()
-        if raw_status in {"destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit", "in_transit"} or shipment_status in {"in_transit", "transfer_in_transit"}:
+        if raw_status in {"destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "received_at_destination"} or str((parent_order or {}).get("transferStatus") or "").strip().lower() in {"destination_warehouse_arrived_pending_receipt", "arrived_at_destination", "received_at_destination"}:
+            canonical_status = "arrived_at_destination"
+        elif raw_status in {"destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit", "in_transit"} or shipment_status in {"in_transit", "transfer_in_transit"}:
             canonical_status = "in_transit"
         else:
             canonical_status = "assigned"
+        # A partner-confirmed arrival is authoritative. Recovery from an older
+        # outgoing_stock row must never move an arrived leg backwards to
+        # assigned/in_transit; the destination warehouse receipt is the next step.
+        existing_leg_status = str((existing_leg or {}).get("status") or "").strip().lower()
+        if existing_leg_status in {"arrived_at_destination", "received_at_destination", "destination_warehouse_arrived_pending_receipt"}:
+            canonical_status = "arrived_at_destination"
         recovery_fields = {
             "orderId": ObjectId(order_id),
             "orderNumber": (parent_order or {}).get("orderNumber") or shipment.get("orderNumber") or order_id,
@@ -6090,8 +6098,25 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         if ObjectId.is_valid(order_id):
             await order_repository.update({"_id": ObjectId(order_id)}, {
                 "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                "warehouseFulfillmentStage": "destination_warehouse_arrived_pending_receipt",
+                "transferArrivedAtDestination": now,
                 "updatedAt": now,
             })
+            # Keep shipment recovery data in sync with the confirmed arrival.
+            # Otherwise the GET recovery path can read an older in_transit
+            # outgoing_stock row and regress this transfer back to Start Transfer.
+            outgoing_collection = MongoDB.get_collection("outgoing_stock")
+            await outgoing_collection.update_many(
+                {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                 "warehouseId": {"$in": [leg.get("sourceWarehouseId"), str(leg.get("sourceWarehouseId"))]},
+                 "deletedAt": {"$in": [None, False, ""]}},
+                {"$set": {
+                    "status": "arrived_at_destination",
+                    "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                    "transferArrivedAtDestination": now,
+                    "updatedAt": now,
+                }},
+            )
             order = await order_repository.get_by_id(order_id)
             if order:
                 try:
