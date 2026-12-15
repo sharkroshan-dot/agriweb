@@ -317,55 +317,30 @@ export function Map({
         stopover: true,
       }));
 
-      const drawStraight = () => {
-        if (cancelled || requestId !== routeRequestId || points.length < 2) return;
-        if (routeLineRef.current) return;
-        const line = new _maps.Polyline({
-          path: points,
-          geodesic: true,
-          strokeColor: "#2563EB",
-          strokeWeight: 5,
-          strokeOpacity: 0.9,
-          icons: [{
-            icon: {
-              path: _maps.SymbolPath?.FORWARD_CLOSED_ARROW ?? "M 0,-1 1,1 -1,1 z",
-              scale: 3,
-              strokeColor: "#ffffff",
-              strokeWeight: 1,
-              fillColor: "#1D4ED8",
-              fillOpacity: 1,
-            },
-            offset: "50%",
-            repeat: "120px",
-          }],
-          map: inst,
-        });
-        routeLineRef.current = line;
-        originDrawnRef.current = user || origin;
-      };
-
-      const drawOsrmFallback = () => {
-        // Paint the planned connection immediately. Do not leave the map blank
-        // while the public road-routing service is loading or unavailable.
-        drawStraight();
+      const drawRoadRoute = async () => {
         const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
-        fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false`)
-          .then((r) => {
-            if (!r.ok) throw new Error("Road routing service returned " + r.status);
-            return r.json();
-          })
-          .then((data) => {
+        // Try two OSRM-compatible public driving routers. Never draw a
+        // straight-line polyline as if it were a navigable road route.
+        const endpoints = [
+          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false`,
+          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false`,
+        ];
+        for (const endpoint of endpoints) {
+          try {
+            const response = await fetch(endpoint);
+            if (!response.ok) throw new Error("Driving router returned " + response.status);
+            const data = await response.json();
             if (cancelled || requestId !== routeRequestId) return;
             const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
             const validGeometry = Array.isArray(geom) && geom.length > 1 &&
               geom.every((coordinate: any) => Array.isArray(coordinate) &&
                 Number.isFinite(Number(coordinate[0])) && Number.isFinite(Number(coordinate[1])));
-            if (!validGeometry) return; // Keep the already-visible fallback line.
-            const path = geom.map((coordinate: number[]) => ({ lat: coordinate[1], lng: coordinate[0] }));
+            if (!validGeometry) throw new Error("Driving router returned no road geometry");
+            const path = geom.map((coordinate: number[]) => ({ lat: Number(coordinate[1]), lng: Number(coordinate[0]) }));
             clearRouteLine();
             const line = new _maps.Polyline({
               path,
-              geodesic: true,
+              geodesic: false,
               strokeColor: "#2563EB",
               strokeWeight: 6,
               strokeOpacity: 1,
@@ -373,17 +348,21 @@ export function Map({
               map: inst,
             });
             routeLineRef.current = line;
-            originDrawnRef.current = user || origin;
-          })
-          .catch(() => {
-            // The immediate fallback remains visible if OSRM cannot respond.
-          });
+            originDrawnRef.current = origin;
+            const bounds = new _maps.LatLngBounds();
+            path.forEach((point:any) => bounds.extend(point));
+            inst.fitBounds(bounds, 56);
+            return;
+          } catch (error) {
+            if (cancelled || requestId !== routeRequestId) return;
+            // Try the second road router before reporting that no route exists.
+          }
+        }
+        // Leave the map free of a misleading straight line when both road
+        // routers fail. Warehouse markers remain visible for manual inspection.
+        clearRouteLine();
       };
-
-      // Use the key-free OSRM route directly. Google Directions can return
-      // REQUEST_DENIED when billing or the Directions API is not enabled, and
-      // it logs that failure before its callback reaches our fallback.
-      drawOsrmFallback();
+      void drawRoadRoute();
     };
     drawRouteRef.current = drawRouteNow;
 
