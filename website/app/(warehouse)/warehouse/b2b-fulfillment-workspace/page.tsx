@@ -36,6 +36,20 @@ export default function B2BFulfillmentPage() {
     retry: 1,
   });
   const orderAudit = orderDetailsQuery.data?.data?.order || orderDetailsQuery.data?.order || null;
+  const [issueCategory, setIssueCategory] = useState("payment_discrepancy");
+  const [issueDescription, setIssueDescription] = useState("");
+  const [issueResolutionNotes, setIssueResolutionNotes] = useState<Record<string, string>>({});
+  const issueMutation = useMutation({
+    mutationFn: ({ orderId, payload }: { orderId: string; payload: any }) => api.post(`/b2b/warehouse/orders/${encodeURIComponent(orderId)}/issues`, payload),
+    onSuccess: async () => { toast.success("Issue recorded in B2B order history"); setIssueDescription(""); await orderDetailsQuery.refetch(); },
+    onError: (e: any) => toast.error(e?.response?.data?.detail || e?.message || "Could not record issue"),
+  });
+  const resolveIssueMutation = useMutation({
+    mutationFn: ({ orderId, issueId, resolutionNotes }: { orderId: string; issueId: string; resolutionNotes: string }) => api.patch(`/b2b/warehouse/orders/${encodeURIComponent(orderId)}/issues/${encodeURIComponent(issueId)}/resolve`, { resolutionNotes }),
+    onSuccess: async () => { toast.success("Issue marked as resolved"); await orderDetailsQuery.refetch(); },
+    onError: (e: any) => toast.error(e?.response?.data?.detail || e?.message || "Could not resolve issue"),
+  });
+
   const auditDate = (value: any) => value ? new Date(value).toLocaleString("en-IN") : "Not recorded";
   const auditMoney = (value: any) => `₹${Number(value || 0).toFixed(2)}`;
   const buyerDetails = orderAudit?.businessInfo || orderAudit?.buyerInfo || orderAudit?.buyerDetails || {};
@@ -342,7 +356,21 @@ export default function B2BFulfillmentPage() {
             </div>
             <div className="rounded-lg border border-slate-200 p-3">
               <p className="mb-2 font-semibold text-slate-800">Issues & complaints</p>
-              {[(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().length ? [(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().map((issue:any,index:number)=><div key={index} className="border-t py-2"><p className="font-semibold">{label(issue.type || issue.category || issue.status || "Issue")}</p><p>{issue.description || issue.notes || issue.reason || "No description recorded"}</p><p className="text-slate-500">{auditDate(issue.createdAt || issue.reportedAt)} · {label(issue.status || "open")}</p></div>) : <p className="text-slate-500">No issue or complaint recorded against this order.</p>}
+              {[(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().length ? [(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().map((issue:any,index:number)=><div key={issue.id || issue._id || index} className="border-t py-2">
+                <div className="flex items-center justify-between gap-2"><p className="font-semibold">{label(issue.type || issue.category || issue.status || "Issue")}</p><Badge variant={issue.status === "resolved" ? "success" : "warning"}>{label(issue.status || "open")}</Badge></div>
+                <p>{issue.description || issue.notes || issue.reason || "No description recorded"}</p>
+                <p className="text-slate-500">{auditDate(issue.createdAt || issue.reportedAt)} · Reported by: {issue.reportedBy || "Not recorded"}</p>
+                {issue.resolutionNotes && <p className="mt-1 rounded bg-emerald-50 p-2 text-emerald-800">Resolution: {issue.resolutionNotes} · {auditDate(issue.resolvedAt)}</p>}
+                {issue.status !== "resolved" && issue.id && <div className="mt-2 space-y-2"><Input value={issueResolutionNotes[issue.id] || ""} onChange={e => setIssueResolutionNotes(old => ({...old,[issue.id]:e.target.value}))} placeholder="Warehouse investigation / resolution notes"/><Button size="sm" disabled={resolveIssueMutation.isPending || !String(issueResolutionNotes[issue.id] || "").trim()} onClick={() => resolveIssueMutation.mutate({orderId:selectedOrderId,issueId:String(issue.id),resolutionNotes:String(issueResolutionNotes[issue.id] || "").trim()})}>Mark resolved</Button></div>}
+              </div>) : <p className="text-slate-500">No issue or complaint recorded against this order.</p>}
+              <div className="mt-3 space-y-2 border-t pt-3">
+                <p className="font-semibold text-slate-800">Record a new issue</p>
+                <select className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-xs" value={issueCategory} onChange={e => setIssueCategory(e.target.value)}>
+                  <option value="payment_discrepancy">Payment discrepancy</option><option value="quantity_mismatch">Quantity mismatch</option><option value="quality_damage">Damaged / quality issue</option><option value="incorrect_product">Incorrect product</option><option value="delivery_delay">Delivery delay</option><option value="handover_dispute">Recipient / handover dispute</option><option value="cash_settlement">Cash settlement discrepancy</option><option value="other">Other</option>
+                </select>
+                <textarea className="min-h-20 w-full rounded-md border border-slate-300 p-2 text-xs" maxLength={2000} value={issueDescription} onChange={e => setIssueDescription(e.target.value)} placeholder="Describe the issue and what needs investigation…"/>
+                <Button size="sm" disabled={issueMutation.isPending || !issueDescription.trim()} onClick={() => issueMutation.mutate({orderId:selectedOrderId,payload:{category:issueCategory,description:issueDescription.trim()}})}>Record issue</Button>
+              </div>
             </div>
             <div className="rounded-lg border border-slate-200 p-3">
               <p className="mb-2 font-semibold text-slate-800">Order & fulfillment activity</p>
