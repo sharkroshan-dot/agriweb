@@ -52,6 +52,9 @@ interface Contract {
     replacementQuantityKg?: number;
     originalOrderCancelledId?: string;
     isRescheduledOccurrence?: boolean;
+    fulfillmentOrderId?: string;
+    fulfillmentOrderNumber?: string;
+    fulfillmentStatus?: string;
   }>;
   status: "active" | "pending" | "paused" | "completed" | "cancelled";
   latestDeliveryStatus?: string;
