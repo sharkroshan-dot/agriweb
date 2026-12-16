@@ -377,7 +377,9 @@ export default function DeliveryPickupRoutesPage() {
     queryFn: () => api.get("/delivery/me/b2b-delivery-orders"),
     refetchInterval: 5000,
   });
-  const [b2bProof, setB2bProof] = useState<Record<string, string>>({});
+  const [b2bRecipientName, setB2bRecipientName] = useState<Record<string, string>>({});
+  const [b2bGoodsCondition, setB2bGoodsCondition] = useState<Record<string, "good" | "issue_reported">>({});
+  const [b2bHandoverConfirmed, setB2bHandoverConfirmed] = useState<Record<string, boolean>>({});
   const [b2bCashAmount, setB2bCashAmount] = useState<Record<string, string>>({});
   const [b2bCashReference, setB2bCashReference] = useState<Record<string, string>>({});
   const [b2bCashBusy, setB2bCashBusy] = useState<string>("");
@@ -987,19 +989,37 @@ export default function DeliveryPickupRoutesPage() {
   };
 
   const actOnB2BDelivery = async (order:any,status:"started"|"delivered") => {
+    const orderId = String(order?.id || order?._id || "").trim();
     try {
-      const proof = String(b2bProof[order.id] || "").trim();
-      if (status === "delivered" && !proof) {
-        toast.error("Enter delivery proof or recipient handoff notes before completing this B2B delivery.");
-        return;
+      if (status === "delivered") {
+        const recipientName = String(b2bRecipientName[orderId] || "").trim();
+        if (!recipientName) {
+          toast.error("Enter the name of the person who received the goods.");
+          return;
+        }
+        if (b2bGoodsCondition[orderId] === "issue_reported") {
+          toast.error("A goods issue is selected. Resolve it with the warehouse before completing delivery.");
+          return;
+        }
+        if (!b2bHandoverConfirmed[orderId]) {
+          toast.error("Confirm that the goods were handed over to the named recipient.");
+          return;
+        }
       }
-      await api.put("/delivery/me/b2b-delivery-orders/"+order.id+"/status", undefined, {
-        params: { status, ...(status === "delivered" ? { proof } : {}) },
+      await api.put("/delivery/me/b2b-delivery-orders/"+encodeURIComponent(orderId)+"/status", undefined, {
+        params: {
+          status,
+          ...(status === "delivered" ? {
+            recipient_name: String(b2bRecipientName[orderId] || "").trim(),
+            goods_condition: b2bGoodsCondition[orderId] || "good",
+            handover_confirmed: true,
+          } : {}),
+        },
       });
       toast.success(status === "started" ? "B2B delivery started" : "B2B order delivered to business");
       await b2bDeliveriesQ.refetch();
     } catch (e:any) {
-      toast.error(e?.message || "Unable to update B2B delivery");
+      toast.error(e?.response?.data?.detail || e?.message || "Unable to update B2B delivery");
     }
   };
 
@@ -1289,9 +1309,26 @@ export default function DeliveryPickupRoutesPage() {
                           </div>
                         );
                       })()}
-                      <label className="block text-sm font-medium">Delivery proof / recipient handoff notes</label>
-                      <Input value={b2bProof[order.id] || ""} onChange={e => setB2bProof(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Recipient name, handoff notes, proof reference"/>
-                      <Button disabled={Number(order.amountDue ?? (Number(order.totalAmount || 0) - Number(order.paidAmount || 0))) > 0.009} onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
+                      <div className="space-y-3 rounded-lg border border-emerald-200 bg-white p-3">
+                        <div>
+                          <label className="mb-1 block text-sm font-semibold text-slate-900">Recipient name <span className="text-red-600">*</span></label>
+                          <Input required value={b2bRecipientName[order.id] || ""} onChange={e => setB2bRecipientName(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Enter the person's name who received the goods"/>
+                          <p className="mt-1 text-xs text-slate-500">Required: record the actual person who accepted this order.</p>
+                        </div>
+                        <div className="space-y-2">
+                          <p className="text-sm font-semibold text-slate-900">Goods condition</p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="sm" variant={(b2bGoodsCondition[order.id] || "good") === "good" ? "default" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"good"}))}>Received in good condition</Button>
+                            <Button type="button" size="sm" variant={b2bGoodsCondition[order.id] === "issue_reported" ? "destructive" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"issue_reported"}))}>Issue / damage reported</Button>
+                          </div>
+                          {b2bGoodsCondition[order.id] === "issue_reported" && <p className="text-xs text-amber-800">Delivery completion is paused. Contact the warehouse to resolve the issue before confirming handover.</p>}
+                        </div>
+                        <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-700">
+                          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-700" checked={Boolean(b2bHandoverConfirmed[order.id])} onChange={e => setB2bHandoverConfirmed(previous => ({...previous,[order.id]:e.target.checked}))}/>
+                          <span>I confirm that the goods were handed over to the named recipient.</span>
+                        </label>
+                        <Button disabled={Number(order.amountDue ?? (Number(order.totalAmount || 0) - Number(order.paidAmount || 0))) > 0.009 || !String(b2bRecipientName[order.id] || "").trim() || !b2bHandoverConfirmed[order.id] || b2bGoodsCondition[order.id] === "issue_reported"} onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
+                      </div>
                     </div>
                   )}
                   {order.status === "in_transit" && order.goodsReceipt?.status === "dispute_open" && (
