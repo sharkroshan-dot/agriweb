@@ -152,6 +152,7 @@ export default function BusinessContractsPage() {
   const [periodFilter, setPeriodFilter] = useState("all");
   const [contractStatusTab, setContractStatusTab] = useState("all");
   const [expandedContractId, setExpandedContractId] = useState<string | null>(null);
+  const [activeContractTab, setActiveContractTab] = useState<"orders" | "deliveries" | "shortfall" | "details">("orders");
 
   const loadReplacementOffers = async (contract: Contract, requestedScheduleDate?: string) => {
     const scheduledDate = requestedScheduleDate
@@ -395,12 +396,15 @@ export default function BusinessContractsPage() {
                   <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><div className="flex justify-between text-xs"><span>Progress</span><b>{progress}%</b></div><div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-600" style={{width: progress + "%"}}/></div></div>
                 </div>
                 <div className="flex flex-wrap gap-2 border-b border-slate-200 bg-white px-4 pt-3">
-                  <span className="inline-flex items-center gap-2 border-b-[3px] border-emerald-600 px-3 py-2 text-xs font-semibold text-emerald-800"><Truck className="h-4 w-4"/>Linked Orders ({orders.length})</span>
-                  <span className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-500"><CalendarDays className="h-4 w-4"/>Daily Deliveries</span>
-                  <span className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-500"><ArrowLeftRight className="h-4 w-4"/>Shortfall & Replacement</span>
-                  <span className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-500"><FileSignature className="h-4 w-4"/>Contract Details</span>
+                  {([
+                    ["orders", <Truck className="h-4 w-4"/>, `Linked Orders (${orders.length})`],
+                    ["deliveries", <CalendarDays className="h-4 w-4"/>, "Daily Deliveries"],
+                    ["shortfall", <ArrowLeftRight className="h-4 w-4"/>, "Shortfall & Replacement"],
+                    ["details", <FileSignature className="h-4 w-4"/>, "Contract Details"],
+                  ] as const).map(([tab, icon, label]) => <button key={tab} onClick={() => setActiveContractTab(tab)} className={`inline-flex items-center gap-2 rounded-t-md px-3 py-2 text-xs font-semibold ${activeContractTab === tab ? "border-b-[3px] border-emerald-600 bg-emerald-50 text-emerald-800" : "text-slate-500 hover:bg-slate-50"}`}>{icon}{label}</button>)}
                 </div>
                 <div className="px-4 pb-4">
+                {activeContractTab === "details" && <>
                 <div className="mt-3 grid w-full gap-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-2">
                   <div className="flex items-center gap-3 rounded-md bg-white p-3">
                     <CalendarRange className="h-5 w-5 shrink-0 text-emerald-700"/>
@@ -416,6 +420,8 @@ export default function BusinessContractsPage() {
                     <span>Schedule: {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
                   </div>
                 </div>
+                </>}
+                {activeContractTab === "orders" && <>
                 <div className="mt-3 w-full overflow-hidden rounded-lg border border-slate-200 bg-white">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-3 py-2">
                     <div><p className="text-sm font-semibold text-slate-900">Linked orders</p><p className="text-xs text-slate-500">Actual B2B orders generated from this recurring contract</p></div>
@@ -435,6 +441,8 @@ export default function BusinessContractsPage() {
                     </table></div>
                   ) : <p className="px-3 py-4 text-xs text-slate-500">No scheduled orders have been generated for this contract yet. Farmer confirmation and packed stock are required before order generation.</p>}
                 </div>
+                </>}
+                {(activeContractTab === "deliveries" || activeContractTab === "shortfall") && <>
                 {c.deliveryHistory && c.deliveryHistory.length > 0 && (
                   <div className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 p-3">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -540,6 +548,8 @@ export default function BusinessContractsPage() {
                     </div>
                   </div>
                 )}
+                </>}
+                {activeContractTab === "shortfall" && <>
                 {["shortage", "backup_required", "partial_approved"].includes(String(c.latestDeliveryStatus || "").toLowerCase())
                   && !c.deliveryHistory?.some((delivery) => delivery.scheduledDate === c.latestDeliveryDate
                     && ["shortage", "backup_required", "partial_approved"].includes(String(delivery.status || "").toLowerCase()))
@@ -716,6 +726,7 @@ export default function BusinessContractsPage() {
                     )}
                   </div>
                 )}
+                </>}
                 </div>
               </CardContent>
             </Card>
