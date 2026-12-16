@@ -1126,19 +1126,22 @@ export default function BusinessOrdersPage() {
                             {payingId === order.id ? "Processing…" : "Pay online"}
                           </Button>
                         ) : null}
-                        {order.status === "delivered" && !order.goodsReceipt ? (
+                        {order.status === "in_transit" && order.finalDeliveryStartedAt && !order.goodsReceipt ? (
                           <Button size="sm" onClick={() => setGoodsReceiptFor(order)}>
-                            <ClipboardCheck className="h-4 w-4" /> Inspect delivery
+                            <ClipboardCheck className="h-4 w-4" /> Inspect & confirm received
                           </Button>
                         ) : null}
-                        {order.status === "delivered" && ["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
+                        {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" ? (
+                          <Badge variant="success">Buyer confirmed · awaiting delivery partner handover</Badge>
+                        ) : null}
+                        {["in_transit", "delivered"].includes(order.status) && ["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                           <Button size="sm" variant="outline" onClick={() => setGoodsReceiptDisputeFor(order)}>
                             <AlertTriangle className="h-4 w-4" /> {order.goodsReceipt?.status === "response_received" ? "Review supplier response" : "Review dispute"}
                           </Button>
                         ) : null}
-                        {order.status === "delivered" && order.goodsReceipt?.status === "resolved" ? (
+                        {order.status === "delivered" && ["accepted", "resolved"].includes(String(order.goodsReceipt?.status || "")) ? (
                           <Button size="sm" disabled={updateMutation.isPending} onClick={() => updateMutation.mutate({ id: order.id, payload: { status: "completed" } })}>
-                            <CheckCircle className="h-4 w-4" /> Confirm final receipt
+                            <CheckCircle className="h-4 w-4" /> Confirm final receipt & complete
                           </Button>
                         ) : null}
                         {order.status === "completed" ? (
