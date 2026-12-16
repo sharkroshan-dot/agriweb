@@ -1109,7 +1109,8 @@ export default function BusinessOrdersPage() {
               const codOrder = isCashOnDeliveryOrder(order);
               const deliveryMethod = String(order.deliveryMethod || "Not assigned").replace(/_/g, " ");
               return (
-                <Card key={order.id} ref={(element) => { orderCardRefs.current[String(order.id || order._id || "")] = element; }} className={"border-slate-200 shadow-sm transition-shadow hover:shadow-md " + (requestedOrderId && (String(order.id || order._id || "") === requestedOrderId || String(order.orderNumber || "") === requestedOrderId) ? "ring-2 ring-emerald-500 ring-offset-2" : "")}>
+                <div ref={(element) => { orderCardRefs.current[String(order.id || order._id || "")] = element; }} className={requestedOrderId && (String(order.id || order._id || "") === requestedOrderId || String(order.orderNumber || "") === requestedOrderId) ? "rounded-xl ring-2 ring-emerald-500 ring-offset-2" : ""}>
+                <Card key={order.id} className="border-slate-200 shadow-sm transition-shadow hover:shadow-md">
                   <CardContent className="space-y-4 p-4 sm:p-5">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1.5">
@@ -1403,6 +1404,7 @@ export default function BusinessOrdersPage() {
                     ) : null}
                   </CardContent>
                 </Card>
+                </div>
               );
             })}
           </div>
