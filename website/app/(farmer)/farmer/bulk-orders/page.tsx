@@ -343,16 +343,27 @@ export default function FarmerBulkOrdersPage() {
   useEffect(() => {
     if (!targetB2bOrderId) return;
     setTab("b2b");
+    // A deep-linked order must never be hidden by a previously selected filter.
     setB2bFilter("");
     if (b2bLoading) return;
+
     const matchingOrder = b2bOrders.find((order: any) =>
       String(order.id || order._id || order.orderId || "") === targetB2bOrderId
     );
     if (!matchingOrder) return;
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById("b2b-order-" + targetB2bOrderId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+
+    // Wait for the B2B tab and its order cards to render before scrolling.
+    let secondFrame = 0;
+    const firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        const target = document.getElementById("b2b-order-" + targetB2bOrderId);
+        target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
     });
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      if (secondFrame) window.cancelAnimationFrame(secondFrame);
+    };
   }, [targetB2bOrderId, b2bLoading, b2bOrders]);
 
   if (bulkLoading || b2bLoading || eventFulfillmentLoading) {
@@ -697,7 +708,11 @@ export default function FarmerBulkOrdersPage() {
               {visibleB2bOrders.map((o: any) => {
                 const next = nextOfB2b(o.status);
                 return (
-                  <Card key={o.id}>
+                  <Card
+                    key={String(o.id || o._id || o.orderId || o.orderNumber)}
+                    id={targetB2bOrderId && String(o.id || o._id || o.orderId || "") === targetB2bOrderId ? "b2b-order-" + targetB2bOrderId : undefined}
+                    className={targetB2bOrderId && String(o.id || o._id || o.orderId || "") === targetB2bOrderId ? "scroll-mt-24 border-2 border-emerald-500 bg-emerald-50/40 shadow-lg ring-2 ring-emerald-100" : "scroll-mt-24"}
+                  >
                     <CardContent className="space-y-3 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>

@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   RefreshCw,
   ClipboardCheck,
+  Search,
 } from "lucide-react";
 import { api } from "../../../../lib/api/client";
 import { formatPrice } from "../../../../lib/utils";
@@ -430,13 +431,19 @@ export default function FarmerB2bContractsPage() {
               })}
             </div>
             <div className="w-full xl:max-w-sm">
-              <input
-                value={contractSearch}
-                onChange={(event) => setContractSearch(event.target.value)}
-                placeholder="Search contract ID or product..."
-                aria-label="Search recurring supply contracts"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-              />
+              <div className="relative">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  value={contractSearch}
+                  onChange={(event) => setContractSearch(event.target.value)}
+                  placeholder="Search contract ID or product..."
+                  aria-label="Search recurring supply contracts"
+                  className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                />
+              </div>
             </div>
           </div>
           <p className="mt-3 text-xs text-slate-500">
