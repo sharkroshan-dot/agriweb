@@ -7573,6 +7573,8 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             "scheduledDeliveryDate": order.get("scheduledDeliveryDate"),
             "productName": order.get("productName") or public_contract.get("cropName"),
             "quantityKg": float(order.get("quantityKg") or 0),
+            "confirmedQuantityKg": float(order.get("confirmedQuantityKg") or order.get("approvedQuantityKg") or order.get("quantityKg") or 0),
+            "packedQuantityKg": float(order.get("packedQuantityKg") or 0),
             "deliveredQuantityKg": float(order.get("deliveredQuantityKg") or 0),
             "status": order.get("status"),
             "isReplacementSupply": bool(order.get("isReplacementSupply")),

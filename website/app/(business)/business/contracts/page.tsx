@@ -9,10 +9,21 @@ import {
   CheckCircle2,
   Clock,
   CalendarRange,
+  CalendarDays,
   IndianRupee,
   Users,
   AlertTriangle,
   ExternalLink,
+  Truck,
+  Package,
+  MapPin,
+  Search,
+  RefreshCw,
+  Eye,
+  ChevronDown,
+  BarChart3,
+  Handshake,
+  ArrowLeftRight,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { formatPrice } from "../../../lib/utils";
@@ -41,6 +52,8 @@ interface Contract {
     scheduledDeliveryDate?: string;
     productName?: string;
     quantityKg?: number;
+    confirmedQuantityKg?: number;
+    packedQuantityKg?: number;
     deliveredQuantityKg?: number;
     status?: string;
     isReplacementSupply?: boolean;
@@ -134,6 +147,14 @@ export default function BusinessContractsPage() {
   const [replacementMeta, setReplacementMeta] = useState<ReplacementMeta | null>(null);
   const [replacementLoading, setReplacementLoading] = useState(false);
   const [replacementRankingMode, setReplacementRankingMode] = useState<"rate" | "quantity" | "combined">("combined");
+  const [contractSearch, setContractSearch] = useState("");
+  const [productFilter, setProductFilter] = useState("all");
+  const [farmerFilter, setFarmerFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [periodFilter, setPeriodFilter] = useState("all");
+  const [contractStatusTab, setContractStatusTab] = useState("all");
+  const [expandedContractId, setExpandedContractId] = useState<string | null>(null);
+  const [activeContractTab, setActiveContractTab] = useState<"orders" | "deliveries" | "shortfall" | "details">("orders");
 
   const loadReplacementOffers = async (contract: Contract, requestedScheduleDate?: string) => {
     const scheduledDate = requestedScheduleDate
@@ -269,32 +290,65 @@ export default function BusinessContractsPage() {
   }, [requestedReplacementContractId, requestedReplacementDate, apiContracts]);
 
   const contracts: Contract[] = apiContracts.map((c: any) => ({ ...c, id: c._id || c.id }));
-  const monthlyTotal = contracts.filter((c) => c.status === "active").reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0), 0);
-  const committedMonthly = contracts.filter((c) => c.status === "active").reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0) * Number(c.pricePerKg ?? 0), 0);
+  const isAttention = (c: Contract) => c.deliveryHistory?.some((d) => ["shortage", "backup_required", "partial_approved", "replacement_assigned"].includes(String(d.status || "").toLowerCase())) || ["shortage", "backup_required", "partial_approved"].includes(String(c.latestDeliveryStatus || "").toLowerCase());
+  const activeContracts = contracts.filter((c) => c.status === "active");
+  const monthlyQuantity = (c: Contract) => {
+    const qty = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
+    const frequency = String(c.frequency || "monthly").toLowerCase();
+    const interval = Math.max(1, Number(c.recurrenceInterval || 1));
+    if (frequency === "daily") return qty * 30 / interval;
+    if (frequency === "weekly") return qty * 4.33 / interval;
+    return qty / interval;
+  };
+  const monthlyTotal = activeContracts.reduce((sum, c) => sum + monthlyQuantity(c), 0);
+  const committedMonthly = activeContracts.reduce((sum, c) => sum + monthlyQuantity(c) * Number(c.pricePerKg || 0), 0);
+  const allOrders = contracts.flatMap((c) => c.linkedOrders || []);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const ordersDueToday = allOrders.filter((o) => String(o.scheduledDeliveryDate || "").slice(0, 10) === todayKey && !["delivered", "completed", "cancelled"].includes(String(o.status || "").toLowerCase())).length;
+  const inDeliveryCount = allOrders.filter((o) => ["in_transit", "dispatched", "out_for_delivery", "delivery_in_transit"].includes(String(o.status || "").toLowerCase())).length;
+  const attentionCount = contracts.filter(isAttention).length;
+  const products = Array.from(new Set(contracts.map((c) => c.cropName).filter(Boolean)));
+  const farmers = Array.from(new Set(contracts.map((c) => c.farmerName).filter(Boolean)));
+  const filteredContracts = contracts.filter((c) => {
+    const searchable = [c.contractNumber, c.cropName, c.farmerName, ...(c.linkedOrders || []).map((o) => o.orderNumber || o.id)].join(" ").toLowerCase();
+    if (contractSearch.trim() && !searchable.includes(contractSearch.trim().toLowerCase())) return false;
+    if (productFilter !== "all" && c.cropName !== productFilter) return false;
+    if (farmerFilter !== "all" && c.farmerName !== farmerFilter) return false;
+    if (statusFilter !== "all" && c.status !== statusFilter) return false;
+    if (contractStatusTab === "active" && c.status !== "active") return false;
+    if (contractStatusTab === "attention" && !isAttention(c)) return false;
+    if (contractStatusTab === "completed" && c.status !== "completed") return false;
+    if (periodFilter === "current" && c.endDate && new Date(c.endDate).getTime() < Date.now()) return false;
+    if (periodFilter === "expired" && (!c.endDate || new Date(c.endDate).getTime() >= Date.now())) return false;
+    return true;
+  });
 
   return (
     <div className="space-y-6">
       <div className="business-page-header flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Supply Contracts</h1>
-          <p className="text-gray-500">Recurring RFQs become contracts after a quote is accepted. Farmers must accept contracts before scheduled orders can be generated.</p>
-        </div>
+        <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Supply Contracts</h1><p className="mt-1 text-sm text-slate-500">Manage recurring supply agreements, view generated orders, deliveries and resolve shortfalls.</p></div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={generateDueMutation.isPending} onClick={() => generateDueMutation.mutate()}>
-            {generateDueMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarRange className="mr-2 h-4 w-4" />}
-            Generate Due Orders
-          </Button>
-          <Button onClick={() => window.location.assign("/business/rfqs")}>
-            <Plus className="mr-2 h-4 w-4" /> Create Recurring RFQ
-          </Button>
+          <Button variant="outline" className="border-emerald-600 text-emerald-800" disabled={generateDueMutation.isPending} onClick={() => generateDueMutation.mutate()}>{generateDueMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarDays className="mr-2 h-4 w-4" />}Generate Due Orders</Button>
+          <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => window.location.assign("/business/rfqs")}><Plus className="mr-2 h-4 w-4" /> Create Recurring RFQ</Button>
         </div>
       </div>
-
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Active contracts</p><p className="mt-1 text-2xl font-bold text-emerald-700">{contracts.filter((c) => c.status === "active").length}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Linked orders</p><p className="mt-1 text-2xl font-bold text-blue-700">{contracts.reduce((sum, c) => sum + (c.linkedOrders?.length || 0), 0)}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Needs attention</p><p className="mt-1 text-2xl font-bold text-amber-700">{contracts.filter((c) => c.deliveryHistory?.some((d) => ["shortage", "backup_required", "partial_approved"].includes(String(d.status || "").toLowerCase()))).length}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Committed supply / month</p><p className="mt-1 text-2xl font-bold text-slate-900">{monthlyTotal} kg</p><p className="text-xs text-slate-500">{formatPrice(committedMonthly)} committed spend</p></CardContent></Card>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <Card className="border-emerald-100 bg-emerald-50"><CardContent className="flex items-center gap-3 p-3"><Handshake className="h-7 w-7 text-emerald-700"/><div><p className="text-xs text-emerald-800">Active Contracts</p><p className="text-2xl font-bold">{activeContracts.length}</p></div></CardContent></Card>
+        <Card className="border-blue-100 bg-blue-50"><CardContent className="flex items-center gap-3 p-3"><CalendarDays className="h-7 w-7 text-blue-700"/><div><p className="text-xs text-blue-800">Orders Due Today</p><p className="text-2xl font-bold">{ordersDueToday}</p></div></CardContent></Card>
+        <Card className="border-green-100 bg-green-50"><CardContent className="flex items-center gap-3 p-3"><Truck className="h-7 w-7 text-green-700"/><div><p className="text-xs text-green-800">In Delivery</p><p className="text-2xl font-bold">{inDeliveryCount}</p></div></CardContent></Card>
+        <Card className="border-amber-200 bg-amber-50"><CardContent className="flex items-center gap-3 p-3"><AlertTriangle className="h-7 w-7 text-amber-700"/><div><p className="text-xs text-amber-900">Needs Attention</p><p className="text-2xl font-bold">{attentionCount}</p></div></CardContent></Card>
+        <Card className="border-emerald-100 bg-emerald-50"><CardContent className="flex items-center gap-3 p-3"><Package className="h-7 w-7 text-emerald-700"/><div><p className="text-xs text-emerald-800">Committed (Month)</p><p className="text-2xl font-bold">{Number(monthlyTotal.toFixed(1))} kg</p><p className="text-[10px] text-slate-500">{formatPrice(committedMonthly)} estimated spend</p></div></CardContent></Card>
+      </div>
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 pb-2">
+        {([["all","All Contracts (" + contracts.length + ")"],["active","Active (" + activeContracts.length + ")"],["attention","Needs Attention (" + attentionCount + ")"],["completed","Completed (" + contracts.filter((c) => c.status === "completed").length + ")"]] as const).map(([key,label]) => <button key={key} onClick={() => setContractStatusTab(key)} className={"rounded-t-lg px-4 py-2 text-sm font-semibold " + (contractStatusTab === key ? "border-b-[3px] border-emerald-600 bg-emerald-50 text-emerald-800" : "text-slate-600 hover:bg-slate-50")}>{label}</button>)}
+      </div>
+      <div className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 md:grid-cols-12">
+        <div className="relative md:col-span-4"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input value={contractSearch} onChange={(e) => setContractSearch(e.target.value)} placeholder="Search contract ID, order ID, product, farmer..." className="h-10 w-full rounded-md border border-slate-300 pl-9 pr-3 text-sm outline-none focus:border-emerald-600"/></div>
+        <select value={productFilter} onChange={(e) => setProductFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-2"><option value="all">Product: All</option>{products.map((p) => <option key={p} value={p}>{p}</option>)}</select>
+        <select value={farmerFilter} onChange={(e) => setFarmerFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-2"><option value="all">Farmer: All</option>{farmers.map((f) => <option key={f} value={f}>{f}</option>)}</select>
+        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-1"><option value="all">Status: All</option>{["active","pending","paused","completed","cancelled"].map((v) => <option key={v} value={v}>{v}</option>)}</select>
+        <select value={periodFilter} onChange={(e) => setPeriodFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-2"><option value="all">Contract Period</option><option value="current">Current</option><option value="expired">Expired</option></select>
+        <Button variant="outline" className="h-10 md:col-span-1" onClick={() => {setContractSearch("");setProductFilter("all");setFarmerFilter("all");setStatusFilter("all");setPeriodFilter("all");setContractStatusTab("all");}}><RefreshCw className="mr-1 h-4 w-4"/>Reset</Button>
       </div>
 
       {isLoading ? (
@@ -308,38 +362,54 @@ export default function BusinessContractsPage() {
             <p className="mt-3 text-sm text-slate-500">No contracts yet. Create one to lock in supply for months ahead.</p>
           </CardContent>
         </Card>
+      ) : filteredContracts.length === 0 ? (
+        <Card><CardContent className="py-12 text-center text-sm text-slate-500">No contracts match these filters. Reset filters to see all contracts.</CardContent></Card>
       ) : (
         <div className="space-y-3">
-          {contracts.map((c) => (
-            <Card key={c.id}>
-              <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-                    <FileSignature className="h-5 w-5" />
+          {filteredContracts.map((c) => {
+            const orders = c.linkedOrders || [];
+            const frequency = String(c.frequency || "monthly").toLowerCase();
+            const interval = Math.max(1, Number(c.recurrenceInterval || 1));
+            const perDelivery = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
+            const committed = frequency === "daily" ? perDelivery * 30 / interval : frequency === "weekly" ? perDelivery * 4.33 / interval : perDelivery / interval;
+            const monthKey = new Date().toISOString().slice(0, 7);
+            const delivered = orders.filter((order) => String(order.scheduledDeliveryDate || "").slice(0, 7) === monthKey).reduce((sum, order) => sum + Number(order.deliveredQuantityKg || 0), 0);
+            const remaining = Math.max(0, committed - delivered);
+            const progress = committed > 0 ? Math.min(100, Math.round(delivered / committed * 100)) : 0;
+            const area = [c.deliveryDistrict, c.deliveryCity].filter(Boolean).join(", ") || "Delivery area not recorded";
+            return (
+            <Card key={c.id} className="overflow-hidden border border-emerald-200 shadow-sm">
+              <CardContent className="p-0">
+                <div className="flex flex-wrap items-center gap-3 p-4">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-3xl">🥬</div>
+                  <div className="min-w-[150px] flex-1">
+                    <div className="flex flex-wrap items-center gap-2"><span className="text-base font-bold text-slate-900">{c.contractNumber}</span><Badge variant="outline">{c.cropName}</Badge>{c.status === "active" && <Badge variant="success">Active</Badge>}{c.status === "pending" && <Badge variant="warning">Awaiting farmer</Badge>}{c.status === "completed" && <Badge variant="secondary">Completed</Badge>}{c.status === "paused" && <Badge variant="warning">Paused</Badge>}</div>
+                    <p className="text-sm font-semibold text-slate-700">{c.cropName}</p>
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-mono text-sm font-semibold">{c.contractNumber}</p>
-                      <Badge variant="outline">{c.cropName}</Badge>
-                      {c.status === "active" && <Badge variant="success"><CheckCircle2 className="mr-1 h-3 w-3" /> Active</Badge>}
-                      {c.status === "pending" && <Badge variant="warning"><Clock className="mr-1 h-3 w-3" /> Awaiting farmer</Badge>}
-                      {c.status === "paused" && <Badge variant="warning">Paused</Badge>}
-                      {c.status === "completed" && <Badge variant="secondary">Completed</Badge>}
-                      {c.status === "cancelled" && <Badge variant="destructive">Cancelled</Badge>}
-                    </div>
-                    <p className="mt-0.5 truncate text-sm text-gray-500">{c.farmerName}</p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {c.deliveryDistrict || c.deliveryCity ? `Delivery: ${[c.deliveryDistrict, c.deliveryCity].filter(Boolean).join(", ")}` : "Delivery destination recorded on the contract"}
-                      {c.endDate ? ` · Ends ${new Date(c.endDate).toLocaleDateString("en-IN")}` : ""}
-                    </p>
-                  </div>
+                  <div className="hidden min-w-[130px] items-center gap-2 lg:flex"><Users className="h-4 w-4 text-slate-400"/><div><p className="text-[10px] text-slate-400">Supplier / Farmer</p><p className="text-sm font-semibold">{c.farmerName}</p></div></div>
+                  <div className="hidden min-w-[130px] items-center gap-2 lg:flex"><MapPin className="h-4 w-4 text-slate-400"/><div><p className="text-[10px] text-slate-400">Delivery Area</p><p className="text-sm font-semibold">{area}</p></div></div>
+                  <div className="hidden min-w-[110px] items-center gap-2 lg:flex"><Truck className="h-4 w-4 text-slate-400"/><div><p className="text-[10px] text-slate-400">Recurring Schedule</p><p className="text-sm font-semibold capitalize">{c.frequency || "Daily"}</p></div></div>
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2"><CalendarDays className="h-4 w-4 text-slate-500"/><div><p className="text-[10px] text-slate-500">Start Date</p><p className="text-xs font-semibold">{c.startDate ? new Date(c.startDate).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "—"}</p></div></div>
+                  <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2"><CalendarDays className="h-4 w-4 text-emerald-700"/><div><p className="text-[10px] text-slate-500">End Date</p><p className="text-xs font-semibold">{c.endDate ? new Date(c.endDate).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "Not set"}</p></div></div>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-gray-600">
-                  <span className="flex items-center gap-1"><IndianRupee className="h-4 w-4 text-emerald-600" /> {c.pricePerKg}/kg</span>
-                  <span className="flex items-center gap-1"><Users className="h-4 w-4 text-blue-600" /> {Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0)} kg / delivery</span>
-                  <span className="flex items-center gap-1"><CalendarRange className="h-4 w-4 text-amber-600" /> {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
-                  {c.nextDeliveryAt && <span className="text-xs text-slate-500">Next delivery: {new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</span>}
+                <div className="grid gap-2 border-y border-emerald-100 bg-emerald-50/70 sm:grid-cols-2 lg:grid-cols-6">
+                  <div className="flex items-center gap-2 p-3"><BarChart3 className="h-5 w-5 text-emerald-700"/><span className="text-sm font-bold">Contract Summary</span></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Rate</p><p className="text-sm font-bold">₹{Number(c.pricePerKg || 0)} / kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Committed Qty</p><p className="text-sm font-bold">{committed} kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Delivered Qty</p><p className="text-sm font-bold text-emerald-800">{delivered} kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Remaining Qty</p><p className="text-sm font-bold">{remaining} kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><div className="flex justify-between text-xs"><span>Progress</span><b>{progress}%</b></div><div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-600" style={{width: progress + "%"}}/></div></div>
                 </div>
+                <div className="flex flex-wrap gap-2 border-b border-slate-200 bg-white px-4 pt-3">
+                  {([
+                    ["orders", <Truck className="h-4 w-4"/>, `Linked Orders (${orders.length})`],
+                    ["deliveries", <CalendarDays className="h-4 w-4"/>, "Daily Deliveries"],
+                    ["shortfall", <ArrowLeftRight className="h-4 w-4"/>, "Shortfall & Replacement"],
+                    ["details", <FileSignature className="h-4 w-4"/>, "Contract Details"],
+                  ] as const).map(([tab, icon, label]) => <button key={tab} onClick={() => setActiveContractTab(tab)} className={`inline-flex items-center gap-2 rounded-t-md px-3 py-2 text-xs font-semibold ${activeContractTab === tab ? "border-b-[3px] border-emerald-600 bg-emerald-50 text-emerald-800" : "text-slate-500 hover:bg-slate-50"}`}>{icon}{label}</button>)}
+                </div>
+                <div className="px-4 pb-4">
+                {activeContractTab === "details" && <>
                 <div className="mt-3 grid w-full gap-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-2">
                   <div className="flex items-center gap-3 rounded-md bg-white p-3">
                     <CalendarRange className="h-5 w-5 shrink-0 text-emerald-700"/>
@@ -355,6 +425,8 @@ export default function BusinessContractsPage() {
                     <span>Schedule: {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
                   </div>
                 </div>
+                </>}
+                {activeContractTab === "orders" && <>
                 <div className="mt-3 w-full overflow-hidden rounded-lg border border-slate-200 bg-white">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-3 py-2">
                     <div><p className="text-sm font-semibold text-slate-900">Linked orders</p><p className="text-xs text-slate-500">Actual B2B orders generated from this recurring contract</p></div>
@@ -362,18 +434,22 @@ export default function BusinessContractsPage() {
                   </div>
                   {c.linkedOrders && c.linkedOrders.length > 0 ? (
                     <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-500"><tr><th className="px-3 py-2">Order ID</th><th className="px-3 py-2">Scheduled date</th><th className="px-3 py-2">Product</th><th className="px-3 py-2">Required</th><th className="px-3 py-2">Delivered</th><th className="px-3 py-2">Order status</th></tr></thead>
+                      <thead className="bg-slate-50 text-slate-500"><tr><th className="px-3 py-2">Order ID</th><th className="px-3 py-2">Scheduled Date</th><th className="px-3 py-2">Product</th><th className="px-3 py-2">Required Qty</th><th className="px-3 py-2">Confirmed Qty</th><th className="px-3 py-2">Packed Qty</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Action</th></tr></thead>
                       <tbody>{c.linkedOrders.map((order) => <tr key={order.id} className="border-t">
                         <td className="px-3 py-2 font-semibold text-blue-700">{order.orderNumber || order.id}</td>
                         <td className="px-3 py-2">{order.scheduledDeliveryDate ? new Date(String(order.scheduledDeliveryDate).slice(0,10) + "T00:00:00").toLocaleDateString("en-IN") : "—"}</td>
                         <td className="px-3 py-2">{order.productName || c.cropName}</td>
                         <td className="px-3 py-2">{Number(order.quantityKg || 0)} kg</td>
-                        <td className="px-3 py-2">{Number(order.deliveredQuantityKg || 0)} kg</td>
-                        <td className="px-3 py-2"><Badge variant={["delivered","completed"].includes(String(order.status || "").toLowerCase()) ? "success" : ["cancelled"].includes(String(order.status || "").toLowerCase()) ? "destructive" : "secondary"}>{String(order.status || "unknown").replace(/_/g," ")}</Badge>{order.isReplacementSupply && <span className="ml-1 text-amber-700">Replacement</span>}</td>
+                        <td className="px-3 py-2">{Number(order.confirmedQuantityKg ?? order.quantityKg ?? 0)} kg</td>
+                        <td className="px-3 py-2">{Number(order.packedQuantityKg ?? 0)} kg</td>
+                        <td className="px-3 py-2"><Badge variant={["delivered","completed"].includes(String(order.status || "").toLowerCase()) ? "success" : ["cancelled"].includes(String(order.status || "").toLowerCase()) ? "destructive" : ["shortage","partial_approved","replacement_assigned"].includes(String(order.status || "").toLowerCase()) ? "warning" : "secondary"}>{String(order.status || "unknown").replace(/_/g," ")}</Badge>{order.isReplacementSupply && <span className="ml-1 text-amber-700">Replacement</span>}</td>
+                        <td className="px-3 py-2"><Button size="sm" variant="outline" onClick={() => window.location.assign("/business/orders")}><Eye className="mr-1 h-3 w-3"/>View</Button></td>
                       </tr>)}</tbody>
                     </table></div>
                   ) : <p className="px-3 py-4 text-xs text-slate-500">No scheduled orders have been generated for this contract yet. Farmer confirmation and packed stock are required before order generation.</p>}
                 </div>
+                </>}
+                {(activeContractTab === "deliveries" || activeContractTab === "shortfall") && <>
                 {c.deliveryHistory && c.deliveryHistory.length > 0 && (
                   <div className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 p-3">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -479,6 +555,8 @@ export default function BusinessContractsPage() {
                     </div>
                   </div>
                 )}
+                </>}
+                {activeContractTab === "shortfall" && <>
                 {["shortage", "backup_required", "partial_approved"].includes(String(c.latestDeliveryStatus || "").toLowerCase())
                   && !c.deliveryHistory?.some((delivery) => delivery.scheduledDate === c.latestDeliveryDate
                     && ["shortage", "backup_required", "partial_approved"].includes(String(delivery.status || "").toLowerCase()))
@@ -655,9 +733,12 @@ export default function BusinessContractsPage() {
                     )}
                   </div>
                 )}
+                </>}
+                </div>
               </CardContent>
             </Card>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
