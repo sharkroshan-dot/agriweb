@@ -953,16 +953,37 @@ export default function DeliveryPickupRoutesPage() {
   };
 
   const collectB2BCash = async (order: any) => {
-    const amount = Number(b2bCashAmount[order.id] || 0);
-    if (!Number.isFinite(amount) || amount <= 0) { toast.error("Enter the cash amount actually received from the business buyer."); return; }
-    setB2bCashBusy(order.id);
+    const orderId = String(order?.id || order?._id || order?.orderId || "").trim();
+    if (!orderId) { toast.error("Order reference is missing. Refresh B2B deliveries and try again."); return; }
+    // The input displays the outstanding balance as its default value. When the
+    // partner confirms without editing it, use that same displayed default.
+    const total = Math.max(0, Number(order.totalAmount || order.total || 0));
+    const paid = Math.min(total, Math.max(0, Number(order.paidAmount || 0)));
+    const displayedDue = Math.max(0, Number(order.amountDue ?? (total - paid)));
+    const enteredValue = b2bCashAmount[orderId];
+    const amount = Number(enteredValue === undefined ? displayedDue.toFixed(2) : enteredValue);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Enter the cash amount actually received from the business buyer.");
+      return;
+    }
+    if (amount > displayedDue + 0.001) {
+      toast.error(`Cash collected cannot exceed the outstanding balance of ₹${displayedDue.toFixed(2)}.`);
+      return;
+    }
+    setB2bCashBusy(orderId);
     try {
-      await api.post("/delivery/me/b2b-delivery-orders/" + encodeURIComponent(order.id) + "/cash-collection", { amountReceived: amount, receiptReference: String(b2bCashReference[order.id] || "").trim() });
+      await api.post("/delivery/me/b2b-delivery-orders/" + encodeURIComponent(orderId) + "/cash-collection", {
+        amountReceived: amount,
+        receiptReference: String(b2bCashReference[orderId] || "").trim(),
+      });
       toast.success("Cash collection recorded. Hand the cash to the warehouse for settlement.");
-      setB2bCashAmount((old) => ({ ...old, [order.id]: "" }));
+      setB2bCashAmount((old) => ({ ...old, [orderId]: "" }));
       await b2bDeliveriesQ.refetch();
-    } catch (e: any) { toast.error(e?.message || "Could not record B2B cash collection"); }
-    finally { setB2bCashBusy(""); }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "Could not record B2B cash collection");
+    } finally {
+      setB2bCashBusy("");
+    }
   };
 
   const actOnB2BDelivery = async (order:any,status:"started"|"delivered") => {
@@ -1253,7 +1274,7 @@ export default function DeliveryPickupRoutesPage() {
                               <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
                                 <p className="text-sm font-semibold text-amber-900">Collect only the remaining COD amount: ₹{due.toFixed(2)}</p>
                                 <label className="block text-xs font-medium">Cash actually received (₹)</label>
-                                <Input type="number" min="0.01" max={due} step="0.01" value={b2bCashAmount[order.id] || String(due.toFixed(2))} onChange={e => setB2bCashAmount(old => ({...old,[order.id]:e.target.value}))}/>
+                                <Input type="number" min="0.01" max={due} step="0.01" value={b2bCashAmount[order.id] ?? String(due.toFixed(2))} onChange={e => setB2bCashAmount(old => ({...old,[order.id]:e.target.value}))}/>
                                 <label className="block text-xs font-medium">Receipt reference (optional)</label>
                                 <Input value={b2bCashReference[order.id] || ""} onChange={e => setB2bCashReference(old => ({...old,[order.id]:e.target.value}))} placeholder="Cash receipt / collection reference"/>
                                 <Button disabled={b2bCashBusy === order.id} onClick={() => collectB2BCash(order)}><CheckCircle2 className="mr-2 h-4 w-4"/>{b2bCashBusy === order.id ? "Recording cash..." : "Confirm Cash Collected"}</Button>
