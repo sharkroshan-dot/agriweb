@@ -434,14 +434,16 @@ export default function BusinessContractsPage() {
                   </div>
                   {c.linkedOrders && c.linkedOrders.length > 0 ? (
                     <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-500"><tr><th className="px-3 py-2">Order ID</th><th className="px-3 py-2">Scheduled date</th><th className="px-3 py-2">Product</th><th className="px-3 py-2">Required</th><th className="px-3 py-2">Delivered</th><th className="px-3 py-2">Order status</th></tr></thead>
+                      <thead className="bg-slate-50 text-slate-500"><tr><th className="px-3 py-2">Order ID</th><th className="px-3 py-2">Scheduled Date</th><th className="px-3 py-2">Product</th><th className="px-3 py-2">Required Qty</th><th className="px-3 py-2">Confirmed Qty</th><th className="px-3 py-2">Packed Qty</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Action</th></tr></thead>
                       <tbody>{c.linkedOrders.map((order) => <tr key={order.id} className="border-t">
                         <td className="px-3 py-2 font-semibold text-blue-700">{order.orderNumber || order.id}</td>
                         <td className="px-3 py-2">{order.scheduledDeliveryDate ? new Date(String(order.scheduledDeliveryDate).slice(0,10) + "T00:00:00").toLocaleDateString("en-IN") : "—"}</td>
                         <td className="px-3 py-2">{order.productName || c.cropName}</td>
                         <td className="px-3 py-2">{Number(order.quantityKg || 0)} kg</td>
-                        <td className="px-3 py-2">{Number(order.deliveredQuantityKg || 0)} kg</td>
-                        <td className="px-3 py-2"><Badge variant={["delivered","completed"].includes(String(order.status || "").toLowerCase()) ? "success" : ["cancelled"].includes(String(order.status || "").toLowerCase()) ? "destructive" : "secondary"}>{String(order.status || "unknown").replace(/_/g," ")}</Badge>{order.isReplacementSupply && <span className="ml-1 text-amber-700">Replacement</span>}</td>
+                        <td className="px-3 py-2">{Number(order.confirmedQuantityKg ?? order.quantityKg ?? 0)} kg</td>
+                        <td className="px-3 py-2">{Number(order.packedQuantityKg ?? 0)} kg</td>
+                        <td className="px-3 py-2"><Badge variant={["delivered","completed"].includes(String(order.status || "").toLowerCase()) ? "success" : ["cancelled"].includes(String(order.status || "").toLowerCase()) ? "destructive" : ["shortage","partial_approved","replacement_assigned"].includes(String(order.status || "").toLowerCase()) ? "warning" : "secondary"}>{String(order.status || "unknown").replace(/_/g," ")}</Badge>{order.isReplacementSupply && <span className="ml-1 text-amber-700">Replacement</span>}</td>
+                        <td className="px-3 py-2"><Button size="sm" variant="outline" onClick={() => window.location.assign("/business/orders")}><Eye className="mr-1 h-3 w-3"/>View</Button></td>
                       </tr>)}</tbody>
                     </table></div>
                   ) : <p className="px-3 py-4 text-xs text-slate-500">No scheduled orders have been generated for this contract yet. Farmer confirmation and packed stock are required before order generation.</p>}
