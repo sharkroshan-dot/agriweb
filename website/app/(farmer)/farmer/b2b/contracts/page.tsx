@@ -271,9 +271,15 @@ export default function FarmerB2bContractsPage() {
     }
     stockMutation.mutate({ id: c.id, quantity: available, packed, ready, notes: stockNotes[c.id], scheduledDate });
   };
-  const activeCount = contracts.filter((c) => c.status === "active").length;
-  const monthlyKg = contracts.filter((c) => c.status === "active").reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0), 0);
-  const monthlyValue = contracts.filter((c) => c.status === "active").reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0) * Number(c.pricePerKg ?? 0), 0);
+  const activeContracts = contracts.filter((c) => c.status === "active");
+  const activeCount = activeContracts.length;
+  const monthlyKg = activeContracts.reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0), 0);
+  const monthlyValue = activeContracts.reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0) * Number(c.pricePerKg ?? 0), 0);
+  const todayKey = new Date().toLocaleDateString("en-CA");
+  const ordersDueToday = activeContracts.filter((c) => c.nextDeliveryAt && String(c.nextDeliveryAt).slice(0, 10) === todayKey).length;
+  const inDeliveryCount = activeContracts.filter((c) =>
+    (c.deliveryHistory || []).some((item) => ["in_transit", "dispatched", "out_for_delivery", "delivery_in_transit"].includes(String(item.fulfillmentStatus || item.status || "").toLowerCase()))
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -292,25 +298,12 @@ export default function FarmerB2bContractsPage() {
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <Card>
-          <CardContent className="p-5">
-            <p className="text-sm text-gray-500">Active contracts</p>
-            <p className="text-2xl font-bold text-emerald-700">{activeCount}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-5">
-            <p className="text-sm text-gray-500">Committed supply / month</p>
-            <p className="text-2xl font-bold text-blue-700">{monthlyKg} kg</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-5">
-            <p className="text-sm text-gray-500">Predictable income / month</p>
-            <p className="text-2xl font-bold text-amber-700">{formatPrice(monthlyValue)}</p>
-          </CardContent>
-        </Card>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <Card className="border-emerald-100 bg-emerald-50/70"><CardContent className="p-4"><p className="text-sm font-medium text-slate-600">Active Contracts</p><p className="mt-1 text-2xl font-bold text-emerald-700">{activeCount}</p></CardContent></Card>
+        <Card className="border-blue-100 bg-blue-50/70"><CardContent className="p-4"><p className="text-sm font-medium text-slate-600">Orders Due Today</p><p className="mt-1 text-2xl font-bold text-blue-700">{ordersDueToday}</p></CardContent></Card>
+        <Card className="border-emerald-100 bg-emerald-50/70"><CardContent className="p-4"><p className="text-sm font-medium text-slate-600">In Delivery</p><p className="mt-1 text-2xl font-bold text-emerald-700">{inDeliveryCount}</p></CardContent></Card>
+        <Card className="border-amber-200 bg-amber-50/70"><CardContent className="p-4"><p className="text-sm font-medium text-slate-600">Needs Attention</p><p className="mt-1 text-2xl font-bold text-amber-700">{attentionCount}</p></CardContent></Card>
+        <Card className="border-emerald-100 bg-emerald-50/70"><CardContent className="p-4"><p className="text-sm font-medium text-slate-600">Committed (Month)</p><p className="mt-1 text-2xl font-bold text-emerald-700">{monthlyKg} kg</p><p className="mt-1 text-xs text-slate-500">Estimated income: {formatPrice(monthlyValue)}</p></CardContent></Card>
       </div>
 
       <section id="contracts" className="space-y-3">
