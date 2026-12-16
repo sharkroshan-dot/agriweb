@@ -7550,7 +7550,48 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
         })
         for order in await cursor.to_list(length=500):
             order_lookup[str(order.get("_id"))] = order
+
+    # Join every real scheduled/replacement order to its recurring contract.
+    # This makes the business page an order tracker rather than only a stock-confirmation timeline.
+    contract_order_lookup: Dict[str, List[Dict[str, Any]]] = {}
+    contract_ids = [row.get("_id") for row in rows if row.get("_id") is not None]
+    if db is not None and contract_ids:
+        cursor = db["b2b_orders"].find({
+            "contractId": {"$in": contract_ids},
+            "deletedAt": None,
+        }).sort("scheduledDeliveryDate", 1)
+        for order in await cursor.to_list(length=2000):
+            contract_key = str(order.get("contractId") or "")
+            contract_order_lookup.setdefault(contract_key, []).append(order)
+
     for public_contract in public_rows:
+        contract_key = str(public_contract.get("id") or "")
+        linked_orders = contract_order_lookup.get(contract_key, [])
+        public_contract["linkedOrders"] = [{
+            "id": str(order.get("_id")),
+            "orderNumber": order.get("orderNumber"),
+            "scheduledDeliveryDate": order.get("scheduledDeliveryDate"),
+            "productName": order.get("productName") or public_contract.get("cropName"),
+            "quantityKg": float(order.get("quantityKg") or 0),
+            "deliveredQuantityKg": float(order.get("deliveredQuantityKg") or 0),
+            "status": order.get("status"),
+            "isReplacementSupply": bool(order.get("isReplacementSupply")),
+        } for order in linked_orders]
+
+        orders_by_date = {
+            str(order.get("scheduledDeliveryDate") or "")[:10]: order
+            for order in linked_orders
+            if order.get("scheduledDeliveryDate")
+        }
+        for delivery in public_contract.get("deliveryHistory") or []:
+            scheduled_key = str(delivery.get("scheduledDate") or "")[:10]
+            original_order = orders_by_date.get(scheduled_key)
+            if original_order and not original_order.get("isReplacementSupply"):
+                delivery["fulfillmentOrderId"] = str(original_order.get("_id"))
+                delivery["fulfillmentOrderNumber"] = original_order.get("orderNumber")
+                delivery["fulfillmentStatus"] = original_order.get("status")
+                delivery["fulfilledQuantityKg"] = float(original_order.get("deliveredQuantityKg") or 0)
+
         for delivery in public_contract.get("deliveryHistory") or []:
             order_id = str(delivery.get("replacementOrderId") or "")
             replacement_order = order_lookup.get(order_id)
@@ -7670,6 +7711,12 @@ async def create_supply_contract(data: SupplyContractCreate, current_user: dict 
         return {"success": True, "data": _contract_public(existing), "message": "Contract already exists for this quote"}
 
     end_date = data.endDate or (rfq or {}).get("scheduleEndDate")
+    if end_date is None:
+        raise HTTPException(status_code=400, detail="Recurring supply contracts require an end date. Set the schedule end date on the recurring RFQ.")
+    start_date_value = data.startDate.replace(tzinfo=None)
+    end_date_value = end_date.replace(tzinfo=None) if isinstance(end_date, datetime) else datetime.fromisoformat(str(end_date).replace("Z", "+00:00")).replace(tzinfo=None)
+    if end_date_value.date() < start_date_value.date():
+        raise HTTPException(status_code=400, detail="Contract end date must be on or after the start date")
     contract = {
         "contractNumber": await _next_number("CTR", contract_repo),
         "businessUserId": ObjectId(current_user["_id"]),
@@ -8795,6 +8842,13 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
     if current_user.get("role") not in ("admin", "super_admin", "business"):
         raise HTTPException(status_code=403, detail="Not permitted to run recurring order generation")
     now = datetime.utcnow()
+    # The contract end date is inclusive. Expire contracts only from the next
+    # calendar day, so a delivery scheduled on the final date remains eligible.
+    today_start = datetime.combine(now.date(), datetime.min.time())
+    await contract_repo.collection.update_many(
+        {"status": "active", "deletedAt": None, "endDate": {"$lt": today_start}},
+        {"$set": {"status": "completed", "completedAt": now, "updatedAt": now}},
+    )
     # Generate up to 48 hours ahead. This is essential for night pickup and
     # cross-district transfers that must depart one day before morning delivery.
     planning_horizon = now + timedelta(days=2)
@@ -8841,6 +8895,20 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
                 logger.warning("Ignoring invalid rescheduled delivery date %s on contract %s", occurrence_key, contract.get("_id"))
                 continue
             if datetime.combine(occurrence_day, datetime.min.time()) > planning_horizon:
+                continue
+            contract_start = contract.get("startDate")
+            contract_end = contract.get("endDate")
+            try:
+                if isinstance(contract_start, str):
+                    contract_start = datetime.fromisoformat(contract_start.replace("Z", "+00:00"))
+                if isinstance(contract_end, str):
+                    contract_end = datetime.fromisoformat(contract_end.replace("Z", "+00:00"))
+                if isinstance(contract_start, datetime) and occurrence_day < contract_start.date():
+                    continue
+                if isinstance(contract_end, datetime) and occurrence_day > contract_end.date():
+                    continue
+            except (TypeError, ValueError):
+                logger.warning("Ignoring invalid contract period for recurring contract %s", contract.get("_id"))
                 continue
             occurrence_status = str(occurrence_confirmation.get("status") or "").lower()
             if occurrence_status not in ("confirmed", "partial_approved", "replacement_assigned"):
@@ -8974,6 +9042,23 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
         if next_at > planning_horizon:
             continue
         schedule_key = next_at.strftime("%Y-%m-%d")
+        end_at = contract.get("endDate")
+        if isinstance(end_at, str):
+            try:
+                end_at = datetime.fromisoformat(end_at.replace("Z", "+00:00"))
+            except ValueError:
+                end_at = None
+        if isinstance(end_at, datetime) and next_at.date() > end_at.date():
+            await contract_repo.update({"_id": contract["_id"]}, {"status": "completed", "completedAt": now, "updatedAt": now})
+            continue
+        start_at = contract.get("startDate")
+        if isinstance(start_at, str):
+            try:
+                start_at = datetime.fromisoformat(start_at.replace("Z", "+00:00"))
+            except ValueError:
+                start_at = None
+        if isinstance(start_at, datetime) and next_at.date() < start_at.date():
+            continue
         if schedule_key in (contract.get("generatedScheduleKeys") or []):
             continue
         # Do not generate an order until the farmer confirms the real quantity
@@ -8995,10 +9080,6 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
             or packed_quantity < confirmed_quantity
             or confirmation.get("readyForPickup", confirmation.get("status") == "confirmed") is not True
         ):
-            continue
-        end_at = contract.get("endDate")
-        if isinstance(end_at, datetime) and next_at > end_at:
-            await contract_repo.update({"_id": contract["_id"]}, {"status": "completed", "updatedAt": now})
             continue
         db = MongoDB.db
         if db is None:
