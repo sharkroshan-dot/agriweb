@@ -449,7 +449,9 @@ export default function FarmerB2bContractsPage() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {visibleContracts.map((c) => {
+          {visibleContracts.length === 0 ? (
+            <Card><CardContent className="p-6 text-center text-sm text-slate-600">No contracts match this tab or search. Change the status tab or clear your search.</CardContent></Card>
+          ) : visibleContracts.map((c) => {
             const targetQuantity = requiredQuantity(c);
             const availableRaw = availableQty[c.id] ?? "";
             const packedRaw = packedQty[c.id] ?? "";
@@ -508,13 +510,20 @@ export default function FarmerB2bContractsPage() {
                       <span className="flex items-center gap-1.5 text-slate-700"><CalendarRange className="h-4 w-4 text-amber-600" />{c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
                       {c.nextDeliveryAt && <span className="text-slate-600">Next delivery: <strong>{new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</strong></span>}
                     </div>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setExpandedContracts((old) => ({ ...old, [c.id]: !isExpanded }))}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-expanded={isExpanded}
+                      aria-controls={`contract-details-${c.id}`}
+                      onClick={() => setExpandedContracts((old) => ({ ...old, [c.id]: !isExpanded }))}
+                    >
                       {isExpanded ? "Hide details" : "View full contract"}
                     </Button>
                   </div>
 
                   {isExpanded && (
-                    <div className="space-y-4 border-t border-slate-200 pt-4">
+                    <div id={`contract-details-${c.id}`} className="space-y-4 border-t border-slate-200 pt-4">
                       {c.status === "active" && latestFullReplacement(c) && (
                         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
                           <strong>Do not deliver the reassigned occurrence ({latestFullReplacement(c)?.scheduledDate}).</strong>
