@@ -7585,11 +7585,11 @@ async def _sync_contract_order_numbers(contract: Dict[str, Any], orders_collecti
     Public references are deterministic by scheduled date: B2B-00012-1A, -1B, ...
     """
     db = MongoDB.db
-    collection = orders_collection or (db["b2b_orders"] if db is not None else None)
+    collection = orders_collection if orders_collection is not None else (db["b2b_orders"] if db is not None else None)
     if collection is None or not contract.get("_id"):
         return
     contract_number = str(contract.get("contractNumber") or "")
-    match = re.search(r"(\\d+)$", contract_number)
+    match = re.search(r"(\d+)$", contract_number)
     contract_suffix = match.group(1) if match else str(contract.get("_id"))[-6:].upper()
     root = f"B2B-{contract_suffix}"
     cursor = collection.find({
