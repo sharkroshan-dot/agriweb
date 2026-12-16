@@ -1245,7 +1245,7 @@ export default function DeliveryPickupRoutesPage() {
                             </div>
                             <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
                               <div><p className="text-xs text-slate-500">Order total</p><p className="font-semibold">₹{total.toFixed(2)}</p></div>
-                              <div><p className="text-xs text-slate-500">Paid online / advance</p><p className="font-semibold text-emerald-700">₹{paid.toFixed(2)}</p></div>
+                              <div><p className="text-xs text-slate-500">Paid online / advance</p><p className="font-semibold text-emerald-700">₹{Math.max(0, Number(order.onlinePaidAmount ?? (paid - Number(order.cashCollectedAmount || 0))).toFixed(2))}</p></div>
                               <div><p className="text-xs text-slate-500">Cash collected</p><p className="font-semibold">₹{Number(order.cashCollectedAmount || 0).toFixed(2)}</p></div>
                               <div><p className="text-xs text-slate-500">Balance due</p><p className="font-semibold text-amber-700">₹{due.toFixed(2)}</p></div>
                             </div>
