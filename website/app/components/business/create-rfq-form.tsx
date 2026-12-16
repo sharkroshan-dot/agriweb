@@ -40,9 +40,9 @@ const emptyForm = {
   notes: "",
 };
 
-export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
+export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: () => void; initialRecurring?: boolean }) {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState(emptyForm);
+  const [form, setForm] = useState(() => ({ ...emptyForm, recurring: initialRecurring }));
   const [productLines, setProductLines] = useState([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
   const [aiRec, setAiRec] = useState<any>(null);
   const [productSuggestions, setProductSuggestions] = useState<any[]>([]);
