@@ -59,6 +59,12 @@ const ORDER_FILTERS = [
 const WAREHOUSE_STATUSES = ["picked_up", "warehouse_received", "transfer_in_transit", "destination_warehouse_received"];
 const TRANSIT_STATUSES = ["dispatched", "in_transit"];
 
+function isCashOnDeliveryOrder(order: any) {
+  const paymentValues = [order?.paymentMode, order?.paymentMethod, order?.paymentTerms, order?.paymentType]
+    .map((value) => String(value || "").trim().toLowerCase().replace(/-/g, "_"));
+  return paymentValues.some((value) => ["cod", "cash_on_delivery", "cash on delivery"].includes(value));
+}
+
 function displayDate(value: any) {
   if (!value) return "Not scheduled";
   const date = new Date(value);
@@ -1004,33 +1010,29 @@ export default function BusinessOrdersPage() {
       ) : null}
 
       <Card>
-        <CardContent className="space-y-4 p-4 sm:p-5">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">Find an order</h2>
-              <p className="mt-0.5 text-xs text-slate-500">Search by order number, product, supplier or contract.</p>
+        <CardContent className="p-3 sm:p-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
+              {ORDER_FILTERS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setFilter(item.key)}
+                  className={"inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition-colors " + (
+                    filter === item.key
+                      ? "border-emerald-700 bg-emerald-700 text-white shadow-sm"
+                      : "border-slate-200 bg-white text-slate-600 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800"
+                  )}
+                >
+                  {item.label}
+                  <span className={"rounded-md px-1 py-0.5 text-[10px] tabular-nums " + (filter === item.key ? "bg-white/15 text-white" : "bg-slate-100 text-slate-500")}>{filterCount(item.key)}</span>
+                </button>
+              ))}
             </div>
-            <div className="relative w-full lg:max-w-sm">
+            <div className="relative w-44 shrink-0 sm:w-52">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <Input value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search orders…" className="h-11 rounded-xl pl-9" />
+              <Input value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search orders…" className="h-10 rounded-lg pl-9 text-sm" />
             </div>
-          </div>
-          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-            {ORDER_FILTERS.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setFilter(item.key)}
-                className={"inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors " + (
-                  filter === item.key
-                    ? "border-emerald-700 bg-emerald-700 text-white shadow-sm"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800"
-                )}
-              >
-                {item.label}
-                <span className={"rounded-md px-1.5 py-0.5 text-[10px] " + (filter === item.key ? "bg-white/15 text-white" : "bg-slate-100 text-slate-500")}>{filterCount(item.key)}</span>
-              </button>
-            ))}
           </div>
         </CardContent>
       </Card>
@@ -1064,6 +1066,7 @@ export default function BusinessOrdersPage() {
               const typeLabel = order.recurring ? "Recurring delivery" : "One-off order";
               const deliveryDate = order.scheduledDeliveryDate || order.expectedDeliveryDate || order.requiredDate;
               const paymentState = String(order.paymentStatus || "pending").toLowerCase();
+              const codOrder = isCashOnDeliveryOrder(order);
               const deliveryMethod = String(order.deliveryMethod || "Not assigned").replace(/_/g, " ");
               return (
                 <Card key={order.id} className="border-slate-200 shadow-sm transition-shadow hover:shadow-md">
@@ -1088,7 +1091,10 @@ export default function BusinessOrdersPage() {
                           <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Order total</p>
                           <p className="text-xl font-bold tracking-tight text-slate-950">{formatPrice(total)}</p>
                         </div>
-                        <Badge variant={paymentState === "paid" ? "success" : paid > 0 ? "warning" : "outline"} className="capitalize">{paymentState === "paid" ? "Paid" : paid > 0 ? "Partially paid" : "Payment pending"}</Badge>
+                        <div className="flex flex-col items-end gap-1">
+                          <Badge variant={paymentState === "paid" ? "success" : paid > 0 ? "warning" : "outline"} className="capitalize">{paymentState === "paid" ? "Paid" : paid > 0 ? "Partially paid" : "Payment pending"}</Badge>
+                          {codOrder ? <Badge variant="outline">Cash on delivery · online optional</Badge> : null}
+                        </div>
                       </div>
                     </div>
 
@@ -1123,7 +1129,7 @@ export default function BusinessOrdersPage() {
                         {order.status !== "cancelled" && due > 0 && !["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                           <Button size="sm" disabled={payingId === order.id} onClick={() => payB2BOrder(order)}>
                             {payingId === order.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
-                            {payingId === order.id ? "Processing…" : "Pay online"}
+                            {payingId === order.id ? "Processing…" : codOrder ? "Pay online instead" : "Pay online"}
                           </Button>
                         ) : null}
                         {order.status === "in_transit" && order.finalDeliveryStartedAt && !order.goodsReceipt ? (
@@ -1328,9 +1334,9 @@ export default function BusinessOrdersPage() {
                             </div>
                             {due > 0 && order.status !== "cancelled" && !["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3.5">
-                                <div><p className="text-sm font-semibold text-amber-950">Outstanding balance</p><p className="text-xs text-amber-800">Pay the remaining amount through the secure online checkout.</p></div>
+                                <div><p className="text-sm font-semibold text-amber-950">Outstanding balance</p><p className="text-xs text-amber-800">{codOrder ? "Cash on delivery is selected. You can still choose to pay this balance online instead." : "Pay the remaining amount through the secure online checkout."}</p></div>
                                 <Button size="sm" disabled={payingId === order.id} onClick={() => payB2BOrder(order)}>
-                                  <CreditCard className="h-4 w-4" /> {payingId === order.id ? "Processing…" : "Pay online"}
+                                  <CreditCard className="h-4 w-4" /> {payingId === order.id ? "Processing…" : codOrder ? "Pay online instead" : "Pay online"}
                                 </Button>
                               </div>
                             ) : null}
