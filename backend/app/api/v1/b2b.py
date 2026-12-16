@@ -7638,7 +7638,8 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 or order.get("image")
                 or order.get("imageUrl")
                 or (order.get("images") or [None])[0]
-                or product_image_lookup.get(str(order.get("productId") or ""))
+                or product_image_lookup.get(str(order.get("productId") or order.get("product_id") or ""))
+                or product_name_image_lookup.get(str(order.get("productName") or "").strip().lower())
             ),
             "quantityKg": float(order.get("quantityKg") or 0),
             "confirmedQuantityKg": float(order.get("confirmedQuantityKg") or order.get("approvedQuantityKg") or order.get("quantityKg") or 0),
