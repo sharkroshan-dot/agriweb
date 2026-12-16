@@ -28,9 +28,11 @@ import toast from "react-hot-toast";
 const SCOPES = ["all", "nearby", "district", "state", "national"];
 
 function scopeOf(rfq: any): string {
-  const vis = rfq.visibility || "state";
-  if (vis === "nearby" || (rfq.distanceKm != null && rfq.distanceKm <= 50)) return "nearby";
-  return vis;
+  // Visibility is selected by the business on the RFQ and is shared by every
+  // farmer. A farmer's personal distance is display-only; it must never move
+  // the same RFQ between Nearby/State/District tabs for different farmers.
+  const visibility = String(rfq.visibility || "state").trim().toLowerCase();
+  return SCOPES.includes(visibility) && visibility !== "all" ? visibility : "state";
 }
 
 function PillTabs({
