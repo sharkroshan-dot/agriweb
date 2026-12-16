@@ -1309,7 +1309,7 @@ export default function DeliveryPickupRoutesPage() {
                           </div>
                         );
                       })()}
-                      <div className="grid grid-cols-1 gap-3 rounded-lg border border-emerald-200 bg-white p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] md:items-start">
+                      <div className="grid grid-cols-1 gap-3 rounded-lg border border-emerald-200 bg-white p-3 md:grid-cols-2 md:items-start">
                         <div className="min-w-0">
                           <label className="mb-1 block text-sm font-semibold text-slate-900">Recipient name <span className="text-red-600">*</span></label>
                           <Input required value={b2bRecipientName[order.id] || ""} onChange={e => setB2bRecipientName(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Enter recipient name"/>
