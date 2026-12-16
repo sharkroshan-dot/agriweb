@@ -76,6 +76,8 @@ export default function FarmerB2bContractsPage() {
   // This map stores whether each contract is expanded (not collapsed).
   // Active contracts default open; historical contracts default closed.
   const [expandedContracts, setExpandedContracts] = useState<Record<string, boolean>>({});
+  const [contractTab, setContractTab] = useState<"all" | "active" | "attention" | "completed">("all");
+  const [contractSearch, setContractSearch] = useState("");
 
   const { data: contractsData, isLoading, isError: contractsError } = useQuery({
     queryKey: ["farmerContracts"],
@@ -163,6 +165,26 @@ export default function FarmerB2bContractsPage() {
   });
 
   const contracts: Contract[] = apiContracts.map((c: any) => ({ ...c, id: c._id || c.id }));
+  const visibleContracts = contracts.filter((contract) => {
+    const matchesTab =
+      contractTab === "all"
+      || (contractTab === "active" && contract.status === "active")
+      || (contractTab === "completed" && contract.status === "completed")
+      || (contractTab === "attention" && (
+        ["pending", "paused"].includes(contract.status)
+        || contract.latestDeliveryStatus === "shortage"
+      ));
+    const term = contractSearch.trim().toLowerCase();
+    const matchesSearch = !term || [
+      contract.contractNumber, contract.cropName, contract.businessName, contract.status,
+    ].some((value) => String(value || "").toLowerCase().includes(term));
+    return matchesTab && matchesSearch;
+  });
+  const attentionCount = contracts.filter((contract) =>
+    ["pending", "paused"].includes(contract.status) || contract.latestDeliveryStatus === "shortage"
+  ).length;
+  const completedCount = contracts.filter((contract) => contract.status === "completed").length;
+
   const targetScheduleDate = (c: Contract) => {
     const regularDate = c.nextDeliveryAt ? String(c.nextDeliveryAt).slice(0, 10) : "";
     const rescheduledDate = c.pendingFarmerDeliveryDate || c.pendingRescheduledDeliveryDate || "";
@@ -255,26 +277,22 @@ export default function FarmerB2bContractsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">B2B Supply Workspace</h1>
-          <p className="mt-1 max-w-3xl text-gray-500">
-            Manage recurring contracts, confirm each delivery's stock, report shortages, and prepare one-time or replacement B2B orders from one place.
-          </p>
+          <p className="mb-1 text-sm font-medium text-emerald-700">Farmer Workspace / B2B</p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">B2B Supply Contracts</h1>
+          <p className="mt-1 max-w-3xl text-sm text-slate-600">Accept agreements, prepare scheduled deliveries, and respond to business-approved shortage resolutions.</p>
         </div>
-        <Button variant="outline" size="sm" onClick={async () => {
-          await Promise.all([queryClient.invalidateQueries({ queryKey: ["farmerContracts"] }), queryClient.invalidateQueries({ queryKey: ["farmerB2bPreparationOrders"] })]);
-          toast.success("Supply workspace refreshed.");
-        }}>
-          <RefreshCw className="mr-2 h-4 w-4" /> Refresh all
-        </Button>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <a href="#contracts" className="rounded-full border px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Recurring contracts</a>
-        <a href="#preparation" className="rounded-full border px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Order preparation</a>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={async () => {
+            await Promise.all([queryClient.invalidateQueries({ queryKey: ["farmerContracts"] }), queryClient.invalidateQueries({ queryKey: ["farmerB2bPreparationOrders"] })]);
+            toast.success("Supply workspace refreshed.");
+          }}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>
+          <a href="#preparation" className="inline-flex items-center rounded-md border border-emerald-300 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50">Order preparation</a>
+        </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <Card>
           <CardContent className="p-5">
             <p className="text-sm text-gray-500">Active contracts</p>
@@ -294,6 +312,29 @@ export default function FarmerB2bContractsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <section id="contracts" className="space-y-3">
+        <div className="flex flex-col gap-3 border-b pb-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Contract status filters">
+            {([
+              ["all", `All Contracts (${contracts.length})`],
+              ["active", `Active (${activeCount})`],
+              ["attention", `Needs Attention (${attentionCount})`],
+              ["completed", `Completed (${completedCount})`],
+            ] as const).map(([key, label]) => (
+              <button key={key} type="button" role="tab" aria-selected={contractTab === key}
+                onClick={() => setContractTab(key)}
+                className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${contractTab === key ? "border-emerald-600 text-emerald-700" : "border-transparent text-slate-600 hover:text-slate-900"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <input value={contractSearch} onChange={(event) => setContractSearch(event.target.value)}
+            placeholder="Search contract ID, product, farmer or business..."
+            aria-label="Search contracts"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 lg:max-w-sm" />
+        </div>
+      </section>
 
       <section id="preparation" className="scroll-mt-24 space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
@@ -388,10 +429,10 @@ export default function FarmerB2bContractsPage() {
         )}
       </section>
 
-      <section id="contracts" className="scroll-mt-24 space-y-3">
+      <section id="contracts-list" className="scroll-mt-24 space-y-3">
         <div>
           <h2 className="text-lg font-semibold">Recurring supply contracts</h2>
-          <p className="text-sm text-slate-500">Accept agreements, prepare the next scheduled delivery, and respond to any business-approved shortage resolution.</p>
+          <p className="text-sm text-slate-500">Each contract expands into a readable summary, delivery schedule, stock actions and generated orders.</p>
         </div>
       {contractsError ? (
         <Card><CardContent className="p-5 text-sm text-red-700">Could not load supply contracts. Use Refresh all or try again.</CardContent></Card>
@@ -408,7 +449,7 @@ export default function FarmerB2bContractsPage() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {contracts.map((c) => {
+          {visibleContracts.map((c) => {
             const targetQuantity = requiredQuantity(c);
             const availableRaw = availableQty[c.id] ?? "";
             const packedRaw = packedQty[c.id] ?? "";
