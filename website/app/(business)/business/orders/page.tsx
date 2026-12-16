@@ -1091,7 +1091,10 @@ export default function BusinessOrdersPage() {
                           <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Order total</p>
                           <p className="text-xl font-bold tracking-tight text-slate-950">{formatPrice(total)}</p>
                         </div>
-                        <Badge variant={paymentState === "paid" ? "success" : paid > 0 ? "warning" : "outline"} className="capitalize">{paymentState === "paid" ? "Paid" : paid > 0 ? "Partially paid" : "Payment pending"}</Badge>
+                        <div className="flex flex-col items-end gap-1">
+                          <Badge variant={paymentState === "paid" ? "success" : paid > 0 ? "warning" : "outline"} className="capitalize">{paymentState === "paid" ? "Paid" : paid > 0 ? "Partially paid" : "Payment pending"}</Badge>
+                          {codOrder ? <Badge variant="outline">Cash on delivery · online optional</Badge> : null}
+                        </div>
                       </div>
                     </div>
 
