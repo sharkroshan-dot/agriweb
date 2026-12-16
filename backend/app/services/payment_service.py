@@ -421,7 +421,13 @@ class PaymentService:
                     {"_id": payment["orderId"]},
                     {
                         "paymentStatus": "paid" if fully_paid else "advance",
-                        "paymentMode": "razorpay",
+                        "paymentMode": (
+                            "cod" if str(order.get("paymentMode") or order.get("paymentMethod") or "").strip().lower().replace("-", "_").replace(" ", "_") in ("cod", "cash_on_delivery")
+                            else "razorpay"
+                        ),
+                        "onlinePaidAmount": round(float(order.get("onlinePaidAmount") or 0) + float(payment.get("amount") or 0), 2),
+                        "lastOnlinePaymentAt": paid_at,
+                        "lastOnlinePaymentId": payment_id,
                         "paidAmount": paid_amount,
                         "codAmountDue": round(max(0.0, total_amount - paid_amount), 2),
                         "paymentId": payment_id,
