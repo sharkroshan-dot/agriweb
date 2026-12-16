@@ -22,7 +22,6 @@ import {
   Eye,
   ChevronDown,
   BarChart3,
-  Handshake,
   ArrowLeftRight,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
@@ -333,7 +332,7 @@ export default function BusinessContractsPage() {
         </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <Card className="border-emerald-100 bg-emerald-50"><CardContent className="flex items-center gap-3 p-3"><Handshake className="h-7 w-7 text-emerald-700"/><div><p className="text-xs text-emerald-800">Active Contracts</p><p className="text-2xl font-bold">{activeContracts.length}</p></div></CardContent></Card>
+        <Card className="border-emerald-100 bg-emerald-50"><CardContent className="flex items-center gap-3 p-3"><FileSignature className="h-7 w-7 text-emerald-700"/><div><p className="text-xs text-emerald-800">Active Contracts</p><p className="text-2xl font-bold">{activeContracts.length}</p></div></CardContent></Card>
         <Card className="border-blue-100 bg-blue-50"><CardContent className="flex items-center gap-3 p-3"><CalendarDays className="h-7 w-7 text-blue-700"/><div><p className="text-xs text-blue-800">Orders Due Today</p><p className="text-2xl font-bold">{ordersDueToday}</p></div></CardContent></Card>
         <Card className="border-green-100 bg-green-50"><CardContent className="flex items-center gap-3 p-3"><Truck className="h-7 w-7 text-green-700"/><div><p className="text-xs text-green-800">In Delivery</p><p className="text-2xl font-bold">{inDeliveryCount}</p></div></CardContent></Card>
         <Card className="border-amber-200 bg-amber-50"><CardContent className="flex items-center gap-3 p-3"><AlertTriangle className="h-7 w-7 text-amber-700"/><div><p className="text-xs text-amber-900">Needs Attention</p><p className="text-2xl font-bold">{attentionCount}</p></div></CardContent></Card>
