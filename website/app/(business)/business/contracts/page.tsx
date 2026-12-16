@@ -330,7 +330,7 @@ export default function BusinessContractsPage() {
         <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Supply Contracts</h1><p className="mt-1 text-sm text-slate-500">Manage recurring supply agreements, view generated orders, deliveries and resolve shortfalls.</p></div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" className="border-emerald-600 text-emerald-800" disabled={generateDueMutation.isPending} onClick={() => generateDueMutation.mutate()}>{generateDueMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarDays className="mr-2 h-4 w-4" />}Generate Due Orders</Button>
-          <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => window.location.assign("/business/rfqs?create=1&recurring=1")}><Plus className="mr-2 h-4 w-4" /> Create Recurring RFQ</Button>
+          <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => window.location.assign("/business/rfqs/create")}><Plus className="mr-2 h-4 w-4" /> Create Recurring RFQ</Button>
         </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
