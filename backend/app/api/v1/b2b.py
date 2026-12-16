@@ -7564,6 +7564,27 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             contract_key = str(order.get("contractId") or "")
             contract_order_lookup.setdefault(contract_key, []).append(order)
 
+    # Resolve product photos from the canonical farmer product records.
+    # Prefer images saved on the order snapshot, then fall back to its productId.
+    product_image_lookup: Dict[str, Optional[str]] = {}
+    all_linked_orders = [order for order_list in contract_order_lookup.values() for order in order_list]
+    product_ids = {
+        str(order.get("productId") or "")
+        for order in all_linked_orders
+        if ObjectId.is_valid(str(order.get("productId") or ""))
+    }
+    for product_id in product_ids:
+        product = await product_repository.find_one({"_id": ObjectId(product_id), "deletedAt": None})
+        if not product:
+            continue
+        images = product.get("images") or []
+        primary_image = images[0] if isinstance(images, list) and images else None
+        product_image_lookup[product_id] = (
+            primary_image
+            or product.get("image")
+            or product.get("imageUrl")
+        )
+
     for public_contract in public_rows:
         contract_key = str(public_contract.get("id") or "")
         linked_orders = contract_order_lookup.get(contract_key, [])
@@ -7572,6 +7593,13 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             "orderNumber": order.get("orderNumber"),
             "scheduledDeliveryDate": order.get("scheduledDeliveryDate"),
             "productName": order.get("productName") or public_contract.get("cropName"),
+            "productImage": (
+                order.get("productImage")
+                or order.get("image")
+                or order.get("imageUrl")
+                or (order.get("images") or [None])[0]
+                or product_image_lookup.get(str(order.get("productId") or ""))
+            ),
             "quantityKg": float(order.get("quantityKg") or 0),
             "confirmedQuantityKg": float(order.get("confirmedQuantityKg") or order.get("approvedQuantityKg") or order.get("quantityKg") or 0),
             "packedQuantityKg": float(order.get("packedQuantityKg") or 0),
