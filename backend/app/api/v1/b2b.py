@@ -3306,8 +3306,9 @@ async def submit_b2b_goods_receipt(
 ):
     """Record business-side quantity and quality inspection for a delivered B2B order.
 
-    A clean, full receipt completes the order. A discrepancy opens a dispute and
-    deliberately keeps the order delivered until both parties record a resolution.
+    The business can inspect after the assigned delivery partner starts the
+    final-mile journey. Acceptance authorizes the partner to confirm handover;
+    only then can the business complete the order. Discrepancies open a dispute.
     Payment balances are never changed by this endpoint.
     """
     if current_user.get("role") != "business":
@@ -3324,8 +3325,8 @@ async def submit_b2b_goods_receipt(
     })
     if not order:
         raise HTTPException(status_code=404, detail="B2B order not found")
-    if str(order.get("status") or "").lower() != ORDER_DELIVERED:
-        raise HTTPException(status_code=409, detail="Goods receipt can be recorded only after the order is delivered")
+    if str(order.get("status") or "").lower() != ORDER_IN_TRANSIT or not order.get("finalDeliveryStartedAt"):
+        raise HTTPException(status_code=409, detail="Goods receipt can be recorded only after the assigned delivery partner starts the final-mile journey")
     if order.get("goodsReceipt"):
         raise HTTPException(status_code=409, detail="A goods receipt or quality dispute has already been recorded for this order")
 
@@ -3395,20 +3396,16 @@ async def submit_b2b_goods_receipt(
     update["statusHistory"] = history
 
     if not has_discrepancy:
-        update.update({
-            "status": ORDER_COMPLETED,
-            "completedAt": now,
-            "invoiceIssuedAt": order.get("invoiceIssuedAt") or now,
-            "completedBy": actor_id,
-        })
+        update["businessReceiptConfirmedAt"] = now
+        update["businessReceiptConfirmedBy"] = actor_id
         history.append({
-            "status": ORDER_COMPLETED,
-            "previousStatus": ORDER_DELIVERED,
-            "action": "complete_order",
-            "eventType": "goods_receipt_completed",
-            "title": "Business confirmed receipt",
-            "description": "Full quantity and quality accepted. The B2B order was completed and its invoice is now available.",
-            "details": "Business confirmed full goods receipt and completed the delivered B2B order.",
+            "status": ORDER_IN_TRANSIT,
+            "previousStatus": ORDER_IN_TRANSIT,
+            "action": "business_confirmed_goods_receipt",
+            "eventType": "business_goods_receipt_confirmed",
+            "title": "Business accepted goods receipt",
+            "description": "The business accepted the delivered quantity and quality. The assigned delivery partner can now confirm the handover.",
+            "details": "Business confirmed full goods receipt. Final delivery partner confirmation is now enabled.",
             "actorRole": "business",
             "actorId": actor_id,
             "timestamp": now,
@@ -3417,7 +3414,8 @@ async def submit_b2b_goods_receipt(
     saved = await order_repo.update({
         "_id": order_oid,
         "businessUserId": ObjectId(current_user["_id"]),
-        "status": ORDER_DELIVERED,
+        "status": ORDER_IN_TRANSIT,
+        "finalDeliveryStartedAt": {"$exists": True, "$ne": None},
         "goodsReceipt": {"$exists": False},
     }, update)
     if not saved:
@@ -3445,13 +3443,13 @@ async def submit_b2b_goods_receipt(
     return {
         "success": True,
         "message": (
-            "Goods receipt accepted. The order is completed and the invoice is available."
+            "Business receipt confirmed. The assigned delivery partner can now confirm the handover."
             if not has_discrepancy
-            else "Goods receipt saved. The order remains delivered while the supplier responds to the dispute."
+            else "Goods receipt saved. The order is on hold while the supplier responds to the dispute."
         ),
         "data": {
             "goodsReceipt": receipt,
-            "orderStatus": ORDER_COMPLETED if not has_discrepancy else ORDER_DELIVERED,
+            "orderStatus": ORDER_IN_TRANSIT,
             "paymentStatus": order.get("paymentStatus") or PAYMENT_PENDING,
             "amountDue": _b2b_amount_due(order),
         },
@@ -3509,7 +3507,7 @@ async def respond_to_b2b_goods_receipt_dispute(
     saved = await order_repo.update({
         "_id": order_oid,
         "farmerId": ObjectId(current_user["_id"]),
-        "status": ORDER_DELIVERED,
+        "status": ORDER_IN_TRANSIT,
         "goodsReceipt.status": "dispute_open",
     }, {
         "goodsReceipt": receipt,
@@ -3602,7 +3600,7 @@ async def resolve_b2b_goods_receipt_dispute(
     saved = await order_repo.update({
         "_id": order_oid,
         "businessUserId": ObjectId(current_user["_id"]),
-        "status": ORDER_DELIVERED,
+        "status": ORDER_IN_TRANSIT,
         "goodsReceipt.status": expected_receipt_status,
     }, {
         "goodsReceipt": receipt,
