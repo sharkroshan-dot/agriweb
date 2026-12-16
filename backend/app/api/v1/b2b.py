@@ -2757,18 +2757,36 @@ async def _enrich_order(o: Dict[str, Any]) -> None:
         "isVerified": bool((farmer or {}).get("isVerified")),
         "city": (farmer or {}).get("city"),
     }
+    profile = None
     if o.get("businessProfileId"):
         profile = await profile_repo.find_one({"_id": o["businessProfileId"]})
         o["businessProfileId"] = str(o["businessProfileId"])
-        o["businessInfo"] = {
-            "businessName": (profile or {}).get("businessName"),
-            "businessType": (profile or {}).get("businessType"),
-            "city": (profile or {}).get("city"),
-            "gstin": (profile or {}).get("gstin"),
-            "isVerified": bool((profile or {}).get("isVerified")),
-        }
-    else:
-        o["businessInfo"] = {}
+    if not profile and o.get("businessUserId"):
+        profile = await profile_repo.find_one({"userId": str(o["businessUserId"])})
+    # The buyer's account is the authoritative fallback for contact details;
+    # never expose the warehouse user's own phone number by mistake.
+    buyer_user = None
+    buyer_user_id = str(o.get("businessUserId") or "")
+    if ObjectId.is_valid(buyer_user_id):
+        buyer_user = await user_repository.get_by_id(buyer_user_id)
+    business_phone = (
+        (profile or {}).get("phone")
+        or (profile or {}).get("phoneNumber")
+        or (profile or {}).get("mobile")
+        or (profile or {}).get("contactNumber")
+        or (buyer_user or {}).get("phone")
+        or (buyer_user or {}).get("phoneNumber")
+        or (buyer_user or {}).get("mobile")
+        or (buyer_user or {}).get("contactNumber")
+    )
+    o["businessInfo"] = {
+        "businessName": (profile or {}).get("businessName") or (profile or {}).get("companyName") or (buyer_user or {}).get("name") or "Business buyer",
+        "businessType": (profile or {}).get("businessType"),
+        "city": (profile or {}).get("city"),
+        "gstin": (profile or {}).get("gstin"),
+        "phone": str(business_phone).strip() if business_phone else "",
+        "isVerified": bool((profile or {}).get("isVerified")),
+    }
 
 
 @router.get("/orders")
