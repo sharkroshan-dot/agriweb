@@ -9,10 +9,20 @@ import {
   CheckCircle2,
   Clock,
   CalendarRange,
+  CalendarDays,
   IndianRupee,
   Users,
   AlertTriangle,
   ExternalLink,
+  Truck,
+  Package,
+  MapPin,
+  Search,
+  RefreshCw,
+  Eye,
+  ChevronDown,
+  BarChart3,
+  Handshake,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { formatPrice } from "../../../lib/utils";
@@ -134,6 +144,13 @@ export default function BusinessContractsPage() {
   const [replacementMeta, setReplacementMeta] = useState<ReplacementMeta | null>(null);
   const [replacementLoading, setReplacementLoading] = useState(false);
   const [replacementRankingMode, setReplacementRankingMode] = useState<"rate" | "quantity" | "combined">("combined");
+  const [contractSearch, setContractSearch] = useState("");
+  const [productFilter, setProductFilter] = useState("all");
+  const [farmerFilter, setFarmerFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [periodFilter, setPeriodFilter] = useState("all");
+  const [contractStatusTab, setContractStatusTab] = useState("all");
+  const [expandedContractId, setExpandedContractId] = useState<string | null>(null);
 
   const loadReplacementOffers = async (contract: Contract, requestedScheduleDate?: string) => {
     const scheduledDate = requestedScheduleDate
@@ -269,32 +286,66 @@ export default function BusinessContractsPage() {
   }, [requestedReplacementContractId, requestedReplacementDate, apiContracts]);
 
   const contracts: Contract[] = apiContracts.map((c: any) => ({ ...c, id: c._id || c.id }));
-  const monthlyTotal = contracts.filter((c) => c.status === "active").reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0), 0);
-  const committedMonthly = contracts.filter((c) => c.status === "active").reduce((s, c) => s + Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0) * Number(c.pricePerKg ?? 0), 0);
+  const isAttention = (c: Contract) => c.deliveryHistory?.some((d) => ["shortage", "backup_required", "partial_approved", "replacement_assigned"].includes(String(d.status || "").toLowerCase())) || ["shortage", "backup_required", "partial_approved"].includes(String(c.latestDeliveryStatus || "").toLowerCase());
+  const activeContracts = contracts.filter((c) => c.status === "active");
+  const monthlyQuantity = (c: Contract) => {
+    const qty = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
+    const frequency = String(c.frequency || "monthly").toLowerCase();
+    const interval = Math.max(1, Number(c.recurrenceInterval || 1));
+    if (c.quantityPerMonthKg != null) return Number(c.quantityPerMonthKg);
+    if (frequency === "daily") return qty * 30 / interval;
+    if (frequency === "weekly") return qty * 4.33 / interval;
+    return qty / interval;
+  };
+  const monthlyTotal = activeContracts.reduce((sum, c) => sum + monthlyQuantity(c), 0);
+  const committedMonthly = activeContracts.reduce((sum, c) => sum + monthlyQuantity(c) * Number(c.pricePerKg || 0), 0);
+  const allOrders = contracts.flatMap((c) => c.linkedOrders || []);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const ordersDueToday = allOrders.filter((o) => String(o.scheduledDeliveryDate || "").slice(0, 10) === todayKey && !["delivered", "completed", "cancelled"].includes(String(o.status || "").toLowerCase())).length;
+  const inDeliveryCount = allOrders.filter((o) => ["in_transit", "dispatched", "out_for_delivery", "delivery_in_transit"].includes(String(o.status || "").toLowerCase())).length;
+  const attentionCount = contracts.filter(isAttention).length;
+  const products = Array.from(new Set(contracts.map((c) => c.cropName).filter(Boolean)));
+  const farmers = Array.from(new Set(contracts.map((c) => c.farmerName).filter(Boolean)));
+  const filteredContracts = contracts.filter((c) => {
+    const searchable = [c.contractNumber, c.cropName, c.farmerName, ...(c.linkedOrders || []).map((o) => o.orderNumber || o.id)].join(" ").toLowerCase();
+    if (contractSearch.trim() && !searchable.includes(contractSearch.trim().toLowerCase())) return false;
+    if (productFilter !== "all" && c.cropName !== productFilter) return false;
+    if (farmerFilter !== "all" && c.farmerName !== farmerFilter) return false;
+    if (statusFilter !== "all" && c.status !== statusFilter) return false;
+    if (contractStatusTab === "active" && c.status !== "active") return false;
+    if (contractStatusTab === "attention" && !isAttention(c)) return false;
+    if (contractStatusTab === "completed" && c.status !== "completed") return false;
+    if (periodFilter === "current" && c.endDate && new Date(c.endDate).getTime() < Date.now()) return false;
+    if (periodFilter === "expired" && (!c.endDate || new Date(c.endDate).getTime() >= Date.now())) return false;
+    return true;
+  });
 
   return (
     <div className="space-y-6">
       <div className="business-page-header flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Supply Contracts</h1>
-          <p className="text-gray-500">Recurring RFQs become contracts after a quote is accepted. Farmers must accept contracts before scheduled orders can be generated.</p>
-        </div>
+        <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Supply Contracts</h1><p className="mt-1 text-sm text-slate-500">Manage recurring supply agreements, view generated orders, deliveries and resolve shortfalls.</p></div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={generateDueMutation.isPending} onClick={() => generateDueMutation.mutate()}>
-            {generateDueMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarRange className="mr-2 h-4 w-4" />}
-            Generate Due Orders
-          </Button>
-          <Button onClick={() => window.location.assign("/business/rfqs")}>
-            <Plus className="mr-2 h-4 w-4" /> Create Recurring RFQ
-          </Button>
+          <Button variant="outline" className="border-emerald-600 text-emerald-800" disabled={generateDueMutation.isPending} onClick={() => generateDueMutation.mutate()}>{generateDueMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarDays className="mr-2 h-4 w-4" />}Generate Due Orders</Button>
+          <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => window.location.assign("/business/rfqs")}><Plus className="mr-2 h-4 w-4" /> Create Recurring RFQ</Button>
         </div>
       </div>
-
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Active contracts</p><p className="mt-1 text-2xl font-bold text-emerald-700">{contracts.filter((c) => c.status === "active").length}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Linked orders</p><p className="mt-1 text-2xl font-bold text-blue-700">{contracts.reduce((sum, c) => sum + (c.linkedOrders?.length || 0), 0)}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Needs attention</p><p className="mt-1 text-2xl font-bold text-amber-700">{contracts.filter((c) => c.deliveryHistory?.some((d) => ["shortage", "backup_required", "partial_approved"].includes(String(d.status || "").toLowerCase()))).length}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Committed supply / month</p><p className="mt-1 text-2xl font-bold text-slate-900">{monthlyTotal} kg</p><p className="text-xs text-slate-500">{formatPrice(committedMonthly)} committed spend</p></CardContent></Card>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <Card className="border-emerald-100 bg-emerald-50"><CardContent className="flex items-center gap-3 p-3"><Handshake className="h-7 w-7 text-emerald-700"/><div><p className="text-xs text-emerald-800">Active Contracts</p><p className="text-2xl font-bold">{activeContracts.length}</p></div></CardContent></Card>
+        <Card className="border-blue-100 bg-blue-50"><CardContent className="flex items-center gap-3 p-3"><CalendarDays className="h-7 w-7 text-blue-700"/><div><p className="text-xs text-blue-800">Orders Due Today</p><p className="text-2xl font-bold">{ordersDueToday}</p></div></CardContent></Card>
+        <Card className="border-green-100 bg-green-50"><CardContent className="flex items-center gap-3 p-3"><Truck className="h-7 w-7 text-green-700"/><div><p className="text-xs text-green-800">In Delivery</p><p className="text-2xl font-bold">{inDeliveryCount}</p></div></CardContent></Card>
+        <Card className="border-amber-200 bg-amber-50"><CardContent className="flex items-center gap-3 p-3"><AlertTriangle className="h-7 w-7 text-amber-700"/><div><p className="text-xs text-amber-900">Needs Attention</p><p className="text-2xl font-bold">{attentionCount}</p></div></CardContent></Card>
+        <Card className="border-emerald-100 bg-emerald-50"><CardContent className="flex items-center gap-3 p-3"><Package className="h-7 w-7 text-emerald-700"/><div><p className="text-xs text-emerald-800">Committed (Month)</p><p className="text-2xl font-bold">{Number(monthlyTotal.toFixed(1))} kg</p><p className="text-[10px] text-slate-500">{formatPrice(committedMonthly)} estimated spend</p></div></CardContent></Card>
+      </div>
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 pb-2">
+        {([["all","All Contracts (" + contracts.length + ")"],["active","Active (" + activeContracts.length + ")"],["attention","Needs Attention (" + attentionCount + ")"],["completed","Completed (" + contracts.filter((c) => c.status === "completed").length + ")"]] as const).map(([key,label]) => <button key={key} onClick={() => setContractStatusTab(key)} className={"rounded-t-lg px-4 py-2 text-sm font-semibold " + (contractStatusTab === key ? "border-b-[3px] border-emerald-600 bg-emerald-50 text-emerald-800" : "text-slate-600 hover:bg-slate-50")}>{label}</button>)}
+      </div>
+      <div className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 md:grid-cols-12">
+        <div className="relative md:col-span-4"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input value={contractSearch} onChange={(e) => setContractSearch(e.target.value)} placeholder="Search contract ID, order ID, product, farmer..." className="h-10 w-full rounded-md border border-slate-300 pl-9 pr-3 text-sm outline-none focus:border-emerald-600"/></div>
+        <select value={productFilter} onChange={(e) => setProductFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-2"><option value="all">Product: All</option>{products.map((p) => <option key={p} value={p}>{p}</option>)}</select>
+        <select value={farmerFilter} onChange={(e) => setFarmerFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-2"><option value="all">Farmer: All</option>{farmers.map((f) => <option key={f} value={f}>{f}</option>)}</select>
+        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-1"><option value="all">Status: All</option>{["active","pending","paused","completed","cancelled"].map((v) => <option key={v} value={v}>{v}</option>)}</select>
+        <select value={periodFilter} onChange={(e) => setPeriodFilter(e.target.value)} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm md:col-span-2"><option value="all">Contract Period</option><option value="current">Current</option><option value="expired">Expired</option></select>
+        <Button variant="outline" className="h-10 md:col-span-1" onClick={() => {setContractSearch("");setProductFilter("all");setFarmerFilter("all");setStatusFilter("all");setPeriodFilter("all");setContractStatusTab("all");}}><RefreshCw className="mr-1 h-4 w-4"/>Reset</Button>
       </div>
 
       {isLoading ? (
@@ -308,9 +359,11 @@ export default function BusinessContractsPage() {
             <p className="mt-3 text-sm text-slate-500">No contracts yet. Create one to lock in supply for months ahead.</p>
           </CardContent>
         </Card>
+      ) : filteredContracts.length === 0 ? (
+        <Card><CardContent className="py-12 text-center text-sm text-slate-500">No contracts match these filters. Reset filters to see all contracts.</CardContent></Card>
       ) : (
         <div className="space-y-3">
-          {contracts.map((c) => (
+          {filteredContracts.map((c) => (
             <Card key={c.id}>
               <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
                 <div className="flex min-w-0 items-center gap-3">
