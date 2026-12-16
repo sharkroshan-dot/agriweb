@@ -1309,13 +1309,13 @@ export default function DeliveryPickupRoutesPage() {
                           </div>
                         );
                       })()}
-                      <div className="space-y-3 rounded-lg border border-emerald-200 bg-white p-3">
-                        <div>
+                      <div className="grid grid-cols-1 gap-3 rounded-lg border border-emerald-200 bg-white p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] md:items-start">
+                        <div className="min-w-0">
                           <label className="mb-1 block text-sm font-semibold text-slate-900">Recipient name <span className="text-red-600">*</span></label>
-                          <Input required value={b2bRecipientName[order.id] || ""} onChange={e => setB2bRecipientName(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Enter the person's name who received the goods"/>
-                          <p className="mt-1 text-xs text-slate-500">Required: record the actual person who accepted this order.</p>
+                          <Input required value={b2bRecipientName[order.id] || ""} onChange={e => setB2bRecipientName(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Enter recipient name"/>
+                          <p className="mt-1 text-xs text-slate-500">Enter the actual person who accepted this order.</p>
                         </div>
-                        <div className="space-y-2">
+                        <div className="min-w-0 space-y-2">
                           <p className="text-sm font-semibold text-slate-900">Goods condition</p>
                           <div className="flex flex-wrap gap-2">
                             <Button type="button" size="sm" variant={(b2bGoodsCondition[order.id] || "good") === "good" ? "default" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"good"}))}>Received in good condition</Button>
@@ -1323,11 +1323,13 @@ export default function DeliveryPickupRoutesPage() {
                           </div>
                           {b2bGoodsCondition[order.id] === "issue_reported" && <p className="text-xs text-amber-800">Delivery completion is paused. Contact the warehouse to resolve the issue before confirming handover.</p>}
                         </div>
-                        <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-700">
-                          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-700" checked={Boolean(b2bHandoverConfirmed[order.id])} onChange={e => setB2bHandoverConfirmed(previous => ({...previous,[order.id]:e.target.checked}))}/>
-                          <span>I confirm that the goods were handed over to the named recipient.</span>
-                        </label>
-                        <Button disabled={Number(order.amountDue ?? (Number(order.totalAmount || 0) - Number(order.paidAmount || 0))) > 0.009 || !String(b2bRecipientName[order.id] || "").trim() || !b2bHandoverConfirmed[order.id] || b2bGoodsCondition[order.id] === "issue_reported"} onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
+                        <div className="space-y-3 md:col-span-2">
+                          <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-700">
+                            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-700" checked={Boolean(b2bHandoverConfirmed[order.id])} onChange={e => setB2bHandoverConfirmed(previous => ({...previous,[order.id]:e.target.checked}))}/>
+                            <span>I confirm that the goods were handed over to the named recipient.</span>
+                          </label>
+                          <Button disabled={Number(order.amountDue ?? (Number(order.totalAmount || 0) - Number(order.paidAmount || 0))) > 0.009 || !String(b2bRecipientName[order.id] || "").trim() || !b2bHandoverConfirmed[order.id] || b2bGoodsCondition[order.id] === "issue_reported"} onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
+                        </div>
                       </div>
                     </div>
                   )}
