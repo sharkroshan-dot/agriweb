@@ -50,6 +50,7 @@ interface Contract {
     orderNumber?: string;
     scheduledDeliveryDate?: string;
     productName?: string;
+    productImage?: string | null;
     quantityKg?: number;
     confirmedQuantityKg?: number;
     packedQuantityKg?: number;
@@ -437,7 +438,18 @@ export default function BusinessContractsPage() {
                       <tbody>{c.linkedOrders.map((order) => <tr key={order.id} className="border-t">
                         <td className="px-3 py-2 font-semibold text-blue-700">{order.orderNumber || order.id}</td>
                         <td className="px-3 py-2">{order.scheduledDeliveryDate ? new Date(String(order.scheduledDeliveryDate).slice(0,10) + "T00:00:00").toLocaleDateString("en-IN") : "—"}</td>
-                        <td className="px-3 py-2">{order.productName || c.cropName}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex min-w-[150px] items-center gap-2">
+                            <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-emerald-50">
+                              {order.productImage ? (
+                                <img src={order.productImage} alt={order.productName || c.cropName || "Product"} loading="lazy" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-lg" aria-label="Product image unavailable">🥬</div>
+                              )}
+                            </div>
+                            <span className="font-medium text-slate-800">{order.productName || c.cropName}</span>
+                          </div>
+                        </td>
                         <td className="px-3 py-2">{Number(order.quantityKg || 0)} kg</td>
                         <td className="px-3 py-2">{Number(order.confirmedQuantityKg ?? order.quantityKg ?? 0)} kg</td>
                         <td className="px-3 py-2">{Number(order.packedQuantityKg ?? 0)} kg</td>
