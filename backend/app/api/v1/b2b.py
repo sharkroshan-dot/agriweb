@@ -5238,6 +5238,52 @@ async def get_b2b_warehouse_order_details(order_id: str, current_user: dict = De
     data = {field: order.get(field) for field in fields if field in order}
     data["id"] = str(order["_id"])
     data["orderNumber"] = data.get("orderNumber") or ("B2B-" + str(order["_id"])[-6:].upper())
+
+    # Business profile is the canonical source for buyer contact information;
+    # the B2B order itself may only retain the profile/user references.
+    profile_id = order.get("businessProfileId")
+    profile = None
+    try:
+        if profile_id and not isinstance(profile_id, ObjectId):
+            profile_id = ObjectId(str(profile_id))
+        if isinstance(profile_id, ObjectId):
+            profile = await profile_repo.find_one({"_id": profile_id})
+    except Exception:
+        profile = None
+    if profile:
+        data["businessInfo"] = {
+            **(data.get("businessInfo") if isinstance(data.get("businessInfo"), dict) else {}),
+            "businessName": data.get("businessName") or profile.get("businessName"),
+            "businessType": profile.get("businessType"),
+            "contactPerson": profile.get("contactPerson"),
+            "phone": profile.get("phone"),
+            "email": profile.get("email"),
+            "gstin": profile.get("gstin"),
+            "address": profile.get("address"),
+            "district": profile.get("district"),
+            "city": profile.get("city"),
+            "state": profile.get("state"),
+        }
+        data["businessName"] = data.get("businessName") or profile.get("businessName")
+        data["contactName"] = data.get("contactName") or profile.get("contactPerson")
+        data["contactPhone"] = data.get("contactPhone") or data.get("businessPhone") or profile.get("phone")
+        data["contactEmail"] = data.get("contactEmail") or data.get("businessEmail") or profile.get("email")
+        data["businessAddress"] = data.get("businessAddress") or profile.get("address")
+    business_user_id = order.get("businessUserId")
+    try:
+        if business_user_id and not isinstance(business_user_id, ObjectId):
+            business_user_id = ObjectId(str(business_user_id))
+        if isinstance(business_user_id, ObjectId):
+            buyer_user = await user_repository.find_one({"_id": business_user_id})
+            if buyer_user:
+                data["contactName"] = data.get("contactName") or " ".join(
+                    part for part in (str(buyer_user.get("firstName") or "").strip(), str(buyer_user.get("lastName") or "").strip()) if part
+                ) or buyer_user.get("name")
+                data["contactPhone"] = data.get("contactPhone") or buyer_user.get("phone") or buyer_user.get("mobile")
+                data["contactEmail"] = data.get("contactEmail") or buyer_user.get("email")
+    except Exception:
+        pass
+
     total = max(0.0, float(order.get("totalAmount") or order.get("total") or 0))
     paid = min(total, max(0.0, float(order.get("paidAmount") or order.get("advanceAmount") or 0)))
     data["totalAmount"] = round(total, 2)
