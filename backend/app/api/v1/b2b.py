@@ -7564,26 +7564,66 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             contract_key = str(order.get("contractId") or "")
             contract_order_lookup.setdefault(contract_key, []).append(order)
 
-    # Resolve product photos from the canonical farmer product records.
-    # Prefer images saved on the order snapshot, then fall back to its productId.
+    # Resolve the exact photo uploaded by the farmer for each product.
+    # B2B orders created by older flows may not contain a productImage snapshot,
+    # so hydrate from the canonical products collection by productId and then
+    # by farmer + product name as a compatibility fallback.
+    def _product_photo_url(value: Any) -> Optional[str]:
+        if isinstance(value, str):
+            return value.strip() or None
+        if isinstance(value, dict):
+            for key in ("url", "imageUrl", "image_url", "src", "secure_url", "path"):
+                candidate = value.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    return candidate.strip()
+        return None
+
     product_image_lookup: Dict[str, Optional[str]] = {}
+    product_name_image_lookup: Dict[str, Optional[str]] = {}
     all_linked_orders = [order for order_list in contract_order_lookup.values() for order in order_list]
     product_ids = {
-        str(order.get("productId") or "")
+        str(order.get("productId") or order.get("product_id") or "")
         for order in all_linked_orders
-        if ObjectId.is_valid(str(order.get("productId") or ""))
+        if ObjectId.is_valid(str(order.get("productId") or order.get("product_id") or ""))
     }
     for product_id in product_ids:
         product = await product_repository.find_one({"_id": ObjectId(product_id), "deletedAt": None})
         if not product:
             continue
         images = product.get("images") or []
-        primary_image = images[0] if isinstance(images, list) and images else None
-        product_image_lookup[product_id] = (
+        primary_image = next((_product_photo_url(item) for item in images if _product_photo_url(item)), None) if isinstance(images, list) else None
+        photo = (
             primary_image
-            or product.get("image")
-            or product.get("imageUrl")
+            or _product_photo_url(product.get("image"))
+            or _product_photo_url(product.get("imageUrl"))
+            or _product_photo_url(product.get("primaryImage"))
         )
+        if photo:
+            product_image_lookup[product_id] = photo
+            product_name_image_lookup[str(product.get("name") or "").strip().lower()] = photo
+
+    # Older B2B order snapshots can omit productId; use the exact product name
+    # only as a last resort, without substituting a generic stock photo.
+    for order in all_linked_orders:
+        product_name = str(order.get("productName") or "").strip().lower()
+        if not product_name or product_name in product_name_image_lookup:
+            continue
+        farmer_id = order.get("farmerId")
+        product = None
+        if farmer_id is not None and ObjectId.is_valid(str(farmer_id)):
+            product = await product_repository.find_one({
+                "name": {"$regex": f"^{re.escape(product_name)}$", "$options": "i"},
+                "farmerId": ObjectId(str(farmer_id)),
+                "deletedAt": None,
+            })
+        if product:
+            images = product.get("images") or []
+            photo = (
+                next((_product_photo_url(item) for item in images if _product_photo_url(item)), None)
+                if isinstance(images, list) else None
+            ) or _product_photo_url(product.get("image")) or _product_photo_url(product.get("imageUrl"))
+            if photo:
+                product_name_image_lookup[product_name] = photo
 
     for public_contract in public_rows:
         contract_key = str(public_contract.get("id") or "")
