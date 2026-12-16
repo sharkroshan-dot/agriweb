@@ -306,29 +306,6 @@ export default function FarmerB2bContractsPage() {
         <Card className="border-emerald-100 bg-emerald-50/70"><CardContent className="p-4"><p className="text-sm font-medium text-slate-600">Committed (Month)</p><p className="mt-1 text-2xl font-bold text-emerald-700">{monthlyKg} kg</p><p className="mt-1 text-xs text-slate-500">Estimated income: {formatPrice(monthlyValue)}</p></CardContent></Card>
       </div>
 
-      <section id="contracts" className="space-y-3">
-        <div className="flex flex-col gap-3 border-b pb-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Contract status filters">
-            {([
-              ["all", `All Contracts (${contracts.length})`],
-              ["active", `Active (${activeCount})`],
-              ["attention", `Needs Attention (${attentionCount})`],
-              ["completed", `Completed (${completedCount})`],
-            ] as const).map(([key, label]) => (
-              <button key={key} type="button" role="tab" aria-selected={contractTab === key}
-                onClick={() => setContractTab(key)}
-                className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${contractTab === key ? "border-emerald-600 text-emerald-700" : "border-transparent text-slate-600 hover:text-slate-900"}`}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <input value={contractSearch} onChange={(event) => setContractSearch(event.target.value)}
-            placeholder="Search contract ID, product, farmer or business..."
-            aria-label="Search contracts"
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 lg:max-w-sm" />
-        </div>
-      </section>
-
       <section id="preparation" className="scroll-mt-24 space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -426,6 +403,47 @@ export default function FarmerB2bContractsPage() {
         <div>
           <h2 className="text-lg font-semibold">Recurring supply contracts</h2>
           <p className="text-sm text-slate-500">Each contract expands into a readable summary, delivery schedule, stock actions and generated orders.</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" role="tablist" aria-label="Filter recurring supply contracts">
+              {([
+                { key: "all", label: "All Contracts", count: contracts.length },
+                { key: "active", label: "Active", count: activeCount },
+                { key: "attention", label: "Needs Attention", count: attentionCount },
+                { key: "completed", label: "Completed", count: completedCount },
+              ] as const).map(({ key, label, count }) => {
+                const selected = contractTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setContractTab(key)}
+                    className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 ${selected ? "border-emerald-600 bg-emerald-50 text-emerald-800 shadow-sm" : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-slate-900"}`}
+                  >
+                    <span>{label}</span>
+                    <span className={`inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs tabular-nums ${selected ? "bg-emerald-700 text-white" : "bg-slate-100 text-slate-700"}`}>{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="w-full xl:max-w-sm">
+              <input
+                value={contractSearch}
+                onChange={(event) => setContractSearch(event.target.value)}
+                placeholder="Search contract ID or product..."
+                aria-label="Search recurring supply contracts"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+              />
+            </div>
+          </div>
+          <p className="mt-3 text-xs text-slate-500">
+            Showing {visibleContracts.length} of {contracts.length} contracts
+            {contractTab !== "all" ? ` · ${contractTab === "attention" ? "Needs Attention" : contractTab.charAt(0).toUpperCase() + contractTab.slice(1)} filter` : ""}
+            {contractSearch.trim() ? " · Search applied" : ""}
+          </p>
         </div>
       {contractsError ? (
         <Card><CardContent className="p-5 text-sm text-red-700">Could not load supply contracts. Use Refresh all or try again.</CardContent></Card>
