@@ -5087,7 +5087,7 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
     # lacks explicit business marker fields, so include assigned B2B records
     # by status and assignment regardless of marker presence.
     b2b_query = {
-        "status": {"$in": ["in_transit", "delivered"]},
+        "status": {"$in": ["in_transit", "delivered", "completed"]},
         "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}],
     }
     candidates.extend(await MongoDB.get_collection("b2b_orders").find(b2b_query).sort("finalDeliveryAssignedAt", -1).to_list(length=500))
@@ -5133,6 +5133,7 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
             "finalDeliveryStartedAt": order.get("finalDeliveryStartedAt"),
             "deliveredAt": order.get("deliveredAt"),
             "deliveryProof": order.get("deliveryProof"),
+            "goodsReceipt": order.get("goodsReceipt") or None,
         })
     return {"success": True, "data": {"orders": items, "count": len(items)}}
 
@@ -5209,10 +5210,15 @@ async def update_my_b2b_delivery_order_status(
     elif status_value == "delivered":
         if current != "in_transit":
             raise HTTPException(status_code=409, detail=f"B2B delivery cannot complete from status {current}")
+        if not order.get("finalDeliveryStartedAt"):
+            raise HTTPException(status_code=409, detail="Start the final delivery before confirming the business handover")
+        receipt = order.get("goodsReceipt") or {}
+        if str(receipt.get("status") or "").lower() not in ("accepted", "resolved"):
+            raise HTTPException(status_code=409, detail="The business buyer must inspect the goods and confirm receipt before you can complete the handover")
         if not proof or not proof.strip():
             raise HTTPException(status_code=400, detail="Delivery proof / handoff notes are required")
         update = {"status": "delivered", "deliveredAt": now, "deliveredBy": user_id, "deliveryProof": proof.strip(), "deliveryNotes": proof.strip(), "updatedAt": now}
-        message = "B2B order delivered to business"
+        message = "Business receipt verified. B2B delivery handover completed"
     else:
         raise HTTPException(status_code=400, detail="Status must be started or delivered")
     result = await orders.update_one({"_id": order["_id"], "status": current}, {"$set": update})
