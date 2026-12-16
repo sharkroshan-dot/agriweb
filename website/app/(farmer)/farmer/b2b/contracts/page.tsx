@@ -73,6 +73,7 @@ export default function FarmerB2bContractsPage() {
   const [packedQty, setPackedQty] = useState<Record<string, string>>({});
   const [stockNotes, setStockNotes] = useState<Record<string, string>>({});
   const [orderPackedQty, setOrderPackedQty] = useState<Record<string, string>>({});
+  const [collapsedContracts, setCollapsedContracts] = useState<Record<string, boolean>>({});
 
   const { data: contractsData, isLoading, isError: contractsError } = useQuery({
     queryKey: ["farmerContracts"],
@@ -435,164 +436,142 @@ export default function FarmerB2bContractsPage() {
                 || ["partial_approved", "replacement_assigned"].includes(String(confirmation?.status || "").toLowerCase())
               );
             const isFullyReassigned = String(confirmation?.resolution || "").toLowerCase() === "replacement_supplier_full";
+            const isExpanded = collapsedContracts[c.id] ?? c.status === "active";
+            const contractQuantity = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
             return (
-            <Card key={c.id}>
-              <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-                    <FileSignature className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-mono text-sm font-semibold">{c.contractNumber}</p>
-                      <Badge variant="outline">{c.cropName}</Badge>
-                      {c.status === "active" && <Badge variant="success"><CheckCircle2 className="mr-1 h-3 w-3" /> Active</Badge>}
-                      {c.status === "pending" && <Badge variant="warning"><Clock className="mr-1 h-3 w-3" /> Needs your confirmation</Badge>}
-                      {c.status === "paused" && <Badge variant="warning">Paused</Badge>}
-                      {c.status === "completed" && <Badge variant="secondary">Completed</Badge>}
-                      {c.status === "cancelled" && <Badge variant="destructive">Cancelled</Badge>}
-                    </div>
-                    <p className="mt-0.5 truncate text-sm text-gray-500">{c.businessName}</p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-gray-600">
-                  <span className="flex items-center gap-1"><IndianRupee className="h-4 w-4 text-emerald-600" /> {c.pricePerKg}/kg</span>
-                  <span className="flex items-center gap-1"><Users className="h-4 w-4 text-blue-600" /> {Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0)} kg / delivery</span>
-                  <span className="flex items-center gap-1"><CalendarRange className="h-4 w-4 text-amber-600" /> {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
-                  {c.nextDeliveryAt && <span className="text-xs text-slate-500">Next delivery: {new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</span>}
-                </div>
-                {c.status === "active" && latestFullReplacement(c) && (
-                  <div className="w-full rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-                    <strong>Do not deliver the reassigned occurrence ({latestFullReplacement(c)?.scheduledDate}).</strong>
-                    {" "}The business assigned the full quantity to another farmer. Do not pack, hand over, or deliver that date. Your future scheduled contract deliveries remain active and should be prepared normally.
-                    {latestFullReplacement(c)?.replacementQuantityKg != null && <span> Replacement quantity: {latestFullReplacement(c)?.replacementQuantityKg} kg.</span>}
-                  </div>
-                )}
-                {c.status === "active" && (
-                  <div className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <p className="mb-2 flex items-center gap-2 text-sm font-semibold">
-                      <PackageCheck className="h-4 w-4" /> Confirm stock for next delivery
-                    </p>
-                    {isFullyReassigned && (
-                      <div className="mb-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-                        <strong>Do not pack or deliver this occurrence.</strong>
-                        The business assigned the full delivery on {confirmation?.scheduledDate} to another farmer. Your order for this date is no longer yours to fulfill. This change applies only to this scheduled delivery; future contract deliveries remain unchanged.
-                        {confirmation?.replacementQuantityKg != null && <p className="mt-1">Replacement quantity: {confirmation.replacementQuantityKg} kg.</p>}
+              <Card key={c.id} className="overflow-hidden border-emerald-200 shadow-sm">
+                <CardContent className="space-y-4 p-4 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-100 bg-emerald-50 text-emerald-700">
+                        <FileSignature className="h-7 w-7" />
                       </div>
-                    )}
-                    <p className="mb-2 text-xs text-slate-600">
-                      Product: <strong>{c.cropName}</strong> · {hasApprovedPartial ? "Business-approved pickup quantity" : "Required for this delivery"}: <strong>{targetQuantity} kg</strong>.
-                      {hasApprovedPartial && <span> Original scheduled quantity: {Number(confirmation?.requestedQuantityKg ?? c.quantityPerDeliveryKg ?? 0)} kg.</span>}
-                      Delivery date: {targetScheduleDate(c) ? new Date(targetScheduleDate(c) + "T00:00:00").toLocaleDateString("en-IN") : "date pending"}.
-                      {c.pendingRescheduledDeliveryDate ? " (rescheduled occurrence — confirm stock for this date)" : ""}
-                    </p>
-                    <div className="mb-3 rounded-md border border-blue-100 bg-blue-50 p-3 text-xs text-slate-700">
-                      <p><strong>Prepare and pack by:</strong> {c.farmerPrepareBy ? new Date(c.farmerPrepareBy).toLocaleString("en-IN") : "See delivery schedule"}</p>
-                      <p><strong>Planned pickup deadline:</strong> {plannedPickupDeadline(c) ? plannedPickupDeadline(c)!.toLocaleString("en-IN") : "Pending delivery schedule"}</p>
-                      {!c.pickupDeadline && !c.plannedPickupAt && !c.pickupDate && c.nextDeliveryAt && <p className="mt-1 text-amber-700">Planning estimate: previous day at 6:00 PM. The assigned pickup task deadline takes priority if it differs.</p>}
-                      <p><strong>Pickup window:</strong> {c.pickupWindowStart && c.pickupWindowEnd ? `${new Date(c.pickupWindowStart).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}–${new Date(c.pickupWindowEnd).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "Use the deadline on the assigned pickup task"}</p>
-                      <p className="mt-1">Only mark ready when the required quantity shown above is available and packed. If the business approved partial supply, use that approved quantity. If you cannot supply the required amount, report the actual quantities and wait for the business to decide.</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="number" min="0" step="0.1" inputMode="decimal"
-                        className="w-36 rounded-md border bg-white px-3 py-2 text-sm"
-                        placeholder="Available kg"
-                        value={availableQty[c.id] ?? ""}
-                        onChange={(e) => setAvailableQty((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                      />
-                      <input
-                        type="number" min="0" step="0.1" inputMode="decimal"
-                        className="w-36 rounded-md border bg-white px-3 py-2 text-sm"
-                        placeholder="Packed kg"
-                        value={packedQty[c.id] ?? ""}
-                        onChange={(e) => setPackedQty((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                      />
-                      <input
-                        className="min-w-40 flex-1 rounded-md border bg-white px-3 py-2 text-sm"
-                        placeholder="Shortage reason (required when short)"
-                        value={stockNotes[c.id] ?? ""}
-                        onChange={(e) => setStockNotes((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                      />
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={isFullyReassigned || stockMutation.isPending || !isShortOnRequiredQuantity}
-                        onClick={() => validateStock(c, false)}
-                      >
-                        {stockMutation.isPending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <AlertTriangle className="mr-1 h-4 w-4" />}
-                        Report shortage / stock
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={isFullyReassigned || stockMutation.isPending || !isReadyForPickup}
-                        onClick={() => validateStock(c, true)}
-                      >
-                        {stockMutation.isPending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <PackageCheck className="mr-1 h-4 w-4" />}
-                        Ready for pickup
-                      </Button>
-                    </div>
-                    {c.latestDeliveryStatus === "shortage" && (
-                      <p className="mt-2 flex items-center gap-1 text-sm text-amber-700"><AlertTriangle className="h-4 w-4" /> Shortage reported. Wait for the business to approve a solution.</p>
-                    )}
-                  </div>
-                )}
-                {Array.isArray(c.deliveryHistory) && c.deliveryHistory.length > 0 && (
-                  <div className="w-full rounded-lg border border-emerald-200 bg-white p-3">
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">Generated supply orders</p>
-                        <p className="text-xs text-slate-500">These are the official B2B order numbers used across Farmer B2B Fulfillment Orders, warehouse and business views.</p>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-mono text-base font-bold">{c.contractNumber}</p>
+                          <Badge variant="outline">{c.cropName}</Badge>
+                          {c.status === "active" && <Badge variant="success"><CheckCircle2 className="mr-1 h-3 w-3" />Active</Badge>}
+                          {c.status === "pending" && <Badge variant="warning"><Clock className="mr-1 h-3 w-3" />Needs your confirmation</Badge>}
+                          {c.status === "paused" && <Badge variant="warning">Paused</Badge>}
+                          {c.status === "completed" && <Badge variant="secondary">Completed</Badge>}
+                          {c.status === "cancelled" && <Badge variant="destructive">Cancelled</Badge>}
+                        </div>
+                        <p className="mt-1 text-sm text-slate-600">{c.businessName}</p>
                       </div>
-                      <Badge variant="outline">{c.deliveryHistory.filter((item: any) => item.fulfillmentOrderNumber).length} generated</Badge>
                     </div>
-                    <div className="space-y-2">
-                      {[...c.deliveryHistory]
-                        .sort((a: any, b: any) => String(a.scheduledDate || "").localeCompare(String(b.scheduledDate || "")))
-                        .map((item: any, index: number) => (
-                          <div key={String(item.scheduledDate || index)} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50 px-3 py-2">
-                            <div className="min-w-0">
-                              <p className="font-mono text-sm font-semibold text-slate-900">
-                                {item.fulfillmentOrderNumber || "Order not generated"}
-                              </p>
-                              <p className="text-xs text-slate-500">
-                                Delivery: {item.scheduledDate ? new Date(String(item.scheduledDate).slice(0, 10) + "T00:00:00").toLocaleDateString("en-IN") : "Date pending"}
-                              </p>
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+                      <span className="flex items-center gap-1.5 font-semibold text-slate-700"><IndianRupee className="h-4 w-4 text-emerald-600" />{c.pricePerKg}/kg</span>
+                      <span className="flex items-center gap-1.5 text-slate-700"><Users className="h-4 w-4 text-blue-600" />{Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0)} kg / delivery</span>
+                      <span className="flex items-center gap-1.5 text-slate-700"><CalendarRange className="h-4 w-4 text-amber-600" />{c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
+                      {c.nextDeliveryAt && <span className="text-slate-600">Next delivery: <strong>{new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</strong></span>}
+                    </div>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setCollapsedContracts((old) => ({ ...old, [c.id]: isExpanded }))}>
+                      {isExpanded ? "Hide details" : "View full contract"}
+                    </Button>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="space-y-4 border-t border-slate-200 pt-4">
+                      {c.status === "active" && latestFullReplacement(c) && (
+                        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                          <strong>Do not deliver the reassigned occurrence ({latestFullReplacement(c)?.scheduledDate}).</strong>
+                          {" "}The business assigned the full quantity to another farmer. Do not pack, hand over, or deliver that date. Your future scheduled contract deliveries remain active and should be prepared normally.
+                          {latestFullReplacement(c)?.replacementQuantityKg != null && <span> Replacement quantity: {latestFullReplacement(c)?.replacementQuantityKg} kg.</span>}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+                        <section className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+                          <h3 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900"><FileSignature className="h-5 w-5 text-emerald-700" />Contract summary</h3>
+                          <dl className="space-y-3 text-sm">
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Rate</dt><dd className="font-semibold">{formatPrice(c.pricePerKg)} / kg</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Quantity per delivery</dt><dd className="font-semibold">{contractQuantity} kg</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Monthly quantity</dt><dd className="font-semibold">{c.quantityPerMonthKg != null ? `${c.quantityPerMonthKg} kg` : "Not specified"}</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Scheduled occurrences recorded</dt><dd className="font-semibold">{c.deliveryHistory?.length ?? 0}</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Contract duration</dt><dd className="font-semibold">{c.durationMonths} month(s)</dd></div>
+                            <div className="border-t border-emerald-200 pt-3"><div className="flex justify-between gap-3"><dt className="text-slate-600">Contract period</dt><dd className="text-right font-medium">{new Date(c.startDate).toLocaleDateString("en-IN")} – {c.endDate ? new Date(c.endDate).toLocaleDateString("en-IN") : "Ongoing"}</dd></div></div>
+                          </dl>
+                        </section>
+
+                        <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
+                          <h3 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900"><CalendarRange className="h-5 w-5 text-blue-700" />Delivery schedule & pickup</h3>
+                          <div className="space-y-3 text-sm">
+                            <div className="flex justify-between gap-3"><span className="text-slate-600">Product</span><strong>{c.cropName}</strong></div>
+                            <div className="flex justify-between gap-3"><span className="text-slate-600">Required this delivery</span><strong>{targetQuantity} kg</strong></div>
+                            <div className="flex justify-between gap-3"><span className="text-slate-600">Delivery date</span><strong>{targetScheduleDate(c) ? new Date(targetScheduleDate(c) + "T00:00:00").toLocaleDateString("en-IN") : "Date pending"}</strong></div>
+                            <div className="rounded-lg border border-blue-200 bg-white p-3">
+                              <p><strong>Prepare and pack by:</strong> {c.farmerPrepareBy ? new Date(c.farmerPrepareBy).toLocaleString("en-IN") : "See delivery schedule"}</p>
+                              <p className="mt-2"><strong>Planned pickup deadline:</strong> {plannedPickupDeadline(c) ? plannedPickupDeadline(c)!.toLocaleString("en-IN") : "Pending delivery schedule"}</p>
+                              {!c.pickupDeadline && !c.plannedPickupAt && !c.pickupDate && c.nextDeliveryAt && <p className="mt-2 text-amber-700">Planning estimate: previous day at 6:00 PM. The assigned pickup task deadline takes priority if it differs.</p>}
+                              <p className="mt-2"><strong>Pickup window:</strong> {c.pickupWindowStart && c.pickupWindowEnd ? `${new Date(c.pickupWindowStart).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}–${new Date(c.pickupWindowEnd).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "Use the deadline on the assigned pickup task"}</p>
                             </div>
-                            <div className="flex items-center gap-2">
-                              {item.fulfillmentStatus && <Badge variant="outline">{String(item.fulfillmentStatus).replace(/_/g, " ")}</Badge>}
-                              {item.fulfillmentOrderId && (
-                                <a
-                                  href={`/farmer/bulk-orders?tab=b2b&orderId=${encodeURIComponent(String(item.fulfillmentOrderId))}`}
-                                  className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
-                                >
-                                  View order
-                                </a>
-                              )}
-                            </div>
+                            {hasApprovedPartial && <p className="rounded-md bg-amber-50 p-2 text-amber-900">Business-approved partial quantity: {Number(confirmation?.approvedQuantityKg || 0)} kg. Original scheduled quantity: {Number(confirmation?.requestedQuantityKg ?? c.quantityPerDeliveryKg ?? 0)} kg.</p>}
+                            {c.pendingRescheduledDeliveryDate && <p className="rounded-md bg-amber-50 p-2 text-amber-900">Rescheduled occurrence — confirm stock for the updated date.</p>}
                           </div>
-                        ))}
+                        </section>
+
+                        <section className="rounded-xl border border-emerald-200 bg-white p-4">
+                          <h3 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900"><PackageCheck className="h-5 w-5 text-emerald-700" />Stock & actions</h3>
+                          {c.status === "active" ? (
+                            <div className="space-y-3">
+                              <p className="text-sm text-slate-600">Enter the actual available and packed quantities. Only mark ready when the required quantity is available and packed.</p>
+                              {isFullyReassigned && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800"><strong>Do not pack or deliver this occurrence.</strong> The business assigned the full delivery on {confirmation?.scheduledDate} to another farmer. This affects only this scheduled delivery; future deliveries remain unchanged.{confirmation?.replacementQuantityKg != null && <p className="mt-1">Replacement quantity: {confirmation.replacementQuantityKg} kg.</p>}</div>}
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <label className="space-y-1 text-sm font-medium text-slate-700">Available kg
+                                  <input type="number" min="0" step="0.1" inputMode="decimal" className="w-full rounded-md border bg-white px-3 py-2.5 text-sm" placeholder="Enter available kg" value={availableQty[c.id] ?? ""} onChange={(e) => setAvailableQty((prev) => ({ ...prev, [c.id]: e.target.value }))} />
+                                </label>
+                                <label className="space-y-1 text-sm font-medium text-slate-700">Packed kg
+                                  <input type="number" min="0" step="0.1" inputMode="decimal" className="w-full rounded-md border bg-white px-3 py-2.5 text-sm" placeholder="Enter packed kg" value={packedQty[c.id] ?? ""} onChange={(e) => setPackedQty((prev) => ({ ...prev, [c.id]: e.target.value }))} />
+                                </label>
+                              </div>
+                              <label className="block space-y-1 text-sm font-medium text-slate-700">Shortage reason (required when short)
+                                <input className="w-full rounded-md border bg-white px-3 py-2.5 text-sm" placeholder="Explain the shortage if required" value={stockNotes[c.id] ?? ""} onChange={(e) => setStockNotes((prev) => ({ ...prev, [c.id]: e.target.value }))} />
+                              </label>
+                              <div className="flex flex-col gap-2">
+                                <Button variant="outline" className="w-full" disabled={isFullyReassigned || stockMutation.isPending || !isShortOnRequiredQuantity} onClick={() => validateStock(c, false)}>
+                                  {stockMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <AlertTriangle className="mr-2 h-4 w-4" />}Report shortage / stock
+                                </Button>
+                                <Button className="w-full" disabled={isFullyReassigned || stockMutation.isPending || !isReadyForPickup} onClick={() => validateStock(c, true)}>
+                                  {stockMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <PackageCheck className="mr-2 h-4 w-4" />}Ready for pickup
+                                </Button>
+                              </div>
+                              {c.latestDeliveryStatus === "shortage" && <p className="flex items-center gap-2 text-sm text-amber-700"><AlertTriangle className="h-4 w-4" />Shortage reported. Wait for the business to approve a solution.</p>}
+                            </div>
+                          ) : c.status === "pending" ? (
+                            <div className="flex flex-wrap gap-2">
+                              <Button size="sm" disabled={confirmMutation.isPending} onClick={() => confirmMutation.mutate({ id: c.id, status: "active" })}>{confirmMutation.isPending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Check className="mr-1 h-4 w-4" />}Accept contract</Button>
+                              <Button size="sm" variant="outline" className="text-red-600" onClick={() => confirmMutation.mutate({ id: c.id, status: "cancelled" })}><XCircle className="mr-1 h-4 w-4" />Decline</Button>
+                            </div>
+                          ) : (
+                            <p className="text-sm text-slate-600">This contract is {c.status}. Historical contract details and generated orders remain available.</p>
+                          )}
+                        </section>
+                      </div>
+
+                      {Array.isArray(c.deliveryHistory) && c.deliveryHistory.length > 0 && (
+                        <section className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-emerald-50/70 px-4 py-3">
+                            <div>
+                              <h3 className="font-bold text-slate-900">Generated supply orders</h3>
+                              <p className="text-sm text-slate-600">Official B2B order references used across farmer, warehouse and business views.</p>
+                            </div>
+                            <Badge variant="outline">{c.deliveryHistory.filter((item: any) => item.fulfillmentOrderNumber).length} generated</Badge>
+                          </div>
+                          <div className="divide-y">
+                            {[...c.deliveryHistory].sort((a: any, b: any) => String(a.scheduledDate || "").localeCompare(String(b.scheduledDate || ""))).map((item: any, index: number) => (
+                              <div key={String(item.scheduledDate || index)} className="grid grid-cols-1 items-center gap-2 px-4 py-3 md:grid-cols-[minmax(180px,1fr)_minmax(130px,1fr)_minmax(120px,auto)]">
+                                <div><p className="font-mono text-sm font-bold text-slate-900">{item.fulfillmentOrderNumber || "Order not generated"}</p><p className="text-xs text-slate-500">Delivery: {item.scheduledDate ? new Date(String(item.scheduledDate).slice(0, 10) + "T00:00:00").toLocaleDateString("en-IN") : "Date pending"}</p></div>
+                                <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600"><span>Required: {Number(item.approvedQuantityKg ?? item.requestedQuantityKg ?? 0)} kg</span>{item.packedQuantityKg != null && <span>· Packed: {item.packedQuantityKg} kg</span>}{item.fulfillmentStatus && <Badge variant="outline">{String(item.fulfillmentStatus).replace(/_/g, " ")}</Badge>}</div>
+                                {item.fulfillmentOrderId ? <a href={`/farmer/bulk-orders?tab=b2b&orderId=${encodeURIComponent(String(item.fulfillmentOrderId))}`} className="inline-flex justify-center rounded-md border border-emerald-300 bg-white px-3 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50">View order</a> : <span className="text-xs text-slate-400">Order not generated yet</span>}
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
                     </div>
-                    <p className="mt-2 text-xs text-slate-500">Recurring order numbering: the first occurrence keeps its base B2B number; later occurrences use suffixes such as -1A, -1B and -1C. The same stored order number is used wherever that order appears.</p>
-                  </div>
-                )}
-                {c.status === "pending" && (
-                  <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      disabled={confirmMutation.isPending}
-                      onClick={() => confirmMutation.mutate({ id: c.id, status: "active" })}
-                    >
-                      {confirmMutation.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Check className="mr-1.5 h-4 w-4" />}
-                      Accept
-                    </Button>
-                    <Button size="sm" variant="outline" className="text-red-600" onClick={() => confirmMutation.mutate({ id: c.id, status: "cancelled" })}>
-                      <XCircle className="mr-1.5 h-4 w-4" /> Decline
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                  )}
+                </CardContent>
+              </Card>
             );
           })}
         </div>
