@@ -7602,8 +7602,56 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             product_image_lookup[product_id] = photo
             product_name_image_lookup[str(product.get("name") or "").strip().lower()] = photo
 
-    # Older B2B order snapshots can omit productId; use the exact product name
-    # only as a last resort, without substituting a generic stock photo.
+    # Recurring orders created by older versions may not store productId.
+    # The accepted farmer offer retains the canonical supplyAllocations with the
+    # farmer's productId, so use that source to recover the exact uploaded photo.
+    contract_product_image_lookup: Dict[str, Optional[str]] = {}
+    offer_ids = {
+        str(row.get("offerId"))
+        for row in rows
+        if row.get("offerId") is not None and ObjectId.is_valid(str(row.get("offerId")))
+    }
+    offer_lookup: Dict[str, Dict[str, Any]] = {}
+    if db is not None and offer_ids:
+        cursor = db["b2b_offers"].find({
+            "_id": {"$in": [ObjectId(value) for value in offer_ids]},
+        })
+        for offer in await cursor.to_list(length=500):
+            offer_lookup[str(offer.get("_id"))] = offer
+
+    for contract in rows:
+        contract_id = str(contract.get("_id") or "")
+        offer = offer_lookup.get(str(contract.get("offerId") or ""), {})
+        allocations = offer.get("supplyAllocations") or []
+        selected_allocation = next(
+            (line for line in allocations
+             if str(line.get("farmerId") or "") == str(contract.get("farmerId") or "")
+             and ObjectId.is_valid(str(line.get("productId") or ""))),
+            None,
+        )
+        if selected_allocation is None:
+            selected_allocation = next(
+                (line for line in allocations if ObjectId.is_valid(str(line.get("productId") or ""))),
+                None,
+            )
+        product_id = str((selected_allocation or {}).get("productId") or "")
+        if not product_id:
+            continue
+        if product_id not in product_image_lookup and db is not None:
+            product_doc = await db["products"].find_one({"_id": ObjectId(product_id)})
+            if product_doc:
+                images = product_doc.get("images") or []
+                photo = (
+                    next((_product_photo_url(item) for item in images if _product_photo_url(item)), None)
+                    if isinstance(images, list) else None
+                ) or _product_photo_url(product_doc.get("image")) or _product_photo_url(product_doc.get("imageUrl"))
+                if photo:
+                    product_image_lookup[product_id] = photo
+                    product_name_image_lookup[str(product_doc.get("name") or "").strip().lower()] = photo
+        contract_product_image_lookup[contract_id] = product_image_lookup.get(product_id)
+
+    # Older B2B order snapshots may omit productId; use the exact product name
+    # and farmer's accepted offer as fallbacks, without substituting a generic photo.
     for order in all_linked_orders:
         product_name = str(order.get("productName") or "").strip().lower()
         if not product_name or product_name in product_name_image_lookup:
@@ -7640,6 +7688,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 or (order.get("images") or [None])[0]
                 or product_image_lookup.get(str(order.get("productId") or order.get("product_id") or ""))
                 or product_name_image_lookup.get(str(order.get("productName") or "").strip().lower())
+                or contract_product_image_lookup.get(str(public_contract.get("id") or ""))
             ),
             "quantityKg": float(order.get("quantityKg") or 0),
             "confirmedQuantityKg": float(order.get("confirmedQuantityKg") or order.get("approvedQuantityKg") or order.get("quantityKg") or 0),
