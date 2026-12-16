@@ -62,6 +62,15 @@ export default function BusinessRfqsPage() {
   const [view, setView] = useState<"one-off" | "recurring">("one-off");
   const [replacementRoute, setReplacementRoute] = useState<{ rfqId: string; contractId: string; scheduledDate: string } | null>(null);
   useEffect(() => {
+    // Supply Contracts can deep-link directly into recurring RFQ creation.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("create") === "1") {
+      setShowForm(true);
+      if (params.get("recurring") === "1") setView("recurring");
+    }
+  }, []);
+
+  useEffect(() => {
     // Parse replacement deep links on the client after hydration.
     const params = new URLSearchParams(window.location.search);
     const rfqId = params.get("rfqId");
@@ -201,7 +210,7 @@ export default function BusinessRfqsPage() {
         </Card>
       )}
 
-      {showForm && <CreateRfqForm onDone={() => setShowForm(false)} />}
+      {showForm && <CreateRfqForm initialRecurring={new URLSearchParams(typeof window !== "undefined" ? window.location.search : "").get("recurring") === "1"} onDone={() => setShowForm(false)} /> }
 
       {/* One-off / Recurring toggle */}
       <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
