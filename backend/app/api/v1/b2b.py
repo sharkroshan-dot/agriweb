@@ -7732,12 +7732,26 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 "farmerId": ObjectId(str(farmer_id)),
                 "deletedAt": None,
             })
+        # Product records store farmerId as a string in current schemas, while
+        # older B2B orders may carry a Mongo ObjectId or the farmer user id.
+        # Try the product repository first, then the collection with both ID shapes.
+        if product is None and db is not None:
+            farmer_keys = [str(farmer_id)] if farmer_id is not None else []
+            if farmer_id is not None and ObjectId.is_valid(str(farmer_id)):
+                farmer_keys.append(ObjectId(str(farmer_id)))
+            for farmer_key in farmer_keys:
+                product = await db["products"].find_one({
+                    "name": {"$regex": f"^{re.escape(product_name)}$", "$options": "i"},
+                    "farmerId": farmer_key,
+                })
+                if product:
+                    break
         if product:
             images = product.get("images") or []
             photo = (
                 next((_product_photo_url(item) for item in images if _product_photo_url(item)), None)
                 if isinstance(images, list) else None
-            ) or _product_photo_url(product.get("image")) or _product_photo_url(product.get("imageUrl"))
+            ) or _product_photo_url(product.get("primaryImage")) or _product_photo_url(product.get("image")) or _product_photo_url(product.get("imageUrl")) or _product_photo_url(product.get("image_url"))
             if photo:
                 product_farmer_name_image_lookup[f"{str(product.get('farmerId') or '')}:{product_name}"] = photo
 
@@ -7768,6 +7782,12 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             "status": order.get("status"),
             "isReplacementSupply": bool(order.get("isReplacementSupply")),
         } for order in linked_orders]
+        # Expose a contract-level image for the contract card header as well.
+        # Prefer an order snapshot, then the accepted farmer offer's product image.
+        public_contract["productImage"] = next(
+            (order.get("productImage") for order in public_contract["linkedOrders"] if order.get("productImage")),
+            None,
+        ) or contract_product_image_lookup.get(contract_key)
 
         orders_by_date = {
             str(order.get("scheduledDeliveryDate") or "")[:10]: order

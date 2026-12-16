@@ -36,6 +36,7 @@ interface Contract {
   contractNumber: string;
   farmerName: string;
   cropName: string;
+  productImage?: string | null;
   quantityPerMonthKg?: number;
   quantityPerDeliveryKg?: number;
   pricePerKg: number;
@@ -381,7 +382,12 @@ export default function BusinessContractsPage() {
             <Card key={c.id} className="overflow-hidden border border-emerald-200 shadow-sm">
               <CardContent className="p-0">
                 <div className="flex flex-wrap items-center gap-3 p-4">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-3xl">🥬</div>
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-emerald-100 bg-emerald-50">
+                    {c.productImage ? (
+                      <img src={c.productImage} alt={c.cropName || "Product"} loading="lazy" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = "none"; const fallback = event.currentTarget.nextElementSibling as HTMLElement | null; if (fallback) fallback.style.display = "flex"; }} />
+                    ) : null}
+                    <div className={c.productImage ? "hidden h-full w-full items-center justify-center text-2xl" : "flex h-full w-full items-center justify-center text-2xl"} aria-label="Product image unavailable">🥬</div>
+                  </div>
                   <div className="min-w-[150px] flex-1">
                     <div className="flex flex-wrap items-center gap-2"><span className="text-base font-bold text-slate-900">{c.contractNumber}</span><Badge variant="outline">{c.cropName}</Badge>{c.status === "active" && <Badge variant="success">Active</Badge>}{c.status === "pending" && <Badge variant="warning">Awaiting farmer</Badge>}{c.status === "completed" && <Badge variant="secondary">Completed</Badge>}{c.status === "paused" && <Badge variant="warning">Paused</Badge>}</div>
                     <p className="text-sm font-semibold text-slate-700">{c.cropName}</p>
