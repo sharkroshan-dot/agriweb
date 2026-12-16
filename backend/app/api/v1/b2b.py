@@ -5169,6 +5169,86 @@ async def _b2b_farm_district(
     return ""
 
 
+def _b2b_audit_json(value: Any) -> Any:
+    """Convert MongoDB values in B2B audit details into JSON-safe values."""
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _b2b_audit_json(item) for key, item in value.items() if not str(key).startswith("_")}
+    if isinstance(value, (list, tuple)):
+        return [_b2b_audit_json(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@router.get("/warehouse/orders/{order_id}/details")
+async def get_b2b_warehouse_order_details(order_id: str, current_user: dict = Depends(get_current_user)):
+    """Return buyer, fulfillment, payment, delivery and issue audit details to the owning warehouse."""
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only warehouse staff can view B2B order details")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    order = await MongoDB.get_collection("b2b_orders").find_one({
+        "_id": ObjectId(order_id),
+        "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}],
+    })
+    if not order:
+        raise HTTPException(status_code=404, detail="B2B order not found")
+    warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
+    warehouse_ids = {
+        str(order.get(key) or "")
+        for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId", "receivingWarehouseId", "destinationWarehouseId")
+        if order.get(key) not in (None, "")
+    }
+    if role not in ("admin", "super_admin") and (not warehouse_id or warehouse_id not in warehouse_ids):
+        raise HTTPException(status_code=403, detail="This B2B order is not assigned to your warehouse")
+    # Return an allow-listed operational record, not the complete MongoDB document.
+    fields = (
+        "orderNumber", "rfqNumber", "rfqId", "status", "createdAt", "updatedAt",
+        "businessName", "buyerName", "businessUserId", "businessProfileId",
+        "businessInfo", "buyerInfo", "buyerDetails", "contactName", "contactPerson",
+        "contactPhone", "businessPhone", "buyerPhone", "phone", "contactEmail",
+        "businessEmail", "buyerEmail", "email", "deliveryAddress", "businessAddress",
+        "shippingAddress", "deliveryLocation", "deliveryDistrict", "deliveryCity",
+        "items", "productName", "category", "quantityKg", "quantity", "unitPrice",
+        "totalAmount", "subtotal", "deliveryFee", "taxAmount", "packedQuantityKg",
+        "receivedQuantityKg", "destinationReceivedQuantityKg", "warehouseQualityCheck",
+        "qualityCheck", "qualityNotes", "warehouseQualityNotes", "destinationQualityCheck",
+        "sourceWarehouseId", "sourceWarehouseName", "assignedWarehouseId", "warehouseId",
+        "receivingWarehouseId", "destinationWarehouseId", "destinationWarehouseName",
+        "fulfillmentRoute", "deliveryType", "warehouseTransferSide", "transferDispatchedAt",
+        "destinationReceivedAt", "pickupTeam", "pickupTeamName", "pickupVehicle",
+        "finalDeliveryPartner", "finalDeliveryPartnerId", "finalDeliveryPartnerUserId",
+        "finalDeliveryPartnerName", "finalDeliveryStartedAt", "deliveredAt", "deliveredBy",
+        "deliveryRecipientName", "deliveryGoodsCondition", "deliveryHandoverConfirmed",
+        "deliveryProof", "deliveryNotes", "paymentMode", "paymentMethod", "paymentStatus",
+        "paidAmount", "onlinePaidAmount", "cashCollectedAmount", "cashSettledAmount",
+        "cashSettlementStatus", "cashCollectionHistory", "cashSettlementHistory",
+        "paymentHistory", "transactions", "paymentTransactionId", "gatewayPaymentId",
+        "gatewayOrderId", "paymentVerifiedAt", "lastOnlinePaymentAt", "lastCashCollectedAt",
+        "lastCashSettledAt", "goodsReceipt", "issues", "complaints", "disputes",
+        "issueHistory", "resolutionHistory", "deliveryDeadline", "requiredDate",
+        "scheduledDeliveryDate", "deliveryTimeSlot", "pickupDate", "pickupWindowStart",
+        "pickupWindowEnd", "completedAt",
+    )
+    data = {field: order.get(field) for field in fields if field in order}
+    data["id"] = str(order["_id"])
+    data["orderNumber"] = data.get("orderNumber") or ("B2B-" + str(order["_id"])[-6:].upper())
+    total = max(0.0, float(order.get("totalAmount") or order.get("total") or 0))
+    paid = min(total, max(0.0, float(order.get("paidAmount") or order.get("advanceAmount") or 0)))
+    data["totalAmount"] = round(total, 2)
+    data["paidAmount"] = round(paid, 2)
+    data["amountDue"] = round(max(0.0, total - paid), 2)
+    data["cashCollectedAmount"] = round(float(order.get("cashCollectedAmount") or 0), 2)
+    data["cashSettledAmount"] = round(float(order.get("cashSettledAmount") or 0), 2)
+    data["cashAwaitingSettlement"] = round(max(0.0, data["cashCollectedAmount"] - data["cashSettledAmount"]), 2)
+    return {"success": True, "data": {"order": _b2b_audit_json(data)}}
+
+
 @router.get("/warehouse/cash-collections")
 async def list_b2b_cod_cash_collections(current_user: dict = Depends(get_current_user)):
     role = str(current_user.get("role") or "").lower()
