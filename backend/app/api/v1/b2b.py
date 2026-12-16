@@ -7647,7 +7647,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
         return None
 
     product_image_lookup: Dict[str, Optional[str]] = {}
-    product_name_image_lookup: Dict[str, Optional[str]] = {}
+    product_farmer_name_image_lookup: Dict[str, Optional[str]] = {}
     all_linked_orders = [order for order_list in contract_order_lookup.values() for order in order_list]
     product_ids = {
         str(order.get("productId") or order.get("product_id") or "")
@@ -7668,7 +7668,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
         )
         if photo:
             product_image_lookup[product_id] = photo
-            product_name_image_lookup[str(product.get("name") or "").strip().lower()] = photo
+            product_farmer_name_image_lookup[f"{str(product.get('farmerId') or '')}:{str(product.get('name') or '').strip().lower()}"] = photo
 
     # Recurring orders created by older versions may not store productId.
     # The accepted farmer offer retains the canonical supplyAllocations with the
@@ -7715,14 +7715,14 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 ) or _product_photo_url(product_doc.get("image")) or _product_photo_url(product_doc.get("imageUrl"))
                 if photo:
                     product_image_lookup[product_id] = photo
-                    product_name_image_lookup[str(product_doc.get("name") or "").strip().lower()] = photo
+                    product_farmer_name_image_lookup[f"{str(product_doc.get('farmerId') or '')}:{str(product_doc.get('name') or '').strip().lower()}"] = photo
         contract_product_image_lookup[contract_id] = product_image_lookup.get(product_id)
 
     # Older B2B order snapshots may omit productId; use the exact product name
     # and farmer's accepted offer as fallbacks, without substituting a generic photo.
     for order in all_linked_orders:
         product_name = str(order.get("productName") or "").strip().lower()
-        if not product_name or product_name in product_name_image_lookup:
+        if not product_name:
             continue
         farmer_id = order.get("farmerId")
         product = None
@@ -7739,7 +7739,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 if isinstance(images, list) else None
             ) or _product_photo_url(product.get("image")) or _product_photo_url(product.get("imageUrl"))
             if photo:
-                product_name_image_lookup[product_name] = photo
+                product_farmer_name_image_lookup[f"{str(product.get('farmerId') or '')}:{product_name}"] = photo
 
     for public_contract in public_rows:
         contract_key = str(public_contract.get("id") or "")
@@ -7755,7 +7755,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 or order.get("imageUrl")
                 or (order.get("images") or [None])[0]
                 or product_image_lookup.get(str(order.get("productId") or order.get("product_id") or ""))
-                or product_name_image_lookup.get(str(order.get("productName") or "").strip().lower())
+                or product_farmer_name_image_lookup.get(f"{str(order.get('farmerId') or '')}:{str(order.get('productName') or '').strip().lower()}")
                 or contract_product_image_lookup.get(str(public_contract.get("id") or ""))
             ),
             "quantityKg": float(order.get("quantityKg") or 0),
