@@ -463,7 +463,7 @@ export default function BusinessContractsPage() {
                         <td className="px-3 py-2">{Number(order.confirmedQuantityKg ?? order.quantityKg ?? 0)} kg</td>
                         <td className="px-3 py-2">{Number(order.packedQuantityKg ?? 0)} kg</td>
                         <td className="px-3 py-2"><Badge variant={["delivered","completed"].includes(String(order.status || "").toLowerCase()) ? "success" : ["cancelled"].includes(String(order.status || "").toLowerCase()) ? "destructive" : ["shortage","partial_approved","replacement_assigned"].includes(String(order.status || "").toLowerCase()) ? "warning" : "secondary"}>{String(order.status || "unknown").replace(/_/g," ")}</Badge>{order.isReplacementSupply && <span className="ml-1 text-amber-700">Replacement</span>}</td>
-                        <td className="px-3 py-2"><Button size="sm" variant="outline" onClick={() => window.location.assign("/business/orders")}><Eye className="mr-1 h-3 w-3"/>View</Button></td>
+                        <td className="px-3 py-2"><Button size="sm" variant="outline" onClick={() => window.location.assign(`/business/orders?orderId=${encodeURIComponent(order.id)}&orderNumber=${encodeURIComponent(order.orderNumber || order.id)}`)}><Eye className="mr-1 h-3 w-3"/>View</Button></td>
                       </tr>)}</tbody>
                     </table></div>
                   ) : <p className="px-3 py-4 text-xs text-slate-500">No scheduled orders have been generated for this contract yet. Farmer confirmation and packed stock are required before order generation.</p>}
