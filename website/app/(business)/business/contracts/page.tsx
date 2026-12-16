@@ -52,6 +52,8 @@ interface Contract {
     scheduledDeliveryDate?: string;
     productName?: string;
     quantityKg?: number;
+    confirmedQuantityKg?: number;
+    packedQuantityKg?: number;
     deliveredQuantityKg?: number;
     status?: string;
     isReplacementSupply?: boolean;
@@ -294,7 +296,6 @@ export default function BusinessContractsPage() {
     const qty = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
     const frequency = String(c.frequency || "monthly").toLowerCase();
     const interval = Math.max(1, Number(c.recurrenceInterval || 1));
-    if (c.quantityPerMonthKg != null) return Number(c.quantityPerMonthKg);
     if (frequency === "daily") return qty * 30 / interval;
     if (frequency === "weekly") return qty * 4.33 / interval;
     return qty / interval;
@@ -367,8 +368,12 @@ export default function BusinessContractsPage() {
         <div className="space-y-3">
           {filteredContracts.map((c) => {
             const orders = c.linkedOrders || [];
-            const committed = Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0);
-            const delivered = orders.reduce((sum, order) => sum + Number(order.deliveredQuantityKg || 0), 0);
+            const frequency = String(c.frequency || "monthly").toLowerCase();
+            const interval = Math.max(1, Number(c.recurrenceInterval || 1));
+            const perDelivery = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
+            const committed = frequency === "daily" ? perDelivery * 30 / interval : frequency === "weekly" ? perDelivery * 4.33 / interval : perDelivery / interval;
+            const monthKey = new Date().toISOString().slice(0, 7);
+            const delivered = orders.filter((order) => String(order.scheduledDeliveryDate || "").slice(0, 7) === monthKey).reduce((sum, order) => sum + Number(order.deliveredQuantityKg || 0), 0);
             const remaining = Math.max(0, committed - delivered);
             const progress = committed > 0 ? Math.min(100, Math.round(delivered / committed * 100)) : 0;
             const area = [c.deliveryDistrict, c.deliveryCity].filter(Boolean).join(", ") || "Delivery area not recorded";
