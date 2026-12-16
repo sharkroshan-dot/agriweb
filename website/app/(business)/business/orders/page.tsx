@@ -1011,27 +1011,28 @@ export default function BusinessOrdersPage() {
 
       <Card>
         <CardContent className="p-3 sm:p-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
+          <div className="flex w-full min-w-0 items-center gap-3">
+            <div className="grid min-w-0 flex-1 grid-cols-9 gap-1">
               {ORDER_FILTERS.map((item) => (
                 <button
                   key={item.key}
                   type="button"
+                  title={item.label + " (" + filterCount(item.key) + ")"}
                   onClick={() => setFilter(item.key)}
-                  className={"inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition-colors " + (
+                  className={"flex min-w-0 items-center justify-center gap-1 rounded-lg border px-1 py-2 text-[10px] font-semibold transition-colors " + (
                     filter === item.key
                       ? "border-emerald-700 bg-emerald-700 text-white shadow-sm"
                       : "border-slate-200 bg-white text-slate-600 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800"
                   )}
                 >
-                  {item.label}
-                  <span className={"rounded-md px-1 py-0.5 text-[10px] tabular-nums " + (filter === item.key ? "bg-white/15 text-white" : "bg-slate-100 text-slate-500")}>{filterCount(item.key)}</span>
+                  <span className="min-w-0 truncate">{item.label}</span>
+                  <span className={"shrink-0 rounded-md px-1 py-0.5 text-[10px] tabular-nums " + (filter === item.key ? "bg-white/15 text-white" : "bg-slate-100 text-slate-500")}>{filterCount(item.key)}</span>
                 </button>
               ))}
             </div>
-            <div className="relative w-44 shrink-0 sm:w-52">
+            <div className="relative w-[32%] min-w-[250px] max-w-[390px] shrink-0">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <Input value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search orders…" className="h-10 rounded-lg pl-9 text-sm" />
+              <Input value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search orders…" className="h-10 w-full rounded-lg pl-9 text-sm" />
             </div>
           </div>
         </CardContent>
