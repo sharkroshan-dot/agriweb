@@ -5169,6 +5169,192 @@ async def _b2b_farm_district(
     return ""
 
 
+def _b2b_audit_json(value: Any) -> Any:
+    """Convert MongoDB values in B2B audit details into JSON-safe values."""
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _b2b_audit_json(item) for key, item in value.items() if not str(key).startswith("_")}
+    if isinstance(value, (list, tuple)):
+        return [_b2b_audit_json(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@router.get("/warehouse/orders/{order_id}/details")
+async def get_b2b_warehouse_order_details(order_id: str, current_user: dict = Depends(get_current_user)):
+    """Return buyer, fulfillment, payment, delivery and issue audit details to the owning warehouse."""
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only warehouse staff can view B2B order details")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    order = await MongoDB.get_collection("b2b_orders").find_one({
+        "_id": ObjectId(order_id),
+        "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}],
+    })
+    if not order:
+        raise HTTPException(status_code=404, detail="B2B order not found")
+    warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
+    warehouse_ids = {
+        str(order.get(key) or "")
+        for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId", "receivingWarehouseId", "destinationWarehouseId")
+        if order.get(key) not in (None, "")
+    }
+    if role not in ("admin", "super_admin") and (not warehouse_id or warehouse_id not in warehouse_ids):
+        raise HTTPException(status_code=403, detail="This B2B order is not assigned to your warehouse")
+    # Return an allow-listed operational record, not the complete MongoDB document.
+    fields = (
+        "orderNumber", "rfqNumber", "rfqId", "status", "createdAt", "updatedAt",
+        "businessName", "buyerName", "businessUserId", "businessProfileId",
+        "businessInfo", "buyerInfo", "buyerDetails", "contactName", "contactPerson",
+        "contactPhone", "businessPhone", "buyerPhone", "phone", "contactEmail",
+        "businessEmail", "buyerEmail", "email", "deliveryAddress", "businessAddress",
+        "shippingAddress", "deliveryLocation", "deliveryDistrict", "deliveryCity",
+        "items", "productName", "category", "quantityKg", "quantity", "unitPrice",
+        "totalAmount", "subtotal", "deliveryFee", "taxAmount", "packedQuantityKg",
+        "receivedQuantityKg", "destinationReceivedQuantityKg", "warehouseQualityCheck",
+        "qualityCheck", "qualityNotes", "warehouseQualityNotes", "destinationQualityCheck",
+        "sourceWarehouseId", "sourceWarehouseName", "assignedWarehouseId", "warehouseId",
+        "receivingWarehouseId", "destinationWarehouseId", "destinationWarehouseName",
+        "fulfillmentRoute", "deliveryType", "warehouseTransferSide", "transferDispatchedAt",
+        "destinationReceivedAt", "pickupTeam", "pickupTeamName", "pickupVehicle",
+        "finalDeliveryPartner", "finalDeliveryPartnerId", "finalDeliveryPartnerUserId",
+        "finalDeliveryPartnerName", "finalDeliveryStartedAt", "deliveredAt", "deliveredBy",
+        "deliveryRecipientName", "deliveryGoodsCondition", "deliveryHandoverConfirmed",
+        "deliveryProof", "deliveryNotes", "paymentMode", "paymentMethod", "paymentStatus",
+        "paidAmount", "onlinePaidAmount", "cashCollectedAmount", "cashSettledAmount",
+        "cashSettlementStatus", "cashCollectionHistory", "cashSettlementHistory",
+        "paymentHistory", "transactions", "paymentTransactionId", "gatewayPaymentId",
+        "gatewayOrderId", "paymentVerifiedAt", "lastOnlinePaymentAt", "lastCashCollectedAt",
+        "lastCashSettledAt", "goodsReceipt", "issues", "complaints", "disputes",
+        "issueHistory", "resolutionHistory", "deliveryDeadline", "requiredDate",
+        "scheduledDeliveryDate", "deliveryTimeSlot", "pickupDate", "pickupWindowStart",
+        "pickupWindowEnd", "completedAt",
+    )
+    data = {field: order.get(field) for field in fields if field in order}
+    data["id"] = str(order["_id"])
+    data["orderNumber"] = data.get("orderNumber") or ("B2B-" + str(order["_id"])[-6:].upper())
+
+    # Business profile is the canonical source for buyer contact information;
+    # the B2B order itself may only retain the profile/user references.
+    profile_id = order.get("businessProfileId")
+    profile = None
+    try:
+        if profile_id and not isinstance(profile_id, ObjectId):
+            profile_id = ObjectId(str(profile_id))
+        if isinstance(profile_id, ObjectId):
+            profile = await profile_repo.find_one({"_id": profile_id})
+    except Exception:
+        profile = None
+    if profile:
+        data["businessInfo"] = {
+            **(data.get("businessInfo") if isinstance(data.get("businessInfo"), dict) else {}),
+            "businessName": data.get("businessName") or profile.get("businessName"),
+            "businessType": profile.get("businessType"),
+            "contactPerson": profile.get("contactPerson"),
+            "phone": profile.get("phone"),
+            "email": profile.get("email"),
+            "gstin": profile.get("gstin"),
+            "address": profile.get("address"),
+            "district": profile.get("district"),
+            "city": profile.get("city"),
+            "state": profile.get("state"),
+        }
+        data["businessName"] = data.get("businessName") or profile.get("businessName")
+        data["contactName"] = data.get("contactName") or profile.get("contactPerson")
+        data["contactPhone"] = data.get("contactPhone") or data.get("businessPhone") or profile.get("phone")
+        data["contactEmail"] = data.get("contactEmail") or data.get("businessEmail") or profile.get("email")
+        data["businessAddress"] = data.get("businessAddress") or profile.get("address")
+    business_user_id = order.get("businessUserId")
+    try:
+        if business_user_id and not isinstance(business_user_id, ObjectId):
+            business_user_id = ObjectId(str(business_user_id))
+        if isinstance(business_user_id, ObjectId):
+            buyer_user = await user_repository.find_one({"_id": business_user_id})
+            if buyer_user:
+                data["contactName"] = data.get("contactName") or " ".join(
+                    part for part in (str(buyer_user.get("firstName") or "").strip(), str(buyer_user.get("lastName") or "").strip()) if part
+                ) or buyer_user.get("name")
+                data["contactPhone"] = data.get("contactPhone") or buyer_user.get("phone") or buyer_user.get("mobile")
+                data["contactEmail"] = data.get("contactEmail") or buyer_user.get("email")
+    except Exception:
+        pass
+
+    total = max(0.0, float(order.get("totalAmount") or order.get("total") or 0))
+    paid = min(total, max(0.0, float(order.get("paidAmount") or order.get("advanceAmount") or 0)))
+    data["totalAmount"] = round(total, 2)
+    data["paidAmount"] = round(paid, 2)
+    data["amountDue"] = round(max(0.0, total - paid), 2)
+    data["cashCollectedAmount"] = round(float(order.get("cashCollectedAmount") or 0), 2)
+    data["cashSettledAmount"] = round(float(order.get("cashSettledAmount") or 0), 2)
+    data["cashAwaitingSettlement"] = round(max(0.0, data["cashCollectedAmount"] - data["cashSettledAmount"]), 2)
+    return {"success": True, "data": {"order": _b2b_audit_json(data)}}
+
+
+async def _require_b2b_warehouse_audit_order(order_id: str, current_user: dict) -> Dict[str, Any]:
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only warehouse staff can manage B2B order issues")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    order = await MongoDB.get_collection("b2b_orders").find_one({"_id": ObjectId(order_id), "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}]})
+    if not order:
+        raise HTTPException(status_code=404, detail="B2B order not found")
+    warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
+    warehouse_ids = {str(order.get(key) or "") for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId", "receivingWarehouseId", "destinationWarehouseId") if order.get(key) not in (None, "")}
+    if role not in ("admin", "super_admin") and (not warehouse_id or warehouse_id not in warehouse_ids):
+        raise HTTPException(status_code=403, detail="This B2B order is not assigned to your warehouse")
+    return order
+
+
+@router.post("/warehouse/orders/{order_id}/issues")
+async def create_b2b_warehouse_order_issue(order_id: str, payload: Dict[str, Any] = Body(...), current_user: dict = Depends(get_current_user)):
+    order = await _require_b2b_warehouse_audit_order(order_id, current_user)
+    category = str(payload.get("category") or "other").strip().lower()
+    description = str(payload.get("description") or "").strip()
+    if not description:
+        raise HTTPException(status_code=400, detail="Enter an issue description")
+    if len(description) > 2000:
+        raise HTTPException(status_code=400, detail="Issue description must be 2000 characters or fewer")
+    issue = {
+        "id": str(ObjectId()),
+        "category": category,
+        "description": description,
+        "status": "open",
+        "reportedBy": str(current_user.get("_id") or ""),
+        "reportedByRole": str(current_user.get("role") or ""),
+        "reportedAt": datetime.utcnow(),
+        "updatedAt": datetime.utcnow(),
+        "resolutionNotes": "",
+    }
+    history = list(order.get("issueHistory") or [])
+    history.append(issue)
+    await MongoDB.get_collection("b2b_orders").update_one({"_id": order["_id"]}, {"$set": {"issueHistory": history, "updatedAt": datetime.utcnow()}})
+    return {"success": True, "data": {"issue": _b2b_audit_json(issue)}, "message": "B2B order issue recorded"}
+
+
+@router.patch("/warehouse/orders/{order_id}/issues/{issue_id}/resolve")
+async def resolve_b2b_warehouse_order_issue(order_id: str, issue_id: str, payload: Dict[str, Any] = Body(...), current_user: dict = Depends(get_current_user)):
+    order = await _require_b2b_warehouse_audit_order(order_id, current_user)
+    notes = str(payload.get("resolutionNotes") or "").strip()
+    if not notes:
+        raise HTTPException(status_code=400, detail="Enter resolution notes before closing the issue")
+    history = list(order.get("issueHistory") or [])
+    issue = next((item for item in history if str(item.get("id") or item.get("_id") or "") == issue_id), None)
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found for this B2B order")
+    if str(issue.get("status") or "").lower() == "resolved":
+        raise HTTPException(status_code=409, detail="This issue is already resolved")
+    now = datetime.utcnow()
+    issue.update({"status": "resolved", "resolutionNotes": notes, "resolvedBy": str(current_user.get("_id") or ""), "resolvedAt": now, "updatedAt": now})
+    await MongoDB.get_collection("b2b_orders").update_one({"_id": order["_id"]}, {"$set": {"issueHistory": history, "updatedAt": now}})
+    return {"success": True, "data": {"issue": _b2b_audit_json(issue)}, "message": "B2B order issue marked resolved"}
+
+
 @router.get("/warehouse/cash-collections")
 async def list_b2b_cod_cash_collections(current_user: dict = Depends(get_current_user)):
     role = str(current_user.get("role") or "").lower()

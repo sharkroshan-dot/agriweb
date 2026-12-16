@@ -28,6 +28,34 @@ export default function B2BFulfillmentPage() {
   const query = useQuery({ queryKey: ["b2b", "warehouse-fulfillment"], queryFn: () => api.get("/b2b/warehouse/fulfillment"), refetchInterval: 10000 });
   const cashCollectionsQuery = useQuery({ queryKey: ["b2b", "warehouse-cash-collections"], queryFn: () => api.get("/b2b/warehouse/cash-collections"), refetchInterval: 15000 });
   const cashCollections = cashCollectionsQuery.data?.data?.collections || cashCollectionsQuery.data?.collections || [];
+  const orderDetailsQuery = useQuery({
+    queryKey: ["b2b", "warehouse-order-details", selectedOrderId],
+    queryFn: () => api.get(`/b2b/warehouse/orders/${encodeURIComponent(selectedOrderId)}/details`),
+    enabled: Boolean(selectedOrderId),
+    refetchInterval: 15000,
+    retry: 1,
+  });
+  const orderAudit = orderDetailsQuery.data?.data?.order || orderDetailsQuery.data?.order || null;
+  const [issueCategory, setIssueCategory] = useState("payment_discrepancy");
+  const [issueDescription, setIssueDescription] = useState("");
+  const [issueResolutionNotes, setIssueResolutionNotes] = useState<Record<string, string>>({});
+  const issueMutation = useMutation({
+    mutationFn: ({ orderId, payload }: { orderId: string; payload: any }) => api.post(`/b2b/warehouse/orders/${encodeURIComponent(orderId)}/issues`, payload),
+    onSuccess: async () => { toast.success("Issue recorded in B2B order history"); setIssueDescription(""); await orderDetailsQuery.refetch(); },
+    onError: (e: any) => toast.error(e?.response?.data?.detail || e?.message || "Could not record issue"),
+  });
+  const resolveIssueMutation = useMutation({
+    mutationFn: ({ orderId, issueId, resolutionNotes }: { orderId: string; issueId: string; resolutionNotes: string }) => api.patch(`/b2b/warehouse/orders/${encodeURIComponent(orderId)}/issues/${encodeURIComponent(issueId)}/resolve`, { resolutionNotes }),
+    onSuccess: async () => { toast.success("Issue marked as resolved"); await orderDetailsQuery.refetch(); },
+    onError: (e: any) => toast.error(e?.response?.data?.detail || e?.message || "Could not resolve issue"),
+  });
+
+  const auditDate = (value: any) => value ? new Date(value).toLocaleString("en-IN") : "Not recorded";
+  const auditMoney = (value: any) => `₹${Number(value || 0).toFixed(2)}`;
+  const buyerDetails = orderAudit?.businessInfo || orderAudit?.buyerInfo || orderAudit?.buyerDetails || {};
+  const buyerPhone = orderAudit?.contactPhone || orderAudit?.businessPhone || orderAudit?.buyerPhone || buyerDetails?.phone || buyerDetails?.contactPhone || buyerDetails?.mobile || orderAudit?.phone || "";
+  const buyerEmail = orderAudit?.contactEmail || orderAudit?.businessEmail || orderAudit?.buyerEmail || buyerDetails?.email || orderAudit?.email || "";
+
   const cashSettlementMutation = useMutation({
     mutationFn: (orderId: string) => api.post(`/b2b/warehouse/cash-collections/${encodeURIComponent(orderId)}/confirm-settlement`, {}),
     onSuccess: async (response: any) => {
@@ -280,6 +308,82 @@ export default function B2BFulfillmentPage() {
       </section>
       <aside className="sticky top-3 min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
         {selectedOrder ? <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-emerald-50/60 p-3"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Selected B2B order</p><h2 className="mt-0.5 break-all text-lg font-bold text-slate-900">{selectedOrder.orderNumber||`B2B-${selectedOrder.id.slice(-6)}`}</h2><p className="truncate text-xs text-slate-500">RFQ: {selectedOrder.rfqNumber||selectedOrder.rfqId||"Not available"}</p></div><Badge>{label(selectedOrder.status)}</Badge></div> : <p className="py-8 text-center text-sm text-slate-500">Select an order to view its details.</p>}
+        {selectedOrder && <section className="border-b border-slate-200 bg-white p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">Business buyer & order audit</h3>
+            <Button size="sm" variant="outline" onClick={() => void orderDetailsQuery.refetch()}><RefreshCw className="mr-1 h-3.5 w-3.5"/>Refresh</Button>
+          </div>
+          {orderDetailsQuery.isLoading ? <p className="text-xs text-slate-500">Loading complete order history…</p> : orderDetailsQuery.isError ? <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-800">Could not load order audit details. Refresh or check warehouse access.</p> : orderAudit ? <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1 text-xs">
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="mb-2 font-semibold text-slate-800">Business buyer contact</p>
+              <p className="font-semibold text-slate-900">{orderAudit.businessName || orderAudit.buyerName || buyerDetails.businessName || buyerDetails.name || "Business buyer"}</p>
+              <p>Contact: {orderAudit.contactName || orderAudit.contactPerson || buyerDetails.contactName || buyerDetails.contactPerson || buyerDetails.name || "Not recorded"}</p>
+              <p>Phone: {buyerPhone || "Not recorded"}</p>
+              <p>Email: {buyerEmail || "Not recorded"}</p>
+              <p className="mt-1">Address: {typeof (orderAudit.deliveryAddress || orderAudit.businessAddress || orderAudit.shippingAddress) === "string" ? (orderAudit.deliveryAddress || orderAudit.businessAddress || orderAudit.shippingAddress) : [orderAudit.deliveryAddress?.addressLine1, orderAudit.deliveryAddress?.street, orderAudit.deliveryAddress?.locality, orderAudit.deliveryAddress?.city, orderAudit.deliveryAddress?.district, orderAudit.deliveryAddress?.state, orderAudit.deliveryAddress?.pincode].filter(Boolean).join(", ") || orderAudit.deliveryLocation?.formattedAddress || "Not recorded"}</p>
+              <div className="mt-2 flex flex-wrap gap-2">{buyerPhone && <a className="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold text-emerald-700" href={`tel:${buyerPhone}`}><Phone className="h-3 w-3"/>Call buyer</a>}{buyerPhone && <a className="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold text-emerald-700" target="_blank" rel="noreferrer" href={`https://wa.me/${String(buyerPhone).replace(/\\D/g, "")}`}><MessageCircle className="h-3 w-3"/>WhatsApp</a>}{buyerEmail && <a className="rounded-md border px-2 py-1 font-semibold text-emerald-700" href={`mailto:${buyerEmail}`}>Email buyer</a>}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="mb-2 font-semibold text-slate-800">Payment & cash settlement</p>
+              <div className="grid grid-cols-2 gap-2">
+                <p>Method: <strong>{label(orderAudit.paymentMode || orderAudit.paymentMethod || "unknown")}</strong></p>
+                <p>Status: <strong>{label(orderAudit.paymentStatus || "pending")}</strong></p>
+                <p>Order total: <strong>{auditMoney(orderAudit.totalAmount)}</strong></p>
+                <p>Paid: <strong className="text-emerald-700">{auditMoney(orderAudit.paidAmount)}</strong></p>
+                <p>Online paid: <strong>{auditMoney(orderAudit.onlinePaidAmount)}</strong></p>
+                <p>Cash collected: <strong>{auditMoney(orderAudit.cashCollectedAmount)}</strong></p>
+                <p>Cash settled: <strong>{auditMoney(orderAudit.cashSettledAmount)}</strong></p>
+                <p>Cash awaiting: <strong className="text-amber-700">{auditMoney(orderAudit.cashAwaitingSettlement)}</strong></p>
+                <p>Buyer balance due: <strong>{auditMoney(orderAudit.amountDue)}</strong></p>
+                <p>Gateway transaction: <strong>{orderAudit.gatewayPaymentId || orderAudit.paymentTransactionId || "Not recorded"}</strong></p>
+              </div>
+              <p className="mt-2 font-semibold">Online / payment transactions</p>
+              {(orderAudit.paymentHistory || orderAudit.transactions || []).length ? (orderAudit.paymentHistory || orderAudit.transactions || []).map((entry:any,index:number)=><p key={index} className="border-t py-1">{auditDate(entry.paidAt || entry.createdAt || entry.timestamp)} · {label(entry.method || entry.type || entry.status || "payment")} · {auditMoney(entry.amount)} · Ref: {entry.paymentId || entry.transactionId || entry.reference || "—"}</p>) : <p className="text-slate-500">No transaction history recorded on this order.</p>}
+              <p className="mt-2 font-semibold">Cash collection history</p>
+              {(orderAudit.cashCollectionHistory || []).length ? orderAudit.cashCollectionHistory.map((entry:any,index:number)=><p key={index} className="border-t py-1">{auditDate(entry.collectedAt || entry.createdAt || entry.timestamp)} · {auditMoney(entry.amount)} · Partner: {entry.collectedByName || entry.collectedBy || "Not recorded"} · Receipt: {entry.receiptReference || "—"}</p>) : <p className="text-slate-500">No cash collections recorded.</p>}
+              <p className="mt-2 font-semibold">Warehouse cash remittance history</p>
+              {(orderAudit.cashSettlementHistory || []).length ? orderAudit.cashSettlementHistory.map((entry:any,index:number)=><p key={index} className="border-t py-1">{auditDate(entry.confirmedAt)} · {auditMoney(entry.amount)} · Confirmed by: {entry.confirmedByName || entry.confirmedBy || "Warehouse"} · {label(entry.status || "settled")}</p>) : <p className="text-slate-500">No warehouse remittance recorded.</p>}
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="mb-2 font-semibold text-slate-800">Delivery partner & recipient handover</p>
+              <p>Partner: {orderAudit.finalDeliveryPartnerName || orderAudit.finalDeliveryPartner || "Not assigned"}</p>
+              <p>Delivery started: {auditDate(orderAudit.finalDeliveryStartedAt)}</p>
+              <p>Recipient name: <strong>{orderAudit.deliveryRecipientName || "Not recorded"}</strong></p>
+              <p>Goods condition: {label(orderAudit.deliveryGoodsCondition || "not recorded")}</p>
+              <p>Handover confirmed: {orderAudit.deliveryHandoverConfirmed ? "Yes" : "No"}</p>
+              <p>Delivered at: {auditDate(orderAudit.deliveredAt)}</p>
+              <p>Delivery proof: {orderAudit.deliveryProof || orderAudit.deliveryNotes || "Not recorded"}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="mb-2 font-semibold text-slate-800">Issues & complaints</p>
+              {[(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().length ? [(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().map((issue:any,index:number)=><div key={issue.id || issue._id || index} className="border-t py-2">
+                <div className="flex items-center justify-between gap-2"><p className="font-semibold">{label(issue.type || issue.category || issue.status || "Issue")}</p><Badge variant={issue.status === "resolved" ? "success" : "warning"}>{label(issue.status || "open")}</Badge></div>
+                <p>{issue.description || issue.notes || issue.reason || "No description recorded"}</p>
+                <p className="text-slate-500">{auditDate(issue.createdAt || issue.reportedAt)} · Reported by: {issue.reportedBy || "Not recorded"}</p>
+                {issue.resolutionNotes && <p className="mt-1 rounded bg-emerald-50 p-2 text-emerald-800">Resolution: {issue.resolutionNotes} · {auditDate(issue.resolvedAt)}</p>}
+                {issue.status !== "resolved" && issue.id && <div className="mt-2 space-y-2"><Input value={issueResolutionNotes[issue.id] || ""} onChange={e => setIssueResolutionNotes(old => ({...old,[issue.id]:e.target.value}))} placeholder="Warehouse investigation / resolution notes"/><Button size="sm" disabled={resolveIssueMutation.isPending || !String(issueResolutionNotes[issue.id] || "").trim()} onClick={() => resolveIssueMutation.mutate({orderId:selectedOrderId,issueId:String(issue.id),resolutionNotes:String(issueResolutionNotes[issue.id] || "").trim()})}>Mark resolved</Button></div>}
+              </div>) : <p className="text-slate-500">No issue or complaint recorded against this order.</p>}
+              <div className="mt-3 space-y-2 border-t pt-3">
+                <p className="font-semibold text-slate-800">Record a new issue</p>
+                <select className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-xs" value={issueCategory} onChange={e => setIssueCategory(e.target.value)}>
+                  <option value="payment_discrepancy">Payment discrepancy</option><option value="quantity_mismatch">Quantity mismatch</option><option value="quality_damage">Damaged / quality issue</option><option value="incorrect_product">Incorrect product</option><option value="delivery_delay">Delivery delay</option><option value="handover_dispute">Recipient / handover dispute</option><option value="cash_settlement">Cash settlement discrepancy</option><option value="other">Other</option>
+                </select>
+                <textarea className="min-h-20 w-full rounded-md border border-slate-300 p-2 text-xs" maxLength={2000} value={issueDescription} onChange={e => setIssueDescription(e.target.value)} placeholder="Describe the issue and what needs investigation…"/>
+                <Button size="sm" disabled={issueMutation.isPending || !issueDescription.trim()} onClick={() => issueMutation.mutate({orderId:selectedOrderId,payload:{category:issueCategory,description:issueDescription.trim()}})}>Record issue</Button>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="mb-2 font-semibold text-slate-800">Order & fulfillment activity</p>
+              <p>Created: {auditDate(orderAudit.createdAt)}</p>
+              <p>Current status: {label(orderAudit.status)}</p>
+              <p>Source warehouse: {orderAudit.sourceWarehouseName || "Not recorded"}</p>
+              <p>Destination warehouse: {orderAudit.destinationWarehouseName || "Not recorded"}</p>
+              <p>Transfer dispatched: {auditDate(orderAudit.transferDispatchedAt)}</p>
+              <p>Destination received: {auditDate(orderAudit.destinationReceivedAt)}</p>
+              <p>Completed: {auditDate(orderAudit.completedAt)}</p>
+            </div>
+          </div> : <p className="text-xs text-slate-500">Select an order to inspect its buyer, payment, handover and issue records.</p>}
+        </section>}
         <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
       const f = form(o.id);
       const teamId = String(f.pickupTeam || o.pickupTeam || "");
