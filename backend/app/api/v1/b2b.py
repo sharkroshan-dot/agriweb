@@ -7578,6 +7578,42 @@ def _contract_public(row: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+async def _sync_contract_order_numbers(contract: Dict[str, Any], orders_collection=None) -> None:
+    """Assign stable, contract-linked public IDs to every original recurring occurrence.
+
+    Mongo _id values remain untouched and continue to power all API relationships.
+    Public references are deterministic by scheduled date: B2B-00012-1A, -1B, ...
+    """
+    db = MongoDB.db
+    collection = orders_collection or (db["b2b_orders"] if db is not None else None)
+    if collection is None or not contract.get("_id"):
+        return
+    contract_number = str(contract.get("contractNumber") or "")
+    match = re.search(r"(\\d+)$", contract_number)
+    contract_suffix = match.group(1) if match else str(contract.get("_id"))[-6:].upper()
+    root = f"B2B-{contract_suffix}"
+    cursor = collection.find({
+        "contractId": contract["_id"],
+        "isReplacementSupply": {"$ne": True},
+        "deletedAt": None,
+    }).sort([("scheduledDeliveryDate", 1), ("createdAt", 1), ("_id", 1)])
+    orders = await cursor.to_list(length=2000)
+    for index, order in enumerate(orders, start=1):
+        group = ((index - 1) // 26) + 1
+        letter = chr(ord("A") + ((index - 1) % 26))
+        public_number = f"{root}-{group}{letter}"
+        if order.get("orderNumber") != public_number or order.get("contractNumber") != contract_number:
+            await collection.update_one(
+                {"_id": order["_id"]},
+                {"$set": {
+                    "orderNumber": public_number,
+                    "contractNumber": contract_number,
+                    "contractOrderSequence": index,
+                    "updatedAt": datetime.utcnow(),
+                }},
+            )
+
+
 @router.get("/contracts")
 async def list_business_supply_contracts(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "business":
@@ -7585,6 +7621,8 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
     rows = await contract_repo.find_many({
         "businessUserId": ObjectId(current_user["_id"]), "deletedAt": None
     }, sort=[("createdAt", -1)], limit=500) or []
+    for contract_row in rows:
+        await _sync_contract_order_numbers(contract_row)
     public_rows = [_contract_public(row) for row in rows]
 
     # Hydrate replacement references so the business can see the real order
@@ -7819,6 +7857,7 @@ async def list_farmer_supply_contracts(current_user: dict = Depends(get_current_
     # the actual order reaches a delivered/completed state.
     public_contracts = []
     for row in rows:
+        await _sync_contract_order_numbers(row)
         public_contract = _contract_public(row)
         contract_id = row.get("_id")
         scheduled_orders = await order_repo.find_many({
@@ -8146,26 +8185,6 @@ async def confirm_contract_delivery_stock(
                 "deliveryTimeSlot": contract.get("deliveryTimeSlot") or rfq.get("deliveryTimeSlot"),
             })
             order = await _build_order(occurrence_rfq, offer, order_quantity, None)
-            # Keep recurring occurrences grouped under the first B2B order number.
-            # First occurrence keeps its normal number (for example B2B-00011);
-            # the next is B2B-00011-1A, then -1B, etc.
-            prior_occurrences = await orders_collection.find({
-                "contractId": oid,
-                "farmerId": contract.get("farmerId"),
-                "isReplacementSupply": {"$ne": True},
-                "deletedAt": None,
-                "scheduledDeliveryDate": {"$ne": schedule_key},
-            }).sort("createdAt", 1).to_list(length=500)
-            if prior_occurrences:
-                root_order = next(
-                    (row for row in prior_occurrences
-                     if not re.search(r"-1[A-Z]$", str(row.get("orderNumber") or ""))),
-                    prior_occurrences[0],
-                )
-                root_number = str(root_order.get("orderNumber") or order.get("orderNumber") or f"B2B-{str(root_order.get('_id'))[-6:]}")
-                occurrence_index = len(prior_occurrences) - 1
-                suffix = chr(ord("A") + (occurrence_index % 26))
-                order["orderNumber"] = f"{root_number}-1{suffix}"
             order.update({
                 # This recurring order is initially unassigned to a warehouse.
                 # The warehouse queue exposes unassigned pickup orders so a
@@ -8218,6 +8237,9 @@ async def confirm_contract_delivery_stock(
             })
             inserted = await orders_collection.insert_one(order)
             created_order_id = str(inserted.inserted_id)
+
+        # Normalize public references after create/reuse, including legacy orders.
+        await _sync_contract_order_numbers(contract, orders_collection)
 
         # Link this farmer's original order to the occurrence so the business
         # can see that the original contribution and replacement are tracked
@@ -9157,23 +9179,6 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
                     "deliveryTimeSlot": contract.get("deliveryTimeSlot") or rfq.get("deliveryTimeSlot"),
                 })
                 order = await _build_order(occurrence_rfq, offer, quantity, None)
-                prior_occurrences = await orders_collection.find({
-                    "contractId": contract["_id"],
-                    "farmerId": contract.get("farmerId"),
-                    "isReplacementSupply": {"$ne": True},
-                    "deletedAt": None,
-                    "scheduledDeliveryDate": {"$ne": str(occurrence_key)},
-                }).sort("createdAt", 1).to_list(length=500)
-                if prior_occurrences:
-                    root_order = next(
-                        (row for row in prior_occurrences
-                         if not re.search(r"-1[A-Z]$", str(row.get("orderNumber") or ""))),
-                        prior_occurrences[0],
-                    )
-                    root_number = str(root_order.get("orderNumber") or order.get("orderNumber") or f"B2B-{str(root_order.get('_id'))[-6:]}")
-                    occurrence_index = len(prior_occurrences) - 1
-                    suffix = chr(ord("A") + (occurrence_index % 26))
-                    order["orderNumber"] = f"{root_number}-1{suffix}"
                 order.update({
                     "contractId": contract["_id"],
                     "contractNumber": contract.get("contractNumber"),
@@ -9213,6 +9218,7 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
                 })
                 inserted = await orders_collection.insert_one(order)
                 order_id = str(inserted.inserted_id)
+                await _sync_contract_order_numbers(contract, orders_collection)
                 generated.append({
                     "orderId": order_id,
                     "contractId": str(contract["_id"]),
@@ -9220,6 +9226,7 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
                     "rescheduled": True,
                 })
 
+            await _sync_contract_order_numbers(contract, orders_collection)
             occurrence_confirmation["originalOrderId"] = order_id
             occurrence_confirmation["orderGeneratedAt"] = occurrence_confirmation.get("orderGeneratedAt") or now
             confirmations[str(occurrence_key)] = occurrence_confirmation
@@ -9355,6 +9362,7 @@ async def generate_due_supply_orders(current_user: dict = Depends(get_current_us
             result = await orders_collection.insert_one(order)
             original_order_id = str(result.inserted_id)
             generated.append({"orderId": original_order_id, "contractId": str(contract["_id"]), "scheduledDeliveryDate": schedule_key})
+        await _sync_contract_order_numbers(contract, orders_collection)
         confirmations[schedule_key]["originalOrderId"] = original_order_id
         frequency = contract.get("frequency") or "monthly"
         interval = int(contract.get("recurrenceInterval") or 1)
