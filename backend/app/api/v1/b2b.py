@@ -1330,6 +1330,70 @@ def _ensure_b2b_order_activity_history(order: Dict[str, Any]) -> List[Dict[str, 
     return history
 
 
+async def _b2b_product_image_snapshot(offer: Dict[str, Any], farmer_id: Any) -> Dict[str, Optional[str]]:
+    """Resolve the selected farmer's exact product and uploaded photo for B2B order snapshots."""
+    allocations = offer.get("supplyAllocations") or []
+    farmer_key = str(farmer_id or offer.get("farmerId") or "")
+    selected = next(
+        (
+            item for item in allocations
+            if isinstance(item, dict)
+            and str(item.get("farmerId") or item.get("farmer_id") or "") == farmer_key
+            and ObjectId.is_valid(str(item.get("productId") or item.get("product_id") or ""))
+        ),
+        None,
+    )
+    if selected is None:
+        selected = next(
+            (
+                item for item in allocations
+                if isinstance(item, dict)
+                and ObjectId.is_valid(str(item.get("productId") or item.get("product_id") or ""))
+            ),
+            None,
+        )
+    product_id = str(
+        (selected or {}).get("productId")
+        or (selected or {}).get("product_id")
+        or offer.get("productId")
+        or offer.get("product_id")
+        or ""
+    )
+    if not ObjectId.is_valid(product_id):
+        return {"productId": None, "productImage": None}
+
+    db = MongoDB.db
+    if db is None:
+        return {"productId": product_id, "productImage": None}
+    product = await db["products"].find_one({"_id": ObjectId(product_id)})
+    if not product:
+        return {"productId": product_id, "productImage": None}
+
+    def photo_url(value: Any) -> Optional[str]:
+        if isinstance(value, str):
+            return value.strip() or None
+        if isinstance(value, dict):
+            for key in ("url", "imageUrl", "image_url", "src", "secure_url", "path"):
+                candidate = value.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    return candidate.strip()
+        return None
+
+    images = product.get("images") or []
+    image = (
+        next((photo_url(item) for item in images if photo_url(item)), None)
+        if isinstance(images, list) else None
+    )
+    image = (
+        image
+        or photo_url(product.get("primaryImage"))
+        or photo_url(product.get("image"))
+        or photo_url(product.get("imageUrl"))
+        or photo_url(product.get("image_url"))
+    )
+    return {"productId": product_id, "productImage": image}
+
+
 async def _build_order(rfq: Dict[str, Any], offer: Dict[str, Any], qty: float, accept: Optional["OfferAccept"]) -> Dict[str, Any]:
     # Calculate delivery using Farm -> Source Warehouse -> Destination Warehouse -> Business.
     # Resolve the farmer across legacy identifier shapes and profile collections:
@@ -1557,6 +1621,10 @@ async def _build_order(rfq: Dict[str, Any], offer: Dict[str, Any], qty: float, a
         "completedAt": None,
         "createdAt": created_at,
     }
+    # Persist the farmer's canonical product reference and uploaded image on
+    # the order itself. Recurring/rescheduled orders copy this snapshot forward,
+    # so the contracts page does not have to guess by product name.
+    order.update(await _b2b_product_image_snapshot(offer, order.get("farmerId")))
     order["statusHistory"] = [{
         "status": ORDER_CONFIRMED,
         "previousStatus": None,
@@ -7579,7 +7647,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
         return None
 
     product_image_lookup: Dict[str, Optional[str]] = {}
-    product_name_image_lookup: Dict[str, Optional[str]] = {}
+    product_farmer_name_image_lookup: Dict[str, Optional[str]] = {}
     all_linked_orders = [order for order_list in contract_order_lookup.values() for order in order_list]
     product_ids = {
         str(order.get("productId") or order.get("product_id") or "")
@@ -7600,7 +7668,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
         )
         if photo:
             product_image_lookup[product_id] = photo
-            product_name_image_lookup[str(product.get("name") or "").strip().lower()] = photo
+            product_farmer_name_image_lookup[f"{str(product.get('farmerId') or '')}:{str(product.get('name') or '').strip().lower()}"] = photo
 
     # Recurring orders created by older versions may not store productId.
     # The accepted farmer offer retains the canonical supplyAllocations with the
@@ -7647,14 +7715,14 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 ) or _product_photo_url(product_doc.get("image")) or _product_photo_url(product_doc.get("imageUrl"))
                 if photo:
                     product_image_lookup[product_id] = photo
-                    product_name_image_lookup[str(product_doc.get("name") or "").strip().lower()] = photo
+                    product_farmer_name_image_lookup[f"{str(product_doc.get('farmerId') or '')}:{str(product_doc.get('name') or '').strip().lower()}"] = photo
         contract_product_image_lookup[contract_id] = product_image_lookup.get(product_id)
 
     # Older B2B order snapshots may omit productId; use the exact product name
     # and farmer's accepted offer as fallbacks, without substituting a generic photo.
     for order in all_linked_orders:
         product_name = str(order.get("productName") or "").strip().lower()
-        if not product_name or product_name in product_name_image_lookup:
+        if not product_name:
             continue
         farmer_id = order.get("farmerId")
         product = None
@@ -7671,7 +7739,7 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
                 if isinstance(images, list) else None
             ) or _product_photo_url(product.get("image")) or _product_photo_url(product.get("imageUrl"))
             if photo:
-                product_name_image_lookup[product_name] = photo
+                product_farmer_name_image_lookup[f"{str(product.get('farmerId') or '')}:{product_name}"] = photo
 
     for public_contract in public_rows:
         contract_key = str(public_contract.get("id") or "")
@@ -7682,12 +7750,15 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             "scheduledDeliveryDate": order.get("scheduledDeliveryDate"),
             "productName": order.get("productName") or public_contract.get("cropName"),
             "productImage": (
-                order.get("productImage")
-                or order.get("image")
-                or order.get("imageUrl")
-                or (order.get("images") or [None])[0]
+                _product_photo_url(order.get("productImage"))
+                or _product_photo_url(order.get("image"))
+                or _product_photo_url(order.get("imageUrl"))
+                or (
+                    next((_product_photo_url(item) for item in order.get("images", []) if _product_photo_url(item)), None)
+                    if isinstance(order.get("images"), list) else None
+                )
                 or product_image_lookup.get(str(order.get("productId") or order.get("product_id") or ""))
-                or product_name_image_lookup.get(str(order.get("productName") or "").strip().lower())
+                or product_farmer_name_image_lookup.get(f"{str(order.get('farmerId') or '')}:{str(order.get('productName') or '').strip().lower()}")
                 or contract_product_image_lookup.get(str(public_contract.get("id") or ""))
             ),
             "quantityKg": float(order.get("quantityKg") or 0),
