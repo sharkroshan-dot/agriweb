@@ -363,36 +363,43 @@ export default function BusinessContractsPage() {
         <Card><CardContent className="py-12 text-center text-sm text-slate-500">No contracts match these filters. Reset filters to see all contracts.</CardContent></Card>
       ) : (
         <div className="space-y-3">
-          {filteredContracts.map((c) => (
-            <Card key={c.id}>
-              <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-                    <FileSignature className="h-5 w-5" />
+          {filteredContracts.map((c) => {
+            const orders = c.linkedOrders || [];
+            const committed = Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0);
+            const delivered = orders.reduce((sum, order) => sum + Number(order.deliveredQuantityKg || 0), 0);
+            const remaining = Math.max(0, committed - delivered);
+            const progress = committed > 0 ? Math.min(100, Math.round(delivered / committed * 100)) : 0;
+            const area = [c.deliveryDistrict, c.deliveryCity].filter(Boolean).join(", ") || "Delivery area not recorded";
+            return (
+            <Card key={c.id} className="overflow-hidden border border-emerald-200 shadow-sm">
+              <CardContent className="p-0">
+                <div className="flex flex-wrap items-center gap-3 p-4">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-3xl">🥬</div>
+                  <div className="min-w-[150px] flex-1">
+                    <div className="flex flex-wrap items-center gap-2"><span className="text-base font-bold text-slate-900">{c.contractNumber}</span><Badge variant="outline">{c.cropName}</Badge>{c.status === "active" && <Badge variant="success">Active</Badge>}{c.status === "pending" && <Badge variant="warning">Awaiting farmer</Badge>}{c.status === "completed" && <Badge variant="secondary">Completed</Badge>}{c.status === "paused" && <Badge variant="warning">Paused</Badge>}</div>
+                    <p className="text-sm font-semibold text-slate-700">{c.cropName}</p>
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-mono text-sm font-semibold">{c.contractNumber}</p>
-                      <Badge variant="outline">{c.cropName}</Badge>
-                      {c.status === "active" && <Badge variant="success"><CheckCircle2 className="mr-1 h-3 w-3" /> Active</Badge>}
-                      {c.status === "pending" && <Badge variant="warning"><Clock className="mr-1 h-3 w-3" /> Awaiting farmer</Badge>}
-                      {c.status === "paused" && <Badge variant="warning">Paused</Badge>}
-                      {c.status === "completed" && <Badge variant="secondary">Completed</Badge>}
-                      {c.status === "cancelled" && <Badge variant="destructive">Cancelled</Badge>}
-                    </div>
-                    <p className="mt-0.5 truncate text-sm text-gray-500">{c.farmerName}</p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {c.deliveryDistrict || c.deliveryCity ? `Delivery: ${[c.deliveryDistrict, c.deliveryCity].filter(Boolean).join(", ")}` : "Delivery destination recorded on the contract"}
-                      {c.endDate ? ` · Ends ${new Date(c.endDate).toLocaleDateString("en-IN")}` : ""}
-                    </p>
-                  </div>
+                  <div className="hidden min-w-[130px] items-center gap-2 lg:flex"><Users className="h-4 w-4 text-slate-400"/><div><p className="text-[10px] text-slate-400">Supplier / Farmer</p><p className="text-sm font-semibold">{c.farmerName}</p></div></div>
+                  <div className="hidden min-w-[130px] items-center gap-2 lg:flex"><MapPin className="h-4 w-4 text-slate-400"/><div><p className="text-[10px] text-slate-400">Delivery Area</p><p className="text-sm font-semibold">{area}</p></div></div>
+                  <div className="hidden min-w-[110px] items-center gap-2 lg:flex"><Truck className="h-4 w-4 text-slate-400"/><div><p className="text-[10px] text-slate-400">Recurring Schedule</p><p className="text-sm font-semibold capitalize">{c.frequency || "Daily"}</p></div></div>
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2"><CalendarDays className="h-4 w-4 text-slate-500"/><div><p className="text-[10px] text-slate-500">Start Date</p><p className="text-xs font-semibold">{c.startDate ? new Date(c.startDate).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "—"}</p></div></div>
+                  <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2"><CalendarDays className="h-4 w-4 text-emerald-700"/><div><p className="text-[10px] text-slate-500">End Date</p><p className="text-xs font-semibold">{c.endDate ? new Date(c.endDate).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "Not set"}</p></div></div>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-gray-600">
-                  <span className="flex items-center gap-1"><IndianRupee className="h-4 w-4 text-emerald-600" /> {c.pricePerKg}/kg</span>
-                  <span className="flex items-center gap-1"><Users className="h-4 w-4 text-blue-600" /> {Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0)} kg / delivery</span>
-                  <span className="flex items-center gap-1"><CalendarRange className="h-4 w-4 text-amber-600" /> {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
-                  {c.nextDeliveryAt && <span className="text-xs text-slate-500">Next delivery: {new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</span>}
+                <div className="grid gap-2 border-y border-emerald-100 bg-emerald-50/70 sm:grid-cols-2 lg:grid-cols-6">
+                  <div className="flex items-center gap-2 p-3"><BarChart3 className="h-5 w-5 text-emerald-700"/><span className="text-sm font-bold">Contract Summary</span></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Rate</p><p className="text-sm font-bold">₹{Number(c.pricePerKg || 0)} / kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Committed Qty</p><p className="text-sm font-bold">{committed} kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Delivered Qty</p><p className="text-sm font-bold text-emerald-800">{delivered} kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><p className="text-[10px] text-slate-500">Remaining Qty</p><p className="text-sm font-bold">{remaining} kg</p></div>
+                  <div className="border-t border-emerald-100 p-3 lg:border-l lg:border-t-0"><div className="flex justify-between text-xs"><span>Progress</span><b>{progress}%</b></div><div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-600" style={{width: progress + "%"}}/></div></div>
                 </div>
+                <div className="flex flex-wrap gap-2 border-b border-slate-200 bg-white px-4 pt-3">
+                  <span className="inline-flex items-center gap-2 border-b-[3px] border-emerald-600 px-3 py-2 text-xs font-semibold text-emerald-800"><Truck className="h-4 w-4"/>Linked Orders ({orders.length})</span>
+                  <span className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-500"><CalendarDays className="h-4 w-4"/>Daily Deliveries</span>
+                  <span className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-500"><ArrowLeftRight className="h-4 w-4"/>Shortfall & Replacement</span>
+                  <span className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-500"><FileSignature className="h-4 w-4"/>Contract Details</span>
+                </div>
+                <div className="px-4 pb-4">
                 <div className="mt-3 grid w-full gap-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-2">
                   <div className="flex items-center gap-3 rounded-md bg-white p-3">
                     <CalendarRange className="h-5 w-5 shrink-0 text-emerald-700"/>
@@ -708,9 +715,11 @@ export default function BusinessContractsPage() {
                     )}
                   </div>
                 )}
+                </div>
               </CardContent>
             </Card>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
