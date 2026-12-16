@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShoppingCart, Loader2, MapPin, Star, FileText, CheckCircle, XCircle, Star as StarIcon, ShieldCheck, AlertTriangle, CreditCard, Download, Search, CalendarDays, Truck, Package, ChevronDown, ChevronUp, Wallet, RefreshCw, Clock3, ArrowUpRight, ClipboardCheck } from "lucide-react";
 import { api } from "../../../lib/api/client";
@@ -723,6 +723,9 @@ export default function BusinessOrdersPage() {
   const [goodsReceiptFor, setGoodsReceiptFor] = useState<any>(null);
   const [goodsReceiptDisputeFor, setGoodsReceiptDisputeFor] = useState<any>(null);
   const [payingId, setPayingId] = useState<string | null>(null);
+  const orderCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [requestedOrderId, setRequestedOrderId] = useState<string | null>(null);
+  const [deepLinkHandled, setDeepLinkHandled] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || (window as any).Razorpay) return;
@@ -798,6 +801,17 @@ export default function BusinessOrdersPage() {
       setPayingId(null);
     }
   };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const orderId = params.get("orderId");
+    const orderNumber = params.get("orderNumber");
+    if (orderId || orderNumber) {
+      setRequestedOrderId(orderId || orderNumber);
+      if (orderNumber) setSearchTerm(orderNumber);
+      setFilter("all");
+    }
+  }, []);
 
   const { data: ordersData, isLoading } = useQuery({
     queryKey: ["b2b", "orders"],
@@ -884,6 +898,31 @@ export default function BusinessOrdersPage() {
     ].filter(Boolean).join(" ").toLowerCase();
     return haystack.includes(normalizedSearch);
   });
+
+  useEffect(() => {
+    if (!requestedOrderId || deepLinkHandled || isLoading) return;
+    const target = allOrders.find((order: any) =>
+      String(order.id || order._id || "") === requestedOrderId
+      || String(order.orderNumber || "") === requestedOrderId
+    );
+    if (!target) {
+      if (allOrders.length > 0) {
+        toast.error("The selected order could not be found in Orders & Deliveries.");
+        setDeepLinkHandled(true);
+      }
+      return;
+    }
+    const id = String(target.id || target._id || "");
+    setFilter("all");
+    setSearchTerm(String(target.orderNumber || requestedOrderId));
+    setExpandedOrderId(id);
+    setDetailTabs((current) => ({ ...current, [id]: current[id] || "activity" }));
+    const timer = window.setTimeout(() => {
+      orderCardRefs.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setDeepLinkHandled(true);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [requestedOrderId, deepLinkHandled, isLoading, allOrders]);
 
   const filterCount = (key: string) => allOrders.filter((order: any) => {
     const status = String(order.status || "").toLowerCase();
@@ -1070,7 +1109,7 @@ export default function BusinessOrdersPage() {
               const codOrder = isCashOnDeliveryOrder(order);
               const deliveryMethod = String(order.deliveryMethod || "Not assigned").replace(/_/g, " ");
               return (
-                <Card key={order.id} className="border-slate-200 shadow-sm transition-shadow hover:shadow-md">
+                <Card key={order.id} ref={(element) => { orderCardRefs.current[String(order.id || order._id || "")] = element; }} className={"border-slate-200 shadow-sm transition-shadow hover:shadow-md " + (requestedOrderId && (String(order.id || order._id || "") === requestedOrderId || String(order.orderNumber || "") === requestedOrderId) ? "ring-2 ring-emerald-500 ring-offset-2" : "")}>
                   <CardContent className="space-y-4 p-4 sm:p-5">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1.5">
