@@ -442,7 +442,10 @@ export default function BusinessContractsPage() {
                           <div className="flex min-w-[150px] items-center gap-2">
                             <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-emerald-50">
                               {order.productImage ? (
-                                <img src={order.productImage} alt={order.productName || c.cropName || "Product"} loading="lazy" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />
+                                <>
+                                  <img src={order.productImage} alt={order.productName || c.cropName || "Product"} loading="lazy" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = "none"; const fallback = event.currentTarget.nextElementSibling as HTMLElement | null; if (fallback) fallback.style.display = "flex"; }} />
+                                  <div className="hidden h-full w-full items-center justify-center text-lg" aria-label="Product image unavailable">🥬</div>
+                                </>
                               ) : (
                                 <div className="flex h-full w-full items-center justify-center text-lg" aria-label="Product image unavailable">🥬</div>
                               )}
