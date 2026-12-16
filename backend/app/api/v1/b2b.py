@@ -5295,6 +5295,66 @@ async def get_b2b_warehouse_order_details(order_id: str, current_user: dict = De
     return {"success": True, "data": {"order": _b2b_audit_json(data)}}
 
 
+async def _require_b2b_warehouse_audit_order(order_id: str, current_user: dict) -> Dict[str, Any]:
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only warehouse staff can manage B2B order issues")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    order = await MongoDB.get_collection("b2b_orders").find_one({"_id": ObjectId(order_id), "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}]})
+    if not order:
+        raise HTTPException(status_code=404, detail="B2B order not found")
+    warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
+    warehouse_ids = {str(order.get(key) or "") for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId", "receivingWarehouseId", "destinationWarehouseId") if order.get(key) not in (None, "")}
+    if role not in ("admin", "super_admin") and (not warehouse_id or warehouse_id not in warehouse_ids):
+        raise HTTPException(status_code=403, detail="This B2B order is not assigned to your warehouse")
+    return order
+
+
+@router.post("/warehouse/orders/{order_id}/issues")
+async def create_b2b_warehouse_order_issue(order_id: str, payload: Dict[str, Any] = Body(...), current_user: dict = Depends(get_current_user)):
+    order = await _require_b2b_warehouse_audit_order(order_id, current_user)
+    category = str(payload.get("category") or "other").strip().lower()
+    description = str(payload.get("description") or "").strip()
+    if not description:
+        raise HTTPException(status_code=400, detail="Enter an issue description")
+    if len(description) > 2000:
+        raise HTTPException(status_code=400, detail="Issue description must be 2000 characters or fewer")
+    issue = {
+        "id": str(ObjectId()),
+        "category": category,
+        "description": description,
+        "status": "open",
+        "reportedBy": str(current_user.get("_id") or ""),
+        "reportedByRole": str(current_user.get("role") or ""),
+        "reportedAt": datetime.utcnow(),
+        "updatedAt": datetime.utcnow(),
+        "resolutionNotes": "",
+    }
+    history = list(order.get("issueHistory") or [])
+    history.append(issue)
+    await MongoDB.get_collection("b2b_orders").update_one({"_id": order["_id"]}, {"$set": {"issueHistory": history, "updatedAt": datetime.utcnow()}})
+    return {"success": True, "data": {"issue": _b2b_audit_json(issue)}, "message": "B2B order issue recorded"}
+
+
+@router.patch("/warehouse/orders/{order_id}/issues/{issue_id}/resolve")
+async def resolve_b2b_warehouse_order_issue(order_id: str, issue_id: str, payload: Dict[str, Any] = Body(...), current_user: dict = Depends(get_current_user)):
+    order = await _require_b2b_warehouse_audit_order(order_id, current_user)
+    notes = str(payload.get("resolutionNotes") or "").strip()
+    if not notes:
+        raise HTTPException(status_code=400, detail="Enter resolution notes before closing the issue")
+    history = list(order.get("issueHistory") or [])
+    issue = next((item for item in history if str(item.get("id") or item.get("_id") or "") == issue_id), None)
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found for this B2B order")
+    if str(issue.get("status") or "").lower() == "resolved":
+        raise HTTPException(status_code=409, detail="This issue is already resolved")
+    now = datetime.utcnow()
+    issue.update({"status": "resolved", "resolutionNotes": notes, "resolvedBy": str(current_user.get("_id") or ""), "resolvedAt": now, "updatedAt": now})
+    await MongoDB.get_collection("b2b_orders").update_one({"_id": order["_id"]}, {"$set": {"issueHistory": history, "updatedAt": now}})
+    return {"success": True, "data": {"issue": _b2b_audit_json(issue)}, "message": "B2B order issue marked resolved"}
+
+
 @router.get("/warehouse/cash-collections")
 async def list_b2b_cod_cash_collections(current_user: dict = Depends(get_current_user)):
     role = str(current_user.get("role") or "").lower()
