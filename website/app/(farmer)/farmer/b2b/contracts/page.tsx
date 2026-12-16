@@ -534,6 +534,45 @@ export default function FarmerB2bContractsPage() {
                     )}
                   </div>
                 )}
+                {Array.isArray(c.deliveryHistory) && c.deliveryHistory.length > 0 && (
+                  <div className="w-full rounded-lg border border-emerald-200 bg-white p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">Generated supply orders</p>
+                        <p className="text-xs text-slate-500">These are the official B2B order numbers used across Farmer B2B Fulfillment Orders, warehouse and business views.</p>
+                      </div>
+                      <Badge variant="outline">{c.deliveryHistory.filter((item: any) => item.fulfillmentOrderNumber).length} generated</Badge>
+                    </div>
+                    <div className="space-y-2">
+                      {[...c.deliveryHistory]
+                        .sort((a: any, b: any) => String(a.scheduledDate || "").localeCompare(String(b.scheduledDate || "")))
+                        .map((item: any, index: number) => (
+                          <div key={String(item.scheduledDate || index)} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50 px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="font-mono text-sm font-semibold text-slate-900">
+                                {item.fulfillmentOrderNumber || "Order not generated"}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                Delivery: {item.scheduledDate ? new Date(String(item.scheduledDate).slice(0, 10) + "T00:00:00").toLocaleDateString("en-IN") : "Date pending"}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {item.fulfillmentStatus && <Badge variant="outline">{String(item.fulfillmentStatus).replace(/_/g, " ")}</Badge>}
+                              {item.fulfillmentOrderId && (
+                                <a
+                                  href={`/farmer/bulk-orders?tab=b2b&orderId=${encodeURIComponent(String(item.fulfillmentOrderId))}`}
+                                  className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  View order
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                    <p className="mt-2 text-xs text-slate-500">Recurring order numbering: the first occurrence keeps its base B2B number; later occurrences use suffixes such as -1A, -1B and -1C. The same stored order number is used wherever that order appears.</p>
+                  </div>
+                )}
                 {c.status === "pending" && (
                   <div className="flex gap-2">
                     <Button
