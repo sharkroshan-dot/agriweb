@@ -5220,6 +5220,9 @@ async def update_my_b2b_delivery_order_status(
     order_id: str,
     status_value: str = Query(..., alias="status"),
     proof: Optional[str] = Query(None),
+    recipient_name: Optional[str] = Query(None),
+    goods_condition: Optional[str] = Query(None),
+    handover_confirmed: bool = Query(False),
     current_user: dict = Depends(get_current_user),
 ):
     """Let only the assigned final-mile partner start or complete a B2B business delivery."""
@@ -5298,9 +5301,26 @@ async def update_my_b2b_delivery_order_status(
             paid = min(total, max(0.0, float(order.get("paidAmount") or order.get("advanceAmount") or 0)))
             if round(max(0.0, total - paid), 2) > 0:
                 raise HTTPException(status_code=409, detail="Collect the outstanding COD amount and record the cash collection before completing delivery")
-        if not proof or not proof.strip():
-            raise HTTPException(status_code=400, detail="Delivery proof / handoff notes are required")
-        update = {"status": "delivered", "deliveredAt": now, "deliveredBy": user_id, "deliveryProof": proof.strip(), "deliveryNotes": proof.strip(), "updatedAt": now}
+        recipient = str(recipient_name or "").strip()
+        if not recipient:
+            raise HTTPException(status_code=400, detail="Recipient name is required to complete B2B delivery")
+        if not handover_confirmed:
+            raise HTTPException(status_code=400, detail="Confirm that the goods were handed over to the named recipient")
+        condition = str(goods_condition or "good").strip().lower()
+        if condition != "good":
+            raise HTTPException(status_code=409, detail="Goods issue reported. Resolve the issue with the warehouse before completing delivery")
+        handover_proof = f"Received by: {recipient}. Goods condition: received in good condition. Handover confirmed by delivery partner."
+        update = {
+            "status": "delivered",
+            "deliveredAt": now,
+            "deliveredBy": user_id,
+            "deliveryRecipientName": recipient,
+            "deliveryGoodsCondition": condition,
+            "deliveryHandoverConfirmed": True,
+            "deliveryProof": handover_proof,
+            "deliveryNotes": handover_proof,
+            "updatedAt": now,
+        }
         message = "Business receipt verified. B2B delivery handover completed"
     else:
         raise HTTPException(status_code=400, detail="Status must be started or delivered")
