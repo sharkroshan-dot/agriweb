@@ -437,10 +437,7 @@ export default function FarmerB2bContractsPage() {
               );
             const isFullyReassigned = String(confirmation?.resolution || "").toLowerCase() === "replacement_supplier_full";
             const isExpanded = collapsedContracts[c.id] ?? c.status === "active";
-            const committed = Number(c.quantityPerMonthKg ?? c.quantityPerDeliveryKg ?? 0);
-            const delivered = Number(c.deliveryHistory?.reduce((sum, item) => sum + Number(item.approvedQuantityKg ?? item.requestedQuantityKg ?? 0), 0) ?? 0);
-            const remaining = Math.max(0, committed - delivered);
-            const progress = committed > 0 ? Math.min(100, Math.round((delivered / committed) * 100)) : 0;
+            const contractQuantity = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
             return (
               <Card key={c.id} className="overflow-hidden border-emerald-200 shadow-sm">
                 <CardContent className="space-y-4 p-4 sm:p-5">
@@ -488,13 +485,10 @@ export default function FarmerB2bContractsPage() {
                           <h3 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900"><FileSignature className="h-5 w-5 text-emerald-700" />Contract summary</h3>
                           <dl className="space-y-3 text-sm">
                             <div className="flex justify-between gap-3"><dt className="text-slate-600">Rate</dt><dd className="font-semibold">{formatPrice(c.pricePerKg)} / kg</dd></div>
-                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Committed quantity</dt><dd className="font-semibold">{committed} kg</dd></div>
-                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Delivered quantity</dt><dd className="font-semibold">{delivered} kg</dd></div>
-                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Remaining quantity</dt><dd className="font-semibold">{remaining} kg</dd></div>
-                            <div className="space-y-1.5">
-                              <div className="flex justify-between gap-3"><dt className="text-slate-600">Progress</dt><dd className="font-semibold">{progress}%</dd></div>
-                              <div className="h-2.5 overflow-hidden rounded-full bg-emerald-100"><div className="h-full rounded-full bg-emerald-600" style={{ width: `${progress}%` }} /></div>
-                            </div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Quantity per delivery</dt><dd className="font-semibold">{contractQuantity} kg</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Monthly quantity</dt><dd className="font-semibold">{c.quantityPerMonthKg != null ? `${c.quantityPerMonthKg} kg` : "Not specified"}</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Scheduled occurrences recorded</dt><dd className="font-semibold">{c.deliveryHistory?.length ?? 0}</dd></div>
+                            <div className="flex justify-between gap-3"><dt className="text-slate-600">Contract duration</dt><dd className="font-semibold">{c.durationMonths} month(s)</dd></div>
                             <div className="border-t border-emerald-200 pt-3"><div className="flex justify-between gap-3"><dt className="text-slate-600">Contract period</dt><dd className="text-right font-medium">{new Date(c.startDate).toLocaleDateString("en-IN")} – {c.endDate ? new Date(c.endDate).toLocaleDateString("en-IN") : "Ongoing"}</dd></div></div>
                           </dl>
                         </section>
