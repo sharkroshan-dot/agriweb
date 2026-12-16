@@ -5841,17 +5841,17 @@ async def update_b2b_warehouse_fulfillment(
             raise HTTPException(status_code=409, detail="A delivered, completed or cancelled order cannot be rescheduled")
         if not data.newDeliveryDeadline or not data.newDeliveryTimeSlot or not data.rescheduleReason or not data.rescheduleReason.strip():
             raise HTTPException(status_code=400, detail="New delivery date, morning time slot and reason are required")
-        try:
-            proposed = datetime.fromisoformat(data.newDeliveryDeadline.replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            try:
-                proposed = datetime.strptime(data.newDeliveryDeadline[:10], "%Y-%m-%d")
-            except (TypeError, ValueError):
-                raise HTTPException(status_code=400, detail="Enter a valid new delivery date")
-        if proposed.tzinfo is not None:
-            proposed = proposed.astimezone(timezone.utc).replace(tzinfo=None)
+        # Parse the agreed date and slot with the same IST-aware deadline
+        # parser used by dispatch validation. Comparing a date-only value at
+        # midnight incorrectly rejects a valid later slot selected for today.
+        proposed = _parse_b2b_delivery_deadline({
+            "requiredDate": data.newDeliveryDeadline,
+            "deliveryTimeSlot": data.newDeliveryTimeSlot,
+        })
+        if not isinstance(proposed, datetime):
+            raise HTTPException(status_code=400, detail="Enter a valid new delivery date and morning time slot")
         if proposed <= datetime.utcnow():
-            raise HTTPException(status_code=400, detail="The new delivery date/time must be in the future")
+            raise HTTPException(status_code=400, detail="The new delivery date/time slot must be in the future")
         old_deadline = _parse_b2b_delivery_deadline(order)
         update.update({
             "requiredDate": data.newDeliveryDeadline,
