@@ -1330,6 +1330,70 @@ def _ensure_b2b_order_activity_history(order: Dict[str, Any]) -> List[Dict[str, 
     return history
 
 
+async def _b2b_product_image_snapshot(offer: Dict[str, Any], farmer_id: Any) -> Dict[str, Optional[str]]:
+    """Resolve the selected farmer's exact product and uploaded photo for B2B order snapshots."""
+    allocations = offer.get("supplyAllocations") or []
+    farmer_key = str(farmer_id or offer.get("farmerId") or "")
+    selected = next(
+        (
+            item for item in allocations
+            if isinstance(item, dict)
+            and str(item.get("farmerId") or item.get("farmer_id") or "") == farmer_key
+            and ObjectId.is_valid(str(item.get("productId") or item.get("product_id") or ""))
+        ),
+        None,
+    )
+    if selected is None:
+        selected = next(
+            (
+                item for item in allocations
+                if isinstance(item, dict)
+                and ObjectId.is_valid(str(item.get("productId") or item.get("product_id") or ""))
+            ),
+            None,
+        )
+    product_id = str(
+        (selected or {}).get("productId")
+        or (selected or {}).get("product_id")
+        or offer.get("productId")
+        or offer.get("product_id")
+        or ""
+    )
+    if not ObjectId.is_valid(product_id):
+        return {"productId": None, "productImage": None}
+
+    db = MongoDB.db
+    if db is None:
+        return {"productId": product_id, "productImage": None}
+    product = await db["products"].find_one({"_id": ObjectId(product_id)})
+    if not product:
+        return {"productId": product_id, "productImage": None}
+
+    def photo_url(value: Any) -> Optional[str]:
+        if isinstance(value, str):
+            return value.strip() or None
+        if isinstance(value, dict):
+            for key in ("url", "imageUrl", "image_url", "src", "secure_url", "path"):
+                candidate = value.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    return candidate.strip()
+        return None
+
+    images = product.get("images") or []
+    image = (
+        next((photo_url(item) for item in images if photo_url(item)), None)
+        if isinstance(images, list) else None
+    )
+    image = (
+        image
+        or photo_url(product.get("primaryImage"))
+        or photo_url(product.get("image"))
+        or photo_url(product.get("imageUrl"))
+        or photo_url(product.get("image_url"))
+    )
+    return {"productId": product_id, "productImage": image}
+
+
 async def _build_order(rfq: Dict[str, Any], offer: Dict[str, Any], qty: float, accept: Optional["OfferAccept"]) -> Dict[str, Any]:
     # Calculate delivery using Farm -> Source Warehouse -> Destination Warehouse -> Business.
     # Resolve the farmer across legacy identifier shapes and profile collections:
@@ -1557,6 +1621,10 @@ async def _build_order(rfq: Dict[str, Any], offer: Dict[str, Any], qty: float, a
         "completedAt": None,
         "createdAt": created_at,
     }
+    # Persist the farmer's canonical product reference and uploaded image on
+    # the order itself. Recurring/rescheduled orders copy this snapshot forward,
+    # so the contracts page does not have to guess by product name.
+    order.update(await _b2b_product_image_snapshot(offer, order.get("farmerId")))
     order["statusHistory"] = [{
         "status": ORDER_CONFIRMED,
         "previousStatus": None,
