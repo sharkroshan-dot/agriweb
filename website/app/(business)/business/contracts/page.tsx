@@ -23,6 +23,7 @@ import {
   ChevronDown,
   BarChart3,
   Handshake,
+  ArrowLeftRight,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { formatPrice } from "../../../lib/utils";
