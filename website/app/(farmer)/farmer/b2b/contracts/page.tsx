@@ -73,7 +73,9 @@ export default function FarmerB2bContractsPage() {
   const [packedQty, setPackedQty] = useState<Record<string, string>>({});
   const [stockNotes, setStockNotes] = useState<Record<string, string>>({});
   const [orderPackedQty, setOrderPackedQty] = useState<Record<string, string>>({});
-  const [collapsedContracts, setCollapsedContracts] = useState<Record<string, boolean>>({});
+  // This map stores whether each contract is expanded (not collapsed).
+  // Active contracts default open; historical contracts default closed.
+  const [expandedContracts, setExpandedContracts] = useState<Record<string, boolean>>({});
 
   const { data: contractsData, isLoading, isError: contractsError } = useQuery({
     queryKey: ["farmerContracts"],
@@ -436,7 +438,7 @@ export default function FarmerB2bContractsPage() {
                 || ["partial_approved", "replacement_assigned"].includes(String(confirmation?.status || "").toLowerCase())
               );
             const isFullyReassigned = String(confirmation?.resolution || "").toLowerCase() === "replacement_supplier_full";
-            const isExpanded = collapsedContracts[c.id] ?? c.status === "active";
+            const isExpanded = expandedContracts[c.id] ?? c.status === "active";
             const contractQuantity = Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0);
             return (
               <Card key={c.id} className="overflow-hidden border-emerald-200 shadow-sm">
@@ -465,7 +467,7 @@ export default function FarmerB2bContractsPage() {
                       <span className="flex items-center gap-1.5 text-slate-700"><CalendarRange className="h-4 w-4 text-amber-600" />{c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
                       {c.nextDeliveryAt && <span className="text-slate-600">Next delivery: <strong>{new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</strong></span>}
                     </div>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setCollapsedContracts((old) => ({ ...old, [c.id]: isExpanded }))}>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setExpandedContracts((old) => ({ ...old, [c.id]: !isExpanded }))}>
                       {isExpanded ? "Hide details" : "View full contract"}
                     </Button>
                   </div>
