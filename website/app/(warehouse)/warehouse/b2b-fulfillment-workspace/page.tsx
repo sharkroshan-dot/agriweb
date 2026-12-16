@@ -26,6 +26,17 @@ export default function B2BFulfillmentPage() {
   const [deliveryFilter, setDeliveryFilter] = useState("all");
   const [stageFilter, setStageFilter] = useState("all");
   const query = useQuery({ queryKey: ["b2b", "warehouse-fulfillment"], queryFn: () => api.get("/b2b/warehouse/fulfillment"), refetchInterval: 10000 });
+  const cashCollectionsQuery = useQuery({ queryKey: ["b2b", "warehouse-cash-collections"], queryFn: () => api.get("/b2b/warehouse/cash-collections"), refetchInterval: 15000 });
+  const cashCollections = cashCollectionsQuery.data?.data?.collections || cashCollectionsQuery.data?.collections || [];
+  const cashSettlementMutation = useMutation({
+    mutationFn: (orderId: string) => api.post(`/b2b/warehouse/cash-collections/${encodeURIComponent(orderId)}/confirm-settlement`, {}),
+    onSuccess: async (response: any) => {
+      toast.success(response?.data?.message || "Cash settlement confirmed");
+      await cashCollectionsQuery.refetch();
+    },
+    onError: (e: any) => toast.error(e?.message || "Could not confirm cash settlement"),
+  });
+
   const teamsQuery = useQuery({ queryKey: ["b2b", "approved-pickup-teams"], queryFn: () => api.get("/warehouse/me/pickup-team/members"), refetchInterval: 30000 });
   const orders = (query.data?.data?.orders || query.data?.orders || []).map((o: any) => ({ ...o, id: String(o.id || o._id || "") }));
   const completedQuery = useQuery({
@@ -199,6 +210,20 @@ export default function B2BFulfillmentPage() {
       meta={<Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-800">District routing enforced</Badge>}
       actions={<div className="flex flex-wrap gap-2"><a href="/warehouse/b2b-fulfillment" className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50">Original page</a><Button variant="outline" onClick={() => { query.refetch(); teamsQuery.refetch(); }}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>}
     />
+    <Card>
+      <CardContent className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><h2 className="flex items-center gap-2 font-semibold text-slate-900"><CheckCircle2 className="h-4 w-4 text-emerald-700"/>COD cash awaiting warehouse settlement</h2><p className="text-xs text-slate-500">Cash already collected by delivery partners. Confirm only after physically receiving the cash.</p></div>
+          <Badge variant="outline">₹{Number(cashCollectionsQuery.data?.data?.totalAwaitingSettlement || 0).toFixed(2)} awaiting</Badge>
+        </div>
+        {cashCollectionsQuery.isLoading ? <p className="text-sm text-slate-500">Loading cash collections…</p> : cashCollections.length === 0 ? <p className="text-sm text-slate-500">No partner cash is currently awaiting settlement.</p> : <div className="space-y-2">
+          {cashCollections.map((item: any) => <div key={item.orderId} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+            <div className="min-w-0"><p className="font-semibold text-sm">{item.orderNumber} · {item.businessName}</p><p className="text-xs text-slate-500">Delivery partner: {item.deliveryPartner || "Assigned partner"} · Collected ₹{Number(item.cashCollectedAmount || 0).toFixed(2)} · Settled ₹{Number(item.cashSettledAmount || 0).toFixed(2)}</p><p className="text-sm font-semibold text-amber-800">Awaiting: ₹{Number(item.awaitingSettlement || 0).toFixed(2)}</p></div>
+            <Button size="sm" disabled={cashSettlementMutation.isPending} onClick={() => { if (window.confirm("Confirm that you physically received ₹" + Number(item.awaitingSettlement || 0).toFixed(2) + " cash from the delivery partner?")) cashSettlementMutation.mutate(item.orderId); }}>Confirm Cash Received</Button>
+          </div>)}
+        </div>}
+      </CardContent>
+    </Card>
     <PageToolbar variant="bare" aria-label="B2B fulfillment views">
       <div className="flex flex-wrap gap-2">
         <Button variant={view === "active" ? "default" : "outline"} onClick={() => setView("active")}>Active fulfillment ({orders.length})</Button>

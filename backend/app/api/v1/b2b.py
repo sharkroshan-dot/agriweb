@@ -5168,6 +5168,51 @@ async def _b2b_farm_district(
                         return district
     return ""
 
+
+@router.get("/warehouse/cash-collections")
+async def list_b2b_cod_cash_collections(current_user: dict = Depends(get_current_user)):
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only warehouse staff can view COD cash collections")
+    warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
+    orders = await MongoDB.get_collection("b2b_orders").find({"cashCollectedAmount": {"$gt": 0}, "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}]}).sort("lastCashCollectedAt", -1).to_list(length=500)
+    items = []
+    for order in orders:
+        source_ids = {str(order.get(key) or "") for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId", "receivingWarehouseId", "destinationWarehouseId")}
+        if role not in ("admin", "super_admin") and (not warehouse_id or warehouse_id not in source_ids): continue
+        collected = round(float(order.get("cashCollectedAmount") or 0), 2)
+        settled = round(float(order.get("cashSettledAmount") or 0), 2)
+        due = round(max(0.0, collected - settled), 2)
+        if due <= 0: continue
+        items.append({"orderId": str(order.get("_id")), "orderNumber": order.get("orderNumber") or ("B2B-" + str(order.get("_id"))[-6:].upper()), "businessName": order.get("businessName") or order.get("buyerName") or "Business buyer", "deliveryPartner": order.get("finalDeliveryPartnerName") or str(order.get("finalDeliveryPartner") or ""), "cashCollectedAmount": collected, "cashSettledAmount": settled, "awaitingSettlement": due, "lastCashCollectedAt": order.get("lastCashCollectedAt")})
+    return {"success": True, "data": {"collections": items, "count": len(items), "totalAwaitingSettlement": round(sum(item["awaitingSettlement"] for item in items), 2)}}
+
+
+@router.post("/warehouse/cash-collections/{order_id}/confirm-settlement")
+async def confirm_b2b_cod_cash_settlement(order_id: str, current_user: dict = Depends(get_current_user)):
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only warehouse staff can confirm COD cash settlement")
+    if not ObjectId.is_valid(order_id): raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    orders = MongoDB.get_collection("b2b_orders")
+    order = await orders.find_one({"_id": ObjectId(order_id)})
+    if not order: raise HTTPException(status_code=404, detail="B2B order not found")
+    warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
+    source_ids = {str(order.get(key) or "") for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId", "receivingWarehouseId", "destinationWarehouseId")}
+    if role not in ("admin", "super_admin") and (not warehouse_id or warehouse_id not in source_ids):
+        raise HTTPException(status_code=403, detail="This B2B order is not assigned to your warehouse")
+    collected = round(float(order.get("cashCollectedAmount") or 0), 2)
+    settled = round(float(order.get("cashSettledAmount") or 0), 2)
+    due = round(max(0.0, collected - settled), 2)
+    if due <= 0: raise HTTPException(status_code=409, detail="There is no outstanding partner cash to settle")
+    now = datetime.utcnow()
+    history = list(order.get("cashSettlementHistory") or [])
+    history.append({"amount": due, "confirmedBy": str(current_user.get("_id") or ""), "confirmedAt": now, "warehouseId": warehouse_id or None, "status": "settled"})
+    result = await orders.update_one({"_id": order["_id"], "cashCollectedAmount": collected, "cashSettledAmount": settled}, {"$set": {"cashSettledAmount": collected, "cashSettlementHistory": history, "cashSettlementStatus": "settled", "lastCashSettledAt": now, "updatedAt": now}})
+    if not result.modified_count: raise HTTPException(status_code=409, detail="Cash settlement changed while confirming. Refresh and try again.")
+    return {"success": True, "data": {"orderId": order_id, "settledAmount": due, "cashSettlementStatus": "settled"}, "message": f"Confirmed receipt of ₹{due:.2f} COD cash from the delivery partner."}
+
+
 async def _resolve_b2b_current_warehouse_id(current_user: Dict[str, Any]) -> str:
     """Resolve the warehouse attached to the signed-in warehouse account."""
     direct = str(current_user.get("warehouseId") or current_user.get("assignedWarehouseId") or "").strip()

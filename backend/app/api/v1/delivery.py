@@ -5134,8 +5134,85 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
             "deliveredAt": order.get("deliveredAt"),
             "deliveryProof": order.get("deliveryProof"),
             "goodsReceipt": order.get("goodsReceipt") or None,
+            "paymentMode": order.get("paymentMode") or order.get("paymentMethod"),
+            "paymentStatus": order.get("paymentStatus") or "pending",
+            "totalAmount": round(float(order.get("totalAmount") or order.get("total") or 0), 2),
+            "paidAmount": round(min(max(0.0, float(order.get("totalAmount") or order.get("total") or 0)), max(0.0, float(order.get("totalAmount") or order.get("total") or 0)) if str(order.get("paymentStatus") or "").lower() == "paid" else float(order.get("paidAmount") if order.get("paidAmount") is not None else order.get("advanceAmount") or 0)), 2),
+            "amountDue": round(max(0.0, float(order.get("totalAmount") or order.get("total") or 0) - (max(0.0, float(order.get("totalAmount") or order.get("total") or 0)) if str(order.get("paymentStatus") or "").lower() == "paid" else max(0.0, float(order.get("paidAmount") if order.get("paidAmount") is not None else order.get("advanceAmount") or 0)))), 2),
+            "onlinePaidAmount": round(float(order.get("onlinePaidAmount") or 0), 2),
+            "cashCollectedAmount": order.get("cashCollectedAmount") or 0,
+            "cashSettledAmount": order.get("cashSettledAmount") or 0,
+            "cashCollectionHistory": order.get("cashCollectionHistory") or [],
         })
     return {"success": True, "data": {"orders": items, "count": len(items)}}
+
+
+
+@router.post("/me/b2b-delivery-orders/{order_id}/cash-collection")
+async def collect_b2b_cod_payment(order_id: str, payload: Dict[str, Any] = Body(...), current_user: dict = Depends(get_current_user)):
+    """Record cash actually received by the assigned final-mile delivery partner."""
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("delivery", "delivery_partner", "delivery_manager", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only delivery partners can collect B2B COD payments")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    orders = MongoDB.get_collection("b2b_orders")
+    order = await orders.find_one({"_id": ObjectId(order_id), "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}, {"deletedAt": ""}]})
+    if not order:
+        raise HTTPException(status_code=404, detail="B2B order not found")
+    user_id = str(current_user.get("_id") or "")
+    assigned_values: List[Any] = [user_id]
+    if ObjectId.is_valid(user_id):
+        assigned_values.append(ObjectId(user_id))
+    try:
+        profile = await DeliveryService.get_delivery_partner(user_id)
+    except Exception:
+        profile = None
+    if not profile:
+        profile = await MongoDB.get_collection("delivery_partners").find_one({"$or": [{"userId": {"$in": assigned_values}}, {"user_id": {"$in": assigned_values}}, {"user": {"$in": assigned_values}}]})
+    if profile:
+        for key in ("_id", "id", "userId", "user_id"):
+            value = profile.get(key)
+            if value is not None and not isinstance(value, dict):
+                assigned_values.extend([value, str(value)])
+    assigned_raw = order.get("finalDeliveryPartner")
+    assignment_values = [assigned_raw]
+    if isinstance(assigned_raw, dict):
+        assignment_values.extend(assigned_raw.get(key) for key in ("_id", "id", "userId", "user_id", "deliveryPartnerId"))
+    assignment_values.extend(order.get(key) for key in ("finalDeliveryPartnerId", "finalDeliveryPartnerUserId", "deliveryPartnerId", "deliveryPartnerUserId"))
+    allowed_ids = {str(value) for value in assigned_values if value is not None}
+    if role not in ("admin", "super_admin") and not any(str(value) in allowed_ids for value in assignment_values if value not in (None, "")):
+        raise HTTPException(status_code=403, detail="Only the delivery partner assigned to this B2B order can collect its COD payment")
+    if str(order.get("status") or "") != "in_transit" or not order.get("finalDeliveryStartedAt"):
+        raise HTTPException(status_code=409, detail="Cash can be collected only after the assigned partner starts final delivery")
+    receipt = order.get("goodsReceipt") or {}
+    if str(receipt.get("status") or "").lower() not in ("accepted", "resolved"):
+        raise HTTPException(status_code=409, detail="The business buyer must confirm the goods receipt before cash collection")
+    payment_mode = str(order.get("paymentMode") or order.get("paymentMethod") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if payment_mode not in ("cod", "cash_on_delivery"):
+        raise HTTPException(status_code=409, detail="This order is not a cash-on-delivery order. Do not collect cash.")
+    total = max(0.0, float(order.get("totalAmount") or order.get("total") or 0))
+    paid = min(total, max(0.0, float(order.get("paidAmount") or order.get("advanceAmount") or 0)))
+    due = round(max(0.0, total - paid), 2)
+    if due <= 0 or str(order.get("paymentStatus") or "").lower() == "paid":
+        raise HTTPException(status_code=409, detail="This order is already fully paid. Do not collect cash.")
+    try:
+        amount = round(float(payload.get("amountReceived") or 0), 2)
+    except (TypeError, ValueError):
+        amount = 0
+    if amount <= 0 or amount > due + 0.001:
+        raise HTTPException(status_code=400, detail=f"Enter an amount greater than zero and no more than the outstanding balance of ₹{due:.2f}")
+    reference = str(payload.get("receiptReference") or "").strip()
+    now = datetime.utcnow()
+    new_paid = round(paid + amount, 2)
+    new_due = round(max(0.0, total - new_paid), 2)
+    history = list(order.get("cashCollectionHistory") or [])
+    history.append({"collectionId": str(uuid4()), "amount": amount, "method": "cash", "receiptReference": reference or None, "collectedBy": user_id, "collectedAt": now, "settlementStatus": "awaiting_remittance"})
+    query = {"_id": order["_id"], "status": "in_transit", "paidAmount": order.get("paidAmount")} if order.get("paidAmount") is not None else {"_id": order["_id"], "status": "in_transit", "paidAmount": {"$exists": False}}
+    result = await orders.update_one(query, {"$set": {"paidAmount": new_paid, "cashCollectedAmount": round(float(order.get("cashCollectedAmount") or 0) + amount, 2), "cashCollectionHistory": history, "paymentStatus": "paid" if new_due <= 0.001 else "advance", "lastCashCollectedAt": now, "updatedAt": now}})
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="Payment record changed while cash was being recorded. Refresh the order before retrying.")
+    return {"success": True, "data": {"orderId": order_id, "amountCollected": amount, "paidAmount": new_paid, "amountDue": new_due, "paymentStatus": "paid" if new_due <= 0.001 else "advance", "settlementStatus": "awaiting_remittance"}, "message": f"Recorded ₹{amount:.2f} cash from the business buyer. Hand the collected cash to the warehouse for settlement."}
 
 
 @router.put("/me/b2b-delivery-orders/{order_id}/status")
@@ -5215,6 +5292,12 @@ async def update_my_b2b_delivery_order_status(
         receipt = order.get("goodsReceipt") or {}
         if str(receipt.get("status") or "").lower() not in ("accepted", "resolved"):
             raise HTTPException(status_code=409, detail="The business buyer must inspect the goods and confirm receipt before you can complete the handover")
+        payment_mode = str(order.get("paymentMode") or order.get("paymentMethod") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if payment_mode in ("cod", "cash_on_delivery"):
+            total = max(0.0, float(order.get("totalAmount") or order.get("total") or 0))
+            paid = min(total, max(0.0, float(order.get("paidAmount") or order.get("advanceAmount") or 0)))
+            if round(max(0.0, total - paid), 2) > 0:
+                raise HTTPException(status_code=409, detail="Collect the outstanding COD amount and record the cash collection before completing delivery")
         if not proof or not proof.strip():
             raise HTTPException(status_code=400, detail="Delivery proof / handoff notes are required")
         update = {"status": "delivered", "deliveredAt": now, "deliveredBy": user_id, "deliveryProof": proof.strip(), "deliveryNotes": proof.strip(), "updatedAt": now}
