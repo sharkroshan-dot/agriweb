@@ -35,6 +35,16 @@ interface Contract {
   startDate: string;
   endDate?: string;
   nextDeliveryAt?: string;
+  linkedOrders?: Array<{
+    id: string;
+    orderNumber?: string;
+    scheduledDeliveryDate?: string;
+    productName?: string;
+    quantityKg?: number;
+    deliveredQuantityKg?: number;
+    status?: string;
+    isReplacementSupply?: boolean;
+  }>;
   deliveryDistrict?: string;
   deliveryCity?: string;
   status: "active" | "pending" | "paused" | "completed" | "cancelled";
@@ -280,25 +290,11 @@ export default function BusinessContractsPage() {
         </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card>
-          <CardContent className="p-5">
-            <p className="text-sm text-gray-500">Active contracts</p>
-            <p className="text-2xl font-bold text-emerald-700">{contracts.filter((c) => c.status === "active").length}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-5">
-            <p className="text-sm text-gray-500">Committed supply / month</p>
-            <p className="text-2xl font-bold text-blue-700">{monthlyTotal} kg</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-5">
-            <p className="text-sm text-gray-500">Committed spend / month</p>
-            <p className="text-2xl font-bold text-amber-700">{formatPrice(committedMonthly)}</p>
-          </CardContent>
-        </Card>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Active contracts</p><p className="mt-1 text-2xl font-bold text-emerald-700">{contracts.filter((c) => c.status === "active").length}</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Linked orders</p><p className="mt-1 text-2xl font-bold text-blue-700">{contracts.reduce((sum, c) => sum + (c.linkedOrders?.length || 0), 0)}</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Needs attention</p><p className="mt-1 text-2xl font-bold text-amber-700">{contracts.filter((c) => c.deliveryHistory?.some((d) => ["shortage", "backup_required", "partial_approved"].includes(String(d.status || "").toLowerCase()))).length}</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs font-medium text-slate-500">Committed supply / month</p><p className="mt-1 text-2xl font-bold text-slate-900">{monthlyTotal} kg</p><p className="text-xs text-slate-500">{formatPrice(committedMonthly)} committed spend</p></CardContent></Card>
       </div>
 
       {isLoading ? (
@@ -343,6 +339,40 @@ export default function BusinessContractsPage() {
                   <span className="flex items-center gap-1"><Users className="h-4 w-4 text-blue-600" /> {Number(c.quantityPerDeliveryKg ?? c.quantityPerMonthKg ?? 0)} kg / delivery</span>
                   <span className="flex items-center gap-1"><CalendarRange className="h-4 w-4 text-amber-600" /> {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
                   {c.nextDeliveryAt && <span className="text-xs text-slate-500">Next delivery: {new Date(c.nextDeliveryAt).toLocaleDateString("en-IN")}</span>}
+                </div>
+                <div className="mt-3 grid w-full gap-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-2">
+                  <div className="flex items-center gap-3 rounded-md bg-white p-3">
+                    <CalendarRange className="h-5 w-5 shrink-0 text-emerald-700"/>
+                    <div><p className="text-xs font-medium text-slate-500">Recurring start date</p><p className="text-sm font-semibold text-slate-900">{c.startDate ? new Date(c.startDate).toLocaleDateString("en-IN", {day:"2-digit",month:"short",year:"numeric"}) : "Not recorded"}</p></div>
+                  </div>
+                  <div className="flex items-center gap-3 rounded-md bg-white p-3">
+                    <CalendarRange className="h-5 w-5 shrink-0 text-emerald-700"/>
+                    <div><p className="text-xs font-medium text-slate-500">Recurring end date</p><p className="text-sm font-semibold text-slate-900">{c.endDate ? new Date(c.endDate).toLocaleDateString("en-IN", {day:"2-digit",month:"short",year:"numeric"}) : "End date not recorded"}</p></div>
+                    {!c.endDate && <Badge variant="warning">Check contract</Badge>}
+                  </div>
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <span>Contract period: {c.startDate ? new Date(c.startDate).toLocaleDateString("en-IN") : "—"} to {c.endDate ? new Date(c.endDate).toLocaleDateString("en-IN") : "Not set"}</span>
+                    <span>Schedule: {c.frequency || "monthly"}{Number(c.recurrenceInterval || 1) > 1 ? ` · every ${c.recurrenceInterval}` : ""}</span>
+                  </div>
+                </div>
+                <div className="mt-3 w-full overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-3 py-2">
+                    <div><p className="text-sm font-semibold text-slate-900">Linked orders</p><p className="text-xs text-slate-500">Actual B2B orders generated from this recurring contract</p></div>
+                    <Badge variant="outline">{c.linkedOrders?.length || 0} order{(c.linkedOrders?.length || 0) === 1 ? "" : "s"}</Badge>
+                  </div>
+                  {c.linkedOrders && c.linkedOrders.length > 0 ? (
+                    <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-500"><tr><th className="px-3 py-2">Order ID</th><th className="px-3 py-2">Scheduled date</th><th className="px-3 py-2">Product</th><th className="px-3 py-2">Required</th><th className="px-3 py-2">Delivered</th><th className="px-3 py-2">Order status</th></tr></thead>
+                      <tbody>{c.linkedOrders.map((order) => <tr key={order.id} className="border-t">
+                        <td className="px-3 py-2 font-semibold text-blue-700">{order.orderNumber || order.id}</td>
+                        <td className="px-3 py-2">{order.scheduledDeliveryDate ? new Date(String(order.scheduledDeliveryDate).slice(0,10) + "T00:00:00").toLocaleDateString("en-IN") : "—"}</td>
+                        <td className="px-3 py-2">{order.productName || c.cropName}</td>
+                        <td className="px-3 py-2">{Number(order.quantityKg || 0)} kg</td>
+                        <td className="px-3 py-2">{Number(order.deliveredQuantityKg || 0)} kg</td>
+                        <td className="px-3 py-2"><Badge variant={["delivered","completed"].includes(String(order.status || "").toLowerCase()) ? "success" : ["cancelled"].includes(String(order.status || "").toLowerCase()) ? "destructive" : "secondary"}>{String(order.status || "unknown").replace(/_/g," ")}</Badge>{order.isReplacementSupply && <span className="ml-1 text-amber-700">Replacement</span>}</td>
+                      </tr>)}</tbody>
+                    </table></div>
+                  ) : <p className="px-3 py-4 text-xs text-slate-500">No scheduled orders have been generated for this contract yet. Farmer confirmation and packed stock are required before order generation.</p>}
                 </div>
                 {c.deliveryHistory && c.deliveryHistory.length > 0 && (
                   <div className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50 p-3">
