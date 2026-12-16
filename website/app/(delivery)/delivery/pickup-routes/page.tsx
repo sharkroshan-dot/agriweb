@@ -378,6 +378,9 @@ export default function DeliveryPickupRoutesPage() {
     refetchInterval: 5000,
   });
   const [b2bProof, setB2bProof] = useState<Record<string, string>>({});
+  const [b2bCashAmount, setB2bCashAmount] = useState<Record<string, string>>({});
+  const [b2bCashReference, setB2bCashReference] = useState<Record<string, string>>({});
+  const [b2bCashBusy, setB2bCashBusy] = useState<string>("");
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [expandedWarehouseStopOrders, setExpandedWarehouseStopOrders] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
@@ -949,6 +952,19 @@ export default function DeliveryPickupRoutesPage() {
     }
   };
 
+  const collectB2BCash = async (order: any) => {
+    const amount = Number(b2bCashAmount[order.id] || 0);
+    if (!Number.isFinite(amount) || amount <= 0) { toast.error("Enter the cash amount actually received from the business buyer."); return; }
+    setB2bCashBusy(order.id);
+    try {
+      await api.post("/delivery/me/b2b-delivery-orders/" + encodeURIComponent(order.id) + "/cash-collection", { amountReceived: amount, receiptReference: String(b2bCashReference[order.id] || "").trim() });
+      toast.success("Cash collection recorded. Hand the cash to the warehouse for settlement.");
+      setB2bCashAmount((old) => ({ ...old, [order.id]: "" }));
+      await b2bDeliveriesQ.refetch();
+    } catch (e: any) { toast.error(e?.message || "Could not record B2B cash collection"); }
+    finally { setB2bCashBusy(""); }
+  };
+
   const actOnB2BDelivery = async (order:any,status:"started"|"delivered") => {
     try {
       const proof = String(b2bProof[order.id] || "").trim();
@@ -1210,11 +1226,25 @@ export default function DeliveryPickupRoutesPage() {
                     </div>
                   </div>
                   {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
-                    <div className="mt-4 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                      <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods. You can now confirm the physical handover.</p>
+                    <div className="mt-4 space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods.</p>
+                      {["cod", "cash_on_delivery"].includes(String(order.paymentMode || "").toLowerCase().replace(/-/g, "_").replace(/ /g, "_")) && Number(order.totalAmount || 0) - Number(order.paidAmount || 0) > 0.009 ? (
+                        <div className="space-y-2 rounded-md border border-amber-200 bg-white p-3">
+                          <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold text-amber-900">Collect cash from business</span><Badge variant="warning">COD pending</Badge></div>
+                          <p className="text-sm text-slate-700">Outstanding amount: <strong>₹{Math.max(0, Number(order.totalAmount || 0) - Number(order.paidAmount || 0)).toFixed(2)}</strong></p>
+                          <label className="block text-xs font-medium">Cash actually received (₹)</label>
+                          <Input type="number" min="0.01" max={Math.max(0, Number(order.totalAmount || 0) - Number(order.paidAmount || 0))} step="0.01" value={b2bCashAmount[order.id] || String(Math.max(0, Number(order.totalAmount || 0) - Number(order.paidAmount || 0)).toFixed(2))} onChange={e => setB2bCashAmount(old => ({...old,[order.id]:e.target.value}))}/>
+                          <label className="block text-xs font-medium">Receipt reference (optional)</label>
+                          <Input value={b2bCashReference[order.id] || ""} onChange={e => setB2bCashReference(old => ({...old,[order.id]:e.target.value}))} placeholder="Cash receipt / collection reference"/>
+                          <Button disabled={b2bCashBusy === order.id} onClick={() => collectB2BCash(order)}><CheckCircle2 className="mr-2 h-4 w-4"/>{b2bCashBusy === order.id ? "Recording cash..." : "Confirm Cash Collected"}</Button>
+                          <p className="text-xs text-slate-500">Only record cash physically received. The remaining balance stays due if you collect a partial amount.</p>
+                        </div>
+                      ) : null}
+                      {Number(order.totalAmount || 0) - Number(order.paidAmount || 0) <= 0.009 ? <Badge variant="success">Payment fully received · no cash to collect</Badge> : null}
+                      {order.cashCollectedAmount > 0 && <p className="text-xs text-slate-700">Cash collected by you: ₹{Number(order.cashCollectedAmount).toFixed(2)} · awaiting warehouse remittance settlement.</p>}
                       <label className="block text-sm font-medium">Delivery proof / recipient handoff notes</label>
                       <Input value={b2bProof[order.id] || ""} onChange={e => setB2bProof(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Recipient name, handoff notes, proof reference"/>
-                      <Button onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
+                      <Button disabled={Number(order.totalAmount || 0) - Number(order.paidAmount || 0) > 0.009} onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
                     </div>
                   )}
                   {order.status === "in_transit" && order.goodsReceipt?.status === "dispute_open" && (
