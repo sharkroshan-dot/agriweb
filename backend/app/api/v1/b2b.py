@@ -7750,10 +7750,13 @@ async def list_business_supply_contracts(current_user: dict = Depends(get_curren
             "scheduledDeliveryDate": order.get("scheduledDeliveryDate"),
             "productName": order.get("productName") or public_contract.get("cropName"),
             "productImage": (
-                order.get("productImage")
-                or order.get("image")
-                or order.get("imageUrl")
-                or (order.get("images") or [None])[0]
+                _product_photo_url(order.get("productImage"))
+                or _product_photo_url(order.get("image"))
+                or _product_photo_url(order.get("imageUrl"))
+                or (
+                    next((_product_photo_url(item) for item in order.get("images", []) if _product_photo_url(item)), None)
+                    if isinstance(order.get("images"), list) else None
+                )
                 or product_image_lookup.get(str(order.get("productId") or order.get("product_id") or ""))
                 or product_farmer_name_image_lookup.get(f"{str(order.get('farmerId') or '')}:{str(order.get('productName') or '').strip().lower()}")
                 or contract_product_image_lookup.get(str(public_contract.get("id") or ""))
