@@ -1317,9 +1317,9 @@ export default function DeliveryPickupRoutesPage() {
                         </div>
                         <div className="min-w-0 space-y-2">
                           <p className="text-sm font-semibold text-slate-900">Goods condition</p>
-                          <div className="flex flex-wrap gap-2">
-                            <Button type="button" size="sm" variant={(b2bGoodsCondition[order.id] || "good") === "good" ? "default" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"good"}))}>Received in good condition</Button>
-                            <Button type="button" size="sm" variant={b2bGoodsCondition[order.id] === "issue_reported" ? "destructive" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"issue_reported"}))}>Issue / damage reported</Button>
+                          <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                            <Button className="h-auto min-h-10 w-full whitespace-normal px-3 py-2 text-center" type="button" size="sm" variant={(b2bGoodsCondition[order.id] || "good") === "good" ? "default" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"good"}))}>Received in good condition</Button>
+                            <Button className="h-auto min-h-10 w-full whitespace-normal px-3 py-2 text-center" type="button" size="sm" variant={b2bGoodsCondition[order.id] === "issue_reported" ? "destructive" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"issue_reported"}))}>Issue / damage reported</Button>
                           </div>
                           {b2bGoodsCondition[order.id] === "issue_reported" && <p className="text-xs text-amber-800">Delivery completion is paused. Contact the warehouse to resolve the issue before confirming handover.</p>}
                         </div>
