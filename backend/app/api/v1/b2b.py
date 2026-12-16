@@ -561,42 +561,34 @@ def _calculate_warehouse_delivery_fee(route: Dict[str, Any], quantity_kg: float)
 
 
 def _visibility_match(rfq: Dict[str, Any], farmer: Dict[str, Any], distance_km: Optional[float]) -> bool:
-    """Whether an open RFQ should be shown to a farmer.
+    """Apply the business-selected RFQ audience consistently for every farmer.
 
-    Permissive filter: an RFQ is hidden only when there is positive evidence
-    the farmer is outside its visibility scope. When the farmer's location
-    data (text or coordinates) is incomplete, we can't prove a mismatch, so
-    the RFQ stays visible.
+    Missing location data must not silently widen a district/state/nearby RFQ.
+    Distance is used only for the Nearby audience; it never changes the RFQ's
+    visibility label or the farmer UI tab.
     """
-    vis = (rfq.get("visibility") or "state")
-    if vis == "national":
+    visibility = str(rfq.get("visibility") or "state").strip().lower()
+    if visibility == "national":
         return True
-    f_city = (farmer.get("city") or "").strip().lower()
-    r_city = (rfq.get("deliveryCity") or "").strip().lower()
-    f_state = (farmer.get("state") or "").strip().lower()
-    f_district = (farmer.get("district") or "").strip().lower()
-    r_state = (rfq.get("deliveryState") or "").strip().lower()
-    r_district = (rfq.get("deliveryDistrict") or "").strip().lower()
-    same_city = bool(f_city and r_city and (f_city == r_city or f_city in r_city or r_city in f_city))
-    if vis == "nearby":
-        if distance_km is not None:
-            return distance_km <= 50 or same_city
-        if same_city:
-            return True
-        return not (f_city and r_city and f_city != r_city and r_city not in f_city and f_city not in r_city)
-    if vis == "district":
-        if f_district and r_district and (f_district == r_district or f_district in r_district or r_district in f_district):
-            return True
-        if same_city:
-            return True
-        if distance_km is not None and distance_km <= 50:
-            return True
-        return not bool(f_district and r_district and f_district != r_district)
-    if f_state and r_state and (f_state == r_state or f_state in r_state or r_state in f_state):
-        return True
-    if same_city:
-        return True
-    return not bool(f_state and r_state and f_state != r_state)
+
+    def key(value: Any) -> str:
+        return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
+
+    farmer_state = key(farmer.get("state") or farmer.get("stateName"))
+    target_state = key(rfq.get("deliveryState"))
+    farmer_district = key(farmer.get("district") or farmer.get("districtName"))
+    target_district = key(rfq.get("deliveryDistrict"))
+
+    if visibility == "nearby":
+        # Do not substitute same-city or missing-coordinate guesses for a
+        # measured distance. If we cannot establish distance, do not expose it.
+        return distance_km is not None and distance_km <= 50
+    if visibility == "district":
+        return bool(farmer_district and target_district and farmer_district == target_district)
+    if visibility == "state":
+        return bool(farmer_state and target_state and farmer_state == target_state)
+    # Unknown legacy visibility values are treated as state-scoped, not global.
+    return bool(farmer_state and target_state and farmer_state == target_state)
 
 
 async def _farmer_can_supply(farmer_user_id: str, product_name: str) -> Dict[str, Any]:
