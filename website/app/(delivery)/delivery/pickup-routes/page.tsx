@@ -1203,16 +1203,22 @@ export default function DeliveryPickupRoutesPage() {
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {order.status === "in_transit" && !order.finalDeliveryStartedAt && <Button onClick={() => actOnB2BDelivery(order,"started")}><Truck className="mr-2 h-4 w-4"/>Start Delivery</Button>}
+                      {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && <Badge variant="success">Buyer confirmed receipt · handover ready</Badge>}
+                      {order.status === "in_transit" && order.goodsReceipt?.status !== "accepted" && <Badge variant="warning">Waiting for business buyer confirmation</Badge>}
                       {order.status === "in_transit" && <Button variant="outline" onClick={() => void b2bDeliveriesQ.refetch()}>Refresh Status</Button>}
                       {order.status === "delivered" && <Badge variant="outline">Delivered</Badge>}
                     </div>
                   </div>
-                  {order.status === "in_transit" && (
-                    <div className="mt-4 space-y-2 rounded-lg bg-slate-50 p-3">
+                  {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
+                    <div className="mt-4 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods. You can now confirm the physical handover.</p>
                       <label className="block text-sm font-medium">Delivery proof / recipient handoff notes</label>
                       <Input value={b2bProof[order.id] || ""} onChange={e => setB2bProof(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Recipient name, handoff notes, proof reference"/>
-                      <Button onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Delivered to Business</Button>
+                      <Button onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
                     </div>
+                  )}
+                  {order.status === "in_transit" && order.goodsReceipt?.status === "dispute_open" && (
+                    <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">The business reported a quantity or quality issue. Delivery completion is blocked until the issue is resolved.</p>
                   )}
                 </div>
               ))}
