@@ -104,6 +104,17 @@ const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
   if (["received", "received_at_destination", "destination_warehouse_received", "destination_received"].includes(incomingStatus)) return "received";
 
   if (transferStatuses.some((status) => ["received", "received_at_destination", "destination_warehouse_received", "destination_received"].includes(status))) return "received";
+  // A recorded arrival timestamp is stronger evidence than a stale incoming
+  // snapshot status. This handles legacy records where status remained
+  // "in_transit" even though the partner's Arrived action was persisted.
+  const hasDestinationArrival = Boolean(
+    item?.transferArrivedAtDestination ||
+    item?.transferPartnerArrivedAtDestination ||
+    item?.arrivedAtDestination ||
+    item?.destinationArrivedAt ||
+    item?.destinationWarehouseArrivedAt
+  );
+  if (hasDestinationArrival) return "arrived_at_destination";
   if (transferStatuses.some((status) => [
     "arrived", "arrived_at_destination", "destination_arrived",
     "awaiting_destination_receipt", "destination_warehouse_arrived_pending_receipt",
