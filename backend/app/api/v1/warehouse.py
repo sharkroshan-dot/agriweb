@@ -11383,15 +11383,42 @@ async def get_packing_tasks(status: Optional[str] = None, order_ids: Optional[st
             selected_incoming_rows = await incoming_stock_repository.find_many({
                 "orderId": {"$in": [ObjectId(requested_id), requested_id]},
                 "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
-                "status": {"$in": ["received", "stored", "quality_check", "quality_approved", "approved", "quality_passed"]},
                 "deletedAt": None,
             }, skip=0, limit=100)
-            eligible_selected_rows = [
-                row for row in selected_incoming_rows
-                if str(row.get("qualityCheck") or row.get("quality_check") or (row.get("receipt") or {}).get("qualityResult") or "").strip().lower() == "passed"
-                and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
-                and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
-            ]
+            selected_order = await order_repository.get_by_id(requested_id)
+            selected_method = str(
+                (selected_order or {}).get("fulfillmentMethod")
+                or (selected_order or {}).get("fulfillment_method")
+                or (selected_order or {}).get("fulfillmentType")
+                or (selected_order or {}).get("fulfillmentMode")
+                or ""
+            ).strip().lower().replace("-", "_").replace(" ", "_")
+            warehouse_methods = {
+                "warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk",
+                "warehouse_bulk", "warehouse_fulfillment_transfer",
+            }
+            explicitly_non_warehouse = bool(selected_method) and selected_method not in warehouse_methods
+            eligible_selected_rows = []
+            for row in selected_incoming_rows:
+                receipt = row.get("receipt") if isinstance(row.get("receipt"), dict) else {}
+                quality = str(
+                    row.get("qualityCheck") or row.get("quality_check")
+                    or row.get("qualityStatus") or receipt.get("qualityResult") or ""
+                ).strip().lower()
+                row_source = str(row.get("sourceMode") or "").strip().lower()
+                row_type = str(row.get("fulfillmentType") or "").strip().lower()
+                row_marks_farmer = (
+                    row_source in ("farmer_fulfillment", "farmer_fulfillment_transfer")
+                    or row_type in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
+                )
+                # The canonical order's explicit Warehouse Fulfillment choice
+                # overrides stale legacy sourceMode/fulfillmentType snapshots.
+                canonical_warehouse = selected_method in warehouse_methods or (
+                    (selected_order or {}).get("packingRequired") is True
+                    or (selected_order or {}).get("packing_required") is True
+                )
+                if quality == "passed" and not explicitly_non_warehouse and (canonical_warehouse or not row_marks_farmer):
+                    eligible_selected_rows.append(row)
             if eligible_selected_rows:
                 await WarehouseService.ensure_order_packing_task(requested_id, str(warehouse["_id"]))
 
