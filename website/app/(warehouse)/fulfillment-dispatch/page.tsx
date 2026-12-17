@@ -208,6 +208,18 @@ function farmerStage(item: any): Stage {
   if ([
     "destination_warehouse_received", "received_at_destination", "received",
   ].includes(status)) return "to_route";
+
+  // The API's computed stage is the authoritative warehouse workflow state.
+  // Do not let an older generic order.status (for example "confirmed" or
+  // "processing") override a completed receipt / verified packed transfer.
+  const canonicalStage = norm(item.stage || item.warehouseFulfillmentStage);
+  if ([
+    "ready_for_dispatch", "ready_to_dispatch", "ready_for_route_classification",
+    "ready_for_fulfillment_dispatch", "received_transfer", "quality_approved",
+    "stored", "consolidated", "consolidation_portions_received",
+    "hub_handoff_pending", "local_hub_ready",
+  ].includes(canonicalStage)) return "to_route";
+
   if ([
     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
     "destination_warehouse_transfer_pending", "assigned", "partner_assigned",
