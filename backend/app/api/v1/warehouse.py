@@ -11374,21 +11374,54 @@ async def get_packing_tasks(status: Optional[str] = None, order_ids: Optional[st
             "status": {"$in": ["received", "stored"]},
             "deletedAt": None,
         }, skip=0, limit=1000)
-        stored_order_ids = {
-            str(row.get("orderId"))
-            for row in stored_rows
-            if row.get("orderId")
-            and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
-            and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
+        # Automatically materialize packing tasks for every physically received,
+        # QC-approved Warehouse Fulfillment order at this warehouse. Do not rely
+        # on the browser's selected order_ids: the whole eligible queue must be
+        # available whenever the Packing page loads.
+        warehouse_methods = {
+            "warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk",
+            "warehouse_bulk", "warehouse_fulfillment_transfer",
         }
-        for order_id in stored_order_ids:
+        farmer_methods = {
+            "farmer", "farmer_fulfillment", "farmer_fulfillment_transfer",
+            "farmer_packed", "farmer packed",
+        }
+        for row in stored_rows:
+            order_id = str(row.get("orderId") or "")
             if not ObjectId.is_valid(order_id):
+                continue
+            receipt = row.get("receipt") if isinstance(row.get("receipt"), dict) else {}
+            quality = str(
+                row.get("qualityCheck") or row.get("quality_check")
+                or row.get("qualityStatus") or receipt.get("qualityResult") or ""
+            ).strip().lower()
+            if quality not in {"passed", "approved", "accepted", "good", "ok"}:
                 continue
             order = await order_repository.get_by_id(order_id)
             if not order:
                 continue
-            # The eligible incoming-stock row is authoritative for legacy warehouse
-            # fulfillment records; older customer orders may lack fulfillmentMethod.
+            method = str(
+                order.get("fulfillmentMethod") or order.get("fulfillment_method")
+                or order.get("fulfillmentType") or order.get("fulfillmentMode")
+                or row.get("fulfillmentMethod") or ""
+            ).strip().lower().replace("-", "_").replace(" ", "_")
+            row_source = str(row.get("sourceMode") or "").strip().lower()
+            row_type = str(row.get("fulfillmentType") or "").strip().lower()
+            row_marks_farmer = (
+                row_source in {"farmer_fulfillment", "farmer_fulfillment_transfer"}
+                or row_type in {"farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed"}
+            )
+            explicitly_farmer = method in farmer_methods
+            explicitly_warehouse = (
+                method in warehouse_methods
+                or order.get("packingRequired") is True
+                or order.get("packing_required") is True
+            )
+            # Warehouse choice on the canonical order wins over stale incoming
+            # snapshots. If canonical metadata is absent, do not pull farmer-packed
+            # transfers into packing just because they have a received record.
+            if explicitly_farmer or (not explicitly_warehouse and row_marks_farmer):
+                continue
             await WarehouseService.ensure_order_packing_task(order_id, str(warehouse["_id"]))
     except Exception:
         logger.exception("Failed to reconcile stored warehouse orders into packing tasks")
