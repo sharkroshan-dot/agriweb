@@ -4656,6 +4656,11 @@ async def get_farmer_fulfillment_transfers(
             str(order.get("fulfillmentMethod") or order.get("fulfillment_route") or "").strip().lower()
             in {"farmer", "farm_direct"}
         )
+        saved_label_verification = order.get("farmerFulfillmentLabelVerification") or {}
+        labels_verified = bool(
+            (isinstance(saved_label_verification, dict) and saved_label_verification.get("verified") is True)
+            or order.get("labelsVerified") is True
+        )
         quality_receipts = receipt_rows
         if destination_receipt_complete and not farmer_receipts_quality_approved(quality_receipts):
             quality_receipts = await incoming_stock_repository.find_many({
@@ -4676,6 +4681,15 @@ async def get_farmer_fulfillment_transfers(
             # operations now belong to this warehouse; no second QC/packing gate.
             order_stage = "ready_for_dispatch"
 
+        # Label verification is persisted by the dedicated verification endpoint,
+        # which only accepts a physically received Farmer Fulfillment receipt.
+        # It is therefore authoritative even when legacy duplicate incoming rows
+        # leave an older "arrived_at_destination" row beside the received row.
+        if is_prepacked_farmer_fulfillment and labels_verified:
+            physical_receipt_confirmed = True
+            order_stage = "ready_for_route_classification"
+
+        farmer_quality_not_required = bool(is_prepacked_farmer_fulfillment)
         # Always hydrate the persisted destination leg when this order is
         # inter-district or has a destination warehouse. Legacy orders may have
         # an incomplete/older logisticsMode value even though their transfer
@@ -4810,6 +4824,8 @@ async def get_farmer_fulfillment_transfers(
             "customerId": str(customer_ref) if customer_ref else None,
             "orderStatus": order.get("orderStatus"),
             "stage": order_stage,
+            "labelsVerified": labels_verified,
+            "labelVerification": _make_json_safe(saved_label_verification) if labels_verified else None,
             "logisticsMode": logistics_mode,
             # Expose one canonical, freshly calculated route decision under
             # the same fields consumed by Fulfillment & Dispatch. Older
@@ -4860,10 +4876,10 @@ async def get_farmer_fulfillment_transfers(
             "directDeliveryConfigured": direct_delivery_configured,
             "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
             "physicalReceiptConfirmed": physical_receipt_confirmed,
-            "qualityApproved": quality_approved or destination_quality_not_required,
-            "qualityCheckRequired": not destination_quality_not_required,
+            "qualityApproved": quality_approved or destination_quality_not_required or farmer_quality_not_required,
+            "qualityCheckRequired": not (destination_quality_not_required or farmer_quality_not_required),
             "qualityCheckStatus": (
-                "not_required" if destination_quality_not_required
+                "not_required" if destination_quality_not_required or farmer_quality_not_required
                 else "passed" if quality_approved else "pending"
             ),
             "receivedLineCount": len(fully_received_lines),
@@ -4956,6 +4972,8 @@ async def get_farmer_fulfillment_transfers(
                 "sourceMode": x.get("sourceMode"),
                 "arrivedWarehouseAt": x.get("arrivedWarehouseAt"),
                 "packingRequired": bool(x.get("packingRequired", True)),
+                "labelsVerified": bool(x.get("labelsVerified") or (x.get("labelVerification") or {}).get("verified")),
+                "labelVerification": _make_json_safe(x.get("labelVerification")) if x.get("labelVerification") else None,
             } for x in incoming],
             "outgoing": [{
                 "id": str(x["_id"]),
