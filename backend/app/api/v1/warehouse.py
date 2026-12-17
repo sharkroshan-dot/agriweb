@@ -12759,6 +12759,10 @@ async def get_my_outgoing_stock(
     # Only explicitly warehouse-fulfilled orders with a verified packing task
     # may appear here. Farmer fulfillment belongs to its separate transfer page.
     eligible_outgoing = []
+    # Resolve each inter-district order to the actual active physical warehouse
+    # registered for its customer delivery district. Cache by normalized district
+    # so dispatch shows database-backed warehouse names, not guessed labels.
+    destination_warehouse_cache: Dict[str, Optional[Dict[str, Any]]] = {}
     for item in outgoing:
         order_id = str(item.get("orderId") or "")
         if not ObjectId.is_valid(order_id):
@@ -12901,6 +12905,41 @@ async def get_my_outgoing_stock(
             or (transfer_leg or {}).get("destinationWarehouseName")
             or ""
         )
+        # Hydrate missing destination warehouse details from the warehouses
+        # collection using the delivery district. A stale ID cannot override
+        # the physical district mapping used by the assignment endpoint.
+        destination_district_for_lookup = str(
+            item.get("destinationDistrict") or item.get("deliveryDistrict")
+            or order.get("destinationDistrict") or order.get("deliveryDistrict")
+            or order.get("customerDistrict") or ""
+        ).strip()
+        if destination_district_for_lookup and str(item.get("routeCategory") or "").strip().lower() in {
+            "inter_district", "inter_district_transfer", "long_distance"
+        }:
+            district_cache_key = normalize_collection_district(destination_district_for_lookup) or destination_district_for_lookup.casefold()
+            if district_cache_key not in destination_warehouse_cache:
+                destination_warehouse_cache[district_cache_key] = await warehouse_for_district(
+                    destination_district_for_lookup,
+                    exclude_warehouse_id=str(warehouse["_id"]),
+                    allow_regional_fallback=False,
+                    physical_district_only=True,
+                )
+            resolved_destination = destination_warehouse_cache[district_cache_key]
+            if resolved_destination:
+                resolved_destination_id = str(resolved_destination.get("_id") or "")
+                resolved_destination_name = str(
+                    resolved_destination.get("name") or resolved_destination.get("warehouseName") or ""
+                ).strip()
+                if resolved_destination_id and resolved_destination_id != str(warehouse["_id"]):
+                    item["destinationWarehouseId"] = resolved_destination_id
+                    item["destinationWarehouseName"] = resolved_destination_name or item.get("destinationWarehouseName") or ""
+                    item["destinationWarehouseDistrict"] = str(
+                        resolved_destination.get("district") or resolved_destination.get("districtName")
+                        or destination_district_for_lookup
+                    )
+                    item["destinationWarehouseResolutionStatus"] = "resolved"
+            else:
+                item["destinationWarehouseResolutionStatus"] = "not_found_or_ambiguous"
         if is_local_hub_order:
             # The transfer document is the sole authority for this route.
             # If there is no active transfer document, deliberately clear any
