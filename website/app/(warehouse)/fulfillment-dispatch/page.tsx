@@ -795,7 +795,6 @@ export default function FulfillmentDispatchPage() {
       setTransferDialogRows([]);
       setSelectedIds([]);
       setSelectedOrderSnapshots({});
-      setSelectedOrderSnapshots({});
       setTransferPartnerByDistrict({});
       setWorkflowFrame(null);
     } catch (error: any) {
