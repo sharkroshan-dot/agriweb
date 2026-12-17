@@ -474,6 +474,10 @@ export default function FulfillmentDispatchPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  // Freeze the exact eligible selection when the assignment dialog opens.
+  // Query polling can refresh the source rows while the dialog is open; the
+  // assignment UI must not silently shrink or change its order set.
+  const [transferDialogRows, setTransferDialogRows] = useState<any[]>([]);
   const [transferPartnerByDistrict, setTransferPartnerByDistrict] = useState<Record<string, string>>({});
   const [transferAssignmentSubmitting, setTransferAssignmentSubmitting] = useState(false);
   const [transferAssignmentError, setTransferAssignmentError] = useState("");
@@ -715,27 +719,31 @@ export default function FulfillmentDispatchPage() {
     }
     if (!selectedSource) return;
     if (selectedRouteKey === "inter_district") {
+      setTransferDialogRows([...selectedRows]);
+      setTransferPartnerByDistrict({});
+      setTransferAssignmentError("");
       setTransferDialogOpen(true);
       return;
     }
     const href = selectedSource === "farmer" ? selectedRouteConfig.farmerHref : selectedRouteConfig.warehouseHref;
     setWorkflowFrame({ href, title: (selectedSource === "farmer" ? "Farmer Fulfillment" : "Warehouse Outgoing / Dispatch") + " · " + selectedRouteConfig.title });
   };
-  const transferGroups = selectedRows.reduce((groups: Record<string, any[]>, row: any) => {
+  const transferRows = transferDialogRows.length ? transferDialogRows : selectedRows;
+  const transferGroups = transferRows.reduce((groups: Record<string, any[]>, row: any) => {
     const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
     (groups[district] ||= []).push(row);
     return groups;
   }, {});
   const confirmTransferPartnerAssignment = async () => {
     const districts = Object.keys(transferGroups);
-    if (!selectedRows.length || districts.some((district) => !transferPartnerByDistrict[district])) {
+    if (!transferRows.length || districts.some((district) => !transferPartnerByDistrict[district])) {
       setTransferAssignmentError("Select an approved transfer partner for every destination warehouse.");
       return;
     }
     setTransferAssignmentSubmitting(true);
     setTransferAssignmentError("");
     try {
-      const orders = selectedRows.map((row: any) => {
+      const orders = transferRows.map((row: any) => {
         const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
         const partnerId = transferPartnerByDistrict[district];
         const destinationWarehouseId = row.destinationWarehouseId || row.destinationWarehouse?._id || row.destinationWarehouse?.id || row.assignedDestinationWarehouseId || undefined;
@@ -750,6 +758,7 @@ export default function FulfillmentDispatchPage() {
       }
       await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
       setTransferDialogOpen(false);
+      setTransferDialogRows([]);
       setSelectedIds([]);
       setTransferPartnerByDistrict({});
       setWorkflowFrame(null);
@@ -1197,7 +1206,7 @@ export default function FulfillmentDispatchPage() {
                 <div className="rounded-xl bg-emerald-700 p-3 text-white shadow-sm"><Truck className="h-7 w-7"/></div>
                 <div><h2 id="transfer-dialog-title" className="text-xl font-bold text-slate-950 sm:text-2xl">Assign Transfer Partner</h2><p className="mt-1 text-sm text-slate-600">Group the selected orders by destination warehouse and choose a transfer partner.</p></div>
               </div>
-              <div className="flex shrink-0 items-center gap-2 sm:gap-4"><Badge className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">Selected Orders: {selectedRows.length}</Badge><button type="button" aria-label="Close dialog" onClick={() => setTransferDialogOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><span className="text-2xl leading-none">×</span></button></div>
+              <div className="flex shrink-0 items-center gap-2 sm:gap-4"><Badge className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">Selected Orders: {transferRows.length}</Badge><button type="button" aria-label="Close dialog" onClick={() => { setTransferDialogOpen(false); setTransferDialogRows([]); setTransferPartnerByDistrict({}); }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><span className="text-2xl leading-none">×</span></button></div>
             </div>
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
               {Object.entries(transferGroups).map(([district, rows]: [string, any[]]) => {
@@ -1239,8 +1248,8 @@ export default function FulfillmentDispatchPage() {
               })}
               {transferAssignmentError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{transferAssignmentError}</div>}
               <div className="flex flex-col gap-4 rounded-xl border border-emerald-200 bg-emerald-50/90 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700"><Package className="h-5 w-5"/></div><div><h3 className="font-bold text-emerald-950">Transfer Summary</h3><p className="mt-1 text-sm text-emerald-900">Warehouses: {Object.keys(transferGroups).length}<span className="mx-2">|</span>Orders: {selectedRows.length}<span className="mx-2">|</span>Total Quantity: {totalQuantity}</p><p className="mt-1 text-xs text-emerald-800">Choose an available approved partner for each destination warehouse. Final vehicle capacity and transfer assignment are validated by the transfer workflow.</p></div></div>
-                <div className="flex shrink-0 justify-end gap-2"><Button type="button" variant="outline" disabled={transferAssignmentSubmitting} onClick={() => { setTransferDialogOpen(false); setTransferAssignmentError(""); }}>Cancel</Button><Button type="button" disabled={transferPartnersQuery.isLoading || transferAssignmentSubmitting || Object.keys(transferGroups).some((district) => !transferPartnerByDistrict[district])} className="bg-emerald-700 hover:bg-emerald-800" onClick={confirmTransferPartnerAssignment}>{transferAssignmentSubmitting ? "Assigning Partner…" : "Assign Pickup Partner"} <ArrowRight className="ml-2 h-4 w-4"/></Button></div>
+                <div className="flex items-start gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700"><Package className="h-5 w-5"/></div><div><h3 className="font-bold text-emerald-950">Transfer Summary</h3><p className="mt-1 text-sm text-emerald-900">Warehouses: {Object.keys(transferGroups).length}<span className="mx-2">|</span>Orders: {transferRows.length}<span className="mx-2">|</span>Total Quantity: {transferRows.map((row: any) => String(row.quantitySummary || "").trim()).join(", ")}</p><p className="mt-1 text-xs text-emerald-800">Choose an available approved partner for each destination warehouse. Final vehicle capacity and transfer assignment are validated by the transfer workflow.</p></div></div>
+                <div className="flex shrink-0 justify-end gap-2"><Button type="button" variant="outline" disabled={transferAssignmentSubmitting} onClick={() => { setTransferDialogOpen(false); setTransferDialogRows([]); setTransferPartnerByDistrict({}); setTransferAssignmentError(""); }}>Cancel</Button><Button type="button" disabled={transferPartnersQuery.isLoading || transferAssignmentSubmitting || Object.keys(transferGroups).some((district) => !transferPartnerByDistrict[district])} className="bg-emerald-700 hover:bg-emerald-800" onClick={confirmTransferPartnerAssignment}>{transferAssignmentSubmitting ? "Assigning Partner…" : "Assign Pickup Partner"} <ArrowRight className="ml-2 h-4 w-4"/></Button></div>
               </div>
             </div>
           </div>
