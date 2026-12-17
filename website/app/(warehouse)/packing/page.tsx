@@ -75,8 +75,13 @@ export default function WarehousePackingPage() {
   const [farmAssignedLocally, setFarmAssignedLocally] = useState<Record<string, boolean>>({});
   const [farmStartedLocally, setFarmStartedLocally] = useState<Record<string, boolean>>({});
   const { data, isLoading, error: packingError, refetch } = useQuery({
-    queryKey: ["warehousePackingTasks"],
-    queryFn: () => api.get("/warehouse/me/packing-tasks", { params: { status: "all" } }),
+    queryKey: ["warehousePackingTasks", requestedOrderIds.join(",")],
+    queryFn: () => api.get("/warehouse/me/packing-tasks", {
+      params: {
+        status: "all",
+        ...(requestedOrderIds.length > 0 ? { order_ids: requestedOrderIds.join(",") } : {}),
+      },
+    }),
     staleTime: 0,
     refetchOnMount: "always",
     refetchOnWindowFocus: true,
