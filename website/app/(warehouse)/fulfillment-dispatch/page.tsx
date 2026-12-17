@@ -472,6 +472,8 @@ export default function FulfillmentDispatchPage() {
   const [activeStage, setActiveStage] = useState<Stage | "all">("all");
   const [activeRoute, setActiveRoute] = useState<RouteKey | "all">("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // Keep selected order records even when route/search filters or polling change the visible rows.
+  const [selectedOrderSnapshots, setSelectedOrderSnapshots] = useState<Record<string, any>>({});
   const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   // Freeze the exact eligible selection when the assignment dialog opens.
@@ -544,7 +546,22 @@ export default function FulfillmentDispatchPage() {
     });
   }, [orders, search, activeStage, activeRoute, activeSource]);
 
-  const selectedRows = filtered.filter((row: any) => selectedIds.includes(row.source + ":" + row.id));
+  const selectedRows = selectedIds.map((key) => orders.find((row: any) => row.source + ":" + row.id === key) || selectedOrderSnapshots[key]).filter(Boolean);
+  useEffect(() => {
+    if (!orders.length || !selectedIds.length) return;
+    setSelectedOrderSnapshots((current) => {
+      const next = { ...current };
+      let changed = false;
+      for (const row of orders) {
+        const key = row.source + ":" + row.id;
+        if (selectedIds.includes(key)) {
+          next[key] = row;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [orders, selectedIds]);
   const correctionTarget = selectedRows.length === 1 && selectedRows[0].route === "route_review" ? selectedRows[0] : null;
   useEffect(() => {
     if (!correctionTarget) {
@@ -605,6 +622,7 @@ export default function FulfillmentDispatchPage() {
       setSelectedIds((current) => current.filter((id) =>
         id !== correctionTarget.source + ":" + correctionTarget.id
       ));
+      setSelectedOrderSnapshots((current) => { const next = { ...current }; delete next[correctionTarget.source + ":" + correctionTarget.id]; return next; });
       setCorrectionSuccess("Delivery details saved and verified. The order has been moved to its route workflow.");
     } catch (error: any) {
       // The API's global validation handler wraps Pydantic errors as:
@@ -667,8 +685,23 @@ export default function FulfillmentDispatchPage() {
   const farmerShare = orders.length ? Math.round((farmerOrderCount / orders.length) * 100) : 0;
   const warehouseShare = orders.length ? Math.round((warehouseOrderCount / orders.length) * 100) : 0;
   const routeCounts = useMemo(() => Object.fromEntries(ROUTES.map((route) => [route.key, orders.filter((row: any) => row.route === route.key).length])) as Record<RouteKey, number>, [orders]);
-  const toggleOrder = (key: string, checked: boolean) => setSelectedIds((current) => checked ? [...new Set([...current, key])] : current.filter((id) => id !== key));
-  const toggleAllVisible = (checked: boolean) => setSelectedIds((current) => checked ? [...new Set([...current, ...filtered.map((row: any) => row.source + ":" + row.id)])] : current.filter((id) => !filtered.some((row: any) => row.source + ":" + row.id === id)));
+  const toggleOrder = (key: string, checked: boolean, row?: any) => {
+    setSelectedIds((current) => checked ? [...new Set([...current, key])] : current.filter((id) => id !== key));
+    setSelectedOrderSnapshots((current) => {
+      if (!checked) { const next = { ...current }; delete next[key]; return next; }
+      return row ? { ...current, [key]: row } : current;
+    });
+  };
+  const toggleAllVisible = (checked: boolean) => {
+    const visibleKeys = filtered.map((row: any) => row.source + ":" + row.id);
+    setSelectedIds((current) => checked ? [...new Set([...current, ...visibleKeys])] : current.filter((id) => !visibleKeys.includes(id)));
+    setSelectedOrderSnapshots((current) => {
+      const next = { ...current };
+      if (checked) filtered.forEach((row: any) => { next[row.source + ":" + row.id] = row; });
+      else visibleKeys.forEach((key) => { delete next[key]; });
+      return next;
+    });
+  };
   const routeOperations: Record<RouteKey, { title: string; intro: string; steps: string[]; farmerHref: string; warehouseHref: string; farmerAction: string; warehouseAction: string; actionHint: string; extraHref?: string; extraLabel?: string }> = {
     nearby: { title: "Nearby Direct Delivery", intro: "Direct customer delivery. No inter-warehouse transfer or local-hub handoff is required.", steps: ["Confirm the verified warehouse-to-customer distance is within the nearby limit", "Choose an eligible delivery partner and vehicle", "Assign the delivery job and start the trip", "Track the delivery and confirm customer handover"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Continue Farmer Direct Delivery", warehouseAction: "Assign Delivery Partner", actionHint: "Use the direct-delivery workflow. Do not create a warehouse transfer." },
     same_district: { title: "Same-District Delivery", intro: "Deliver within the same district using the configured local hub when the route requires it.", steps: ["Verify the destination district and assigned local hub", "Plan the source warehouse to local-hub route", "Assign a pickup / transfer team and confirm hub handover", "Assign the final-mile delivery partner and confirm delivery"], farmerHref: "/warehouse/farmer-fulfillment", warehouseHref: "/outgoing", farmerAction: "Continue Same-District Farmer Process", warehouseAction: "Plan Local-Hub Transfer", actionHint: "Complete the local-hub handoff before final-mile delivery whenever this route requires a hub." },
@@ -701,6 +734,7 @@ export default function FulfillmentDispatchPage() {
   const openSameDistrictTransfer = (row: any) => {
     const key = String(row.source) + ":" + String(row.id);
     setSelectedIds([key]);
+    setSelectedOrderSnapshots({ [key]: row });
     setSameDistrictHubId("");
     setSameDistrictPartnerId("");
     setSameDistrictStep(1);
@@ -760,6 +794,8 @@ export default function FulfillmentDispatchPage() {
       setTransferDialogOpen(false);
       setTransferDialogRows([]);
       setSelectedIds([]);
+      setSelectedOrderSnapshots({});
+      setSelectedOrderSnapshots({});
       setTransferPartnerByDistrict({});
       setWorkflowFrame(null);
     } catch (error: any) {
@@ -906,10 +942,10 @@ export default function FulfillmentDispatchPage() {
           <Card className="min-w-0 w-full overflow-hidden min-h-[650px]">
             <CardContent className="h-full space-y-3 overflow-y-auto p-4">
               <div><div className="flex items-center justify-between gap-2"><h2 className="text-lg font-bold text-slate-900">Route Groups</h2><Badge variant="outline">{orders.length} orders</Badge></div><p className="mt-1 text-xs text-slate-500">Choose a route to see its orders and process.</p></div>
-              <button type="button" onClick={() => {setActiveRoute("all");setActiveStage("all");setActiveSource("all");setSelectedIds([]);}} className={`w-full rounded-xl border p-3 text-left transition-colors ${activeRoute === "all" ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100" : "border-slate-200 hover:border-emerald-200"}`}>
+              <button type="button" onClick={() => {setActiveRoute("all");setActiveStage("all");setActiveSource("all");setSelectedIds([]);setSelectedOrderSnapshots({});}} className={`w-full rounded-xl border p-3 text-left transition-colors ${activeRoute === "all" ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100" : "border-slate-200 hover:border-emerald-200"}`}>
                 <div className="flex items-center justify-between gap-2"><span className="font-semibold text-slate-800">All Route Groups</span><Badge variant="secondary">{orders.length}</Badge></div><p className="mt-1 text-xs text-slate-500">View every transfer and delivery order.</p>
               </button>
-              {ROUTES.map((route) => <button key={route.key} type="button" onClick={() => {setActiveRoute(route.key);setActiveStage("all");setActiveSource("all");setSelectedIds([]);}} className={`w-full rounded-xl border p-3 text-left transition-colors ${activeRoute === route.key ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100" : "border-slate-200 bg-white hover:border-emerald-200"}`}>
+              {ROUTES.map((route) => <button key={route.key} type="button" onClick={() => {setActiveRoute(route.key);setActiveStage("all");setActiveSource("all");setSelectedIds([]);setSelectedOrderSnapshots({});}} className={`w-full rounded-xl border p-3 text-left transition-colors ${activeRoute === route.key ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100" : "border-slate-200 bg-white hover:border-emerald-200"}`}>
                 <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold text-slate-800">{route.label}</span><Badge variant="secondary">{routeCounts[route.key]}</Badge></div><p className="mt-1 text-xs text-slate-500">{route.description}</p>
               </button>)}
             </CardContent>
@@ -919,7 +955,7 @@ export default function FulfillmentDispatchPage() {
             <CardContent className="space-y-3 p-4">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div><div className="flex items-center gap-2"><h2 className="text-lg font-bold text-slate-900">Orders ({filtered.length})</h2>{activeRoute !== "all" && <Badge variant="outline">{ROUTES.find((x) => x.key === activeRoute)?.label}</Badge>}</div><p className="mt-1 text-xs text-slate-500">Select one or more orders to load the matching route operations.</p></div>
-                <div className="flex min-w-0 items-center gap-2"><div className="relative min-w-0 flex-1 sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order, customer, product..." className="pl-9"/></div><Button variant="outline" size="sm" onClick={() => {setSearch("");setSelectedIds([]);}}>Clear</Button></div>
+                <div className="flex min-w-0 items-center gap-2"><div className="relative min-w-0 flex-1 sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order, customer, product..." className="pl-9"/></div><Button variant="outline" size="sm" onClick={() => {setSearch("");setSelectedIds([]);setSelectedOrderSnapshots({});}}>Clear</Button></div>
               </div>
               {filtered.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><Package className="mx-auto h-9 w-9 text-slate-300"/><p className="mt-2 font-semibold text-slate-700">No orders in this route group</p><p className="mt-1 text-xs text-slate-500">Choose another route group or clear the search.</p></div> : (
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -932,8 +968,8 @@ export default function FulfillmentDispatchPage() {
                       {filtered.map((row: any) => {
                         const key = row.source + ":" + row.id;
                         const checked = selectedIds.includes(key);
-                        return <tr key={key} onClick={() => toggleOrder(key, !checked)} aria-selected={checked} className={`cursor-pointer ${checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}`}>
-                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><button type="button" role="checkbox" aria-label={`Select order ${row.orderNumber}`} aria-checked={checked} onClick={() => toggleOrder(key, !checked)} className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500 ${checked ? "border-emerald-700 bg-emerald-600 text-white" : "border-slate-400 bg-white text-emerald-700 hover:border-emerald-600"}`}>{checked ? "✓" : ""}</button></td>
+                        return <tr key={key} onClick={() => toggleOrder(key, !checked, row)} aria-selected={checked} className={`cursor-pointer ${checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}`}>
+                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><button type="button" role="checkbox" aria-label={`Select order ${row.orderNumber}`} aria-checked={checked} onClick={() => toggleOrder(key, !checked, row)} className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500 ${checked ? "border-emerald-700 bg-emerald-600 text-white" : "border-slate-400 bg-white text-emerald-700 hover:border-emerald-600"}`}>{checked ? "✓" : ""}</button></td>
                           <td className="whitespace-nowrap px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td>
                           <td className="px-3 py-3"><Badge className={row.source === "farmer" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{row.source === "farmer" ? "Farmer" : "Warehouse"}</Badge></td>
                           <td className="px-3 py-3"><div className="min-w-[125px]"><p className="font-semibold text-slate-800">{row.customerName}</p><p className="mt-0.5 text-[11px] capitalize text-slate-500">{row.buyerType}</p></div></td><td className="px-3 py-3"><div className="min-w-[120px] max-w-[220px]"><p className="whitespace-normal font-medium leading-5 text-slate-800">{row.itemSummary}</p>{Array.isArray(row.items) && row.items.length > 1 && <p className="mt-0.5 text-[11px] text-slate-500">{row.items.length} products in this order</p>}</div></td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
@@ -976,7 +1012,7 @@ export default function FulfillmentDispatchPage() {
           <Card className="min-w-0 w-full overflow-hidden self-start border-emerald-200 shadow-sm">
             <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-emerald-800 to-emerald-700 px-4 py-5 text-white">
               <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-white/15 p-2.5"><Truck className="h-6 w-6"/></div><div className="min-w-0"><h2 className="text-xl font-bold leading-tight">Operations</h2><p className="mt-1 text-xs text-emerald-50">{selectedRows.length ? "Review and process selected orders" : "Process selected orders for dispatch"}</p></div></div>
-              {selectedRows.length ? <div className="flex items-center gap-2"><Badge className="border-white/20 bg-white text-emerald-900">{selectedRows.length} Selected</Badge><Button type="button" size="sm" variant="outline" onClick={() => setSelectedIds([])} className="shrink-0 border-white/50 bg-white text-emerald-900 hover:bg-emerald-50"><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Clear</Button></div> : <Badge className="shrink-0 border-white/20 bg-white px-3 py-1.5 text-sm font-semibold text-emerald-900">0 Selected</Badge>}
+              {selectedRows.length ? <div className="flex items-center gap-2"><Badge className="border-white/20 bg-white text-emerald-900">{selectedRows.length} Selected</Badge><Button type="button" size="sm" variant="outline" onClick={() => {setSelectedIds([]);setSelectedOrderSnapshots({});}} className="shrink-0 border-white/50 bg-white text-emerald-900 hover:bg-emerald-50"><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Clear</Button></div> : <Badge className="shrink-0 border-white/20 bg-white px-3 py-1.5 text-sm font-semibold text-emerald-900">0 Selected</Badge>}
             </div>
             <CardContent className="space-y-4 p-4">
               {selectedRows.length > 0 && <div className="flex items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50/80 p-3.5"><div className="rounded-lg bg-white p-2 text-emerald-700"><Truck className="h-5 w-5"/></div><div><p className="text-sm font-bold text-slate-900">Next Operation</p><p className="mt-1 text-sm leading-5 text-slate-700">{nextOperation}</p>{selectedRouteConfig && <p className="mt-1 text-xs leading-5 text-slate-500">{selectedRouteConfig.intro}</p>}</div></div>}
