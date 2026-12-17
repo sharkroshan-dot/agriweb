@@ -10578,25 +10578,33 @@ async def get_my_incoming_stock(
         if ObjectId.is_valid(incoming_order_id) and ObjectId.is_valid(incoming_warehouse_id):
             try:
                 canonical_arrival = None
+                order_number = str(safe_item.get("orderNumber") or safe_item.get("displayOrderNumber") or "").strip()
+                order_identity = [{"orderId": {"$in": [ObjectId(incoming_order_id), incoming_order_id]}}]
+                if order_number:
+                    order_identity.append({"orderNumber": order_number})
                 transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
                 canonical_arrival = await transfer_collection.find_one({
-                    "orderId": {"$in": [ObjectId(incoming_order_id), incoming_order_id]},
-                    "destinationWarehouseId": {"$in": [ObjectId(incoming_warehouse_id), incoming_warehouse_id]},
-                    "status": "arrived_at_destination",
-                    "deletedAt": {"$in": [None, False, ""]},
+                    "$and": [
+                        {"$or": order_identity},
+                        {"destinationWarehouseId": {"$in": [ObjectId(incoming_warehouse_id), incoming_warehouse_id]}},
+                        {"status": {"$in": ["arrived_at_destination", "destination_warehouse_arrived_pending_receipt"]}},
+                        {"deletedAt": {"$in": [None, False, ""]}},
+                    ],
                 })
                 if not canonical_arrival:
                     leg_collection = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
                     canonical_arrival = await leg_collection.find_one({
-                        "orderId": {"$in": [ObjectId(incoming_order_id), incoming_order_id]},
-                        "destinationWarehouseId": {"$in": [ObjectId(incoming_warehouse_id), incoming_warehouse_id]},
-                        "legType": "warehouse_to_destination_warehouse",
-                        "status": {"$in": [
-                            "arrived_at_destination",
-                            "destination_warehouse_arrived_pending_receipt",
-                            "received_at_destination",
-                        ]},
-                        "deletedAt": {"$in": [None, False, ""]},
+                        "$and": [
+                            {"$or": order_identity},
+                            {"destinationWarehouseId": {"$in": [ObjectId(incoming_warehouse_id), incoming_warehouse_id]}},
+                            {"legType": "warehouse_to_destination_warehouse"},
+                            {"status": {"$in": [
+                                "arrived_at_destination",
+                                "destination_warehouse_arrived_pending_receipt",
+                                "received_at_destination",
+                            ]}},
+                            {"deletedAt": {"$in": [None, False, ""]}},
+                        ],
                     })
                 if canonical_arrival:
                     arrival_at = (
