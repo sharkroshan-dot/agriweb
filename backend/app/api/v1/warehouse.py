@@ -11383,12 +11383,12 @@ async def get_packing_tasks(status: Optional[str] = None, order_ids: Optional[st
             selected_incoming_rows = await incoming_stock_repository.find_many({
                 "orderId": {"$in": [ObjectId(requested_id), requested_id]},
                 "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
-                "status": {"$in": ["received", "stored"]},
+                "status": {"$in": ["received", "stored", "quality_check", "quality_approved", "approved", "quality_passed"]},
                 "deletedAt": None,
             }, skip=0, limit=100)
             eligible_selected_rows = [
                 row for row in selected_incoming_rows
-                if str(row.get("qualityCheck") or row.get("quality_check") or "").strip().lower() == "passed"
+                if str(row.get("qualityCheck") or row.get("quality_check") or (row.get("receipt") or {}).get("qualityResult") or "").strip().lower() == "passed"
                 and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
                 and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
             ]
