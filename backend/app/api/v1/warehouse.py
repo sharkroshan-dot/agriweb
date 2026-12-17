@@ -10398,6 +10398,13 @@ async def get_my_incoming_stock(
                         safe_item["sourceMode"] = "farmer_fulfillment_transfer" if chosen_method == "farmer" else "warehouse_fulfillment_bulk"
                         safe_item["packingRequired"] = chosen_method == "warehouse"
                     safe_item["orderNumber"] = order.get("orderNumber") or f"Order #{order_id[-6:].upper()}"
+                    # Farmer-fulfillment transfer arrivals are persisted on the
+                    # canonical order/transfer leg, while legacy Incoming Stock
+                    # snapshots may still say in_transit. Return both workflow
+                    # fields so the UI can show the partner's latest arrival.
+                    for workflow_key in ("transferStatus", "warehouseFulfillmentStage", "transferArrivedAtDestination"):
+                        if order.get(workflow_key) is not None:
+                            safe_item[workflow_key] = make_json_safe(order.get(workflow_key))
                     # Include canonical payment details from the customer order so
                     # incoming-stock labels never guess or default every order to online.
                     for payment_key in ("paymentMethod", "payment_method", "paymentMode", "paymentType", "paymentStatus", "payment_status", "totalAmount", "grandTotal", "payableAmount", "total", "cashOnDelivery"):
