@@ -1039,7 +1039,7 @@ class WarehouseService:
             )
             usable_by_key[key] = usable_by_key.get(key, 0.0) + max(0.0, usable)
 
-        existing = await warehouse_packing_repository.get_by_order(order_id)
+        existing = await warehouse_packing_repository.get_by_order(order_id, warehouse_id)
         existing_items = (existing or {}).get("packingItems") or []
         existing_by_key = {str(x.get("itemKey")): x for x in existing_items}
 
