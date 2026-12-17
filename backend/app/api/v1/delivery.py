@@ -6089,8 +6089,35 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 # not mark the shipment received or stored.
                 try:
                     await WarehouseService.create_warehouse_transfer_incoming(transfer_id)
+                    # Synchronize every existing destination Incoming Stock row
+                    # for this order. The transfer record and Incoming Stock are
+                    # separate collections; changing only the transfer leaves
+                    # legacy shipment rows incorrectly visible as In Transit.
+                    incoming_collection = MongoDB.get_collection("incoming_stock")
+                    destination_id = str(warehouse_transfer.get("destinationWarehouseId") or "")
+                    if ObjectId.is_valid(destination_id):
+                        await incoming_collection.update_many(
+                            {
+                                "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
+                                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                                "deletedAt": {"$in": [None, False, ""]},
+                                "status": {"$nin": [
+                                    "received", "quality_check", "quality_passed",
+                                    "ready_to_store", "stored", "approved", "rejected",
+                                ]},
+                            },
+                            {"$set": {
+                                "status": "arrived_at_destination",
+                                "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                                "transferArrivedAtDestination": now,
+                                "arrivedAtDestination": now,
+                                "arrivedWarehouseAt": now,
+                                "warehouseArrivalConfirmed": True,
+                                "updatedAt": now,
+                            }},
+                        )
                 except Exception:
-                    logger.exception("Failed to materialize destination Incoming Stock for transfer %s", transfer_id)
+                    logger.exception("Failed to materialize/synchronize destination Incoming Stock for transfer %s", transfer_id)
                     raise
                 order = await order_repository.get_by_id(order_id)
                 if order:
@@ -6252,6 +6279,32 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                     "updatedAt": now,
                 }},
             )
+            # Farmer Fulfillment destination receipts are separate from the
+            # transfer-leg and parent-order records. Update existing destination
+            # Incoming Stock rows immediately so the warehouse sees Arrived.
+            destination_id = str(leg.get("destinationWarehouseId") or "")
+            if ObjectId.is_valid(destination_id):
+                incoming_collection = MongoDB.get_collection("incoming_stock")
+                await incoming_collection.update_many(
+                    {
+                        "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
+                        "orderId": {"$in": [ObjectId(order_id), order_id]},
+                        "deletedAt": {"$in": [None, False, ""]},
+                        "status": {"$nin": [
+                            "received", "quality_check", "quality_passed",
+                            "ready_to_store", "stored", "approved", "rejected",
+                        ]},
+                    },
+                    {"$set": {
+                        "status": "arrived_at_destination",
+                        "transferStatus": "destination_warehouse_arrived_pending_receipt",
+                        "transferArrivedAtDestination": now,
+                        "arrivedAtDestination": now,
+                        "arrivedWarehouseAt": now,
+                        "warehouseArrivalConfirmed": True,
+                        "updatedAt": now,
+                    }},
+                )
             order = await order_repository.get_by_id(order_id)
             if order:
                 try:
