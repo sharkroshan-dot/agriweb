@@ -3844,6 +3844,9 @@ async def update_my_pickup_route_status(
         })
         incoming_rows = await WarehouseService.create_pickup_route_incoming(route_id)
         arrived_at = datetime.utcnow()
+        await WarehouseService.sync_pickup_route_arrival(
+            route, incoming_rows, arrived_at
+        )
 
         # A returned pickup route has been physically handed over to the source
         # warehouse. Release its accepted delivery-job capacity so the partner

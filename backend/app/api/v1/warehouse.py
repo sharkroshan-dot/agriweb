@@ -26,7 +26,7 @@ from app.schemas.warehouse import (
     WarehouseTransferResponse, WarehouseTransferCreate,
     WarehouseDashboardResponse
 )
-from app.services.warehouse_service import WarehouseService
+from app.services.warehouse_service import WarehouseService, _pickup_route_incoming_status
 from app.services.user_service import UserService
 from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, geocode_address_location, nearest_local_hub, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
@@ -10242,7 +10242,13 @@ async def get_my_incoming_stock(
             # every farm stop. They remain in transit until the partner confirms
             # physical warehouse handover; warehouse staff cannot receive them yet.
             if route_state in ("departed_farm", "completed", "returned_to_warehouse") or all_stops_departed:
-                await WarehouseService.create_pickup_route_incoming(str(route.get("_id")))
+                incoming_rows = await WarehouseService.create_pickup_route_incoming(str(route.get("_id")))
+                if route_state == "returned_to_warehouse":
+                    await WarehouseService.sync_pickup_route_arrival(
+                        route,
+                        incoming_rows,
+                        route.get("returnedAt") or datetime.utcnow(),
+                    )
     except Exception:
         logger.exception("Failed to reconcile completed pickup routes into incoming stock")
 
@@ -10294,6 +10300,12 @@ async def get_my_incoming_stock(
             try:
                 collection_job = await warehouse_collection_repository.get_by_id(collection_id)
                 if collection_job and str(collection_job.get("status") or "") == "arrived_warehouse":
+                    receipt_recorded = bool(item.get("receivedAt") or item.get("receipt"))
+                    incoming_status = _pickup_route_incoming_status(
+                        True,
+                        safe_item.get("status"),
+                        receipt_recorded,
+                    )
                     safe_item["arrivedWarehouseAt"] = (
                         safe_item.get("arrivedWarehouseAt")
                         or collection_job.get("arrivedWarehouseAt")
@@ -10302,8 +10314,12 @@ async def get_my_incoming_stock(
                     )
                     safe_item["warehouseArrivalConfirmed"] = True
                     safe_item["collectionStatus"] = "arrived_warehouse"
-                    if str(safe_item.get("status") or "") == "scheduled":
-                        safe_item["status"] = "in_transit"
+                    if incoming_status != safe_item.get("status"):
+                        safe_item["status"] = incoming_status
+                        await incoming_stock_repository.update(
+                            {"_id": item["_id"]},
+                            {"status": incoming_status, "updatedAt": datetime.utcnow()},
+                        )
                     if collection_job.get("sourceMode"):
                         safe_item["sourceMode"] = collection_job.get("sourceMode")
                     if collection_job.get("packingRequired") is not None:
@@ -10315,23 +10331,27 @@ async def get_my_incoming_stock(
         # warehouse handover on the parent pickup route but the collection-job
         # back-reference is missing or stale. This keeps Receive enabled only
         # after the route has actually been returned to this warehouse.
-        if not safe_item.get("arrivedWarehouseAt") and item.get("pickupRouteId"):
+        if item.get("pickupRouteId"):
             try:
                 pickup_route = await warehouse_pickup_route_repository.get_by_id(str(item.get("pickupRouteId")))
                 if pickup_route and str(pickup_route.get("status") or "").lower() == "returned_to_warehouse":
                     route_arrival = pickup_route.get("returnedAt") or pickup_route.get("updatedAt") or datetime.utcnow()
-                    await incoming_stock_repository.update(
-                        {"_id": item["_id"]},
-                        {
-                            "arrivedWarehouseAt": route_arrival,
-                            "warehouseArrivalConfirmed": True,
-                            "updatedAt": datetime.utcnow(),
-                        },
+                    incoming_status = _pickup_route_incoming_status(
+                        True,
+                        safe_item.get("status"),
+                        bool(item.get("receivedAt") or item.get("receipt")),
                     )
+                    updates = {
+                        "arrivedWarehouseAt": route_arrival,
+                        "warehouseArrivalConfirmed": True,
+                        "updatedAt": datetime.utcnow(),
+                    }
+                    if incoming_status != safe_item.get("status"):
+                        updates["status"] = incoming_status
+                    await incoming_stock_repository.update({"_id": item["_id"]}, updates)
                     safe_item["arrivedWarehouseAt"] = route_arrival
                     safe_item["warehouseArrivalConfirmed"] = True
-                    if str(safe_item.get("status") or "").lower() in ("scheduled", "ready_for_pickup"):
-                        safe_item["status"] = "in_transit"
+                    safe_item["status"] = incoming_status
             except Exception:
                 logger.exception("Could not repair warehouse arrival from pickup route for incoming %s", safe_item["id"])
 

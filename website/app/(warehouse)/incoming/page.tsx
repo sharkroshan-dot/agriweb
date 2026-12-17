@@ -116,6 +116,8 @@ const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
     item?.transferArrivedAtDestination ||
     item?.transferPartnerArrivedAtDestination ||
     item?.arrivedAtDestination ||
+    item?.arrivedWarehouseAt ||
+    item?.warehouseArrivalConfirmed ||
     item?.destinationArrivedAt ||
     item?.destinationWarehouseArrivedAt
   );

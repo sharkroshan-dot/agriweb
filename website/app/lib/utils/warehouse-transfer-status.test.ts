@@ -19,4 +19,11 @@ describe("destinationLegStatus", () => {
       outgoingTransferStatuses: ["received_at_destination"],
     })).toBe("received_at_destination");
   });
+
+  it("recognizes pending destination receipt over a stale incoming in-transit status", () => {
+    expect(destinationLegStatus({
+      transferStatus: "destination_warehouse_arrived_pending_receipt",
+      status: "in_transit",
+    })).toBe("arrived_at_destination");
+  });
 });

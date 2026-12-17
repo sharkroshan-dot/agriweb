@@ -23,6 +23,27 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+_PICKUP_ROUTE_RECEIPT_STATUSES = {
+    "received", "quality_check", "quality_passed", "ready_to_store",
+    "stored", "approved", "rejected", "cancelled",
+}
+
+
+def _pickup_route_incoming_status(
+    route_has_returned: bool,
+    current_status: Optional[str],
+    receipt_recorded: bool = False,
+) -> str:
+    status = str(current_status or "").strip().lower()
+    if status in _PICKUP_ROUTE_RECEIPT_STATUSES:
+        return current_status or "in_transit"
+    if receipt_recorded:
+        return "received"
+    if route_has_returned:
+        return "arrived_at_destination"
+    return current_status or "in_transit"
+
+
 class WarehouseService:
     """Warehouse service with business logic."""
 
@@ -473,10 +494,10 @@ class WarehouseService:
                 # reset a receipt, quality decision, usable quantity or stored
                 # inventory state just because the page refreshed.
                 qty = float(quantity_value if quantity_value is not None else existing.get("quantity") or 0)
-                preserve_completed_receipt = str(existing.get("status") or "").lower() in {
-                    "received", "quality_check", "quality_passed", "ready_to_store",
-                    "stored", "rejected", "cancelled",
-                } or bool(existing.get("receivedAt") or existing.get("receipt"))
+                preserve_completed_receipt = (
+                    str(existing.get("status") or "").lower() in _PICKUP_ROUTE_RECEIPT_STATUSES
+                    or bool(existing.get("receivedAt") or existing.get("receipt"))
+                )
                 update_fields = {
                     "pickupRouteId": ObjectId(route_id),
                     "collectionId": ObjectId(collection_id) if ObjectId.is_valid(collection_id) else collection_id,
@@ -487,7 +508,11 @@ class WarehouseService:
                 }
                 if not preserve_completed_receipt:
                     update_fields["quantity"] = int(qty)
-                    update_fields.setdefault("status", existing.get("status") or "in_transit")
+                update_fields["status"] = _pickup_route_incoming_status(
+                    route_has_returned,
+                    existing.get("status"),
+                    preserve_completed_receipt,
+                )
                 if b2b_order_id and ObjectId.is_valid(b2b_order_id):
                     update_fields["b2bOrderId"] = ObjectId(b2b_order_id)
                     update_fields["b2bOrderNumber"] = order.get("b2bOrderNumber") or (collection_job or {}).get("b2bOrderNumber") or (existing or {}).get("b2bOrderNumber")
@@ -523,6 +548,11 @@ class WarehouseService:
                 if route_has_returned:
                     repair_fields["arrivedWarehouseAt"] = existing.get("arrivedWarehouseAt") or (collection_job or {}).get("arrivedWarehouseAt") or route_returned_at
                     repair_fields["warehouseArrivalConfirmed"] = True
+                    repair_fields["status"] = _pickup_route_incoming_status(
+                        True,
+                        existing.get("status"),
+                        bool(existing.get("receivedAt") or existing.get("receipt")),
+                    )
                 await incoming_stock_repository.update({"_id": existing["_id"]}, repair_fields)
                 refreshed_existing = await incoming_stock_repository.get_by_id(str(existing["_id"]))
                 created.append(refreshed_existing or existing)
@@ -553,6 +583,7 @@ class WarehouseService:
                 "sourceMode": source_mode,
                 "fulfillmentMethod": fulfillment_method or ("farmer" if not packing_required else "warehouse"),
                 "packingRequired": packing_required,
+                **({"status": "arrived_at_destination"} if route_has_returned else {}),
                 **({"arrivedWarehouseAt": route_returned_at, "warehouseArrivalConfirmed": True} if route_has_returned else {}),
                 # Arrival is only stamped after the delivery partner confirms the
                 # physical handover at the assigned warehouse.
@@ -566,6 +597,59 @@ class WarehouseService:
                 "incomingStockIds": [row["_id"] for row in created if row.get("_id")],
             })
         return created
+
+    @staticmethod
+    async def sync_pickup_route_arrival(
+        route: Dict[str, Any],
+        incoming_rows: List[Dict[str, Any]],
+        arrived_at: Optional[datetime] = None,
+    ) -> None:
+        warehouse_id = route.get("warehouseId")
+        if not warehouse_id or not incoming_rows:
+            return
+
+        incoming_ids = [
+            row["_id"] for row in incoming_rows if row.get("_id") is not None
+        ]
+        order_values = []
+        for row in incoming_rows:
+            for key in ("orderId", "b2bOrderId"):
+                value = str(row.get(key) or "")
+                if ObjectId.is_valid(value):
+                    order_values.extend([ObjectId(value), value])
+        arrival_match = []
+        if incoming_ids:
+            arrival_match.append({"_id": {"$in": incoming_ids}})
+        if order_values:
+            arrival_match.extend([
+                {"orderId": {"$in": order_values}},
+                {"b2bOrderId": {"$in": order_values}},
+            ])
+        if not arrival_match:
+            return
+
+        arrival_time = arrived_at or route.get("returnedAt") or datetime.utcnow()
+        incoming_collection = MongoDB.get_collection("incoming_stock")
+        await incoming_collection.update_many(
+            {
+                "warehouseId": {"$in": [warehouse_id, str(warehouse_id)]},
+                "$or": arrival_match,
+                "deletedAt": {"$in": [None, False, ""]},
+                "status": {"$nin": [
+                    "received", "quality_check", "quality_passed",
+                    "ready_to_store", "stored", "approved", "rejected",
+                    "cancelled",
+                ]},
+                "receivedAt": {"$in": [None, ""]},
+                "receipt": {"$in": [None, ""]},
+            },
+            {"$set": {
+                "status": "arrived_at_destination",
+                "arrivedWarehouseAt": arrival_time,
+                "warehouseArrivalConfirmed": True,
+                "updatedAt": arrival_time,
+            }},
+        )
 
     @staticmethod
     async def _sync_pickup_route_handoff(incoming: Dict[str, Any]) -> None:
