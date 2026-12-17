@@ -753,7 +753,17 @@ export default function FulfillmentDispatchPage() {
     }
     if (!selectedSource) return;
     if (selectedRouteKey === "inter_district") {
-      setTransferDialogRows([...selectedRows]);
+      // Build the dialog payload directly from selected IDs and the latest
+      // unfiltered source rows, not the currently visible table subset.
+      const selectedOrderKeys = [...selectedIds];
+      const rowsToTransfer = selectedOrderKeys
+        .map((key) => orders.find((row: any) => row.source + ":" + row.id === key) || selectedOrderSnapshots[key])
+        .filter(Boolean);
+      if (rowsToTransfer.length !== selectedOrderKeys.length || rowsToTransfer.length !== selectedRows.length) {
+        setTransferAssignmentError("The selected order list changed while preparing the transfer. Refresh the order list, reselect all orders, and try again.");
+        return;
+      }
+      setTransferDialogRows(rowsToTransfer);
       setTransferPartnerByDistrict({});
       setTransferAssignmentError("");
       setTransferDialogOpen(true);
@@ -762,9 +772,9 @@ export default function FulfillmentDispatchPage() {
     const href = selectedSource === "farmer" ? selectedRouteConfig.farmerHref : selectedRouteConfig.warehouseHref;
     setWorkflowFrame({ href, title: (selectedSource === "farmer" ? "Farmer Fulfillment" : "Warehouse Outgoing / Dispatch") + " · " + selectedRouteConfig.title });
   };
-  const transferRows = transferDialogRows.length ? transferDialogRows : selectedRows;
+  const transferRows = transferDialogRows;
   const transferGroups = transferRows.reduce((groups: Record<string, any[]>, row: any) => {
-    const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
+    const district = String(row.destinationWarehouseDistrict || row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || "Destination district not verified").trim();
     (groups[district] ||= []).push(row);
     return groups;
   }, {});
@@ -1252,12 +1262,16 @@ export default function FulfillmentDispatchPage() {
                 const groupQuantity = groupQuantityParts.length && groupQuantityParts.every(Boolean) && groupUnits.length <= 1
                   ? groupQuantityParts.reduce((sum: number, part: any) => sum + Number(String(part[1]).replace(/,/g, "")), 0).toLocaleString() + " " + (groupUnits[0] || "")
                   : "See individual orders";
-                const warehouseTitle = rows[0]?.destinationWarehouseName || rows[0]?.destinationWarehouse?.name || district + " District Warehouse";
+                const warehouseTitle = rows[0]?.destinationWarehouseName || rows[0]?.destinationWarehouse?.name || rows[0]?.assignedDestinationWarehouseName || rows[0]?.consolidationWarehouseName || (rows[0]?.destinationWarehouseResolutionStatus === "not_found_or_ambiguous" ? "No registered destination warehouse found" : "Destination warehouse name unavailable");
                 return (
                   <section key={district} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50 to-green-50 px-4 py-3">
                       <div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700 shadow-sm"><Warehouse className="h-6 w-6"/></div><h3 className="font-bold text-slate-950">{warehouseTitle}<span className="ml-2 font-semibold text-emerald-800">— {district} District</span></h3></div>
                       <Badge className="bg-emerald-700 px-3 py-1.5 text-white">{rows.length} {rows.length === 1 ? "Order" : "Orders"}</Badge>
+                    </div>
+                    <div className="px-4 py-2 text-xs text-slate-600">
+                      Destination warehouse: <span className="font-semibold text-slate-900">{warehouseTitle}</span>
+                      {rows[0]?.destinationWarehouseResolutionStatus === "not_found_or_ambiguous" && <span className="ml-2 font-semibold text-amber-700">Resolve the warehouse mapping before assignment.</span>}
                     </div>
                     <div className="overflow-x-auto px-2 pt-1">
                       <table className="w-full min-w-[760px] text-left text-sm">
