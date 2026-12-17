@@ -88,9 +88,12 @@ const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
   const transferStatuses = [
     transfer?.destinationTransferStatus, transfer?.destination_transfer_status,
     transfer?.transferStatus, transfer?.transfer_status, transfer?.transferLegStatus,
-    transfer?.warehouseFulfillmentStage, transfer?.status,
+    transfer?.warehouseTransferStatus, transfer?.warehouseFulfillmentStage,
+    transfer?.transferPartnerStatus, transfer?.status,
     item?.destinationTransferStatus, item?.destination_transfer_status,
     item?.transferStatus, item?.transfer_status, item?.transferLegStatus,
+    item?.warehouseTransferStatus, item?.transferPartnerStatus,
+    item?.warehouseFulfillmentStage,
   ].map(normalizeIncomingStatus).filter(Boolean);
 
   // Receipt and quality decisions are later than transport; never let a stale
@@ -101,7 +104,11 @@ const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
   if (["received", "received_at_destination", "destination_warehouse_received", "destination_received"].includes(incomingStatus)) return "received";
 
   if (transferStatuses.some((status) => ["received", "received_at_destination", "destination_warehouse_received", "destination_received"].includes(status))) return "received";
-  if (transferStatuses.some((status) => ["arrived", "arrived_at_destination", "destination_arrived", "awaiting_destination_receipt", "destination_warehouse_arrived_pending_receipt"].includes(status))) return "arrived_at_destination";
+  if (transferStatuses.some((status) => [
+    "arrived", "arrived_at_destination", "destination_arrived",
+    "awaiting_destination_receipt", "destination_warehouse_arrived_pending_receipt",
+    "destination_warehouse_arrived", "transfer_arrived_at_destination",
+  ].includes(status))) return "arrived_at_destination";
   if (transferStatuses.some((status) => ["in_transit", "started", "transfer_in_transit", "destination_warehouse_transfer_in_transit"].includes(status))) return "in_transit";
   if (transferStatuses.some((status) => ["assigned", "team_assigned", "partner_assigned", "destination_warehouse_transfer_assigned"].includes(status))) return "partner_assigned";
   if (["arrived_at_destination", "destination_arrived", "awaiting_destination_receipt"].includes(incomingStatus)) return "arrived_at_destination";
