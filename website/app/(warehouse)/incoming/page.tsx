@@ -708,12 +708,13 @@ export default function WarehouseIncomingPage() {
     !selectedBatchOtherWarehouseItems.includes(item) &&
     canSelectForNextProcess(item)
   );
-  // Packed farmer and inter-warehouse orders continue directly to route classification.
-  // Warehouse-fulfilled customer orders continue only after bulk receipt, QC and labels.
+  // Warehouse Fulfillment customer orders must enter Order Packing after QC approval.
+  // Farmer-packed and received inter-warehouse orders are already packed, so they
+  // continue directly to route classification instead of repeating warehouse packing.
+  const selectedBatchApprovedWarehouseOrders = selectedBatchApprovedWarehouse.filter(isCustomerOrderIncoming);
   const selectedBatchApprovedDispatch = [
     ...selectedBatchApprovedOtherWarehouse,
     ...selectedBatchApprovedFarmer,
-    ...selectedBatchApprovedWarehouse.filter(isCustomerOrderIncoming),
   ];
   const selectedBatchApprovedStock = selectedBatchApprovedWarehouse.filter((item: any) => !isCustomerOrderIncoming(item));
   // Only warehouse-fulfilled bulk orders need warehouse-side labels after QC.
@@ -1020,6 +1021,18 @@ export default function WarehouseIncomingPage() {
       }
       return;
     }
+    if (selectedBatchApprovedWarehouseOrders.length > 0) {
+      const ids = selectedBatchApprovedWarehouseOrders
+        .map((item: any) => String(item.orderId || item.order_id || item.order?._id || item.order?.id || item.orderNumber || item.orderNo || ""))
+        .filter(Boolean);
+      const uniqueIds = Array.from(new Set(ids));
+      if (!uniqueIds.length) {
+        toast.error("The selected quality-approved Warehouse Fulfillment orders are missing their customer order references. Refresh Incoming Stock and try again.");
+        return;
+      }
+      window.location.href = "/packing?orderIds=" + encodeURIComponent(uniqueIds.join(","));
+      return;
+    }
     if (selectedBatchApprovedDispatch.length > 0) {
       const ids = selectedBatchApprovedDispatch
         .map((item: any) => String(item.orderId || item.order_id || item.order?._id || item.order?.id || ""))
@@ -1058,9 +1071,11 @@ export default function WarehouseIncomingPage() {
           ? { label: "Approve Warehouse Bulk Quality", count: selectedBatchQualityItems.length }
           : selectedBatchLabelItems.length > 0
             ? { label: "Print Labels for Approved Warehouse Orders", count: selectedBatchLabelItems.length }
-            : selectedBatchApprovedDispatch.length > 0
-              ? { label: "Continue to Fulfillment & Dispatch", count: selectedBatchApprovedDispatch.length }
-              : selectedBatchApprovedStock.length > 0
+            : selectedBatchApprovedWarehouseOrders.length > 0
+              ? { label: "Start Order Packing", count: selectedBatchApprovedWarehouseOrders.length }
+              : selectedBatchApprovedDispatch.length > 0
+                ? { label: "Continue to Fulfillment & Dispatch", count: selectedBatchApprovedDispatch.length }
+                : selectedBatchApprovedStock.length > 0
                 ? { label: "Continue Inventory Processing", count: selectedBatchApprovedStock.length }
                 : null;
 
