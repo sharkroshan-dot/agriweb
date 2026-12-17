@@ -39,6 +39,8 @@ from app.services.warehouse_collection_service import (
     ensure_collection_job,
     farmer_collection_district,
     serialize_collection,
+    source_warehouse_assignment,
+    warehouse_covers_farm_district,
     warehouse_collection_districts,
     normalize_collection_district,
 )
@@ -1369,9 +1371,9 @@ async def get_my_collections(
         order_oid = ready_order.get("_id")
         if not order_oid:
             continue
+        source_warehouse_id = source_warehouse_assignment(ready_order)
         assigned_refs = [
-            str(ready_order.get("sourceWarehouseId") or ""),
-            str(ready_order.get("warehouseId") or ""),
+            source_warehouse_id or str(ready_order.get("warehouseId") or ""),
         ]
         assigned_refs = [value for value in assigned_refs if value and value not in {"None", ""}]
         order_id_text = str(order_oid)
@@ -1388,12 +1390,9 @@ async def get_my_collections(
         if not isinstance(farm_location, dict):
             farm_location = {"address": str(farm_location)}
         candidate_district = farmer_collection_district(farm_profile, farm_location, configured_districts)
-        # An explicit source/warehouse assignment is authoritative for farm
-        # pickup ownership. Do not hide a ready order merely because legacy
-        # farmer profile data is missing the farm district; keep it visible
-        # for location review and let the operator correct the pickup address.
+        district_matches_current_warehouse = warehouse_covers_farm_district(warehouse, candidate_district)
         assigned_to_current_warehouse = warehouse_id in assigned_refs
-        if not candidate_district and not assigned_to_current_warehouse:
+        if not district_matches_current_warehouse and not assigned_to_current_warehouse:
             logger.warning(
                 "Skipping ready warehouse pickup order %s: farm district is unresolved and no explicit assignment matches warehouse %s",
                 order_id_text, warehouse_id,
@@ -1402,19 +1401,6 @@ async def get_my_collections(
 
         assigned_to_another_warehouse = any(value != warehouse_id for value in assigned_refs)
         if assigned_to_another_warehouse:
-            assigned_warehouse_ids = {
-                value for value in assigned_refs
-                if ObjectId.is_valid(value) and value != warehouse_id
-            }
-            assigned_warehouse_serves_farm = False
-            for assigned_warehouse_id in assigned_warehouse_ids:
-                assigned_warehouse = await warehouse_repository.get_by_id(assigned_warehouse_id)
-                if assigned_warehouse and candidate_district in warehouse_collection_districts(assigned_warehouse):
-                    assigned_warehouse_serves_farm = True
-                    break
-            if assigned_warehouse_serves_farm:
-                continue
-
             collection_jobs = MongoDB.get_collection("warehouse_collections")
             order_refs = [order_oid, order_id_text]
             active_collection = await collection_jobs.find_one({
@@ -1772,6 +1758,7 @@ async def get_my_collections(
         farm_district = farmer_collection_district(
             district_profile, farm_location, configured_districts
         )
+        district_matches_current_warehouse = warehouse_covers_farm_district(warehouse, farm_district)
         warehouse_ref_fields = (
             farmer_order.get("sourceWarehouse")
             or farmer_order.get("assignedWarehouse")
@@ -1788,6 +1775,9 @@ async def get_my_collections(
             str(warehouse_ref_fields.get("_id") or warehouse_ref_fields.get("id") or ""),
         ]
         assigned_values = [value for value in assigned_values if value and value not in {"None", ""}]
+        source_warehouse_id = source_warehouse_assignment(farmer_order)
+        if source_warehouse_id:
+            assigned_values = [source_warehouse_id]
         current_warehouse_names = {
             str(value or "").strip().casefold()
             for value in (warehouse.get("name"), warehouse.get("warehouseName"))
@@ -1820,12 +1810,11 @@ async def get_my_collections(
             "ORD-20261212-789454",
             "ORD-20261212-451732",
         }
-        if not farm_district and not assigned_to_current_warehouse:
+        if not district_matches_current_warehouse and not assigned_to_current_warehouse:
             # A direct order-ID match is a narrowly-scoped recovery for the
-            # three operator-confirmed Ready for Pickup orders. Only recover
-            # when the record has no conflicting warehouse assignment; retain
-            # a visible location-review flag so the operator can verify the
-            # farm address before planning the route.
+            # three operator-confirmed Ready for Pickup orders. If the farm
+            # district is unavailable, only recover when no other warehouse
+            # assignment exists and retain a location-review flag.
             if reported_order_number and not assigned_values:
                 logger.warning(
                     "Recovering reported Ready for Pickup order %s into active warehouse %s for farm-location review",
@@ -1837,24 +1826,13 @@ async def get_my_collections(
                     order_number_for_fallback or farmer_order_id_text, warehouse_id,
                 )
                 continue
-        elif configured_districts and farm_district not in configured_districts:
-            # For the three explicitly reported orders, use the logged-in
-            # warehouse only when the order has no competing warehouse
-            # assignment. The farm address remains flagged for review below.
+        elif farm_district and not district_matches_current_warehouse:
+            # Do not route a pickup when the farm district is outside this
+            # warehouse's configured coverage.
             if not assigned_to_current_warehouse and not (
                 reported_order_number and not assigned_values
             ):
                 continue
-        assigned_to_other_valid_warehouse = False
-        for assigned_id in dict.fromkeys(assigned_values):
-            if assigned_id == warehouse_id or not ObjectId.is_valid(assigned_id):
-                continue
-            assigned_warehouse = await warehouse_repository.get_by_id(assigned_id)
-            if assigned_warehouse and farm_district in warehouse_collection_districts(assigned_warehouse):
-                assigned_to_other_valid_warehouse = True
-                break
-        if assigned_to_other_valid_warehouse:
-            continue
 
         order_refs = [farmer_order_id, farmer_order_id_text]
         fulfillment_method = str(
@@ -1915,6 +1893,24 @@ async def get_my_collections(
         for incoming_row in incoming_rows:
             job = await warehouse_collection_repository.get_by_incoming(str(incoming_row.get("_id") or ""))
             incoming_job_rows.append((incoming_row, job))
+
+        has_active_job_at_another_warehouse = any(
+            job
+            and str(job.get("warehouseId") or "") != warehouse_id
+            and (
+                job.get("pickupRouteId")
+                or job.get("collectionTeamId")
+                or str(job.get("status") or "").strip().lower()
+                not in {"", "scheduled", "ready_for_pickup"}
+            )
+            for _, job in incoming_job_rows
+        )
+        if has_active_job_at_another_warehouse:
+            logger.info(
+                "Keeping farmer pickup order %s with its active collection assignment",
+                farmer_order.get("orderNumber") or farmer_order_id_text,
+            )
+            continue
 
         now = datetime.utcnow()
         # A farmer-confirmed self-delivery order must never be converted into

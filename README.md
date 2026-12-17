@@ -587,7 +587,7 @@ Destination Warehouse → Local Hub → Confirm Receipt → Publish for Delivery
 
 
 
-
+farmer quote want to check with the multiple quote 
 
 
 

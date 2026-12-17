@@ -81,6 +81,25 @@ def warehouse_collection_districts(warehouse: Dict[str, Any]) -> set[str]:
     }
 
 
+def warehouse_covers_farm_district(
+    warehouse: Dict[str, Any],
+    farm_district: Optional[str],
+) -> bool:
+    district = normalize_collection_district(farm_district)
+    return bool(district and district in warehouse_collection_districts(warehouse))
+
+
+def source_warehouse_assignment(record: Dict[str, Any]) -> Optional[str]:
+    """Resolve the authoritative source warehouse, preferring source over destination IDs."""
+    for key in ("sourceWarehouseId", "source_warehouse_id"):
+        value = record.get(key)
+        if isinstance(value, dict):
+            value = value.get("_id") or value.get("id")
+        if value:
+            return str(value)
+    return None
+
+
 def farmer_collection_district(
     profile: Optional[Dict[str, Any]],
     pickup_location: Any,

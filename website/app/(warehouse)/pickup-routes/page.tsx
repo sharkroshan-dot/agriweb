@@ -15,21 +15,18 @@ import { WarehousePageHeader } from "../../components/warehouse/warehouse-page-h
 import { api } from "../../lib/api/client";
 import { geocodeAddress } from "../../lib/geo/geocode";
 import { Map as SharedMap } from "../../components/shared/map";
+import {
+  isPickupRouteJobVisible,
+  normalizePickupStatus,
+  pickupJobIdentity,
+  pickupOrderNumber,
+  resolvePickupStatus,
+} from "../../lib/utils/pickup-route-jobs";
 import toast from "react-hot-toast";
 
 type Job = Record<string, any>;
 const READY = new Set(["ready_for_pickup"]);
-// These three Farmer Login-confirmed Ready for Pickup orders were reported
-// missing from Pickup Routes. Keep their visibility resilient to legacy
-// fulfillment labels and stale district metadata in collection-job payloads.
-const REPORTED_READY_PICKUP_ORDERS = new Set([
-  "ORD-20261211-265974",
-  "ORD-20261212-789454",
-  "ORD-20261212-451732",
-]);
-function orderNumberOf(job: Job) {
-  return String(job?.orderNumber || job?.orderNo || job?.order_number || job?.order_no || job?.eventOrderNumber || "").trim();
-}
+const orderNumberOf = pickupOrderNumber;
 const COLLECTION_STATUS = [
   ["scheduled", "Waiting for Farmer"],
   ["ready_for_pickup", "Ready for Pickup"],
@@ -245,86 +242,37 @@ export default function PickupRoutesPage() {
     const rows: Job[] = Array.isArray(rawJobs)
       ? rawJobs.filter((job: unknown): job is Job => Boolean(job) && typeof job === "object")
       : [];
-    const normalizeStatus = (value: unknown) => String(value || "")
-      .trim().toLowerCase().replace(/[\s-]+/g, "_");
     const statusRank: Record<string, number> = {
       scheduled: 0, ready_for_pickup: 1, team_assigned: 2, en_route: 3,
       arrived_at_farm: 4, collected: 5, departed_farm: 6, arrived_warehouse: 7,
       received: 8, completed: 9,
     };
-    const identityOf = (job: Job) => {
-      // One incoming-stock row represents one physical farm pickup line.
-      // Collapse duplicate collection documents linked to that same row, but
-      // preserve separate farms/stock rows for the same order and product.
-      const incomingId = String(job.incomingStockId || job.incomingId || "").trim();
-      if (incomingId) return "incoming:" + incomingId;
-
-      const eventId = String(job.eventFulfillmentId || "").trim();
-      if (eventId) return "event:" + eventId;
-
-      // Do not deduplicate by order/product alone: one order line can be
-      // fulfilled by multiple farms and each farm needs its own pickup.
-      return "job:" + idOf(job);
-    };
     const unique = new Map<string, Job>();
     for (const original of rows) {
-      const sourceMode = normalizeStatus(
-        original.sourceMode || original.incomingStock?.sourceMode || original.incoming?.sourceMode
+      const sourceMode = normalizePickupStatus(
+        original.sourceMode || original.incomingStock?.sourceMode || original.incoming?.sourceMode ||
+        original.order?.sourceMode || original.orderDetails?.sourceMode
       );
-      const fulfillmentMethod = normalizeStatus(
+      const fulfillmentMethod = normalizePickupStatus(
         original.fulfillmentMethod || original.order?.fulfillmentMethod ||
         original.orderDetails?.fulfillmentMethod
       );
-      const reportedReadyPickup = REPORTED_READY_PICKUP_ORDERS.has(orderNumberOf(original));
       const isFarmerDirect = ["farmer", "farmer_delivery", "self_delivery", "direct_farmer"]
         .includes(fulfillmentMethod);
-      // Preserve the self-delivery exclusion for normal orders. The three
-      // explicitly confirmed missing records are known warehouse pickups and
-      // may carry stale legacy fulfillment labels in their collection payload.
-      if (!reportedReadyPickup && isFarmerDirect && !["farmer_fulfillment_transfer", "warehouse_fulfillment"].includes(sourceMode)) {
+      if (isFarmerDirect && !["farmer_fulfillment_transfer", "warehouse_fulfillment"].includes(sourceMode)) {
         continue;
       }
 
-      const statusCandidates = [
-        original.status,
-        original.collectionStatus,
-        original.pickupStatus,
-        original.warehouseCollectionStatus,
-        original.incomingStock?.status,
-        original.incoming?.status,
-      ].map(normalizeStatus).filter(Boolean);
-      const rawStatus = normalizeStatus(original.status);
-      const readyFlag = [
-        original.readyForPickup, original.transferReadyForPickup,
-        original.warehouseTransferReadyForPickup,
-        original.incomingStock?.readyForPickup,
-        original.incoming?.readyForPickup,
-      ].some((value) => value === true || value === 1 || value === "true");
-      const hasExplicitReadyState = statusCandidates.includes("ready_for_pickup");
-      // Some legacy collection jobs remain "scheduled" while the linked
-      // warehouse order has already transitioned to ready_for_pickup. Promote
-      // only when the API carries an explicit ready state/flag; never infer it
-      // from a farmer-facing label.
-      const resolvedStatus = rawStatus === "scheduled" && (readyFlag || hasExplicitReadyState || reportedReadyPickup)
-        ? "ready_for_pickup"
-        : statusCandidates.find((value) => value !== "scheduled") || rawStatus || "scheduled";
-      const job: Job = reportedReadyPickup
-        ? {
-            ...original,
-            status: resolvedStatus,
-            readyForPickup: resolvedStatus === "ready_for_pickup" || readyFlag,
-            sourceMode: original.sourceMode || "farmer_fulfillment_transfer",
-            collectionType: original.collectionType || "packed_orders_transfer",
-          }
-        : { ...original, status: resolvedStatus };
-      const key = identityOf(job);
+      const resolvedStatus = resolvePickupStatus(original);
+      const job: Job = { ...original, status: resolvedStatus };
+      const key = pickupJobIdentity(job);
       const existing = unique.get(key);
       if (!existing) {
         unique.set(key, job);
         continue;
       }
-      const existingStatus = normalizeStatus(existing.status);
-      const nextStatus = normalizeStatus(job.status);
+      const existingStatus = normalizePickupStatus(existing.status);
+      const nextStatus = normalizePickupStatus(job.status);
       const existingRank = statusRank[existingStatus] ?? -1;
       const nextRank = statusRank[nextStatus] ?? -1;
       // Keep the furthest valid pickup progress and merge missing source fields,
@@ -372,32 +320,9 @@ export default function PickupRoutesPage() {
       ? collectionDistricts
       : directoryDistricts;
   const allowedDistrictKeys = new Set(configuredDistricts.map(normalizeDistrict).filter(Boolean));
-  // The API already scopes this collection list to the signed-in warehouse.
-  // Keep its assigned/in-progress/completed pickup jobs visible even when an
-  // older farmer profile has no district field serialized on the collection.
-  // Explicit district mismatches remain excluded from this warehouse's plan.
-  // Pickup Routes is only for farm-stock collection inside this warehouse's
-  // configured district. Completed/assigned pickup history is not assignable.
-  const districtJobs = allJobs.filter((job) => {
-    const farmDistrictKey = normalizeDistrict(districtOf(job));
-    // The API has already scoped the list to this warehouse. Do not let stale
-    // farm/delivery district metadata hide the three operator-confirmed rows;
-    // display them in Location Review Required if their locality is unresolved.
-    if (REPORTED_READY_PICKUP_ORDERS.has(orderNumberOf(job))) return true;
-    return !allowedDistrictKeys.size || !farmDistrictKey || allowedDistrictKeys.has(farmDistrictKey);
-  });
-  // Keep assigned and in-progress jobs visible so B2B assignments made from
-  // either page are reflected here; only ready, unassigned jobs are selectable.
-  const PICKUP_VISIBLE = new Set([
-    // Keep scheduled collection rows visible for reconciliation. They are
-    // displayed as Waiting for Farmer and remain non-selectable until the
-    // backend records an explicit ready flag/status.
-    "scheduled", "ready_for_pickup", "team_assigned", "en_route", "arrived_at_farm",
-    "collected", "departed_farm", "arrived_warehouse", "received", "completed",
-  ]);
-  const jobs = districtJobs.filter((job) =>
-    PICKUP_VISIBLE.has(String(job.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_"))
-  );
+  // The collections API is already scoped to this warehouse. Do not filter its
+  // jobs a second time using potentially stale farmer-district metadata.
+  const jobs = allJobs.filter(isPickupRouteJobVisible);
   const eligibleTeams = teams.filter((team) => Number(team.capacity || team.vehicleCapacity || 0) > 0);
   const selectedTeam = eligibleTeams.find((team) => String(team.id) === teamId);
 
@@ -602,8 +527,8 @@ export default function PickupRoutesPage() {
           : (jobDate as Date) >= month && (jobDate as Date) < tomorrow);
       }
       const searchableOrderReferences = [
-        job.orderNumber, job.orderNo, job.order_number, job.referenceNumber,
-        job.b2bOrderNumber, job.orderId, job.originalOrderId,
+        orderNumberOf(job), job.b2bOrderNumber, job.orderId, job.originalOrderId,
+        job.order?.id, job.order?._id, job.orderDetails?.id, job.orderDetails?._id,
       ];
       const text = [
         job.farmerName, ...searchableOrderReferences, job.productName,
@@ -863,7 +788,7 @@ export default function PickupRoutesPage() {
         actions={<Button variant="outline" onClick={() => { jobsQ.refetch(); teamsQ.refetch(); areasQ.refetch(); }} disabled={jobsQ.isFetching || areasQ.isFetching} className="h-10 gap-2 rounded-xl"><RefreshCw className={`h-4 w-4 ${jobsQ.isFetching || areasQ.isFetching ? "animate-spin" : ""}`}/>Refresh</Button>}
       />
 
-      {!jobsQ.isLoading && !jobsQ.isError && allowedDistrictKeys.size === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Farm Collection district coverage is missing. Pickup Routes is intentionally not showing orders from other districts. Configure this warehouse’s district in Warehouse Settings, then refresh.</div>}
+      {!jobsQ.isLoading && !jobsQ.isError && allowedDistrictKeys.size === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Farm Collection district coverage is missing. Orders assigned to this warehouse remain listed; verify their farm locations and configure district coverage before planning routes.</div>}
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {[
           { label: "Registered farms", value: registeredFarmTotal, icon: Sprout },
@@ -933,13 +858,13 @@ export default function PickupRoutesPage() {
               <Badge variant="outline">{selectedGroupName}</Badge>
             </div>
             {farmMarkers.length ? <SharedMap center={mapCenter} zoom={11} markers={farmMarkers} drawRoute={false} height="300px" className="w-full" onMarkerClick={(marker: any) => setActiveFarmId(String(marker?.id || ""))} /> : <div className="flex h-[260px] flex-col items-center justify-center gap-2 bg-slate-50 text-center"><MapPin className="h-8 w-8 text-slate-400"/><p className="text-sm font-medium text-slate-700">No verified farm coordinates in this area</p><p className="text-xs text-slate-500">Orders remain available below. Add verified GPS coordinates to the farmer's farm profile to show a marker.</p></div>}
-            <div className="flex flex-wrap gap-3 border-t bg-slate-50 px-4 py-3 text-xs text-slate-600"><span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5"/> Each marker represents one farm; multiple orders are grouped together</span><span>Only farms in this warehouse district are included</span></div>
+            <div className="flex flex-wrap gap-3 border-t bg-slate-50 px-4 py-3 text-xs text-slate-600"><span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5"/> Each marker represents one farm; multiple orders are grouped together</span><span>Orders are scoped by the assigned source warehouse; verify any location warning before pickup</span></div>
           </Card>
           {activeFarmId && (() => {
             const active = filtered.find((job) => idOf(job) === activeFarmId);
             if (!active) return null;
             return <Card className="border-emerald-200 shadow-sm"><CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
-              <div><p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Selected farm marker</p><p className="mt-1 font-semibold text-slate-900">{active.farmerName || "Farm"} · {active.orderNumber || active.eventOrderNumber || "Pickup order"}</p><p className="mt-1 text-xs text-slate-600">{active.pickupAddress || "Farm address unavailable"} · {active.productName || "Product"} · {Number(active.quantity || 0)} kg</p></div>
+              <div><p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Selected farm marker</p><p className="mt-1 font-semibold text-slate-900">{active.farmerName || "Farm"} · {orderNumberOf(active) || "Pickup order"}</p><p className="mt-1 text-xs text-slate-600">{active.pickupAddress || "Farm address unavailable"} · {active.productName || "Product"} · {Number(active.quantity || 0)} kg</p></div>
               <Button size="sm" variant="outline" onClick={() => setActiveFarmId("")}>Close</Button>
             </CardContent></Card>;
           })()}
@@ -951,7 +876,7 @@ export default function PickupRoutesPage() {
             </div>
             <div className="max-h-48 divide-y overflow-y-auto">
               {filtered.filter((job) => !coordinatesOf(job) && !geocodedCoords[idOf(job)]).map((job) => <div key={idOf(job)} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                <div className="min-w-0"><p className="truncate font-medium text-slate-800">{job.farmerName || "Farmer details unavailable"} · {job.orderNumber || job.eventOrderNumber || "Pickup order"}</p><p className="truncate text-xs text-slate-500">{job.pickupAddress || "No farm pickup address saved"} · {areaOf(job)}</p></div>
+                <div className="min-w-0"><p className="truncate font-medium text-slate-800">{job.farmerName || "Farmer details unavailable"} · {orderNumberOf(job) || "Pickup order"}</p><p className="truncate text-xs text-slate-500">{job.pickupAddress || "No farm pickup address saved"} · {areaOf(job)}</p></div>
                 <Badge variant="outline">{geocodingIds.includes(idOf(job)) ? "Locating…" : "Address needs review"}</Badge>
               </div>)}
             </div>
@@ -959,7 +884,7 @@ export default function PickupRoutesPage() {
 
           <Card className="border-slate-200 shadow-sm">
             <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center lg:justify-between">
-              <div><h2 className="font-semibold text-slate-900">Farms ready for collection</h2><p className="mt-1 text-xs text-slate-500">Only farm stock marked Ready for Pickup in this warehouse district is shown for pickup-partner assignment.</p></div>
+              <div><h2 className="font-semibold text-slate-900">Farms ready for collection</h2><p className="mt-1 text-xs text-slate-500">All collection jobs assigned to this warehouse are listed. Only unassigned jobs with a confirmed Ready for Pickup status can be selected.</p></div>
               <Button
                 variant={allEligibleSelected ? "secondary" : "outline"}
                 size="sm"
@@ -999,9 +924,9 @@ export default function PickupRoutesPage() {
                       const id=idOf(job); const canAssign=READY.has(String(job.status||"").toLowerCase())&&!job.pickupRouteId&&!job.collectionTeamId; const coords=coordinatesOf(job);
                       const isSelected=selectedIds.includes(id);
                       return <div key={id} className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center">
-                        <input type="checkbox" aria-label={`Select order ${job.orderNumber||id}`} checked={isSelected} disabled={!canAssign} onChange={()=>toggleOrder(id)} className="h-4 w-4 accent-emerald-700 disabled:opacity-40"/>
+                        <input type="checkbox" aria-label={`Select order ${orderNumberOf(job)||id}`} checked={isSelected} disabled={!canAssign} onChange={()=>toggleOrder(id)} className="h-4 w-4 accent-emerald-700 disabled:opacity-40"/>
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold text-slate-900">{job.orderNumber||job.eventOrderNumber||"Pickup order"}</span><Badge variant="outline">{STATUS_LABEL[String(job.status)]||String(job.status||"Unknown").replace(/_/g," ")}</Badge>{job.pickupRouteId&&<Badge className="bg-violet-100 text-violet-800">{job.routeNumber?"Route "+job.routeNumber:"Route planned"}</Badge>}</div>
+                          <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold text-slate-900">{orderNumberOf(job)||"Pickup order"}</span><Badge variant="outline">{STATUS_LABEL[normalizePickupStatus(job.status)]||String(job.status||"Unknown").replace(/_/g," ")}</Badge>{job.pickupRouteId&&<Badge className="bg-violet-100 text-violet-800">{job.routeNumber?"Route "+job.routeNumber:"Route planned"}</Badge>}</div>
                           <p className="mt-1 text-sm text-slate-700">{job.productName||"Product details unavailable"} · {Number(job.quantity||0)} kg · {job.packageCount||1} package(s)</p>
                           <p className="mt-1 text-xs text-slate-500">Collection team: {job.collectionTeamName|| (job.collectionTeamId?"Assigned":"Not assigned")} · {job.warehouseName||"Destination warehouse"}</p>
                           {job.actualCollectedQuantity!=null&&<p className="mt-1 text-xs font-semibold text-emerald-700">Collected: {job.actualCollectedQuantity} kg</p>}
