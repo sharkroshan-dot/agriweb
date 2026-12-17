@@ -29,6 +29,7 @@ const statusColors: Record<string, string> = {
   stored: "bg-green-500/10 text-green-600 border-green-500/20",
   approved: "bg-green-500/10 text-green-700 border-green-500/20",
   rejected: "bg-red-500/10 text-red-600 border-red-500/20",
+  ready_for_route_classification: "bg-emerald-500/10 text-emerald-700 border-emerald-500/20",
 };
 
 const statusLabels: Record<string, string> = {
@@ -42,6 +43,7 @@ const statusLabels: Record<string, string> = {
   stored: "Approved (Quality Passed)",
   approved: "Approved (Quality Passed)",
   rejected: "Rejected (Quality Failed)",
+  ready_for_route_classification: "Ready for Fulfillment & Dispatch",
 };
 
 const humanIdFallback = (value: any, label: string) => {
@@ -175,6 +177,16 @@ const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
     item?.warehouseTransferStatus, item?.transferPartnerStatus,
     item?.warehouseFulfillmentStage,
   ].map(normalizeIncomingStatus).filter(Boolean);
+
+  // Once a packed Farmer Fulfillment order has been physically received and
+  // its package label verified, show the next workflow stage instead of the
+  // stale generic "Received" transport status.
+  if (
+    isFarmerPackedIncoming(item) &&
+    (item?.labelVerification?.verified === true ||
+      item?.labelsVerified === true ||
+      item?.farmerFulfillmentLabelVerification?.verified === true)
+  ) return "ready_for_route_classification";
 
   // Receipt and quality decisions are later than transport; never let a stale
   // transfer status move a shipment backwards after the warehouse received it.
