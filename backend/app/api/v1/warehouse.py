@@ -10570,6 +10570,72 @@ async def get_my_incoming_stock(
             except Exception:
                 logger.exception("Could not resolve delivery partner for incoming shipment %s", safe_item["id"])
 
+        # Reconcile legacy destination Incoming Stock rows against the
+        # canonical transfer/leg on every read. This repairs records whose
+        # partner already confirmed arrival before the incoming-row sync fix.
+        incoming_order_id = str(safe_item.get("orderId") or "")
+        incoming_warehouse_id = str(safe_item.get("warehouseId") or warehouse["_id"])
+        if ObjectId.is_valid(incoming_order_id) and ObjectId.is_valid(incoming_warehouse_id):
+            try:
+                canonical_arrival = None
+                transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+                canonical_arrival = await transfer_collection.find_one({
+                    "orderId": {"$in": [ObjectId(incoming_order_id), incoming_order_id]},
+                    "destinationWarehouseId": {"$in": [ObjectId(incoming_warehouse_id), incoming_warehouse_id]},
+                    "status": "arrived_at_destination",
+                    "deletedAt": {"$in": [None, False, ""]},
+                })
+                if not canonical_arrival:
+                    leg_collection = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+                    canonical_arrival = await leg_collection.find_one({
+                        "orderId": {"$in": [ObjectId(incoming_order_id), incoming_order_id]},
+                        "destinationWarehouseId": {"$in": [ObjectId(incoming_warehouse_id), incoming_warehouse_id]},
+                        "legType": "warehouse_to_destination_warehouse",
+                        "status": {"$in": [
+                            "arrived_at_destination",
+                            "destination_warehouse_arrived_pending_receipt",
+                            "received_at_destination",
+                        ]},
+                        "deletedAt": {"$in": [None, False, ""]},
+                    })
+                if canonical_arrival:
+                    arrival_at = (
+                        canonical_arrival.get("arrivedAtDestination")
+                        or canonical_arrival.get("transferArrivedAtDestination")
+                        or canonical_arrival.get("transferPartnerArrivedAtDestination")
+                        or canonical_arrival.get("updatedAt")
+                    )
+                    safe_item["transferStatus"] = (
+                        canonical_arrival.get("transferStatus")
+                        or "destination_warehouse_arrived_pending_receipt"
+                    )
+                    safe_item["warehouseTransferStatus"] = canonical_arrival.get("status") or "arrived_at_destination"
+                    safe_item["transferArrivedAtDestination"] = make_json_safe(arrival_at) if arrival_at else None
+                    safe_item["arrivedAtDestination"] = safe_item["transferArrivedAtDestination"]
+                    if str(safe_item.get("status") or "").lower() not in {
+                        "received", "quality_check", "quality_passed", "ready_to_store",
+                        "stored", "approved", "rejected",
+                    }:
+                        safe_item["status"] = "arrived_at_destination"
+                        safe_item["arrivedWarehouseAt"] = make_json_safe(arrival_at) if arrival_at else safe_item.get("arrivedWarehouseAt")
+                        safe_item["warehouseArrivalConfirmed"] = True
+                    # Persist the repaired display state so subsequent workflows
+                    # and filters read the same canonical arrival status.
+                    await incoming_stock_repository.update(
+                        {"_id": item["_id"]},
+                        {
+                            "status": safe_item.get("status"),
+                            "transferStatus": safe_item["transferStatus"],
+                            "transferArrivedAtDestination": arrival_at,
+                            "arrivedAtDestination": arrival_at,
+                            "arrivedWarehouseAt": safe_item.get("arrivedWarehouseAt") or arrival_at,
+                            "warehouseArrivalConfirmed": True,
+                            "updatedAt": datetime.utcnow(),
+                        },
+                    )
+            except Exception:
+                logger.exception("Could not reconcile arrival state for incoming shipment %s", safe_item.get("id"))
+
         # Preserve an already-hydrated partner name from collection/order records
         # when a legacy shipment has no pickupRouteId.
         safe_item["deliveryPartnerName"] = (
