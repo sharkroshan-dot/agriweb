@@ -11354,14 +11354,14 @@ async def get_packing_tasks(status: Optional[str] = None, order_ids: Optional[st
             "status": {"$in": ["received", "stored"]},
             "deletedAt": None,
         }, skip=0, limit=1000)
-        order_ids = {
+        stored_order_ids = {
             str(row.get("orderId"))
             for row in stored_rows
             if row.get("orderId")
             and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
             and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
         }
-        for order_id in order_ids:
+        for order_id in stored_order_ids:
             if not ObjectId.is_valid(order_id):
                 continue
             order = await order_repository.get_by_id(order_id)
