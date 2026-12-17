@@ -108,6 +108,11 @@ const getCanonicalIncomingStatus = (item: any, transfer?: any) => {
   // snapshot status. This handles legacy records where status remained
   // "in_transit" even though the partner's Arrived action was persisted.
   const hasDestinationArrival = Boolean(
+    transfer?.transferArrivedAtDestination ||
+    transfer?.transferPartnerArrivedAtDestination ||
+    transfer?.arrivedAtDestination ||
+    transfer?.destinationArrivedAt ||
+    transfer?.destinationWarehouseArrivedAt ||
     item?.transferArrivedAtDestination ||
     item?.transferPartnerArrivedAtDestination ||
     item?.arrivedAtDestination ||
