@@ -87,18 +87,27 @@ const sameIncomingOrder = (left: any, right: any) => {
 const getIncomingOrderIdentity = (item: any): string => {
   const orderId = item?.orderId || item?.order_id || item?.order?._id || item?.order?.id ||
     item?.b2bOrderId || item?.b2b_order_id;
-  if (orderId) return "order:" + String(orderId).trim().toLowerCase();
-
   const orderNumber = item?.orderNumber || item?.order_number || item?.order?.orderNumber ||
     item?.eventOrderNumber || item?.event_order_number || item?.requestNumber ||
     item?.request_number || item?.eventRequest?.requestNumber;
-  if (orderNumber) return "number:" + String(orderNumber).trim().toLowerCase();
-
   const eventId = item?.eventFulfillmentId || item?.event_fulfillment_id ||
     item?.eventRequestId || item?.event_request_id;
-  if (eventId) return "event:" + String(eventId).trim().toLowerCase();
+  const orderKey = orderId
+    ? "order:" + String(orderId).trim().toLowerCase()
+    : orderNumber
+      ? "number:" + String(orderNumber).trim().toLowerCase()
+      : eventId
+        ? "event:" + String(eventId).trim().toLowerCase()
+        : "incoming:" + String(item?.id || item?._id || "").trim().toLowerCase();
 
-  return "incoming:" + String(item?.id || item?._id || "").trim().toLowerCase();
+  // Keep legitimate different product/variant lines from a multi-product order.
+  // Only collapse duplicate materializations of the same order line.
+  const productKey = String(item?.productId || item?.product_id || item?.product?._id ||
+    item?.product?.id || item?.productName || item?.product?.name || "product-unknown").trim().toLowerCase();
+  const variantKey = String(item?.variantId || item?.variant_id || item?.variant?._id ||
+    item?.variant?.id || "default-variant").trim().toLowerCase();
+  const collectionKey = String(item?.collectionId || item?.collection_id || "").trim().toLowerCase();
+  return [orderKey, productKey, variantKey, collectionKey].join("|");
 };
 
 const getIncomingStagePriority = (item: any): number => {
