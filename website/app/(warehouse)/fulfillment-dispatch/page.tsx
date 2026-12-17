@@ -729,7 +729,7 @@ export default function FulfillmentDispatchPage() {
   const pendingReceiptSelection = selectedRows.some((row: any) => row.stage === "to_receive");
   // Farmer and warehouse orders use the same Local Hub transfer endpoint
   // after receipt, so mixed source types are valid in a same-district batch.
-  const sourceCompatible = selectedSources.length === 1 || selectedRouteKey === "same_district";
+  const sourceCompatible = selectedSources.length === 1 || selectedRouteKey === "same_district" || selectedRouteKey === "inter_district";
   const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && sourceCompatible && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
   const openSameDistrictTransfer = (row: any) => {
     const key = String(row.source) + ":" + String(row.id);
@@ -751,8 +751,10 @@ export default function FulfillmentDispatchPage() {
       setSameDistrictSuccess("");
       return;
     }
-    if (!selectedSource) return;
     if (selectedRouteKey === "inter_district") {
+      // Inter-district transfer supports both Farmer and Warehouse fulfillment
+      // orders in one batch. The backend validates source-warehouse ownership
+      // per order and assigns the matching destination warehouse by district.
       // Build the dialog payload directly from selected IDs and the latest
       // unfiltered source rows, not the currently visible table subset.
       const selectedOrderKeys = [...selectedIds];
@@ -769,12 +771,17 @@ export default function FulfillmentDispatchPage() {
       setTransferDialogOpen(true);
       return;
     }
+    if (!selectedSource) return;
     const href = selectedSource === "farmer" ? selectedRouteConfig.farmerHref : selectedRouteConfig.warehouseHref;
     setWorkflowFrame({ href, title: (selectedSource === "farmer" ? "Farmer Fulfillment" : "Warehouse Outgoing / Dispatch") + " · " + selectedRouteConfig.title });
   };
   const transferRows = transferDialogRows;
+  const transferDistrictForRow = (row: any) => String(
+    row.destinationWarehouseDistrict || row.destinationDistrict || row.deliveryDistrict ||
+    row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified"
+  ).trim();
   const transferGroups = transferRows.reduce((groups: Record<string, any[]>, row: any) => {
-    const district = String(row.destinationWarehouseDistrict || row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || "Destination district not verified").trim();
+    const district = transferDistrictForRow(row);
     (groups[district] ||= []).push(row);
     return groups;
   }, {});
@@ -788,7 +795,7 @@ export default function FulfillmentDispatchPage() {
     setTransferAssignmentError("");
     try {
       const orders = transferRows.map((row: any) => {
-        const district = String(row.destinationDistrict || row.deliveryDistrict || row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified").trim();
+        const district = transferDistrictForRow(row);
         const partnerId = transferPartnerByDistrict[district];
         const destinationWarehouseId = row.destinationWarehouseId || row.destinationWarehouse?._id || row.destinationWarehouse?.id || row.assignedDestinationWarehouseId || undefined;
         if (!row.orderId || !partnerId) {
