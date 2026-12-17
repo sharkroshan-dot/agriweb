@@ -506,13 +506,13 @@ export default function WarehouseIncomingPage() {
     ? incomingList.filter((item: any) => getFarmGroupKey(item) === getFarmGroupKey(selectedIncomingRow))
     : [];
   const selectedEligibleToReceive = selectedFarmItems.filter((item: any) => {
-    const status = String(item.status || "").toLowerCase();
-    const alreadyReceived = ["received", "quality_check", "stored", "rejected", "packed", "completed"].includes(status) ||
+    const status = String(item.displayStatus || getCanonicalIncomingStatus(item, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(item, transfer))) || item.status || "").toLowerCase();
+    const arrived = status === "arrived_at_destination" ||
+      Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
+    const alreadyReceived = ["received", "quality_check", "approved", "stored", "rejected", "packed", "completed"].includes(status) ||
       Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt) ||
       String(item.qualityCheck || item.quality_check || "").toLowerCase() === "passed";
-    return ["scheduled", "in_transit", "ready_for_pickup"].includes(status) &&
-      Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse") &&
-      !alreadyReceived;
+    return arrived && ["scheduled", "in_transit", "ready_for_pickup", "arrived_at_destination"].includes(status) && !alreadyReceived;
   });
   const selectedBatchItems = incomingList.filter((item: any) => selectedIncomingIds.includes(String(item.id || item._id)));
   const selectedBatchOtherWarehouseItems = selectedBatchItems.filter((item: any) =>
@@ -542,12 +542,15 @@ export default function WarehouseIncomingPage() {
     sum + Number(item.quantity ?? item.declaredQuantity ?? 0), 0
   );
   const canSelectForBatchReceipt = (item: any) => {
-    const status = String(item.status || "").toLowerCase();
-    const arrived = Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
-    const received = ["received", "quality_check", "stored", "rejected", "packed", "completed"].includes(status) ||
+    const status = String(item.displayStatus || getCanonicalIncomingStatus(item, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(item, transfer))) || item.status || "").toLowerCase();
+    // The delivery partner's Arrived at Destination confirmation is the
+    // arrival handoff signal for the warehouse receiving workflow.
+    const arrived = status === "arrived_at_destination" ||
+      Boolean(item.arrivedWarehouseAt || item.warehouseArrivalConfirmed || String(item.collectionStatus || "").toLowerCase() === "arrived_warehouse");
+    const received = ["received", "quality_check", "stored", "approved", "rejected", "packed", "completed"].includes(status) ||
       Boolean(item.receivedAt || item.receivedDate || item.warehouseReceivedAt || item.bulkShipmentReceivedAt) ||
       String(item.qualityCheck || item.quality_check || "").toLowerCase() === "passed";
-    return arrived && !received && ["scheduled", "in_transit", "ready_for_pickup"].includes(status);
+    return arrived && !received && ["scheduled", "in_transit", "ready_for_pickup", "arrived_at_destination"].includes(status);
   };
   const canSelectForBatchQuality = (item: any) => {
     if (!requiresIncomingQualityCheck(item)) return false;
@@ -983,14 +986,14 @@ export default function WarehouseIncomingPage() {
 
   const selectedPackedFarmer = selectedIncomingRow ? isFarmerPackedIncoming(selectedIncomingRow) : false;
   const selectedStatus = selectedIncomingRow ? (isReceiptQualityPassed(selectedIncomingRow) ? "approved" : String(selectedIncomingRow.displayStatus || getCanonicalIncomingStatus(selectedIncomingRow, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(selectedIncomingRow, transfer))) || "").toLowerCase()) : "";
-  const selectedPhysicallyArrived = Boolean(selectedIncomingRow?.arrivedWarehouseAt || selectedIncomingRow?.warehouseArrivalConfirmed || String(selectedIncomingRow?.collectionStatus || "").toLowerCase() === "arrived_warehouse");
+  const selectedPhysicallyArrived = Boolean(selectedStatus === "arrived_at_destination" || selectedIncomingRow?.arrivedWarehouseAt || selectedIncomingRow?.warehouseArrivalConfirmed || String(selectedIncomingRow?.collectionStatus || "").toLowerCase() === "arrived_warehouse");
   const selectedReceiptComplete = selectedIncomingRow ? (
     ["received", "quality_check", "approved", "stored", "rejected"].includes(selectedStatus) ||
     Boolean(selectedIncomingRow.receivedAt || selectedIncomingRow.receivedDate || selectedIncomingRow.warehouseReceivedAt) ||
     (Number(selectedIncomingRow.quantity || 0) > 0 && Number(selectedIncomingRow.quantityReceived ?? selectedIncomingRow.receivedQuantity ?? selectedIncomingRow.actualQuantityReceived ?? 0) >= Number(selectedIncomingRow.quantity || 0) - 0.001)
   ) : false;
   const selectedQualityPassed = selectedIncomingRow ? isReceiptQualityPassed(selectedIncomingRow) : false;
-  const selectedCanReceive = Boolean(selectedIncomingRow && ["scheduled", "in_transit", "ready_for_pickup"].includes(selectedStatus) && selectedPhysicallyArrived && !selectedReceiptComplete);
+  const selectedCanReceive = Boolean(selectedIncomingRow && ["scheduled", "in_transit", "ready_for_pickup", "arrived_at_destination"].includes(selectedStatus) && selectedPhysicallyArrived && !selectedReceiptComplete);
   const selectedCanQualityCheck = Boolean(selectedIncomingRow && requiresIncomingQualityCheck(selectedIncomingRow) && selectedReceiptComplete && !selectedQualityPassed && selectedStatus !== "rejected" && ["received", "quality_check"].includes(selectedStatus));
   useEffect(() => {
     if (fulfillmentFilter === "received_warehouse") {
