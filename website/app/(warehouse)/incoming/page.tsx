@@ -527,11 +527,17 @@ export default function WarehouseIncomingPage() {
               packingRequired: item.packingRequired ?? matchingWarehouseTransfer.packingRequired ?? false,
             }
           : item;
+        const canonicalIncomingStatus = getCanonicalIncomingStatus(normalizedItem, matchingWarehouseTransfer);
         return {
         ...normalizedItem,
-        displayStatus: isReceiptQualityPassed(normalizedItem)
-          ? "approved"
-          : getCanonicalIncomingStatus(normalizedItem, matchingWarehouseTransfer),
+        // Label verification is the next completed workflow step for packed
+        // Farmer Fulfillment orders. Do not let the upstream source QC flag
+        // keep the visible Incoming Stock status stuck at "Approved".
+        displayStatus: canonicalIncomingStatus === "ready_for_route_classification"
+          ? canonicalIncomingStatus
+          : isReceiptQualityPassed(normalizedItem)
+            ? "approved"
+            : canonicalIncomingStatus,
         displayFarmName: getFarmDisplayName(item),
         displayProductName: getProductDisplayName(item),
         displayOrderNumber: humanIdFallback(
