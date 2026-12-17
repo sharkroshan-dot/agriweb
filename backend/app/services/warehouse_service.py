@@ -991,7 +991,9 @@ class WarehouseService:
         ).strip().lower()
         allowed_methods = {
             "warehouse", "warehouse_fulfillment", "warehouse fulfillment",
-            "warehouse-fulfillment",
+            "warehouse-fulfillment", "warehouse_fulfillment_bulk",
+            "warehouse fulfillment bulk", "warehouse-fulfillment-bulk",
+            "warehouse_bulk", "warehouse bulk",
         }
         if fulfillment_method and fulfillment_method not in allowed_methods:
             return None
