@@ -339,11 +339,14 @@ class WarehouseService:
                 # Do not reset a receipt, quality decision, or stored inventory.
                 preserve = str(incoming.get("status") or "").lower() in {"received", "quality_check", "quality_passed", "ready_to_store", "stored", "rejected", "cancelled"} or bool(incoming.get("receivedAt") or incoming.get("receipt"))
                 if not preserve:
-                    fields["status"] = "in_transit"
+                    # This materializer is called only after the partner's
+                    # persisted arrived_at_destination transition. Do not
+                    # recreate an already-arrived shipment as In Transit.
+                    fields["status"] = "arrived_at_destination"
                 await incoming_stock_repository.update({"_id": incoming["_id"]}, fields)
                 incoming = await incoming_stock_repository.get_by_id(str(incoming["_id"]))
             else:
-                payload = {**fields, "status": "in_transit", "createdAt": datetime.utcnow(), "deletedAt": None}
+                payload = {**fields, "status": "arrived_at_destination", "createdAt": datetime.utcnow(), "deletedAt": None}
                 incoming_id = await incoming_stock_repository.create(payload)
                 incoming = await incoming_stock_repository.get_by_id(str(incoming_id)) if incoming_id else None
             if incoming:
