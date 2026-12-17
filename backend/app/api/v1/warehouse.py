@@ -10528,7 +10528,13 @@ async def get_my_incoming_stock(
                     )
                     safe_item["arrivedAtDestination"] = safe_item["transferPartnerArrivedAtDestination"]
                     if transfer_state == "arrived_at_destination":
-                        safe_item["status"] = "arrived_at_destination"
+                        # Arrival is a transport milestone, not a reset of a
+                        # later warehouse receipt or quality decision.
+                        if str(safe_item.get("status") or "").lower() not in {
+                            "received", "quality_check", "quality_passed", "ready_to_store",
+                            "stored", "approved", "rejected",
+                        }:
+                            safe_item["status"] = "arrived_at_destination"
                         safe_item["warehouseArrivalConfirmed"] = True
                         safe_item["arrivedWarehouseAt"] = (
                             safe_item.get("arrivedWarehouseAt")
