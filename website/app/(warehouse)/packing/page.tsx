@@ -176,11 +176,20 @@ export default function WarehousePackingPage() {
   const shortageOrderIds = new Set(unresolvedShortages.flatMap((item: any) => [item.orderId, item.orderNumber, item.order?._id, item.order?.id].filter(Boolean).map(String)));
   const taskHasOpenShortage = (task: any) => [task.orderId, task.orderNumber, task.order?.id, task.order?._id, task.id].filter(Boolean).some((id: any) => shortageOrderIds.has(String(id)));
   const visibleTasks = useMemo(() => {
+    // When navigation comes from Incoming Stock with explicit order IDs, show
+    // every matching task (including shortage/partially processed tasks) so a
+    // selected order is never silently hidden by the default queue tab.
+    if (requestedOrderIdSet.size > 0) {
+      return filteredTasks.filter((task: any) => {
+        const ids = [task.orderId, task.order?._id, task.order?.id, task.order?.orderNumber, task.orderNumber, task.orderNo, task.id, task._id].filter(Boolean).map(String);
+        return ids.some((id: string) => requestedOrderIdSet.has(id));
+      });
+    }
     if (queueTab === "completed") return filteredTasks.filter((task: any) => ["packed", "verified", "ready_for_dispatch"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task));
     if (queueTab === "shortage") return filteredTasks.filter((task: any) => taskHasOpenShortage(task) || String(task.status || "").toLowerCase() === "customer_approval_pending");
     if (queueTab === "packing") return filteredTasks.filter((task: any) => ["assigned", "packing", "partially_packed"].includes(String(task.status || "").toLowerCase()) && !taskHasOpenShortage(task));
     return filteredTasks.filter((task: any) => String(task.status || "").toLowerCase() === "ready_for_packing" && !taskHasOpenShortage(task));
-  }, [filteredTasks, queueTab, shortageData]);
+  }, [filteredTasks, queueTab, shortageData, requestedOrderId, requestedOrderIds.join(",")]);
   const requestedPackingTasks = visibleTasks.filter((task: any) => {
     const ids = [task.orderId, task.order?._id, task.order?.id, task.order?.orderNumber, task.orderNumber, task.orderNo, task.id, task._id].filter(Boolean).map(String);
     return ids.some((id: string) => requestedOrderIdSet.has(id));
