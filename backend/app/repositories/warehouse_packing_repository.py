@@ -26,10 +26,14 @@ class WarehousePackingRepository(BaseRepository):
             query["status"] = status
         return await self.find_many(query, skip=0, limit=limit, sort=[("createdAt", 1)])
 
-    async def get_by_order(self, order_id: str) -> Optional[Dict[str, Any]]:
+    async def get_by_order(self, order_id: str, warehouse_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         try:
             order_values = [ObjectId(order_id), order_id] if ObjectId.is_valid(order_id) else [order_id]
-            return await self.find_one({"orderId": {"$in": order_values}, "deletedAt": None})
+            query = {"orderId": {"$in": order_values}, "deletedAt": None}
+            if warehouse_id:
+                warehouse_values = [ObjectId(warehouse_id), warehouse_id] if ObjectId.is_valid(warehouse_id) else [warehouse_id]
+                query["warehouseId"] = {"$in": warehouse_values}
+            return await self.find_one(query)
         except Exception:
             return None
 

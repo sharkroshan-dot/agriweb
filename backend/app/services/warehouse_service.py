@@ -1060,28 +1060,52 @@ class WarehouseService:
         # linked order explicitly uses warehouse fulfillment. Include those
         # rows, but never farmer-packed transfers, and only count stock that
         # has completed the Store step.
-        incoming = [
-            row for row in incoming_rows
-            if str(row.get("status") or "").strip().lower() in ("received", "stored", "quality_check", "quality_approved", "approved", "quality_passed")
-            and str(row.get("qualityCheck") or row.get("quality_check") or (row.get("receipt") or {}).get("qualityResult") or "").strip().lower() == "passed"
-            and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
-            and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
-        ]
+        fulfillment_method = str(
+            order.get("fulfillmentMethod") or order.get("fulfillment_method")
+            or order.get("fulfillmentType") or order.get("fulfillmentMode") or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        warehouse_methods = {
+            "warehouse", "warehouse_fulfillment", "warehouse_fulfillment_bulk",
+            "warehouse_bulk", "warehouse_fulfillment_transfer",
+        }
+        canonical_warehouse = (
+            fulfillment_method in warehouse_methods
+            or order.get("packingRequired") is True
+            or order.get("packing_required") is True
+        )
+        incoming = []
+        for row in incoming_rows:
+            receipt = row.get("receipt") if isinstance(row.get("receipt"), dict) else {}
+            quality = str(
+                row.get("qualityCheck") or row.get("quality_check")
+                or row.get("qualityStatus") or receipt.get("qualityResult") or ""
+            ).strip().lower()
+            row_source = str(row.get("sourceMode") or "").strip().lower()
+            row_type = str(row.get("fulfillmentType") or "").strip().lower()
+            row_marks_farmer = (
+                row_source in ("farmer_fulfillment", "farmer_fulfillment_transfer")
+                or row_type in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
+            )
+            # A passed QC result on a physically received incoming record is
+            # the gate. Legacy status labels can lag behind the receipt snapshot.
+            # Prefer the canonical customer order's fulfillment choice over stale
+            # sourceMode/fulfillmentType values copied onto old incoming records.
+            received_evidence = bool(
+                row.get("receivedAt") or row.get("receivedDate")
+                or row.get("warehouseReceivedAt") or row.get("bulkShipmentReceivedAt")
+                or receipt.get("receivedAt") or str(row.get("status") or "").strip().lower()
+                in ("received", "stored", "quality_check", "quality_approved", "approved", "quality_passed")
+            )
+            if quality == "passed" and received_evidence and (canonical_warehouse or not row_marks_farmer):
+                incoming.append(row)
         # A linked, quality-passed warehouse incoming row is authoritative when
         # legacy order metadata is absent. Explicit non-warehouse methods remain
         # excluded, so farmer-packed transfers cannot enter this workflow.
-        fulfillment_method = str(
-            order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
-        ).strip().lower()
-        allowed_methods = {
-            "warehouse", "warehouse_fulfillment", "warehouse fulfillment",
-            "warehouse-fulfillment", "warehouse_fulfillment_bulk",
-            "warehouse fulfillment bulk", "warehouse-fulfillment-bulk",
-            "warehouse_bulk", "warehouse bulk",
-        }
-        if fulfillment_method and fulfillment_method not in allowed_methods:
-            return None
-        if not incoming:
+        # Reject only an explicitly non-warehouse canonical order method.
+        # Keep this check consistent with the normalized eligibility check above;
+        # legacy snapshots may use older labels or stale sourceMode values.
+        explicitly_non_warehouse = bool(fulfillment_method) and fulfillment_method not in warehouse_methods
+        if explicitly_non_warehouse or not incoming:
             return None
 
         usable_by_key: Dict[tuple, float] = {}
@@ -1099,7 +1123,7 @@ class WarehouseService:
             )
             usable_by_key[key] = usable_by_key.get(key, 0.0) + max(0.0, usable)
 
-        existing = await warehouse_packing_repository.get_by_order(order_id)
+        existing = await warehouse_packing_repository.get_by_order(order_id, warehouse_id)
         existing_items = (existing or {}).get("packingItems") or []
         existing_by_key = {str(x.get("itemKey")): x for x in existing_items}
 
