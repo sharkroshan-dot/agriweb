@@ -978,8 +978,8 @@ class WarehouseService:
         # has completed the Store step.
         incoming = [
             row for row in incoming_rows
-            if str(row.get("status") or "").lower() in ("received", "stored")
-            and str(row.get("qualityCheck") or row.get("quality_check") or "").lower() == "passed"
+            if str(row.get("status") or "").strip().lower() in ("received", "stored", "quality_check", "quality_approved", "approved", "quality_passed")
+            and str(row.get("qualityCheck") or row.get("quality_check") or (row.get("receipt") or {}).get("qualityResult") or "").strip().lower() == "passed"
             and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
             and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
         ]
@@ -1003,10 +1003,15 @@ class WarehouseService:
         usable_by_key: Dict[tuple, float] = {}
         for row in incoming:
             key = (str(row.get("productId")), str(row.get("variantId") or ""))
+            usable_value = row.get("usableQuantity")
+            # A passed QC receipt with an unset/zero usableQuantity still has
+            # the physically received quantity available. Preserve a positive
+            # explicitly recorded usableQuantity when one exists.
             usable = float(
-                row.get("usableQuantity")
-                if row.get("usableQuantity") is not None
-                else row.get("quantityReceived") or row.get("quantity") or 0
+                usable_value
+                if usable_value is not None and float(usable_value) > 0
+                else row.get("quantityReceived") or row.get("receivedQuantity")
+                or row.get("actualReceivedQuantity") or row.get("quantity") or 0
             )
             usable_by_key[key] = usable_by_key.get(key, 0.0) + max(0.0, usable)
 
