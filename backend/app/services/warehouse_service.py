@@ -1017,18 +1017,11 @@ class WarehouseService:
         # A linked, quality-passed warehouse incoming row is authoritative when
         # legacy order metadata is absent. Explicit non-warehouse methods remain
         # excluded, so farmer-packed transfers cannot enter this workflow.
-        fulfillment_method = str(
-            order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
-        ).strip().lower()
-        allowed_methods = {
-            "warehouse", "warehouse_fulfillment", "warehouse fulfillment",
-            "warehouse-fulfillment", "warehouse_fulfillment_bulk",
-            "warehouse fulfillment bulk", "warehouse-fulfillment-bulk",
-            "warehouse_bulk", "warehouse bulk",
-        }
-        if fulfillment_method and fulfillment_method not in allowed_methods:
-            return None
-        if not incoming:
+        # Reject only an explicitly non-warehouse canonical order method.
+        # Keep this check consistent with the normalized eligibility check above;
+        # legacy snapshots may use older labels or stale sourceMode values.
+        explicitly_non_warehouse = bool(fulfillment_method) and fulfillment_method not in warehouse_methods
+        if explicitly_non_warehouse or not incoming:
             return None
 
         usable_by_key: Dict[tuple, float] = {}
