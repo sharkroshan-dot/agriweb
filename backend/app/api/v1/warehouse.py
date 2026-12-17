@@ -12913,7 +12913,12 @@ async def get_my_outgoing_stock(
             or order.get("destinationDistrict") or order.get("deliveryDistrict")
             or order.get("customerDistrict") or ""
         ).strip()
-        if destination_district_for_lookup and str(item.get("routeCategory") or "").strip().lower() in {
+        route_for_destination_lookup = str(
+            item.get("routeCategory") or item.get("warehouseRouteCategory")
+            or order.get("routeCategory") or order.get("warehouseRouteCategory")
+            or order.get("farmerFulfillmentRouteType") or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        if destination_district_for_lookup and route_for_destination_lookup in {
             "inter_district", "inter_district_transfer", "long_distance"
         }:
             district_cache_key = normalize_collection_district(destination_district_for_lookup) or destination_district_for_lookup.casefold()
