@@ -85,29 +85,23 @@ const sameIncomingOrder = (left: any, right: any) => {
 // those rows before rendering or calculating counts so one order is actionable
 // only once. Prefer the most advanced persisted stage, then the newest record.
 const getIncomingOrderIdentity = (item: any): string => {
+  // Incoming Stock is an order-level list. Prefer the human order number because
+  // legacy/materialized rows can carry different incoming/manifest IDs while
+  // referring to the same customer order.
+  const orderNumber = item?.orderNumber || item?.order_number || item?.order?.orderNumber ||
+    item?.displayOrderNumber || item?.eventOrderNumber || item?.event_order_number ||
+    item?.requestNumber || item?.request_number || item?.eventRequest?.requestNumber;
+  if (orderNumber) return "order-number:" + String(orderNumber).trim().toLowerCase();
+
   const orderId = item?.orderId || item?.order_id || item?.order?._id || item?.order?.id ||
     item?.b2bOrderId || item?.b2b_order_id;
-  const orderNumber = item?.orderNumber || item?.order_number || item?.order?.orderNumber ||
-    item?.eventOrderNumber || item?.event_order_number || item?.requestNumber ||
-    item?.request_number || item?.eventRequest?.requestNumber;
+  if (orderId) return "order-id:" + String(orderId).trim().toLowerCase();
+
   const eventId = item?.eventFulfillmentId || item?.event_fulfillment_id ||
     item?.eventRequestId || item?.event_request_id;
-  const orderKey = orderId
-    ? "order:" + String(orderId).trim().toLowerCase()
-    : orderNumber
-      ? "number:" + String(orderNumber).trim().toLowerCase()
-      : eventId
-        ? "event:" + String(eventId).trim().toLowerCase()
-        : "incoming:" + String(item?.id || item?._id || "").trim().toLowerCase();
+  if (eventId) return "event:" + String(eventId).trim().toLowerCase();
 
-  // Keep legitimate different product/variant lines from a multi-product order.
-  // Only collapse duplicate materializations of the same order line.
-  const productKey = String(item?.productId || item?.product_id || item?.product?._id ||
-    item?.product?.id || item?.productName || item?.product?.name || "product-unknown").trim().toLowerCase();
-  const variantKey = String(item?.variantId || item?.variant_id || item?.variant?._id ||
-    item?.variant?.id || "default-variant").trim().toLowerCase();
-  const collectionKey = String(item?.collectionId || item?.collection_id || "").trim().toLowerCase();
-  return [orderKey, productKey, variantKey, collectionKey].join("|");
+  return "incoming:" + String(item?.id || item?._id || "").trim().toLowerCase();
 };
 
 const getIncomingStagePriority = (item: any): number => {
