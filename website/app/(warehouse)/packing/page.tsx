@@ -319,7 +319,7 @@ export default function WarehousePackingPage() {
         }
         toast.success("Physical shortage recorded. Customer approval is required before dispatch.");
       } else {
-        toast.success("Packing finished. Dispatch records were created automatically; open Outgoing / Dispatch to process the shipment.");
+        toast.success("Packing finished. Dispatch records were created automatically; open Fulfillment & Dispatch to continue route planning and dispatch.");
       }
       await Promise.all([refetch(), refetchShortages()]);
     } catch (error: any) { toast.error(error?.response?.data?.detail || error?.message || "Could not finish packing this order."); }
@@ -378,10 +378,10 @@ export default function WarehousePackingPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><PackageCheck className="h-6 w-6"/></div>
-          <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Order Packing</h1><p className="text-sm text-muted-foreground">Check each order, finish physical packing, then continue in Outgoing / Dispatch.</p></div>
+          <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Order Packing</h1><p className="text-sm text-muted-foreground">Check each order, finish physical packing, then continue in Fulfillment & Dispatch.</p></div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" onClick={() => { window.location.assign("/outgoing"); }}><PackageCheck className="mr-2 h-4 w-4"/>Outgoing / Dispatch</Button>
+          <Button type="button" variant="outline" onClick={() => { window.location.assign("/warehouse/fulfillment-dispatch"); }}><PackageCheck className="mr-2 h-4 w-4"/>Fulfillment & Dispatch</Button>
           <Button type="button" variant="outline" onClick={() => { void Promise.all([refetch(), refetchShortages()]); }}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
         </div>
       </div>
@@ -661,7 +661,7 @@ export default function WarehousePackingPage() {
                   {["ready_for_packing","assigned","packing","partially_packed"].includes(String(selectedTask.status || "").toLowerCase()) && <Button type="button" className="bg-emerald-700 hover:bg-emerald-800" onClick={() => finishPackingTask(selectedTask)}><CheckCircle2 className="mr-2 h-4 w-4"/>Packing Finish Order</Button>}
                   {["packed","ready_for_dispatch"].includes(String(selectedTask.status || "").toLowerCase()) && <Button type="button" variant="outline" onClick={() => printLabel(selectedTask)}><Printer className="mr-2 h-4 w-4"/>Reprint Label</Button>}
                   {selectedTask.status === "customer_approval_pending" && <div className="w-full rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Waiting for customer decision. Dispatch remains blocked until the customer responds.</div>}
-                  {["packed","ready_for_dispatch"].includes(String(selectedTask.status || "").toLowerCase()) && <Button type="button" variant="outline" onClick={() => window.location.assign("/outgoing")}><Truck className="mr-2 h-4 w-4"/>Open Outgoing / Dispatch</Button>}
+                  {["packed","ready_for_dispatch"].includes(String(selectedTask.status || "").toLowerCase()) && <Button type="button" variant="outline" onClick={() => window.location.assign("/warehouse/fulfillment-dispatch")}><Truck className="mr-2 h-4 w-4"/>Open Fulfillment & Dispatch</Button>}
                 </div>
               </CardContent>
             </Card>
