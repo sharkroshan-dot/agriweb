@@ -11013,6 +11013,8 @@ async def verify_farmer_incoming_labels(
             {"_id": ObjectId(order_id)},
             {
                 "farmerFulfillmentLabelVerification": verification,
+                "warehouseFulfillmentStage": "ready_for_route_classification",
+                "fulfillmentStatus": "ready_for_route_classification",
                 "updatedAt": now,
             },
         )
