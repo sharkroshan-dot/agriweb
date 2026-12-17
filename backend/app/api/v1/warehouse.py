@@ -11335,7 +11335,7 @@ async def store_incoming_stock(
 
 
 @router.get("/me/packing-tasks", response_model=dict)
-async def get_packing_tasks(status: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+async def get_packing_tasks(status: Optional[str] = None, order_ids: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can access packing tasks")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
@@ -11392,6 +11392,28 @@ async def get_packing_tasks(status: Optional[str] = None, current_user: dict = D
             await WarehouseService.ensure_order_packing_task(order_id, str(warehouse["_id"]))
     except Exception:
         logger.exception("Failed to reconcile stored warehouse orders into packing tasks")
+
+    # When Incoming Stock sends explicitly selected order IDs, reconcile those
+    # quality-approved warehouse shipments before returning packing tasks. This
+    # ensures the packing queue does not depend on a prior Store-page visit.
+    if order_ids:
+        for requested_id in {value.strip() for value in order_ids.split(",") if value.strip()}:
+            if not ObjectId.is_valid(requested_id):
+                continue
+            selected_incoming_rows = await incoming_stock_repository.find_many({
+                "orderId": {"$in": [ObjectId(requested_id), requested_id]},
+                "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+                "status": {"$in": ["received", "stored"]},
+                "deletedAt": None,
+            }, skip=0, limit=100)
+            eligible_selected_rows = [
+                row for row in selected_incoming_rows
+                if str(row.get("qualityCheck") or row.get("quality_check") or "").strip().lower() == "passed"
+                and str(row.get("sourceMode") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer")
+                and str(row.get("fulfillmentType") or "").strip().lower() not in ("farmer_fulfillment", "farmer_fulfillment_transfer", "farmer packed")
+            ]
+            if eligible_selected_rows:
+                await WarehouseService.ensure_order_packing_task(requested_id, str(warehouse["_id"]))
 
     tasks = await warehouse_packing_repository.get_by_warehouse(str(warehouse["_id"]), status)
     task_order_ids = {
