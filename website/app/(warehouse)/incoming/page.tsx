@@ -79,6 +79,84 @@ const sameIncomingOrder = (left: any, right: any) => {
   return leftKeys.some((key: string) => rightKeys.includes(key));
 };
 
+// Incoming Stock is an order-level workspace. The API can contain multiple
+// materialized incoming-stock rows for the same customer order (for example,
+// legacy rows created by repeated pickup/arrival synchronization). Collapse
+// those rows before rendering or calculating counts so one order is actionable
+// only once. Prefer the most advanced persisted stage, then the newest record.
+const getIncomingOrderIdentity = (item: any): string => {
+  const orderId = item?.orderId || item?.order_id || item?.order?._id || item?.order?.id ||
+    item?.b2bOrderId || item?.b2b_order_id;
+  const orderNumber = item?.orderNumber || item?.order_number || item?.order?.orderNumber ||
+    item?.eventOrderNumber || item?.event_order_number || item?.requestNumber ||
+    item?.request_number || item?.eventRequest?.requestNumber;
+  const eventId = item?.eventFulfillmentId || item?.event_fulfillment_id ||
+    item?.eventRequestId || item?.event_request_id;
+  const orderKey = orderId
+    ? "order:" + String(orderId).trim().toLowerCase()
+    : orderNumber
+      ? "number:" + String(orderNumber).trim().toLowerCase()
+      : eventId
+        ? "event:" + String(eventId).trim().toLowerCase()
+        : "incoming:" + String(item?.id || item?._id || "").trim().toLowerCase();
+
+  // Keep legitimate different product/variant lines from a multi-product order.
+  // Only collapse duplicate materializations of the same order line.
+  const productKey = String(item?.productId || item?.product_id || item?.product?._id ||
+    item?.product?.id || item?.productName || item?.product?.name || "product-unknown").trim().toLowerCase();
+  const variantKey = String(item?.variantId || item?.variant_id || item?.variant?._id ||
+    item?.variant?.id || "default-variant").trim().toLowerCase();
+  const collectionKey = String(item?.collectionId || item?.collection_id || "").trim().toLowerCase();
+  return [orderKey, productKey, variantKey, collectionKey].join("|");
+};
+
+const getIncomingStagePriority = (item: any): number => {
+  const status = normalizeIncomingStatus(item?.status || item?.displayStatus);
+  if (["stored", "approved", "completed"].includes(status)) return 7;
+  if (["quality_check"].includes(status)) return 6;
+  if (["received"].includes(status) || item?.receivedAt || item?.warehouseReceivedAt) return 5;
+  if (["arrived_at_destination"].includes(status) || item?.arrivedWarehouseAt) return 4;
+  if (["in_transit"].includes(status)) return 3;
+  if (["partner_assigned", "ready_for_pickup"].includes(status)) return 2;
+  if (["scheduled"].includes(status)) return 1;
+  return 0;
+};
+
+const deduplicateIncomingRows = (rows: any[]): any[] => {
+  const byOrder = new Map<string, any>();
+  for (const row of rows || []) {
+    const key = getIncomingOrderIdentity(row);
+    const existing = byOrder.get(key);
+    if (!existing) {
+      byOrder.set(key, row);
+      continue;
+    }
+
+    const currentTime = new Date(row?.updatedAt || row?.createdAt || 0).getTime() || 0;
+    const existingTime = new Date(existing?.updatedAt || existing?.createdAt || 0).getTime() || 0;
+    const rowWins = getIncomingStagePriority(row) > getIncomingStagePriority(existing) ||
+      (getIncomingStagePriority(row) === getIncomingStagePriority(existing) && currentTime > existingTime);
+    const preferred = rowWins ? row : existing;
+    const fallback = rowWins ? existing : row;
+
+    // Keep useful metadata from either legacy record, but never add quantities:
+    // duplicate materializations represent the same order, not extra stock.
+    byOrder.set(key, {
+      ...fallback,
+      ...preferred,
+      orderId: preferred?.orderId || fallback?.orderId,
+      orderNumber: preferred?.orderNumber || fallback?.orderNumber,
+      productName: preferred?.productName || fallback?.productName,
+      productId: preferred?.productId || fallback?.productId,
+      farmName: preferred?.farmName || fallback?.farmName,
+      farmerName: preferred?.farmerName || fallback?.farmerName,
+      sourceMode: preferred?.sourceMode || fallback?.sourceMode,
+      fulfillmentMethod: preferred?.fulfillmentMethod || fallback?.fulfillmentMethod,
+    });
+  }
+  return [...byOrder.values()];
+};
+
 const normalizeIncomingStatus = (value: any) =>
   String(value || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
 
@@ -393,11 +471,12 @@ export default function WarehouseIncomingPage() {
         : Array.isArray(rawIncoming?.results)
           ? rawIncoming.results
           : [];
+    const uniqueItems = deduplicateIncomingRows(items);
     return {
-      all: items.length,
+      all: uniqueItems.length,
       received_warehouse: receivedWarehouseOrders.length,
-      farmer: items.filter((item: any) => isFarmerPackedIncoming(item)).length,
-      warehouse: items.filter((item: any) =>
+      farmer: uniqueItems.filter((item: any) => isFarmerPackedIncoming(item)).length,
+      warehouse: uniqueItems.filter((item: any) =>
         !isFarmerPackedIncoming(item) && !isIncomingFromOtherWarehouse(item) &&
         !receivedWarehouseOrders.some((transfer: any) => sameIncomingOrder(item, transfer))
       ).length,
@@ -406,13 +485,14 @@ export default function WarehouseIncomingPage() {
 
   const incomingList = useMemo(() => {
     const rawIncoming = incomingData?.data?.incoming;
-    const items: any[] = Array.isArray(rawIncoming)
+    const rawItems: any[] = Array.isArray(rawIncoming)
       ? rawIncoming
       : Array.isArray(rawIncoming?.items)
         ? rawIncoming.items
         : Array.isArray(rawIncoming?.results)
           ? rawIncoming.results
           : [];
+    const items = deduplicateIncomingRows(rawItems);
     const query = searchTerm.trim().toLowerCase();
     const selectedPartner = String(deliveryPartnerFilter || "all").trim().toLowerCase();
 
