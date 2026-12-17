@@ -10499,6 +10499,45 @@ async def get_my_incoming_stock(
         safe_item["productName"] = safe_item.get("productName") or "Product name unavailable"
         safe_item["orderNumber"] = safe_item.get("orderNumber") or "Order reference unavailable"
 
+        # Warehouse-to-warehouse transfers have their own canonical transfer
+        # record. Always hydrate the destination arrival state from that record
+        # so an older incoming-stock snapshot cannot regress Arrived to In Transit.
+        warehouse_transfer_id = str(safe_item.get("warehouseTransferId") or "")
+        if warehouse_transfer_id and ObjectId.is_valid(warehouse_transfer_id):
+            try:
+                transfer_collection = MongoDB.get_collection("warehouse_order_transfers")
+                transfer_record = await transfer_collection.find_one({
+                    "_id": ObjectId(warehouse_transfer_id),
+                    "destinationWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+                    "deletedAt": {"$in": [None, False, ""]},
+                })
+                if transfer_record:
+                    transfer_state = str(transfer_record.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                    safe_item["transferStatus"] = transfer_record.get("transferStatus") or transfer_state
+                    safe_item["warehouseTransferStatus"] = transfer_state
+                    safe_item["transferPartnerArrivedAtDestination"] = (
+                        transfer_record.get("arrivedAtDestination")
+                        or transfer_record.get("transferArrivedAtDestination")
+                    )
+                    safe_item["arrivedAtDestination"] = safe_item["transferPartnerArrivedAtDestination"]
+                    if transfer_state == "arrived_at_destination":
+                        safe_item["status"] = "arrived_at_destination"
+                        safe_item["warehouseArrivalConfirmed"] = True
+                        safe_item["arrivedWarehouseAt"] = (
+                            safe_item.get("arrivedWarehouseAt")
+                            or safe_item["transferPartnerArrivedAtDestination"]
+                            or transfer_record.get("updatedAt")
+                        )
+                    elif transfer_state in {"in_transit", "assigned"}:
+                        # Do not overwrite a later physical receipt/quality state.
+                        if str(safe_item.get("status") or "").lower() not in {
+                            "received", "quality_check", "quality_passed", "ready_to_store",
+                            "stored", "approved", "rejected",
+                        }:
+                            safe_item["status"] = "in_transit" if transfer_state == "in_transit" else "partner_assigned"
+            except Exception:
+                logger.exception("Could not hydrate destination transfer status for incoming shipment %s", safe_item.get("id"))
+
         # Expose the actual assigned farm-pickup delivery partner on each
         # incoming shipment so the warehouse page can filter by partner name.
         route_id = str(safe_item.get("pickupRouteId") or "")
