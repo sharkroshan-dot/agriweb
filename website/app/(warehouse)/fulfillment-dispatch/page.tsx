@@ -213,6 +213,14 @@ function farmerStage(item: any): Stage {
     "destination_warehouse_transfer_pending", "assigned", "partner_assigned",
   ].includes(status) || (hasTransferPartner && hasDestinationTransfer)) return "partner_assigned";
   if (["delivered", "completed"].includes(status)) return "delivered";
+  // Warehouse label verification is the final receipt-side gate for already
+  // packed Farmer Fulfillment orders. They enter route classification directly.
+  if (
+    item.labelVerification?.verified === true ||
+    item.labelsVerified === true ||
+    item.farmerFulfillmentLabelVerification?.verified === true ||
+    ["ready_for_route_classification", "ready_for_fulfillment_dispatch"].includes(status)
+  ) return "to_route";
   if ([
     "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
     "ready_to_dispatch", "consolidated", "consolidation_portions_received",
