@@ -5383,7 +5383,15 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # Local Hub assignments are served by /me/farmer-fulfillment-hub-transfers.
         # Exclude them here even though Local Hubs are stored in the warehouses collection.
         "destinationFacilityType": {"$ne": "local_hub"},
-        "status": {"$in": ["assigned", "collected_at_source", "in_transit", "arrived_at_destination", "received_at_destination", "completed"]},
+        "status": {"$in": [
+            "assigned", "accepted", "partner_assigned",
+            "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+            "destination_warehouse_transfer_pending", "destination_warehouse_in_transit",
+            "destination_warehouse_transfer_in_transit", "source_collection_confirmed",
+            "collected_at_source", "started", "in_transit",
+            "destination_warehouse_arrived_pending_receipt", "arrived_at_destination",
+            "received_at_destination", "completed",
+        ]},
         "$or": [
             {"transferTeamUserId": {"$in": assigned_user_values}},
             {"transferTeamId": {"$in": assigned_profile_values}},
