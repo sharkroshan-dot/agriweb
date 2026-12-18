@@ -5788,6 +5788,34 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
 
     rows = [row for row in rows if not _is_local_hub_destination(row)]
 
+    # Local-hub routes are identified on the ORDER itself as well as on the
+    # destination record. Legacy transfer rows can point at a warehouse login
+    # profile for a hub and omit destinationFacilityType / use a different ID.
+    # Treat the order's fulfillment decision as authoritative so these never
+    # leak into the warehouse-to-warehouse route list.
+    order_ids_for_hub_check = []
+    for transfer_row in rows:
+        raw_order_id = str(transfer_row.get("orderId") or transfer_row.get("eventRequestId") or "")
+        if ObjectId.is_valid(raw_order_id):
+            order_ids_for_hub_check.append(ObjectId(raw_order_id))
+    local_hub_order_ids = set()
+    if order_ids_for_hub_check:
+        local_hub_orders = await MongoDB.get_collection("orders").find({
+            "_id": {"$in": list(set(order_ids_for_hub_check))},
+            "$or": [
+                {"nearbyFulfillmentType": "local_hub"},
+                {"logisticsMode": "warehouse_to_local_hub"},
+                {"fulfillmentType": "local_hub"},
+                {"destinationFacilityType": "local_hub"},
+            ],
+        }, {"_id": 1}).to_list(length=2000)
+        local_hub_order_ids = {str(order.get("_id")) for order in local_hub_orders}
+    if local_hub_order_ids:
+        rows = [
+            transfer_row for transfer_row in rows
+            if str(transfer_row.get("orderId") or transfer_row.get("eventRequestId") or "") not in local_hub_order_ids
+        ]
+
     output = []
     seen = set()
     seen_business_orders = set()
