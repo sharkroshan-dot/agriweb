@@ -550,7 +550,25 @@ export default function DeliveryPickupRoutesPage() {
   };
   const sortWarehouseStopsByWorkflow = (stops:any[]) =>
     stops.map((stop:any,index:number)=>({stop,index}))
-      .sort((a:any,b:any)=>getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop)||a.index-b.index)
+      .sort((a:any,b:any)=>{
+        const priority=getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop);
+        if(priority!==0) return priority;
+        // When resuming an assigned route, use the partner's latest GPS point
+        // to choose the nearest unfinished destination. Preserve API order if
+        // GPS or registered destination coordinates are unavailable.
+        if(displayedPartnerLocation){
+          const distance=(stop:any)=>{
+            const id=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
+            const district=getWarehouseDistrict(stop,"destination");
+            const key=getWarehouseMapCoordinateKey(id,district);
+            const point=getWarehousePointForTransfer(stop,"destination",warehouseMapCoordinates[key]);
+            return point?distanceBetweenWarehousePointsKm(displayedPartnerLocation,point):Number.POSITIVE_INFINITY;
+          };
+          const da=distance(a.stop),db=distance(b.stop);
+          if(Number.isFinite(da)&&Number.isFinite(db)&&Math.abs(da-db)>0.01) return da-db;
+        }
+        return a.index-b.index;
+      })
       .map((entry:any)=>entry.stop);
   const workflowOrderedDestinationStops = sortWarehouseStopsByWorkflow(rawSelectedDestinationStops);
 
@@ -1420,8 +1438,9 @@ export default function DeliveryPickupRoutesPage() {
                   {[
                     {label:"Total Orders",value:operationWarehouseTransfers.length,tone:"border-slate-200 bg-white",valueTone:"text-slate-900"},
                     {label:"Assigned",value:operationAssignedCount,tone:"border-amber-200 bg-amber-50",valueTone:"text-amber-700"},
+                    {label:"Collected",value:operationCollectedCount,tone:"border-slate-200 bg-slate-50",valueTone:"text-slate-700"},
                     {label:"In Transit",value:operationInTransitCount,tone:"border-blue-200 bg-blue-50",valueTone:"text-blue-700"},
-                    {label:"Arrived",value:operationArrivedCount,tone:"border-emerald-200 bg-emerald-50",valueTone:"text-emerald-700"},
+                    {label:"Arrived · Receipt Pending",value:operationReceiptPendingCount,tone:"border-amber-200 bg-amber-50",valueTone:"text-amber-700"},
                     {label:"Total Quantity",value:operationWarehouseTransfers.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0).toLocaleString("en-IN"),tone:"border-slate-200 bg-white",valueTone:"text-slate-900"}
                   ].map((metric:any)=><div key={metric.label} className={ "rounded-xl border p-3 "+metric.tone }><p className="text-[11px] text-slate-500">{metric.label}</p><p className={"mt-1 text-2xl font-extrabold "+metric.valueTone}>{metric.value}</p>{metric.label==="Total Quantity"&&<p className="text-[10px] text-slate-500">Units / quantity</p>}</div>)}
                 </div>
