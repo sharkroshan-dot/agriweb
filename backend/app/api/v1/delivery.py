@@ -5583,7 +5583,8 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 "orderId": {"$in": [ObjectId(order_id), order_id]},
                 "deletedAt": {"$in": [None, False, ""]},
                 "status": {"$in": [
-                    "received", "quality_check", "quality_passed",
+                    "received", "received_transfer", "quality_check",
+                    "quality_passed", "quality_approved", "quality-approved",
                     "ready_to_store", "stored", "approved",
                 ]},
             }).sort("updatedAt", -1).to_list(length=100)
