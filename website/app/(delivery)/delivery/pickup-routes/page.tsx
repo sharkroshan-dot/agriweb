@@ -803,9 +803,12 @@ export default function DeliveryPickupRoutesPage() {
   // Show the full itinerary before departure; after Start Transfer, focus only
   // on the active leg from the source/last completed warehouse to this stop.
   const activeLegInTransit = activeOperationInTransit.length > 0 && Boolean(activeOperationStop);
+  const previousCompletedStop = activeLegInTransit
+    ? [...operationStopRows].slice(0, operationStopRows.findIndex((entry:any)=>entry.stopId===activeOperationStop.stopId)).filter((entry:any)=>entry.complete).slice(-1)[0]
+    : null;
   const activeWarehouseOriginId = activeLegInTransit
     ? String(previousCompletedStop?.stop?.destinationWarehouseId || previousCompletedStop?.stop?.destinationWarehouseName || previousCompletedStop?.stop?.id ||
-      selectedSourceWarehouse?.sourceWarehouseId || selectedSourceWarehouse?.warehouseId || selectedSourceWarehouse?.sourceWarehouseName || "")
+      selectedWarehouseTransfers[0]?.sourceWarehouseId || selectedWarehouseTransfers[0]?.warehouseId || selectedWarehouseTransfers[0]?.sourceWarehouseName || "")
     : "";
   const activeWarehouseDestinationId = activeLegInTransit
     ? String(activeOperationStop?.stop?.destinationWarehouseId || activeOperationStop?.stop?.destinationWarehouseName || activeOperationStop?.stop?.id || "")
@@ -816,9 +819,6 @@ export default function DeliveryPickupRoutesPage() {
         return markerWarehouseId === activeWarehouseOriginId || markerWarehouseId === activeWarehouseDestinationId;
       })
     : selectedWarehouseRouteMarkers;
-  const previousCompletedStop = activeLegInTransit
-    ? [...operationStopRows].slice(0, operationStopRows.findIndex((entry:any)=>entry.stopId===activeOperationStop.stopId)).filter((entry:any)=>entry.complete).slice(-1)[0]
-    : null;
   const activeLegOrigin = previousCompletedStop?.stop || selectedSourceWarehouse;
   const activeLegDestination = activeOperationStop?.stop;
   const getMapPointForWarehouse = (item:any, kind:"source"|"destination") => {
@@ -832,9 +832,27 @@ export default function DeliveryPickupRoutesPage() {
   const activeLegPoints = activeLegInTransit
     ? [getMapPointForWarehouse(activeLegOrigin,"source"),getMapPointForWarehouse(activeLegDestination,"destination")].filter(Boolean) as {lat:number;lng:number}[]
     : [];
-  const selectedWarehouseRouteDisplayPoints = activeLegInTransit && activeLegPoints.length===2
-    ? activeLegPoints
-    : fullWarehouseRouteDisplayPoints;
+  // Before collection, route from the partner's live GPS position to the
+  // source warehouse and then through each ordered destination. Once a leg is
+  // in transit, route from the current GPS position to only that active stop.
+  const livePartnerRoutePoint = partnerLiveLocation && isPlausibleWarehousePoint(partnerLiveLocation)
+    ? {lat:Number(partnerLiveLocation.lat),lng:Number(partnerLiveLocation.lng)}
+    : null;
+  const selectedWarehouseRouteDisplayPoints = activeLegInTransit
+    ? (livePartnerRoutePoint && activeLegPoints.length===2
+        ? [livePartnerRoutePoint,activeLegPoints[1]]
+        : activeLegPoints)
+    : (livePartnerRoutePoint
+        ? [livePartnerRoutePoint,...fullWarehouseRouteDisplayPoints]
+        : fullWarehouseRouteDisplayPoints);
+  const warehouseMapMarkersWithPartner = livePartnerRoutePoint
+    ? [...warehouseMapMarkersForDisplay.filter((marker:any)=>marker.markerType!=="partner"),{
+        id:"warehouse-partner-live",lat:livePartnerRoutePoint.lat,lng:livePartnerRoutePoint.lng,
+        title:"Your current location",markerType:"partner",roles:["partner"],color:"#2563eb",
+        label:"YOU",info:"Current delivery partner GPS location",
+        routeKeys:[selectedWarehouseRoute?.key||""],
+      }]
+    : warehouseMapMarkersForDisplay;
   const selectedWarehouseRouteDisplayPointsKey = selectedWarehouseRouteDisplayPoints
     .map((point:any)=>point.lat+","+point.lng).join("|");
   // Native Google Maps directions give the transfer map the same road-route
@@ -1556,7 +1574,7 @@ export default function DeliveryPickupRoutesPage() {
               <InteractiveMap
                 center={selectedWarehouseRouteDisplayPoints[0] || {lat:11.0,lng:78.0}}
                 zoom={7}
-                markers={warehouseMapMarkersForDisplay}
+                markers={warehouseMapMarkersWithPartner}
                 route={selectedWarehouseRouteDisplayPoints}
                 height="100%"
                 className="h-full min-h-[420px] w-full"
