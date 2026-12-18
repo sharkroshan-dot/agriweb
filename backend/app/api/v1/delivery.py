@@ -5567,9 +5567,36 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         order_id = str(order.get("_id") or "")
         source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or order.get("fulfillmentWarehouseId") or "")
         destination_id = str(order.get("destinationWarehouseId") or "")
-        if not ObjectId.is_valid(order_id) or not ObjectId.is_valid(source_id) or not ObjectId.is_valid(destination_id) or source_id == destination_id:
+        if not ObjectId.is_valid(order_id):
             continue
         if order_id in known_order_ids:
+            continue
+
+        # Farmer-fulfillment orders can be assigned after the source warehouse
+        # has physically received stock, while older parent order documents may
+        # not contain sourceWarehouseId / warehouseId. Recover the real source
+        # from the source-side Incoming Stock receipt before dropping the
+        # assignment; otherwise the warehouse sees Partner Assigned but the
+        # delivery partner never receives the route card.
+        if not ObjectId.is_valid(source_id):
+            incoming_rows = await MongoDB.get_collection("incoming_stock").find({
+                "orderId": {"$in": [ObjectId(order_id), order_id]},
+                "deletedAt": {"$in": [None, False, ""]},
+                "status": {"$in": [
+                    "received", "quality_check", "quality_passed",
+                    "ready_to_store", "stored", "approved",
+                ]},
+            }).sort("updatedAt", -1).to_list(length=100)
+            source_candidates = [
+                str(incoming.get("warehouseId") or incoming.get("sourceWarehouseId") or "")
+                for incoming in incoming_rows
+            ]
+            source_id = next((candidate for candidate in source_candidates if ObjectId.is_valid(candidate)), "")
+        if not ObjectId.is_valid(source_id) or not ObjectId.is_valid(destination_id) or source_id == destination_id:
+            logger.warning(
+                "Skipping assigned warehouse transfer order %s for partner %s: source=%s destination=%s",
+                order.get("orderNumber") or order_id, current_user.get("_id"), source_id, destination_id,
+            )
             continue
         existing = await legs.find_one({
             "orderId": ObjectId(order_id),
