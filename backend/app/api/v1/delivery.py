@@ -5752,16 +5752,25 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     active_hubs = await fulfillment_hubs.find({
         "deletedAt": {"$in": [None, False, ""]},
     }, {"_id": 1, "name": 1, "warehouseId": 1, "linkedWarehouseId": 1, "associatedWarehouseId": 1}).to_list(length=5000)
+    # In this project Local Hub accounts are also represented in the
+    # warehouses collection (with isLocalFulfillmentHub=True). Include those
+    # IDs as well; otherwise a hub warehouse-login can be mistaken for a
+    # physical destination warehouse simply because it shares a district.
+    active_hub_warehouses = await MongoDB.get_collection("warehouses").find({
+        "isLocalFulfillmentHub": True,
+        "deletedAt": {"$in": [None, False, ""]},
+    }, {"_id": 1, "name": 1, "warehouseName": 1, "hubName": 1}).to_list(length=5000)
     local_hub_ids = set()
     local_hub_names = set()
-    for hub in active_hubs:
+    for hub in [*active_hubs, *active_hub_warehouses]:
         for field in ("_id", "warehouseId", "linkedWarehouseId", "associatedWarehouseId"):
             value = hub.get(field)
             if value is not None:
                 local_hub_ids.add(str(value).strip().lower())
-        hub_name = str(hub.get("name") or "").strip().lower()
-        if hub_name:
-            local_hub_names.add(" ".join(hub_name.split()))
+        for name_field in ("name", "warehouseName", "hubName"):
+            hub_name = str(hub.get(name_field) or "").strip().lower()
+            if hub_name:
+                local_hub_names.add(" ".join(hub_name.split()))
 
     def _is_local_hub_destination(row):
         # The dedicated Local Hub workflow stores its warehouse transfer rows
