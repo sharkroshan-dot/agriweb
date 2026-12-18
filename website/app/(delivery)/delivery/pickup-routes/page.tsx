@@ -770,7 +770,10 @@ export default function DeliveryPickupRoutesPage() {
   const activeOperationAssigned=activeOperationStop?.assigned||[];
   const activeOperationCollected=activeOperationStop?.collected||[];
   const activeOperationInTransit=activeOperationStop?.inTransit||[];
-  const sourceCollectionPending=operationAssignedCount>0&&operationCollectedCount===0&&operationInTransitCount===0&&operationArrivedCount===0;
+  // Any still-assigned orders are outstanding source collections, even when
+  // other orders in this same multi-destination route are already in transit
+  // or have arrived. Confirm only those remaining orders; never reset progress.
+  const sourceCollectionPending=operationAssignedCount>0;
   const sourceCollectionOrders=operationWarehouseTransfers.filter((item:any)=>item.status==="assigned");
   const completedOperationStops=operationStopRows.filter((x:any)=>x.complete).length;
   const operationRouteComplete=operationStopRows.length>0&&completedOperationStops===operationStopRows.length;
@@ -1484,8 +1487,6 @@ export default function DeliveryPickupRoutesPage() {
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}><CheckCircle2 className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":collected_at_source")?"Confirming collection…":`Confirm Source Collection · ${sourceCollectionOrders.length} orders`}</Button>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
-                  ) : activeOperationAssigned.length>0 ? (
-                    <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationAssigned,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>Start Transfer to Stop {operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · {getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · {activeOperationAssigned.length} orders</Button>
                   ) : activeOperationInTransit.length>0 ? (
                     <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
                   ) : null}
