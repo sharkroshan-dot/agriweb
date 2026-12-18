@@ -5380,6 +5380,9 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
     warehouse_rows = await warehouse_transfers.find({
         "deletedAt": {"$in": [None, False, ""]},
+        # Local Hub assignments are served by /me/farmer-fulfillment-hub-transfers.
+        # Exclude them here even though Local Hubs are stored in the warehouses collection.
+        "destinationFacilityType": {"$ne": "local_hub"},
         "status": {"$in": ["assigned", "collected_at_source", "in_transit", "arrived_at_destination", "received_at_destination", "completed"]},
         "$or": [
             {"transferTeamUserId": {"$in": assigned_user_values}},
