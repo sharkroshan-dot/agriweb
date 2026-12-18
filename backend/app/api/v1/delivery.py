@@ -6220,8 +6220,12 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         if not b2b:
             raise HTTPException(status_code=404, detail="Assigned warehouse transfer not found")
         current = str(b2b.get("transferPartnerStatus") or "assigned")
-        if transfer_status == "started":
+        if transfer_status == "collected_at_source":
             if current != "assigned":
+                raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current}")
+            next_status, time_field = "collected_at_source", "sourceCollectedAt"
+        elif transfer_status == "started":
+            if current not in ("assigned", "collected_at_source"):
                 raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
             next_status, time_field = "in_transit", "transferPartnerStartedAt"
         else:
@@ -6251,7 +6255,10 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 ]},
                 status_guard,
             ]},
-            {"$set": {"transferPartnerStatus": next_status, time_field: now, "updatedAt": now}},
+            {"$set": {
+                "transferPartnerStatus": next_status, time_field: now, "updatedAt": now,
+                **({"sourceCollectionConfirmed": True, "sourceCollectedAt": now} if transfer_status == "collected_at_source" else {}),
+            }},
         )
         if not result.modified_count:
             # Return the persisted state when another request already applied
@@ -6260,7 +6267,7 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
             latest_status = str((latest or {}).get("transferPartnerStatus") or "")
             if latest_status != next_status:
                 raise HTTPException(status_code=409, detail=f"B2B transfer status could not be updated (current transfer status: {latest_status or 'assigned'}). Refresh and try again.")
-        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
+        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B source collection confirmed" if transfer_status == "collected_at_source" else "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
         return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
     current = str(leg.get("status") or "").strip().lower()
     assigned_aliases = {
