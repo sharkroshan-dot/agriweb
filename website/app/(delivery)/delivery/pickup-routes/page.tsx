@@ -619,11 +619,16 @@ export default function DeliveryPickupRoutesPage() {
     if (!isPlausibleWarehousePoint(source) || destinations.some((point:any)=>!isPlausibleWarehousePoint(point))) return [];
     // Begin the driving route at the partner's current/last reported GPS
     // position, then visit the source warehouse before the destination stops.
-    const origin = displayedPartnerLocation &&
-      distanceBetweenWarehousePointsKm(displayedPartnerLocation, source) > 0.05
-      ? [displayedPartnerLocation, source]
-      : [source];
-    return [...origin,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
+    const sourceCollectionStillRequired = selectedWarehouseTransfers.some((item:any)=>
+      ["assigned","partner_assigned","destination_warehouse_transfer_assigned","destination_warehouse_partner_assigned"].includes(String(item.status||"").toLowerCase())
+    );
+    // Do not route a resumed partner backwards to the source warehouse after
+    // every order has already been collected. If some assigned orders remain,
+    // retain the source as a stop for those outstanding collections.
+    const routeStops = sourceCollectionStillRequired ? [source,...destinations] : destinations;
+    const origin = displayedPartnerLocation ? [displayedPartnerLocation,...routeStops] :
+      sourceCollectionStillRequired ? routeStops : [source,...destinations];
+    return origin.map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
   })();
   const selectedWarehouseRoutePointsKey = selectedWarehouseRoutePoints.map((point:any)=>point.lat+","+point.lng).join("|");
   // Keep the map marker order aligned with the selected route: source first,
