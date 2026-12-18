@@ -6043,6 +6043,31 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         if transfer_status == "collected_at_source":
             if current_status != "assigned":
                 raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current_status}")
+            # A partner must be physically at the source warehouse before
+            # confirming collection. The frontend guard is only convenience;
+            # enforce the same rule on the server to prevent remote status changes.
+            source_id = str(warehouse_transfer.get("sourceWarehouseId") or warehouse_transfer.get("warehouseId") or "")
+            source_warehouse = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(source_id)}) if ObjectId.is_valid(source_id) else None
+            live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one({"partnerUserId": str(current_user["_id"])})
+            if source_warehouse and live_location:
+                updated_at = live_location.get("updatedAt")
+                if updated_at and (datetime.utcnow() - updated_at).total_seconds() > 180:
+                    raise HTTPException(status_code=409, detail="Your GPS location is stale. Refresh live location at the source warehouse and try again.")
+                accuracy = live_location.get("accuracy")
+                if accuracy is not None and float(accuracy) > 150:
+                    raise HTTPException(status_code=409, detail="GPS accuracy is too low to confirm source collection. Wait for a better GPS signal.")
+                source_location = source_warehouse.get("location") or source_warehouse.get("coordinates") or {}
+                source_coordinates = source_location.get("coordinates") if isinstance(source_location, dict) else source_location if isinstance(source_location, (list, tuple)) else None
+                source_lat = source_lon = None
+                if isinstance(source_coordinates, (list, tuple)) and len(source_coordinates) >= 2:
+                    source_lon, source_lat = float(source_coordinates[0]), float(source_coordinates[1])
+                if source_lat is None or source_lon is None:
+                    source_lat = (source_location.get("lat", source_location.get("latitude")) if isinstance(source_location, dict) else None) or source_warehouse.get("latitude", source_warehouse.get("lat"))
+                    source_lon = (source_location.get("lng", source_location.get("lon", source_location.get("longitude")) if isinstance(source_location, dict) else None) or source_warehouse.get("longitude", source_warehouse.get("lng", source_warehouse.get("lon")))
+                if source_lat is not None and source_lon is not None:
+                    distance_km = _haversine_km(float(live_location.get("latitude")), float(live_location.get("longitude")), float(source_lat), float(source_lon))
+                    if distance_km is not None and distance_km > 2:
+                        raise HTTPException(status_code=409, detail=f"Travel to the source warehouse before confirming collection. Your current GPS position is {distance_km:.1f} km away.")
             next_status, time_field = "collected_at_source", "sourceCollectedAt"
         elif transfer_status == "started":
             if current_status != "collected_at_source":
