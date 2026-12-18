@@ -5785,6 +5785,23 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             item["status"] = "in_transit"
         elif raw_transfer_status == "destination_warehouse_arrived_pending_receipt":
             item["status"] = "arrived_at_destination"
+        # Physical arrival and destination receipt are separate facts. Read the
+        # destination Incoming Stock record so the partner route can show whether
+        # the warehouse has actually accepted the shipment without hiding it.
+        item["destinationReceiptStatus"] = "pending"
+        order_id_for_receipt = str(item.get("orderId") or "")
+        destination_id_for_receipt = str(item.get("destinationWarehouseId") or item.get("targetWarehouseId") or "")
+        if ObjectId.is_valid(order_id_for_receipt) and ObjectId.is_valid(destination_id_for_receipt):
+            incoming_rows = await MongoDB.get_collection("incoming_stock").find({
+                "warehouseId": {"$in": [ObjectId(destination_id_for_receipt), destination_id_for_receipt]},
+                "orderId": {"$in": [ObjectId(order_id_for_receipt), order_id_for_receipt]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }).to_list(length=100)
+            receipt_statuses = {str(row.get("status") or "").strip().lower() for row in incoming_rows}
+            if receipt_statuses & {"received", "quality_check", "quality_passed", "ready_to_store", "stored", "approved"}:
+                item["destinationReceiptStatus"] = "received"
+            elif "rejected" in receipt_statuses:
+                item["destinationReceiptStatus"] = "issue_reported"
         item["isEventOrder"] = bool(item.get("isEventOrder") or item.get("eventRequestId"))
         order_id = str(row.get("orderId") or row.get("eventRequestId") or "")
         order = await order_repository.get_by_id(order_id) if order_id else None
