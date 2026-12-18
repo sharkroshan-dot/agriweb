@@ -5361,6 +5361,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         "status": {"$in": [
             "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
             "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+            "collected_at_source", "source_collection_confirmed",
             "in_transit", "started", "destination_warehouse_in_transit",
             "destination_warehouse_transfer_in_transit", "arrived_at_destination",
             "destination_warehouse_arrived_pending_receipt",
@@ -5379,7 +5380,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
     warehouse_rows = await warehouse_transfers.find({
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["assigned", "in_transit", "arrived_at_destination"]},
+        "status": {"$in": ["assigned", "collected_at_source", "in_transit", "arrived_at_destination"]},
         "$or": [
             {"transferTeamUserId": {"$in": assigned_user_values}},
             {"transferTeamId": {"$in": assigned_profile_values}},
@@ -5717,7 +5718,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             continue
         # Reuse the same status buttons as existing warehouse transfer routes.
         partner_status = str(b2b.get("transferPartnerStatus") or "assigned")
-        if partner_status not in ("assigned", "in_transit", "arrived_at_destination"):
+        if partner_status not in ("assigned", "collected_at_source", "in_transit", "arrived_at_destination"):
             partner_status = "assigned"
         rows.append({
             "_id": b2b["_id"],
@@ -5778,6 +5779,8 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
         }:
             item["status"] = "assigned"
+        elif raw_transfer_status in {"collected_at_source", "source_collection_confirmed"}:
+            item["status"] = "collected_at_source"
         elif raw_transfer_status in {
             "started", "destination_warehouse_in_transit",
             "destination_warehouse_transfer_in_transit",
@@ -5785,6 +5788,23 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             item["status"] = "in_transit"
         elif raw_transfer_status == "destination_warehouse_arrived_pending_receipt":
             item["status"] = "arrived_at_destination"
+        # Physical arrival and destination receipt are separate facts. Read the
+        # destination Incoming Stock record so the partner route can show whether
+        # the warehouse has actually accepted the shipment without hiding it.
+        item["destinationReceiptStatus"] = "pending"
+        order_id_for_receipt = str(item.get("orderId") or "")
+        destination_id_for_receipt = str(item.get("destinationWarehouseId") or item.get("targetWarehouseId") or "")
+        if ObjectId.is_valid(order_id_for_receipt) and ObjectId.is_valid(destination_id_for_receipt):
+            incoming_rows = await MongoDB.get_collection("incoming_stock").find({
+                "warehouseId": {"$in": [ObjectId(destination_id_for_receipt), destination_id_for_receipt]},
+                "orderId": {"$in": [ObjectId(order_id_for_receipt), order_id_for_receipt]},
+                "deletedAt": {"$in": [None, False, ""]},
+            }).to_list(length=100)
+            receipt_statuses = {str(row.get("status") or "").strip().lower() for row in incoming_rows}
+            if receipt_statuses & {"received", "quality_check", "quality_passed", "ready_to_store", "stored", "approved"}:
+                item["destinationReceiptStatus"] = "received"
+            elif "rejected" in receipt_statuses:
+                item["destinationReceiptStatus"] = "issue_reported"
         item["isEventOrder"] = bool(item.get("isEventOrder") or item.get("eventRequestId"))
         order_id = str(row.get("orderId") or row.get("eventRequestId") or "")
         order = await order_repository.get_by_id(order_id) if order_id else None
@@ -5991,7 +6011,7 @@ async def update_my_warehouse_transfer_live_location(
 @router.put("/me/farmer-fulfillment-warehouse-transfers/{transfer_id}/status")
 async def update_my_farmer_fulfillment_warehouse_transfer_status(
     transfer_id: str,
-    transfer_status: str = Query(..., alias="status", pattern="^(started|arrived_at_destination)$"),
+    transfer_status: str = Query(..., alias="status", pattern="^(collected_at_source|started|arrived_at_destination)$"),
     current_user: dict = Depends(get_current_user),
 ):
     """Partner records departure and physical arrival at the destination warehouse."""
@@ -6020,8 +6040,12 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
     })
     if warehouse_transfer:
         current_status = str(warehouse_transfer.get("status") or "").strip().lower()
-        if transfer_status == "started":
+        if transfer_status == "collected_at_source":
             if current_status != "assigned":
+                raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current_status}")
+            next_status, time_field = "collected_at_source", "sourceCollectedAt"
+        elif transfer_status == "started":
+            if current_status not in ("assigned", "collected_at_source"):
                 raise HTTPException(status_code=409, detail=f"Cannot start warehouse transfer from status {current_status}")
             next_status, time_field = "in_transit", "startedAt"
         else:
@@ -6035,17 +6059,17 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 "$set": {
                     "status": next_status,
                     "transferStatus": (
-                        "destination_warehouse_transfer_in_transit"
-                        if transfer_status == "started"
+                        "source_collection_confirmed" if transfer_status == "collected_at_source"
+                        else "destination_warehouse_transfer_in_transit" if transfer_status == "started"
                         else "destination_warehouse_arrived_pending_receipt"
                     ),
                     time_field: now,
-                    **({"transferStartedAt": now} if transfer_status == "started" else {"transferArrivedAtDestination": now}),
+                    **({"sourceCollectionConfirmed": True, "sourceCollectedAt": now} if transfer_status == "collected_at_source" else {"transferStartedAt": now} if transfer_status == "started" else {"transferArrivedAtDestination": now}),
                     "updatedAt": now,
                 },
                 "$push": {"routeTimeline": {
                     "status": next_status,
-                    "label": "Transfer started" if transfer_status == "started" else "Arrived at destination warehouse",
+                    "label": "Source collection confirmed" if transfer_status == "collected_at_source" else "Transfer started" if transfer_status == "started" else "Arrived at destination warehouse",
                     "recordedAt": now,
                     "recordedBy": str(current_user["_id"]),
                 }},
@@ -6057,7 +6081,23 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 raise HTTPException(status_code=409, detail="Warehouse transfer status changed. Refresh and try again.")
         order_id = str(warehouse_transfer.get("orderId") or "")
         if ObjectId.is_valid(order_id):
-            if transfer_status == "started":
+            if transfer_status == "collected_at_source":
+                await order_repository.update({"_id": ObjectId(order_id)}, {
+                    "transferStatus": "source_collection_confirmed",
+                    "warehouseFulfillmentStage": "source_collection_confirmed",
+                    "sourceCollectionConfirmed": True,
+                    "sourceCollectedAt": now,
+                    "updatedAt": now,
+                })
+                outgoing_collection = MongoDB.get_collection("outgoing_stock")
+                await outgoing_collection.update_many(
+                    {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                     "warehouseId": {"$in": [warehouse_transfer.get("sourceWarehouseId"), str(warehouse_transfer.get("sourceWarehouseId"))]},
+                     "deletedAt": {"$in": [None, False, ""]}},
+                    {"$set": {"status": "collected_at_source", "transferStatus": "source_collection_confirmed",
+                              "sourceCollectionConfirmed": True, "sourceCollectedAt": now, "updatedAt": now}},
+                )
+            elif transfer_status == "started":
                 await order_repository.update({"_id": ObjectId(order_id)}, {
                     "transferStatus": "destination_warehouse_transfer_in_transit",
                     "warehouseFulfillmentStage": "destination_warehouse_transfer_in_transit",
@@ -6183,8 +6223,12 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         if not b2b:
             raise HTTPException(status_code=404, detail="Assigned warehouse transfer not found")
         current = str(b2b.get("transferPartnerStatus") or "assigned")
-        if transfer_status == "started":
+        if transfer_status == "collected_at_source":
             if current != "assigned":
+                raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current}")
+            next_status, time_field = "collected_at_source", "sourceCollectedAt"
+        elif transfer_status == "started":
+            if current not in ("assigned", "collected_at_source"):
                 raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
             next_status, time_field = "in_transit", "transferPartnerStartedAt"
         else:
@@ -6214,7 +6258,10 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 ]},
                 status_guard,
             ]},
-            {"$set": {"transferPartnerStatus": next_status, time_field: now, "updatedAt": now}},
+            {"$set": {
+                "transferPartnerStatus": next_status, time_field: now, "updatedAt": now,
+                **({"sourceCollectionConfirmed": True, "sourceCollectedAt": now} if transfer_status == "collected_at_source" else {}),
+            }},
         )
         if not result.modified_count:
             # Return the persisted state when another request already applied
@@ -6223,21 +6270,26 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
             latest_status = str((latest or {}).get("transferPartnerStatus") or "")
             if latest_status != next_status:
                 raise HTTPException(status_code=409, detail=f"B2B transfer status could not be updated (current transfer status: {latest_status or 'assigned'}). Refresh and try again.")
-        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
+        return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B source collection confirmed" if transfer_status == "collected_at_source" else "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
         return {"success": True, "data": {"id": transfer_id, "status": next_status, "isB2BOrder": True}, "message": "B2B transfer started" if transfer_status == "started" else "B2B transfer arrival recorded. Destination warehouse receipt is required."}
     current = str(leg.get("status") or "").strip().lower()
     assigned_aliases = {
         "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
         "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
     }
+    collected_aliases = {"collected_at_source", "source_collection_confirmed"}
     in_transit_aliases = {
         "in_transit", "started", "destination_warehouse_in_transit",
         "destination_warehouse_transfer_in_transit",
     }
-    if transfer_status == "started":
+    if transfer_status == "collected_at_source":
         if current not in assigned_aliases:
+            raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current}")
+        next_status, time_field, allowed_current = "collected_at_source", "sourceCollectedAt", assigned_aliases
+    elif transfer_status == "started":
+        if current not in assigned_aliases | collected_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
-        next_status, time_field, allowed_current = "in_transit", "startedAt", assigned_aliases
+        next_status, time_field, allowed_current = "in_transit", "startedAt", assigned_aliases | collected_aliases
     else:
         if current not in in_transit_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot confirm destination arrival from status {current}")
@@ -6254,10 +6306,31 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 {"assignedTransferPartnerId": {"$in": partner_assignment_values}},
             ],
         },
-        {"$set": {"status": next_status, time_field: now, "updatedAt": now}},
+        {"$set": {
+            "status": next_status, time_field: now, "updatedAt": now,
+            **({"sourceCollectionConfirmed": True, "sourceCollectedAt": now} if transfer_status == "collected_at_source" else {}),
+        }},
     )
     if not result.modified_count:
         raise HTTPException(status_code=409, detail="Transfer status changed. Refresh and try again.")
+    if transfer_status == "collected_at_source":
+        order_id = str(leg.get("orderId") or "")
+        if ObjectId.is_valid(order_id):
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "transferStatus": "source_collection_confirmed",
+                "warehouseFulfillmentStage": "source_collection_confirmed",
+                "sourceCollectionConfirmed": True,
+                "sourceCollectedAt": now,
+                "updatedAt": now,
+            })
+            outgoing_collection = MongoDB.get_collection("outgoing_stock")
+            await outgoing_collection.update_many(
+                {"orderId": {"$in": [ObjectId(order_id), order_id]},
+                 "warehouseId": {"$in": [leg.get("sourceWarehouseId"), str(leg.get("sourceWarehouseId"))]},
+                 "deletedAt": {"$in": [None, False, ""]}},
+                {"$set": {"status": "collected_at_source", "transferStatus": "source_collection_confirmed",
+                          "sourceCollectionConfirmed": True, "sourceCollectedAt": now, "updatedAt": now}},
+            )
     if transfer_status == "arrived_at_destination":
         order_id = str(leg.get("orderId") or "")
         if ObjectId.is_valid(order_id):
