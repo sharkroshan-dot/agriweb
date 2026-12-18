@@ -403,7 +403,10 @@ export default function DeliveryPickupRoutesPage() {
   const allPickupJobs = marketplaceQ.data?.data?.openJobs || [];
   const allAcceptedPickupJobs = marketplaceQ.data?.data?.acceptedJobs || [];
   const allHubTransfers = hubTransfersQ.data?.data?.transfers || [];
-  const allWarehouseTransfers = (warehouseTransfersQ.data?.data?.transfers || []).map((item: any) => {
+  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).map((item: any) => {
+    const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
+    return [key, item] as const;
+  })).values()).map((item: any) => {
     const rawStatus = String(item?.status || "").trim().toLowerCase();
     const status = [
       "partner_assigned", "destination_warehouse_transfer_assigned",
@@ -533,6 +536,18 @@ export default function DeliveryPickupRoutesPage() {
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
   const storedPartnerLocation = selectedWarehouseTransfers.map((item:any)=>getStoredPartnerPoint(item)).find(Boolean) || null;
   const displayedPartnerLocation = partnerLiveLocation || storedPartnerLocation;
+  const sourceWarehousePoint = (() => {
+    const first = selectedWarehouseTransfers[0] || {};
+    const id = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
+    const district = getWarehouseDistrict(first, "source");
+    return getWarehousePointForTransfer(first, "source", warehouseMapCoordinates[getWarehouseMapCoordinateKey(id, district)]);
+  })();
+  const liveDistanceToSourceKm = partnerLiveLocation && sourceWarehousePoint
+    ? distanceBetweenWarehousePointsKm(partnerLiveLocation, sourceWarehousePoint)
+    : null;
+  // Collection confirmation is a physical handover action. Require a fresh
+  // browser GPS fix within 2 km of the source warehouse before enabling it.
+  const canConfirmSourceCollection = Boolean(partnerLiveLocation && liveDistanceToSourceKm !== null && liveDistanceToSourceKm <= 2 && (partnerLiveLocation.accuracy == null || partnerLiveLocation.accuracy <= 150));
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const groupWarehouseDestinationStops = (items:any[]) => {
@@ -763,7 +778,7 @@ export default function DeliveryPickupRoutesPage() {
   const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const operationCollectedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="collected_at_source").length;
   const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
-  const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>item.status==="arrived_at_destination" && item.destinationReceiptStatus!=="received").length;
+  const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status||"").toLowerCase()) && item.destinationReceiptStatus!=="received").length;
   const operationArrivedCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status))).length;
   const rawOperationDestinationStops = groupWarehouseDestinationStops(operationWarehouseTransfers);
   const operationDestinationStops = sortWarehouseStopsByWorkflow(rawOperationDestinationStops);
@@ -986,9 +1001,15 @@ export default function DeliveryPickupRoutesPage() {
   const actOnWarehouseGroup = async (group:any[], status:"collected_at_source"|"started"|"arrived_at_destination", groupKey:string) => {
     const eligible = group.filter((transfer:any) =>
       status === "collected_at_source" ? transfer.status === "assigned"
-        : status === "started" ? ["collected_at_source","assigned"].includes(transfer.status)
+        : status === "started" ? transfer.status === "collected_at_source"
         : transfer.status === "in_transit"
     );
+    if (status === "collected_at_source" && !canConfirmSourceCollection) {
+      toast.error(liveDistanceToSourceKm === null
+        ? "Source collection can only be confirmed after live GPS reaches the source warehouse. Enable location access and refresh the route."
+        : "Travel to the source warehouse before confirming collection. Current distance: " + liveDistanceToSourceKm.toFixed(1) + " km.");
+      return;
+    }
     if (!eligible.length || warehouseBulkBusy) return;
     setWarehouseBulkBusy(groupKey + ":" + status);
     const failures:string[] = [];
@@ -1495,13 +1516,13 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                   <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Navigation className="h-4 w-4"/>Next Operation</p>
-                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination transport legs have arrived. "+operationReceiptPendingCount+" order(s) remain visible pending destination warehouse receipt.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record physical arrival. Destination receipt is a separate warehouse action.":sourceCollectionPending?"Confirm collection of the assigned orders at "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+" before starting destination transfers.":activeOperationCollected.length?"Source collection is confirmed. Start the next leg to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next destination")+".":activeOperationAssigned.length?"Confirm source collection before departure.":"Waiting for the next eligible destination transfer."}</p>
+                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination transport legs have physically arrived. "+operationReceiptPendingCount+" order(s) remain visible until destination warehouse receipt is confirmed.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record physical arrival. Destination warehouse receipt is a separate action.":activeOperationCollected.length&&!sourceCollectionPending?"Source collection is complete. Start the transfer to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next unfinished destination")+".":sourceCollectionPending?canConfirmSourceCollection?"You are within "+(liveDistanceToSourceKm??0).toFixed(1)+" km of "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+". Confirm collection for the "+sourceCollectionOrders.length+" remaining assigned order(s).":"Travel to "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+(liveDistanceToSourceKm!==null?" · "+liveDistanceToSourceKm.toFixed(1)+" km away":". Live GPS is required")+". Confirm collection only after arriving at the source.":activeOperationCollected.length?"Source collection is confirmed. Start the next destination leg.":activeOperationAssigned.length?"Travel to the source warehouse to collect the assigned orders.":"Waiting for the next eligible transfer operation."}</p>
                 </div>
                 <div className="space-y-2 border-t pt-3">
                   {activeOperationInTransit.length>0 ? (
                     <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
                   ) : sourceCollectionPending ? (
-                    <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}><CheckCircle2 className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":collected_at_source")?"Confirming collection…":`Confirm Source Collection · ${sourceCollectionOrders.length} orders`}</Button>
+                    <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy || !canConfirmSourceCollection} onClick={()=>void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}><CheckCircle2 className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":collected_at_source")?"Confirming collection…":canConfirmSourceCollection?`Confirm Source Collection · ${sourceCollectionOrders.length} orders`:liveDistanceToSourceKm!==null?`Travel to Source · ${liveDistanceToSourceKm.toFixed(1)} km away`:"Waiting for Live GPS at Source"}</Button>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
                   ) : null}
@@ -1513,7 +1534,7 @@ export default function DeliveryPickupRoutesPage() {
           </div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.9fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b py-3"><CardTitle className="text-base">Route & Orders</CardTitle><p className="text-xs text-slate-500">Source collection followed by numbered destination stops.</p></CardHeader><CardContent className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-              {selectedWarehouseRoute?<><div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><Badge className="bg-emerald-700">S · Source</Badge><p className="font-bold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-600">{operationAssignedCount>0?operationAssignedCount+" order(s) awaiting source collection":operationCollectedCount>0?operationCollectedCount+" order(s) collected at source":"Source collection recorded for the active transfer orders"}</p></div>
+              {selectedWarehouseRoute?<><div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><Badge className="bg-emerald-700">S · Source</Badge><p className="font-bold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-600">{operationAssignedCount>0?operationAssignedCount+" order(s) awaiting source collection":operationCollectedCount>0?operationCollectedCount+" order(s) collected at source":"Source collection recorded for the active transfer orders"}</p>{sourceCollectionPending&&<p className="mt-1 text-xs font-semibold text-amber-800">{liveDistanceToSourceKm!==null?"Partner is "+liveDistanceToSourceKm.toFixed(1)+" km from this source.":"Live GPS is required to confirm collection."}</p>}</div>
                 <div className="space-y-3">
                   {workflowOrderedDestinationStops.map((stop:any,i:number)=>{
                     const stopKey=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
