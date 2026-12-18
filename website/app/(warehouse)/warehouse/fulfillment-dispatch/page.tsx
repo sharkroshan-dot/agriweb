@@ -293,6 +293,7 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   // Receipt completes the inbound warehouse leg. It is the start of route
   // classification here, not a transfer that is still in progress.
   if(isCurrentDestinationReceipt(x))return "Ready for Dispatch";
+  if(x.source==="farmer"&&x.physicalReceiptConfirmed!==true)return "Not Dispatch Ready";
   if(isLocalHubTransfer){
     const transferStatus=norm(x.transferStatus||x.localHubTransferStatus||x.warehouseFulfillmentStage);
     if(destinationLegStatus==="received_at_destination" || ["received_at_local_hub","local_hub_received","received"].includes(transferStatus))return "Received at Destination";
@@ -526,7 +527,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         || (!destinationReceipt&&["destination_warehouse_received","received_at_destination"].includes(state))
       );
     if(o.source==="farmer"&&o.qualityApproved!==true)return false;
-    if(o.source==="farmer"&&o.route==="inter_district")return !alreadyProgressed&&o.dispatchStatus!=="Delivered"&&!["delivered","completed"].includes(norm(o.orderStatus))&&o.dispatchStatus==="Ready for Dispatch";
+    if(o.source==="farmer"&&o.route==="inter_district")return o.physicalReceiptConfirmed===true&&!destinationReceipt&&!alreadyProgressed&&o.dispatchStatus!=="Delivered"&&!["delivered","completed"].includes(norm(o.orderStatus))&&o.dispatchStatus==="Ready for Dispatch";
     return isBulkEligible(o)&&!alreadyProgressed;
   };
   const isBulkEligible=(o:any)=>{
@@ -545,8 +546,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const eligibleSelectedDispatchOrders=selectedDispatchOrders.filter(isSelectableForOperations);
   const blockedSelectedDispatchOrders=selectedDispatchOrders.filter((o:any)=>!isSelectableForOperations(o));
   const visibleEligibleDispatchOrders=filtered.filter(isSelectableForOperations);
-  const selectedInterDistrictFarmerOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.source==="farmer"&&o.route==="inter_district"&&(["","awaiting_team_assignment"].includes(destinationLegStatus(o))||isCurrentDestinationReceipt(o)));
-  const selectedInterDistrictOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.route==="inter_district"&&(o.source==="warehouse"||selectedInterDistrictFarmerOrders.some((farmerOrder:any)=>farmerOrder.id===o.id)));
+  const selectedInterDistrictOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.route==="inter_district");
   const openTransferPartnerAssignment=(ordersToAssign:any[])=>{
     const eligibleOrders=ordersToAssign.filter(isSelectableForOperations);
     if(!eligibleOrders.length){
@@ -575,25 +575,30 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     });
     return [...grouped.entries()].map(([key,group])=>({key,name:group.name,items:group.items,quantity:group.items.reduce((sum:number,o:any)=>sum+orderQuantity(o),0),warehouse:destinationWarehouses.find((w:any)=>normDistrict(w.district)===normDistrict(group.items[0] ? orderDestinationDistrict(group.items[0]) : ""))||null,warehouseMatchCount:destinationWarehouses.filter((w:any)=>normDistrict(w.district)===normDistrict(group.items[0] ? orderDestinationDistrict(group.items[0]) : "")).length}));
   },[selectedInterDistrictOrders,destinationWarehouses]);
+  const assignableTransferGroups=transferPreparationGroups.filter((group:any)=>group.warehouseMatchCount===1&&group.warehouse);
+  const assignableTransferOrders=assignableTransferGroups.flatMap((group:any)=>group.items);
+  const unassignableTransferGroups=transferPreparationGroups.filter((group:any)=>group.warehouseMatchCount!==1||!group.warehouse);
   const assignSelectedTransferTeams=async()=>{
     if(!selectedInterDistrictOrders.length){toast.error("Select inter-district orders that still need a transfer partner");return;}
-    for(const group of transferPreparationGroups){
-      if(destinationWarehousesQuery.isLoading){toast.error("Wait while active destination warehouses are loaded");return;}
-      if(group.warehouseMatchCount!==1||!group.warehouse){toast.error(group.warehouseMatchCount>1?"Multiple active warehouses are registered for "+group.items[0]?.district+". Correct the warehouse records before processing.":"There is no warehouse for this order in "+group.items[0]?.district+". This order cannot be processed.");return;}
+    if(destinationWarehousesQuery.isLoading){toast.error("Wait while active destination warehouses are loaded");return;}
+    if(!assignableTransferGroups.length){toast.error("No selected orders have exactly one active destination warehouse. Configure the warehouse before assigning partners.");return;}
+    for(const group of assignableTransferGroups){
       const teamId=transferTeamByGroup[group.key];
       if(!teamId){toast.error("Choose a transfer pickup team for "+group.name);return;}
       const team=teams.find((t:any)=>t.id===teamId);
       if(!team||Number(team.capacity||0)<group.quantity){toast.error("Selected team does not have enough capacity for "+group.name);return;}
     }
     setWorking("assign-transfer-groups");
-    let assigned=0;let dispatched=0;const errors:string[]=[];const skipped:string[]=[];let hadConflict=false;
+    let assigned=0;let dispatched=0;const errors:string[]=[];
+    const skipped:string[]=unassignableTransferGroups.flatMap((group:any)=>group.items.map((order:any)=>(order.orderNumber||order.id)+" ("+(group.warehouseMatchCount>1?"multiple active destination warehouses":"no active destination warehouse")+")"));
+    let hadConflict=false;
     // Re-read the authoritative transfer queue immediately before writes.
     // The page refresh interval is not sufficient protection against a transfer
     // starting in another session while this assignment dialog remains open.
     let latestById=new Map<string,any>();
     let latestWarehouseById=new Map<string,any>();
     let latestWarehouseByOrderNumber=new Map<string,any>();
-    if(selectedInterDistrictOrders.some((order:any)=>order.source==="warehouse")){
+    if(assignableTransferOrders.some((order:any)=>order.source==="warehouse")){
       try{
         const latestResponse=await outgoingQuery.refetch({throwOnError:true});
         const latestOutgoing=latestResponse.data?.data?.outgoing||[];
@@ -622,7 +627,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         return;
       }
     }
-    if(selectedInterDistrictOrders.some((order:any)=>order.source==="farmer")){
+    if(assignableTransferOrders.some((order:any)=>order.source==="farmer")){
       try{
         const latestResponse=await api.get("/warehouse/me/farmer-fulfillment-transfers");
         const latestPayload=latestResponse?.data||latestResponse;
@@ -636,7 +641,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     }
     const warehouseOrderKey=(order:any)=>String(order.orderId||order.orderNumber||order.id);
     const warehouseOrdersToAssign=new Set<string>();
-    for(const order of selectedInterDistrictOrders.filter((item:any)=>item.source==="warehouse")){
+    for(const order of assignableTransferOrders.filter((item:any)=>item.source==="warehouse")){
       const latest=latestWarehouseById.get(String(order.orderId||""))||latestWarehouseByOrderNumber.get(String(order.orderNumber||""));
       if(!latest){
         skipped.push((order.orderNumber||order.id)+" (not found in the latest outgoing queue)");
@@ -654,7 +659,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     // This mirrors the single-order readiness audit and prevents a multi-select
     // batch from assigning only its first few orders before a later one fails.
     try{
-      const warehouseOrders=selectedInterDistrictOrders.filter((order:any)=>order.source==="warehouse"&&warehouseOrdersToAssign.has(warehouseOrderKey(order)));
+      const warehouseOrders=assignableTransferOrders.filter((order:any)=>order.source==="warehouse"&&warehouseOrdersToAssign.has(warehouseOrderKey(order)));
       await Promise.all(warehouseOrders.map(async(order:any)=>{
         if(!order.orderId||!isDatabaseId(order.orderId))throw new Error((order.orderNumber||order.id)+": customer order database ID is missing or invalid");
         const response=await api.get("/warehouse/me/orders/"+encodeURIComponent(order.orderId)+"/fulfillment-check");
@@ -681,16 +686,28 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       toast.error(error?.response?.data?.detail?.message||error?.response?.data?.detail||error?.message||"Packing verification failed. No transfer partners were assigned.");
       return;
     }
-    for(const group of transferPreparationGroups){
+    for(const group of assignableTransferGroups){
       const teamId=transferTeamByGroup[group.key];
-      const warehouseOrders=group.items.filter((order:any)=>order.source==="warehouse"&&warehouseOrdersToAssign.has(warehouseOrderKey(order)));
-      if(warehouseOrders.length){
+      const ordersToAssign=group.items.filter((order:any)=>
+        order.source==="warehouse"&&warehouseOrdersToAssign.has(warehouseOrderKey(order))
+      );
+      for(const order of group.items.filter((item:any)=>item.source==="farmer")){
+        const latest=latestById.get(String(order.id));
+        if(!latest){
+          skipped.push((order.orderNumber||order.id)+" (not found in latest transfer queue)");
+          continue;
+        }
+        const legStatus=destinationLegStatus(latest);
+        if(["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)){
+          skipped.push((order.orderNumber||order.id)+" ("+legStatus.replace(/_/g," ")+")");
+          continue;
+        }
+        ordersToAssign.push(order);
+      }
+      if(ordersToAssign.length){
         try{
-          // Use the canonical bulk transfer-leg endpoint for warehouse orders.
-          // The old per-outgoing endpoint performs a separate dispatch operation
-          // and can reject otherwise valid multi-order batches with HTTP 409.
           const response=await api.post("/warehouse/me/warehouse-fulfillment-transfers/assign-partner",{
-            orders:warehouseOrders.map((order:any)=>({
+            orders:ordersToAssign.map((order:any)=>({
               orderId:order.orderId,
               deliveryPartnerId:teamId,
               destinationWarehouseId:String(group.warehouse?.id||group.warehouse?._id||""),
@@ -698,39 +715,14 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
           });
           const payload=response?.data??response;
           const result=payload?.data??payload;
-          const count=Number(result?.count??result?.assignments?.length??warehouseOrders.length);
+          const count=Number(result?.count??result?.assignments?.length??ordersToAssign.length);
           assigned+=count;
         }catch(e:any){
           const detail=e?.response?.data?.detail;
-          const message=typeof detail==="string"?detail:detail?.message||e?.message||"Bulk transfer partner assignment failed";
+          const message=typeof detail==="string"?detail:detail?.message||e?.message||"Transfer partner assignment failed";
           hadConflict=hadConflict||e?.status===409;
-          errors.push(warehouseOrders.map((order:any)=>order.orderNumber||order.id).join(", ")+": "+message);
+          errors.push(ordersToAssign.map((order:any)=>order.orderNumber||order.id).join(", ")+": "+message);
         }
-      }
-      for(const order of group.items.filter((item:any)=>item.source==="farmer")){
-        try{
-          const latest=latestById.get(String(order.id));
-          if(!latest){
-            skipped.push((order.orderNumber||order.id)+" (not found in latest transfer queue)");
-            continue;
-          }
-          const legStatus=destinationLegStatus(latest);
-          if(["in_transit","arrived_at_destination","received_at_destination","assigned"].includes(legStatus)){
-            skipped.push((order.orderNumber||order.id)+" ("+legStatus.replace(/_/g," ")+")");
-            continue;
-          }
-          if(legStatus==="awaiting_team_assignment"){
-            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
-            await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
-          }else{
-            if(!latest.destinationWarehouseId){
-              await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-warehouse");
-            }
-            await api.post("/warehouse/me/farmer-fulfillment/"+order.id+"/dispatch-to-destination");
-            await api.put("/warehouse/me/farmer-fulfillment/"+order.id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:teamId}});
-          }
-          assigned++;
-        }catch(e:any){errors.push((order.orderNumber||order.id)+": "+(e?.message||"assignment failed"));}
       }
     }
     setWorking("");
@@ -749,7 +741,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       toast.error("No transfer partner was assigned. These orders are no longer eligible for transfer assignment: "+skipped.slice(0,4).join("; "));
       return;
     }
-    if(skipped.length)toast.success("Assigned "+assigned+" transfer partner(s). Already assigned or started orders were left unchanged: "+skipped.slice(0,3).join("; "));
+    if(skipped.length)toast.success("Assigned "+assigned+" transfer partner(s). Some selected orders were left unchanged: "+skipped.slice(0,3).join("; "));
     else if(dispatched)toast.success("Assigned the selected transfer partner and dispatched "+dispatched+" order(s) to the destination warehouse.");
     else toast.success("Assigned the selected transfer partner for "+assigned+" order(s).");
     setTransferPreparationOpen(false);
@@ -1008,7 +1000,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                 <div className="flex shrink-0 items-center gap-3"><Badge className="border border-emerald-200 bg-white px-3 py-2 text-emerald-800">Selected Orders: {selectedInterDistrictOrders.length}</Badge><button type="button" aria-label="Close transfer partner assignment" title="Close" onClick={()=>setTransferPreparationOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-full text-slate-500 transition hover:bg-white hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"><X className="h-4 w-4"/></button></div>
               </div>
               <div className="space-y-4 p-4 sm:p-5">
-                <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs leading-5 text-blue-900">Orders are grouped by the customer's delivery district. Each group is assigned to the active destination warehouse serving that district; orders cannot proceed if there is not exactly one match.</div>
+                <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs leading-5 text-blue-900">Orders are grouped by the customer's delivery district. Only groups with exactly one active destination warehouse can be assigned. Other orders remain unchanged and can be processed after their warehouse is configured.</div>
                 {transferPreparationGroups.map((group:any)=>{
                   const teamId=transferTeamByGroup[group.key]||"";
                   const eligibleTeams=teams.filter((team:any)=>Number(team.capacity||0)>=group.quantity);
@@ -1018,7 +1010,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                       <div><h4 className="text-sm font-bold text-slate-950">{group.name}</h4><p className="mt-1 text-xs text-slate-600">{group.items.length} order(s) · {group.quantity.toLocaleString()} kg total</p></div>
                       <Badge className={"border-0 "+(group.warehouseMatchCount===1?"bg-emerald-100 text-emerald-800":"bg-rose-100 text-rose-800")}>{group.warehouseMatchCount===1?"Active destination warehouse":"Cannot process"}</Badge>
                     </div>
-                    {group.warehouseMatchCount!==1&&<p className="mx-3 mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800">{group.warehouseMatchCount>1?"More than one active warehouse is registered in this district. Keep exactly one active destination warehouse.":"There is no active warehouse serving this delivery district."}</p>}
+                    {group.warehouseMatchCount!==1&&<p className="mx-3 mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800">{destinationWarehousesQuery.isLoading?"Checking active warehouses for this district…":group.warehouseMatchCount>1?"More than one active warehouse is registered in this district. Keep exactly one active destination warehouse before assigning a partner.":"There is no active warehouse serving this delivery district. Configure an active destination warehouse before assigning a partner."}</p>}
                     <div className="overflow-x-auto p-3">
                       <table className="w-full min-w-[680px] border-collapse text-left text-xs">
                         <thead><tr className="bg-slate-50 text-slate-700"><th className="border border-slate-200 px-3 py-2">#</th><th className="border border-slate-200 px-3 py-2">Order Number</th><th className="border border-slate-200 px-3 py-2">Customer / Buyer</th><th className="border border-slate-200 px-3 py-2">Products</th><th className="border border-slate-200 px-3 py-2">Quantity</th><th className="border border-slate-200 px-3 py-2">Delivery District</th></tr></thead>
@@ -1026,16 +1018,16 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                       </table>
                     </div>
                     <div className="grid gap-3 border-t border-slate-200 bg-slate-50/60 p-4 md:grid-cols-[minmax(220px,1fr)_repeat(2,minmax(120px,0.42fr))]">
-                      <div><label htmlFor={"transfer-team-"+group.key} className="mb-1.5 block text-xs font-semibold text-slate-800">Transfer Partner <span className="text-rose-600">*</span></label><select id={"transfer-team-"+group.key} aria-label={"Transfer partner for "+group.name} className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs" value={teamId} onChange={e=>setTransferTeamByGroup(v=>({...v,[group.key]:e.target.value}))}><option value="">{eligibleTeams.length?"Select approved partner with sufficient capacity":"No approved partner has sufficient capacity"}</option>{eligibleTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} ({team.vehicleNumber||team.vehicle})</option>)}</select></div>
+                      <div><label htmlFor={"transfer-team-"+group.key} className="mb-1.5 block text-xs font-semibold text-slate-800">Transfer Partner <span className="text-rose-600">*</span></label>{group.warehouseMatchCount===1&&group.warehouse?<select id={"transfer-team-"+group.key} aria-label={"Transfer partner for "+group.name} className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs" value={teamId} onChange={e=>setTransferTeamByGroup(v=>({...v,[group.key]:e.target.value}))}><option value="">{eligibleTeams.length?"Select approved partner with sufficient capacity":"No approved partner has sufficient capacity"}</option>{eligibleTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} ({team.vehicleNumber||team.vehicle})</option>)}</select>:<div aria-disabled="true" className="flex h-10 items-center rounded-lg border border-slate-200 bg-slate-100 px-3 text-xs text-slate-500">{destinationWarehousesQuery.isLoading?"Checking destination warehouse…":"Partner assignment unavailable until one active destination warehouse is configured."}</div>}</div>
                       <div className="rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2"><p className="text-[10px] text-emerald-800">Vehicle / Capacity</p><p className="mt-1 text-xs font-bold text-emerald-950">{selectedTeam?selectedTeam.vehicleNumber||selectedTeam.vehicle:"Select a partner"}</p>{selectedTeam&&<p className="mt-0.5 text-[10px] text-emerald-800">{Number(selectedTeam.capacity).toLocaleString()} kg available</p>}</div>
                       <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2"><p className="text-[10px] text-blue-800">Transfer Quantity</p><p className="mt-1 text-xs font-bold text-blue-950">{group.quantity.toLocaleString()} kg</p><p className="mt-0.5 text-[10px] text-blue-800">Capacity required for this group</p></div>
-                      {!eligibleTeams.length&&<p className="text-xs text-amber-800 md:col-span-3">No approved transfer partner has enough registered capacity for this group.</p>}
+                      {group.warehouseMatchCount===1&&group.warehouse&&!eligibleTeams.length&&<p className="text-xs text-amber-800 md:col-span-3">No approved transfer partner has enough registered capacity for this group.</p>}
                     </div>
                   </section>;
                 })}
                 <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="rounded-lg border border-emerald-100 bg-emerald-50 px-4 py-3 text-xs text-emerald-950"><p className="font-bold">Transfer Summary</p><p className="mt-1">Warehouses: {transferPreparationGroups.length} <span className="mx-2">|</span> Orders: {selectedInterDistrictOrders.length} <span className="mx-2">|</span> Total Quantity: {selectedInterDistrictOrders.reduce((sum:number,o:any)=>sum+orderQuantity(o),0).toLocaleString()} kg</p></div>
-                  <div className="flex flex-col-reverse gap-2 sm:flex-row"><Button type="button" variant="outline" onClick={()=>setTransferPreparationOpen(false)}>Cancel</Button><Button type="button" className="bg-emerald-700 text-white hover:bg-emerald-800" disabled={!!busy||destinationWarehousesQuery.isLoading||teamsQuery.isLoading||transferPreparationGroups.some((g:any)=>g.warehouseMatchCount!==1||!g.warehouse||!transferTeamByGroup[g.key]||!teams.some((t:any)=>t.id===transferTeamByGroup[g.key]&&Number(t.capacity||0)>=g.quantity))} onClick={assignSelectedTransferTeams}>{busy==="assign-transfer-groups"?"Assigning partners…":<><Truck className="mr-2 h-4 w-4"/>Confirm Partner Assignment</>}</Button></div>
+                  <div className="rounded-lg border border-emerald-100 bg-emerald-50 px-4 py-3 text-xs text-emerald-950"><p className="font-bold">Transfer Summary</p><p className="mt-1">Assignable warehouses: {assignableTransferGroups.length} <span className="mx-2">|</span> Orders to assign: {assignableTransferOrders.length} <span className="mx-2">|</span> Total Quantity: {assignableTransferOrders.reduce((sum:number,o:any)=>sum+orderQuantity(o),0).toLocaleString()} kg</p>{unassignableTransferGroups.length>0&&<p className="mt-1 text-amber-800">{unassignableTransferGroups.reduce((sum:number,group:any)=>sum+group.items.length,0)} order(s) without one active destination warehouse will be skipped.</p>}</div>
+                  <div className="flex flex-col-reverse gap-2 sm:flex-row"><Button type="button" variant="outline" onClick={()=>setTransferPreparationOpen(false)}>Cancel</Button><Button type="button" className="bg-emerald-700 text-white hover:bg-emerald-800" disabled={!!busy||destinationWarehousesQuery.isLoading||teamsQuery.isLoading||!assignableTransferGroups.length||assignableTransferGroups.some((g:any)=>!transferTeamByGroup[g.key]||!teams.some((t:any)=>t.id===transferTeamByGroup[g.key]&&Number(t.capacity||0)>=g.quantity))} onClick={assignSelectedTransferTeams}>{busy==="assign-transfer-groups"?"Assigning partners…":<><Truck className="mr-2 h-4 w-4"/>Confirm Partner Assignment</>}</Button></div>
                 </div>
               </div>
             </div>
@@ -1052,6 +1044,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
           {selected.route!=="route_review"&&<section className="mb-3 rounded-xl border border-slate-200 bg-white p-3">
             <div className="mb-2 flex items-center justify-between gap-2"><h3 className="text-xs font-bold text-slate-900">Route Operations</h3><span className="text-[10px] font-medium text-slate-500">{selected.routeDistanceKm!=null&&Number.isFinite(Number(selected.routeDistanceKm))?Number(selected.routeDistanceKm).toFixed(1)+" km from current warehouse":"Distance not calculated"}</span></div>
             {selected.source==="farmer"&&selected.qualityApproved!==true&&<p className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] leading-4 text-amber-900">Waiting for complete physical receipt and approved quality check. Dispatch operations unlock after QC passes.</p>}
+            {selected.source==="farmer"&&selected.route==="inter_district"&&selected.physicalReceiptConfirmed!==true&&<div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] leading-4 text-amber-900">Confirm physical receipt for every packed shipment line before assigning a transfer partner. <a href="/warehouse/incoming" className="ml-1 font-semibold text-emerald-800 underline underline-offset-2">Open Incoming Stock</a></div>}
             {selected.source==="warehouse"&&<p className="mb-2 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-[10px] leading-4 text-blue-900">Warehouse customer orders enter routing after quality approval and packing verification.</p>}
             <ol className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">{ROUTE_OPERATION_STEPS[selected.route].map((step,index)=><li key={step} className="flex min-w-0 items-start gap-2 text-[10px] leading-4 text-slate-700"><span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[9px] font-bold text-emerald-800">{index+1}</span><span>{step}</span></li>)}</ol>
           </section>}

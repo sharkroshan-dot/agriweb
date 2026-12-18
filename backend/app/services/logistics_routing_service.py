@@ -896,26 +896,35 @@ async def _create_standard_farmer_pickup(order: Dict[str, Any], warehouse: Dict[
     incoming_collection = MongoDB.get_collection("incoming_stock")
     warehouse_id = warehouse["_id"]
     farmer_id = order.get("farmerId") or order.get("farmer_id")
+    order_id = order["_id"]
+    existing_rows = await incoming_collection.find({
+        "orderId": {"$in": [order_id, str(order_id)]},
+        "warehouseId": {"$in": [warehouse_id, str(warehouse_id)]},
+        "sourceMode": "farmer_fulfillment_transfer",
+        "deletedAt": None,
+    }).to_list(length=1000)
     for item in order.get("items") or []:
         quantity = float(item.get("quantity") or 0)
         if quantity <= 0:
             continue
-        existing = await incoming_collection.find_one({
-            "orderId": order["_id"],
-            "warehouseId": warehouse_id,
-            "productId": item.get("productId"),
-            "sourceMode": "farmer_fulfillment_transfer",
-            "deletedAt": None,
-        })
+        product_id = item.get("productId") or item.get("product_id")
+        variant_id = item.get("variantId") or item.get("variant_id")
+        existing = next(
+            (
+                row for row in existing_rows
+                if str(row.get("productId") or row.get("product_id") or "") == str(product_id or "")
+                and str(row.get("variantId") or row.get("variant_id") or "") == str(variant_id or "")
+            ),
+            None,
+        )
         if existing:
             continue
-        product_id = item.get("productId")
         if product_id and ObjectId.is_valid(str(product_id)):
             product_id = ObjectId(str(product_id))
         incoming = {
             "warehouseId": warehouse_id,
             "productId": product_id,
-            "variantId": ObjectId(str(item["variantId"])) if item.get("variantId") and ObjectId.is_valid(str(item["variantId"])) else None,
+            "variantId": ObjectId(str(variant_id)) if variant_id and ObjectId.is_valid(str(variant_id)) else None,
             "productName": item.get("productName") or item.get("name") or "Product",
             "quantity": quantity,
             "quantityReceived": 0,
@@ -943,6 +952,7 @@ async def _create_standard_farmer_pickup(order: Dict[str, Any], warehouse: Dict[
         }
         inserted = await incoming_collection.insert_one(incoming)
         incoming["_id"] = inserted.inserted_id
+        existing_rows.append(incoming)
         await ensure_collection_job(
             incoming,
             collection_type="packed_orders_transfer",

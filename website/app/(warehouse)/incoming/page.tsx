@@ -1397,7 +1397,7 @@ export default function WarehouseIncomingPage() {
         params: {
           quantity: Number(receiveForm.quantity),
           usableQuantity: Number(receiveForm.usableQuantity),
-          quality_check: "pending",
+          quality_check: isFarmerPacked ? "passed" : "pending",
           notes: receiveForm.notes.trim() || undefined,
         },
       });

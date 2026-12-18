@@ -141,6 +141,76 @@ def _normalized_transfer_statuses(*records: Dict[str, Any]) -> set:
     }
 
 
+def _is_farmer_fulfillment_transfer_order(order: Dict[str, Any]) -> bool:
+    """Recognize Farmer Fulfillment across current and legacy field variants."""
+    fulfillment_method = str(
+        order.get("fulfillmentMethod")
+        or order.get("fulfillment_method")
+        or order.get("fulfillmentType")
+        or order.get("fulfillment_route")
+        or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    source_mode = str(order.get("sourceMode") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    route_type = str(order.get("farmerFulfillmentRouteType") or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+    if fulfillment_method in {
+        "farmer",
+        "farm_direct",
+        "farmer_fulfillment",
+        "farmer_fulfillment_transfer",
+        "farmer_to_warehouse",
+    }:
+        return True
+    if logistics_mode.startswith("farmer_to_"):
+        return True
+    if source_mode in {
+        "farmer_fulfillment",
+        "farmer_fulfillment_transfer",
+        "farmer_to_source_warehouse",
+    }:
+        return True
+    if route_type.startswith("farmer_") or route_type.startswith("inter_district"):
+        return bool(order.get("farmerId") or order.get("sourceFarmerId") or order.get("collectionId"))
+    return bool(order.get("farmerId") or order.get("farmerName") or order.get("sourceFarmerId"))
+
+
+def _is_farmer_inter_district_transfer_order(
+    order: Dict[str, Any],
+    has_farmer_receipt: bool = False,
+) -> bool:
+    if not _is_farmer_fulfillment_transfer_order(order) and not has_farmer_receipt:
+        return False
+
+    logistics_mode = str(order.get("logisticsMode") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    route_types = {
+        str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for value in (
+            order.get("warehouseTransferRouteCategory"),
+            order.get("routeCategory"),
+            order.get("warehouseRouteCategory"),
+            order.get("farmerFulfillmentRouteType"),
+        )
+    }
+
+    has_explicit_inter_district_route = (
+        "source_warehouse_to_destination_warehouse" in logistics_mode
+        or bool(route_types.intersection({
+            "inter_district",
+            "inter_district_transfer",
+            "destination_warehouse",
+            "warehouse_transfer",
+            "long_distance",
+        }))
+    )
+    if has_explicit_inter_district_route:
+        return True
+
+    source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "").strip()
+    destination_id = str(order.get("destinationWarehouseId") or "").strip()
+    return bool(has_farmer_receipt and source_id and destination_id and source_id != destination_id)
+
+
 def _preferred_transfer_status(*records: Dict[str, Any]) -> str:
     statuses = _normalized_transfer_statuses(*records)
     if statuses.intersection({
@@ -645,6 +715,29 @@ async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) 
         ])
 
     collections = await warehouse_collection_repository.get_by_order(order_id)
+    known_collection_ids = {str(collection.get("_id")) for collection in collections if collection.get("_id")}
+    # Older collection jobs may link by order number rather than orders._id.
+    for order_number in order_numbers:
+        legacy_collections = await warehouse_collection_repository.find_many({
+            "$and": [
+                {"$or": [
+                    {"warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                    {"sourceWarehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]}},
+                ]},
+                {"deletedAt": None},
+                {"$or": [
+                    {"orderNumber": order_number},
+                    {"orderNo": order_number},
+                ]},
+            ],
+        }, skip=0, limit=100)
+        collections.extend(
+            collection for collection in legacy_collections
+            if collection.get("_id") and str(collection["_id"]) not in known_collection_ids
+        )
+        known_collection_ids.update(
+            str(collection["_id"]) for collection in legacy_collections if collection.get("_id")
+        )
     collection_ids = [collection["_id"] for collection in collections if collection.get("_id")]
     if collection_ids:
         link_clauses.append({
@@ -679,6 +772,98 @@ async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) 
             or str(row.get("collectionId") or "") in packed_collection_ids
         )
     ]
+
+
+def _farmer_fulfillment_receipt_summary(
+    order: Dict[str, Any],
+    incoming: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    received_statuses = {"received", "stored"}
+    quality_passes = {"passed", "pass", "approved", "accepted", "good", "ok"}
+
+    def line_key(row: Dict[str, Any]) -> tuple:
+        product = row.get("productId") or row.get("product_id") or row.get("productName") or row.get("name") or ""
+        variant = row.get("variantId") or row.get("variant_id") or ""
+        return str(product).strip().casefold(), str(variant).strip().casefold()
+
+    def numeric_value(row: Dict[str, Any], fields: tuple) -> Optional[float]:
+        value = next((row.get(field) for field in fields if row.get(field) is not None), None)
+        if value is None:
+            return None
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            return None
+
+    def positive_value(row: Dict[str, Any], fields: tuple) -> Optional[float]:
+        for field in fields:
+            value = numeric_value(row, (field,))
+            if value is not None and value > 0:
+                return value
+        return None
+
+    def received_amount(row: Dict[str, Any]) -> Optional[float]:
+        row_status = str(row.get("status") or "").strip().lower()
+        if row_status not in received_statuses:
+            return None
+        expected = positive_value(row, ("quantity", "expectedQuantity", "plannedQuantity", "declaredQuantity")) or 0.0
+        received = numeric_value(row, (
+            "quantityReceived", "receivedQuantity", "actualReceivedQuantity",
+            "actualQuantityReceived", "receivedQty", "usableQuantity",
+        ))
+        if received is None:
+            received = expected
+        return received if expected > 0 and received + 1e-9 >= expected else None
+
+    order_items = order.get("items") if isinstance(order.get("items"), list) else []
+    expected_by_line: Dict[tuple, float] = {}
+    for item in order_items:
+        key = line_key(item)
+        quantity = positive_value(item, ("quantity", "orderedQuantity", "packedQuantity", "actualPackedQuantity"))
+        if not key[0] or quantity is None or quantity <= 0:
+            expected_by_line = {}
+            break
+        expected_by_line[key] = expected_by_line.get(key, 0.0) + quantity
+
+    if not incoming:
+        return None
+    if not expected_by_line:
+        complete_rows = [row for row in incoming if received_amount(row) is not None]
+        if len(complete_rows) != len(incoming):
+            return None
+        return {
+            "receipts": complete_rows,
+            "quantity": sum(received_amount(row) or 0.0 for row in complete_rows),
+        }
+
+    candidates = []
+    for row in incoming:
+        key = line_key(row)
+        amount = received_amount(row)
+        if amount is not None and key in expected_by_line:
+            candidates.append((row, key, amount))
+
+    candidates.sort(
+        key=lambda candidate: (
+            str(candidate[0].get("qualityCheck") or candidate[0].get("quality_check") or "").strip().lower()
+            in quality_passes,
+            bool(candidate[0].get("collectionId")),
+        ),
+        reverse=True,
+    )
+    remaining = dict(expected_by_line)
+    receipts = []
+    quantity = 0.0
+    for row, key, amount in candidates:
+        allocated = min(amount, remaining[key])
+        if allocated <= 0:
+            continue
+        receipts.append(row)
+        quantity += allocated
+        remaining[key] -= allocated
+    if any(value > 1e-9 for value in remaining.values()):
+        return None
+    return {"receipts": receipts, "quantity": quantity}
 
 
 @router.get("/me/destination-warehouses")
@@ -7755,18 +7940,18 @@ async def dispatch_farmer_fulfillment_to_destination(
         }, {"$set": {"transferStatus": "destination_warehouse_transfer_pending", "updatedAt": now}})
         return {"success": True, "data": {"orderId": order_id, "orderNumber": event_number, "status": leg_status, "destinationWarehouseId": destination_id, "isEventOrder": True}, "message": "Bulk/Event destination transfer manifest created. Assign an approved pickup team before dispatch."}
 
-    if str(order.get("logisticsMode") or "") != "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner":
-        raise HTTPException(status_code=404, detail="Inter-district farmer fulfillment order not found")
     source_id = str(order.get("sourceWarehouseId") or order.get("warehouseId") or "")
     destination_id = str(order.get("destinationWarehouseId") or "")
     warehouse_id = str(warehouse["_id"])
+    incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+    if not _is_farmer_inter_district_transfer_order(order, has_farmer_receipt=bool(incoming)):
+        raise HTTPException(status_code=404, detail="Inter-district farmer fulfillment order not found")
     if not destination_id or source_id == destination_id:
         raise HTTPException(status_code=400, detail="A different destination warehouse must be assigned before dispatch")
     if warehouse_id != source_id:
         raise HTTPException(status_code=403, detail="Only the assigned source warehouse can dispatch this order")
     # No capacity confirmation is required for immediate Farmer Fulfillment handoff.
     # Still require physical receipt of the full sealed shipment at the source warehouse.
-    incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
     def _complete_transfer_receipt(row: dict) -> bool:
         receipt_status = str(row.get("status") or "").strip().lower()
         received = next(
@@ -12939,7 +13124,8 @@ async def get_my_outgoing_stock(
             or order.get("farmerFulfillmentRouteType") or ""
         ).strip().lower().replace("-", "_").replace(" ", "_")
         if destination_district_for_lookup and route_for_destination_lookup in {
-            "inter_district", "inter_district_transfer", "long_distance"
+            "inter_district", "inter_district_transfer", "destination_warehouse",
+            "warehouse_transfer", "long_distance",
         }:
             district_cache_key = normalize_collection_district(destination_district_for_lookup) or destination_district_for_lookup.casefold()
             if district_cache_key not in destination_warehouse_cache:
@@ -15525,22 +15711,18 @@ async def assign_warehouse_transfer_partners(
         if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
             raise HTTPException(status_code=409, detail=f"{profile.get('name') or 'Selected partner'} is currently unavailable")
 
-        is_farmer_fulfillment = str(order.get("logisticsMode") or "").strip().lower() == "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner"
+        is_farmer_fulfillment = _is_farmer_fulfillment_transfer_order(order)
         if is_farmer_fulfillment:
             incoming = await _get_farmer_fulfillment_incoming_rows(order, source_id)
             if not incoming:
                 raise HTTPException(status_code=409, detail=f"Confirm Incoming Stock receipt for {order.get('orderNumber') or order_id} before assigning its transfer partner")
-            for receipt in incoming:
-                receipt_status = str(receipt.get("status") or "").strip().lower()
-                received = next((receipt.get(key) for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty") if receipt.get(key) is not None), None)
-                expected = float(receipt.get("quantity") or receipt.get("expectedQuantity") or receipt.get("plannedQuantity") or 0)
-                if received is None:
-                    received = expected if receipt_status in ("received", "stored") else 0
-                if receipt_status not in ("received", "stored") or float(received or 0) + 1e-9 < expected:
-                    raise HTTPException(status_code=409, detail=f"Complete physical receipt for {order.get('orderNumber') or order_id} before assigning its transfer partner")
+            receipt_summary = _farmer_fulfillment_receipt_summary(order, incoming)
+            if not receipt_summary:
+                raise HTTPException(status_code=409, detail=f"Complete physical receipt for every ordered product on {order.get('orderNumber') or order_id} before assigning its transfer partner")
+            incoming = receipt_summary["receipts"]
             if not farmer_receipts_quality_approved(incoming):
                 raise HTTPException(status_code=409, detail=f"Quality approval is required for {order.get('orderNumber') or order_id} before transfer assignment")
-            quantity = sum(float(row.get("quantityReceived") or row.get("receivedQuantity") or row.get("actualReceivedQuantity") or row.get("actualQuantityReceived") or row.get("receivedQty") or row.get("quantity") or row.get("expectedQuantity") or 0) for row in incoming)
+            quantity = float(receipt_summary["quantity"])
         else:
             reconciliation_lines = []
             transfer_states = _normalized_transfer_statuses(order, *outgoing_rows)
@@ -15621,7 +15803,7 @@ async def assign_warehouse_transfer_partners(
         if quantity <= 0:
             raise HTTPException(status_code=409, detail=f"Shipment quantity is missing for {order.get('orderNumber') or order_id}")
 
-        group_key = partner_id
+        group_key = f"{destination_id}:{partner_id}"
         group_totals[group_key] = group_totals.get(group_key, 0.0) + quantity
         existing_leg = await legs.find_one({
             "orderId": ObjectId(order_id),
@@ -15645,7 +15827,8 @@ async def assign_warehouse_transfer_partners(
         })
 
     # Validate aggregate vehicle capacity per destination/partner before writes.
-    for partner_id, required_weight in group_totals.items():
+    for group_key, required_weight in group_totals.items():
+        partner_id = group_key.rsplit(":", 1)[-1]
         profile = next(row["profile"] for row in prepared if row["partnerId"] == partner_id)
         vehicle_data = {**profile}
         matching_member = next(row["member"] for row in prepared if row["partnerId"] == partner_id)

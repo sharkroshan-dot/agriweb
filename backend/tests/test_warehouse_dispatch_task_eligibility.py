@@ -18,6 +18,9 @@ from app.api.v1.warehouse import (
     _preferred_transfer_status,
     _packing_task_fully_dispatched,
     _reconcile_dispatched_packing_tasks,
+    _is_farmer_fulfillment_transfer_order,
+    _is_farmer_inter_district_transfer_order,
+    _get_farmer_fulfillment_incoming_rows,
 )
 from app.repositories.order_repository import order_repository
 from app.repositories.outgoing_stock_repository import outgoing_stock_repository
@@ -32,6 +35,97 @@ def test_legacy_order_with_matching_warehouse_packing_task_is_dispatchable():
     task = {"orderId": order_id, "warehouseId": warehouse_id}
 
     assert _is_warehouse_dispatch_task(order, task, str(warehouse_id))
+
+
+def test_farmer_transfer_order_recognizes_current_and_legacy_markers():
+    assert _is_farmer_fulfillment_transfer_order({
+        "logisticsMode": "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner",
+    })
+    assert _is_farmer_fulfillment_transfer_order({
+        "fulfillmentMethod": "farmer_fulfillment",
+        "logisticsMode": "",
+    })
+    assert _is_farmer_fulfillment_transfer_order({
+        "sourceMode": "farmer_fulfillment_transfer",
+    })
+    assert _is_farmer_fulfillment_transfer_order({
+        "farmerId": str(ObjectId()),
+    })
+    assert not _is_farmer_fulfillment_transfer_order({
+        "fulfillmentMethod": "warehouse",
+        "logisticsMode": "warehouse_to_destination_warehouse",
+    })
+
+
+def test_farmer_inter_district_transfer_recognizes_legacy_route_fields():
+    assert _is_farmer_inter_district_transfer_order({
+        "fulfillmentMethod": "farmer_fulfillment",
+        "routeCategory": "inter-district",
+    })
+    assert _is_farmer_inter_district_transfer_order({
+        "farmerId": str(ObjectId()),
+        "logisticsMode": "farmer_to_source_warehouse_to_destination_warehouse",
+    })
+    assert not _is_farmer_inter_district_transfer_order({
+        "fulfillmentMethod": "farmer_fulfillment",
+        "routeCategory": "same_district",
+    })
+
+
+def test_farmer_inter_district_transfer_uses_packed_receipt_for_legacy_order():
+    legacy_order = {
+        "sourceWarehouseId": str(ObjectId()),
+        "destinationWarehouseId": str(ObjectId()),
+    }
+
+    assert _is_farmer_inter_district_transfer_order(legacy_order, has_farmer_receipt=True)
+    assert not _is_farmer_inter_district_transfer_order(legacy_order)
+    assert not _is_farmer_inter_district_transfer_order(
+        {**legacy_order, "destinationWarehouseId": legacy_order["sourceWarehouseId"]},
+        has_farmer_receipt=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_farmer_receipt_resolves_collection_linked_by_legacy_order_number(monkeypatch):
+    order_id = str(ObjectId())
+    warehouse_id = str(ObjectId())
+    collection_id = ObjectId()
+    order_number = "ORD-LEGACY-123"
+    collection = {
+        "_id": collection_id,
+        "orderNumber": order_number,
+        "warehouseId": ObjectId(warehouse_id),
+        "collectionType": "packed_orders_transfer",
+        "deletedAt": None,
+    }
+    receipt = {
+        "_id": ObjectId(),
+        "warehouseId": ObjectId(warehouse_id),
+        "orderNumber": order_number,
+        "collectionId": collection_id,
+        "status": "received",
+    }
+    monkeypatch.setattr(
+        warehouse_api.warehouse_collection_repository,
+        "get_by_order",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        warehouse_api.warehouse_collection_repository,
+        "find_many",
+        AsyncMock(return_value=[collection]),
+    )
+    find_receipts = AsyncMock(return_value=[receipt])
+    monkeypatch.setattr(warehouse_api.incoming_stock_repository, "find_many", find_receipts)
+
+    rows = await _get_farmer_fulfillment_incoming_rows(
+        {"_id": ObjectId(order_id), "orderNumber": order_number},
+        warehouse_id,
+    )
+
+    assert rows == [receipt]
+    assert any("collectionId" in clause for clause in find_receipts.await_args.args[0]["$and"][2]["$or"])
 
 
 @pytest.mark.parametrize(

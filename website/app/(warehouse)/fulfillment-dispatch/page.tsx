@@ -8,6 +8,10 @@ import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
 import { Input } from "../../components/ui/input";
 import { api } from "../../lib/api/client";
+import {
+  buildTransferSelectionRows,
+  transferWarehouseGroupKey,
+} from "../../lib/utils/warehouse-transfer-selection";
 
 type Source = "farmer" | "warehouse";
 type Stage = "to_receive" | "to_route" | "partner_assigned" | "in_transfer" | "to_dispatch" | "delivered" | "review";
@@ -757,12 +761,13 @@ export default function FulfillmentDispatchPage() {
       // per order and assigns the matching destination warehouse by district.
       // Build the dialog payload directly from selected IDs and the latest
       // unfiltered source rows, not the currently visible table subset.
-      const selectedOrderKeys = [...selectedIds];
-      const rowsToTransfer = selectedOrderKeys
-        .map((key) => orders.find((row: any) => row.source + ":" + row.id === key) || selectedOrderSnapshots[key])
-        .filter(Boolean);
-      if (rowsToTransfer.length !== selectedOrderKeys.length || rowsToTransfer.length !== selectedRows.length) {
-        setTransferAssignmentError("The selected order list changed while preparing the transfer. Refresh the order list, reselect all orders, and try again.");
+      const rowsToTransfer = buildTransferSelectionRows(selectedIds, orders, selectedOrderSnapshots);
+      if (rowsToTransfer.length !== selectedIds.length) {
+        setTransferAssignmentError("One or more selected orders could not be retained. Refresh the order list, reselect all orders, and try again.");
+        return;
+      }
+      if (rowsToTransfer.some((row: any) => !row.orderId)) {
+        setTransferAssignmentError("A selected order is missing its database order ID. Refresh the order list and try again.");
         return;
       }
       setTransferDialogRows(rowsToTransfer);
@@ -776,18 +781,14 @@ export default function FulfillmentDispatchPage() {
     setWorkflowFrame({ href, title: (selectedSource === "farmer" ? "Farmer Fulfillment" : "Warehouse Outgoing / Dispatch") + " · " + selectedRouteConfig.title });
   };
   const transferRows = transferDialogRows;
-  const transferDistrictForRow = (row: any) => String(
-    row.destinationWarehouseDistrict || row.destinationDistrict || row.deliveryDistrict ||
-    row.customerDistrict || row.district || row.destinationGroup || "Destination district not verified"
-  ).trim();
   const transferGroups = transferRows.reduce((groups: Record<string, any[]>, row: any) => {
-    const district = transferDistrictForRow(row);
-    (groups[district] ||= []).push(row);
+    const groupKey = transferWarehouseGroupKey(row);
+    (groups[groupKey] ||= []).push(row);
     return groups;
   }, {});
   const confirmTransferPartnerAssignment = async () => {
-    const districts = Object.keys(transferGroups);
-    if (!transferRows.length || districts.some((district) => !transferPartnerByDistrict[district])) {
+    const warehouseGroups = Object.keys(transferGroups);
+    if (!transferRows.length || warehouseGroups.some((groupKey) => !transferPartnerByDistrict[groupKey])) {
       setTransferAssignmentError("Select an approved transfer partner for every destination warehouse.");
       return;
     }
@@ -795,8 +796,8 @@ export default function FulfillmentDispatchPage() {
     setTransferAssignmentError("");
     try {
       const orders = transferRows.map((row: any) => {
-        const district = transferDistrictForRow(row);
-        const partnerId = transferPartnerByDistrict[district];
+        const groupKey = transferWarehouseGroupKey(row);
+        const partnerId = transferPartnerByDistrict[groupKey];
         const destinationWarehouseId = row.destinationWarehouseId || row.destinationWarehouse?._id || row.destinationWarehouse?.id || row.assignedDestinationWarehouseId || undefined;
         if (!row.orderId || !partnerId) {
           throw new Error("A selected order is missing its database order ID or partner selection. Refresh the page and try again.");
@@ -1261,8 +1262,8 @@ export default function FulfillmentDispatchPage() {
               <div className="flex shrink-0 items-center gap-2 sm:gap-4"><Badge className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">Selected Orders: {transferRows.length}</Badge><button type="button" aria-label="Close dialog" onClick={() => { setTransferDialogOpen(false); setTransferDialogRows([]); setTransferPartnerByDistrict({}); }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><span className="text-2xl leading-none">×</span></button></div>
             </div>
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
-              {Object.entries(transferGroups).map(([district, rows]: [string, any[]]) => {
-                const selectedPartnerId = transferPartnerByDistrict[district] || "";
+              {Object.entries(transferGroups).map(([groupKey, rows]: [string, any[]]) => {
+                const selectedPartnerId = transferPartnerByDistrict[groupKey] || "";
                 const selectedPartner = transferPartners.find((partner: any) => String(partner.id || partner._id) === selectedPartnerId);
                 const groupQuantityParts = rows.map((row: any) => String(row.quantitySummary || "").match(/([\d,.]+)\s*(.*)/));
                 const groupUnits = [...new Set(groupQuantityParts.filter(Boolean).map((part: any) => String(part[2] || "").trim()).filter(Boolean))];
@@ -1270,10 +1271,11 @@ export default function FulfillmentDispatchPage() {
                   ? groupQuantityParts.reduce((sum: number, part: any) => sum + Number(String(part[1]).replace(/,/g, "")), 0).toLocaleString() + " " + (groupUnits[0] || "")
                   : "See individual orders";
                 const warehouseTitle = rows[0]?.destinationWarehouseName || rows[0]?.destinationWarehouse?.name || rows[0]?.assignedDestinationWarehouseName || rows[0]?.consolidationWarehouseName || (rows[0]?.destinationWarehouseResolutionStatus === "not_found_or_ambiguous" ? "No registered destination warehouse found" : "Destination warehouse name unavailable");
+                const warehouseDistrict = rows[0]?.destinationWarehouseDistrict || rows[0]?.destinationDistrict || rows[0]?.deliveryDistrict || rows[0]?.customerDistrict || rows[0]?.district || "Destination district not verified";
                 return (
-                  <section key={district} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                  <section key={groupKey} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50 to-green-50 px-4 py-3">
-                      <div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700 shadow-sm"><Warehouse className="h-6 w-6"/></div><h3 className="font-bold text-slate-950">{warehouseTitle}<span className="ml-2 font-semibold text-emerald-800">— {district} District</span></h3></div>
+                      <div className="flex min-w-0 items-center gap-3"><div className="rounded-lg bg-white p-2 text-emerald-700 shadow-sm"><Warehouse className="h-6 w-6"/></div><h3 className="font-bold text-slate-950">{warehouseTitle}<span className="ml-2 font-semibold text-emerald-800">— {warehouseDistrict} District</span></h3></div>
                       <Badge className="bg-emerald-700 px-3 py-1.5 text-white">{rows.length} {rows.length === 1 ? "Order" : "Orders"}</Badge>
                     </div>
                     <div className="px-4 py-2 text-xs text-slate-600">
@@ -1288,7 +1290,7 @@ export default function FulfillmentDispatchPage() {
                     </div>
                     <div className="grid gap-3 border-t border-slate-200 bg-slate-50/70 p-4 lg:grid-cols-[1.2fr_1.1fr_.65fr_.65fr] lg:items-end">
                       <label className="block text-xs font-semibold text-slate-700">Transfer Partner <span className="text-rose-600">*</span>
-                        <select value={selectedPartnerId} onChange={(event) => setTransferPartnerByDistrict((current) => ({ ...current, [district]: event.target.value }))} disabled={transferPartnersQuery.isLoading || !transferPartners.length} className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
+                        <select value={selectedPartnerId} onChange={(event) => setTransferPartnerByDistrict((current) => ({ ...current, [groupKey]: event.target.value }))} disabled={transferPartnersQuery.isLoading || !transferPartners.length} className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
                           <option value="">{transferPartnersQuery.isLoading ? "Loading approved partners…" : transferPartners.length ? "Select approved transfer partner" : "No available partners"}</option>
                           {transferPartners.map((partner: any) => <option key={partner.id || partner._id} value={String(partner.id || partner._id)}>{partner.name || "Delivery Partner"}{partner.isAvailable === false ? " (Unavailable)" : " (Available)"}</option>)}
                         </select>
