@@ -5744,6 +5744,27 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "transferVehicle": b2b.get("transferVehicle"),
         })
 
+    # A Local Hub is stored in fulfillment_hubs, not warehouses. Some legacy
+    # transfer rows incorrectly put a hub ID in destinationWarehouseId and omit
+    # destinationFacilityType, so filtering only that field leaks hubs into the
+    # warehouse-to-warehouse route. Resolve canonical hub IDs before returning.
+    fulfillment_hubs = MongoDB.get_collection("fulfillment_hubs")
+    active_hubs = await fulfillment_hubs.find({
+        "isLocalFulfillmentHub": True,
+        "deletedAt": {"$in": [None, False, ""]},
+    }, {"_id": 1, "name": 1}).to_list(length=2000)
+    local_hub_ids = {str(hub.get("_id")) for hub in active_hubs if hub.get("_id") is not None}
+    if local_hub_ids:
+        rows = [
+            row for row in rows
+            if str(
+                row.get("destinationWarehouseId")
+                or row.get("targetWarehouseId")
+                or row.get("toWarehouseId")
+                or ""
+            ) not in local_hub_ids
+        ]
+
     output = []
     seen = set()
     seen_business_orders = set()
