@@ -378,6 +378,7 @@ export function Map({
       const markerStyles: Record<string,{color:string;short:string}> = {
         source: {color:"#15803d",short:"S"},
         destination: {color:"#dc2626",short:"D"},
+        completed: {color:"#15803d",short:"✓"},
         both: {color:"#7c3aed",short:"S/D"},
         partner: {color:"#2563eb",short:"YOU"},
       };
