@@ -5371,9 +5371,17 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
             {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
             {"assignedTransferPartnerId": {"$in": all_partner_values}},
+            # Legacy transfer manifests used these field names before the
+            # current assignment schema was standardized.
+            {"transferTeamUserId": {"$in": all_partner_values}},
+            {"transferTeamId": {"$in": all_partner_values}},
+            {"transferPartnerUserId": {"$in": all_partner_values}},
+            {"transferPartnerId": {"$in": all_partner_values}},
+            {"deliveryPartnerId": {"$in": all_partner_values}},
+            {"partnerId": {"$in": all_partner_values}},
         ],
     }
-    rows = await legs.find(query).sort("assignedAt", -1).to_list(length=200)
+    rows = await legs.find(query).sort("assignedAt", -1).to_list(length=500)
     # Warehouse Fulfillment retail orders use warehouse_order_transfers, not
     # farmer_fulfillment_transfer_legs. Read the canonical warehouse transfer
     # records directly so warehouse-packed orders appear for their assigned partner.
@@ -5544,6 +5552,12 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 {"assignedTransferPartnerId": {"$in": all_partner_values}},
                 {"assignedPartnerUserId": {"$in": all_partner_values}},
                 {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+                {"transferTeamUserId": {"$in": all_partner_values}},
+                {"transferTeamId": {"$in": all_partner_values}},
+                {"transferPartnerUserId": {"$in": all_partner_values}},
+                {"transferPartnerId": {"$in": all_partner_values}},
+                {"deliveryPartnerId": {"$in": all_partner_values}},
+                {"partnerId": {"$in": all_partner_values}},
             ]},
             {"$or": [
                 {"transferStatus": {"$in": [
@@ -5553,6 +5567,12 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                     "destination_warehouse_transfer_pending",
                 ]}},
                 {"warehouseFulfillmentStage": {"$in": [
+                    "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "destination_warehouse_transfer_in_transit", "in_transit",
+                    "destination_warehouse_transfer_pending",
+                ]}},
+                {"status": {"$in": [
                     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
                     "partner_assigned", "assigned", "destination_warehouse_in_transit",
                     "destination_warehouse_transfer_in_transit", "in_transit",
