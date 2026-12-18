@@ -5382,6 +5382,77 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         ],
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=500)
+
+    # Legacy farmer-fulfillment assignments can have a missing/older legType
+    # or keep the lifecycle value in transferStatus / warehouseFulfillmentStage
+    # instead of status. Recover those partner-owned records without requiring
+    # the newer schema fields, then validate that they really represent a
+    # physical warehouse-to-warehouse transfer before adding them.
+    legacy_partner_legs = await legs.find({
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"assignedPartnerUserId": {"$in": all_partner_values}},
+            {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+            {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
+            {"assignedTransferPartnerId": {"$in": all_partner_values}},
+            {"transferTeamUserId": {"$in": all_partner_values}},
+            {"transferTeamId": {"$in": all_partner_values}},
+            {"transferPartnerUserId": {"$in": all_partner_values}},
+            {"transferPartnerId": {"$in": all_partner_values}},
+            {"deliveryPartnerId": {"$in": all_partner_values}},
+            {"partnerId": {"$in": all_partner_values}},
+        ],
+    }).sort("assignedAt", -1).to_list(length=1000)
+    known_leg_ids = {str(row.get("_id") or "") for row in rows}
+    for legacy_leg in legacy_partner_legs:
+        legacy_id = str(legacy_leg.get("_id") or "")
+        if legacy_id and legacy_id in known_leg_ids:
+            continue
+        legacy_type = str(legacy_leg.get("legType") or "").strip().lower()
+        if legacy_type and legacy_type not in {
+            "warehouse_to_destination_warehouse", "warehouse_transfer",
+            "inter_district_warehouse_transfer",
+        }:
+            continue
+        facility_type = str(
+            legacy_leg.get("destinationFacilityType")
+            or legacy_leg.get("destinationType")
+            or legacy_leg.get("destinationEntityType")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        if facility_type in {"local_hub", "hub", "fulfillment_hub"} or legacy_leg.get("isLocalHub") is True:
+            continue
+        source_value = legacy_leg.get("sourceWarehouseId") or legacy_leg.get("warehouseId")
+        destination_value = (
+            legacy_leg.get("destinationWarehouseId")
+            or legacy_leg.get("targetWarehouseId")
+            or legacy_leg.get("toWarehouseId")
+        )
+        source_text, destination_text = str(source_value or ""), str(destination_value or "")
+        if not ObjectId.is_valid(source_text) or not ObjectId.is_valid(destination_text) or source_text == destination_text:
+            continue
+        legacy_leg["legType"] = "warehouse_to_destination_warehouse"
+        legacy_status = str(
+            legacy_leg.get("status")
+            or legacy_leg.get("transferStatus")
+            or legacy_leg.get("warehouseFulfillmentStage")
+            or "assigned"
+        ).strip().lower()
+        if legacy_status in {
+            "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+            "destination_warehouse_transfer_pending", "partner_assigned",
+        }:
+            legacy_leg["status"] = "assigned"
+        elif legacy_status in {"destination_warehouse_transfer_in_transit", "destination_warehouse_in_transit", "started"}:
+            legacy_leg["status"] = "in_transit"
+        elif legacy_status in {"destination_warehouse_arrived_pending_receipt"}:
+            legacy_leg["status"] = "arrived_at_destination"
+        else:
+            legacy_leg["status"] = legacy_status
+        rows.append(legacy_leg)
+        if legacy_id:
+            known_leg_ids.add(legacy_id)
+
     # Warehouse Fulfillment retail orders use warehouse_order_transfers, not
     # farmer_fulfillment_transfer_legs. Read the canonical warehouse transfer
     # records directly so warehouse-packed orders appear for their assigned partner.
