@@ -5359,7 +5359,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         "legType": "warehouse_to_destination_warehouse",
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": [
-            "assigned", "partner_assigned", "destination_warehouse_transfer_assigned",
+            "assigned", "partner_assigned", "dispatched", "ready_for_dispatch", "transfer_pending", "destination_warehouse_transfer_assigned",
             "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
             "collected_at_source", "source_collection_confirmed",
             "in_transit", "started", "destination_warehouse_in_transit",
@@ -5379,6 +5379,11 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             {"transferPartnerId": {"$in": all_partner_values}},
             {"deliveryPartnerId": {"$in": all_partner_values}},
             {"partnerId": {"$in": all_partner_values}},
+            {"assignedPartnerId": {"$in": all_partner_values}},
+            {"assignedToPartnerId": {"$in": all_partner_values}},
+            {"assignedToUserId": {"$in": all_partner_values}},
+            {"deliveryPartnerUserId": {"$in": all_partner_values}},
+            {"partnerUserId": {"$in": all_partner_values}},
         ],
     }
     rows = await legs.find(query).sort("assignedAt", -1).to_list(length=500)
@@ -5438,7 +5443,9 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             or legacy_leg.get("warehouseFulfillmentStage")
             or "assigned"
         ).strip().lower()
-        if legacy_status in {
+        if legacy_status in {"dispatched", "ready_for_dispatch", "transfer_pending"}:
+            legacy_leg["status"] = "assigned"
+        elif legacy_status in {
             "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
             "destination_warehouse_transfer_pending", "partner_assigned",
         }:
@@ -5463,7 +5470,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # Exclude them here even though Local Hubs are stored in the warehouses collection.
         "destinationFacilityType": {"$ne": "local_hub"},
         "status": {"$in": [
-            "assigned", "accepted", "partner_assigned",
+            "assigned", "accepted", "partner_assigned", "dispatched", "ready_for_dispatch", "transfer_pending",
             "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
             "destination_warehouse_transfer_pending", "destination_warehouse_in_transit",
             "destination_warehouse_transfer_in_transit", "source_collection_confirmed",
@@ -5488,6 +5495,8 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # a timestamp; that made the Start Transfer action reappear after a
         # successful departure update.
         transfer_status = str(transfer.get("status") or "assigned").strip().lower()
+        if transfer_status in {"dispatched", "ready_for_dispatch", "transfer_pending"}:
+            transfer_status = "assigned"
         rows.append({
             **transfer,
             "legType": "warehouse_to_destination_warehouse",
@@ -5511,13 +5520,18 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             {"$or": [
                 {"assignedPartnerUserId": {"$in": all_partner_values}},
                 {"assignedDeliveryPartnerId": {"$in": all_partner_values}},
+                {"assignedPartnerId": {"$in": all_partner_values}},
+                {"assignedToPartnerId": {"$in": all_partner_values}},
+                {"assignedToUserId": {"$in": all_partner_values}},
+                {"deliveryPartnerUserId": {"$in": all_partner_values}},
+                {"partnerUserId": {"$in": all_partner_values}},
                 {"assignedTransferPartnerUserId": {"$in": all_partner_values}},
                 {"assignedTransferPartnerId": {"$in": all_partner_values}},
             ]},
             {"$or": [
                 {"transferStatus": {"$in": [
                     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
-                    "partner_assigned", "assigned", "destination_warehouse_in_transit",
+                    "partner_assigned", "assigned", "dispatched", "ready_for_dispatch", "transfer_pending", "destination_warehouse_in_transit",
                     "destination_warehouse_transfer_in_transit", "in_transit",
                 ]}},
                 {"status": {"$in": ["dispatched", "in_transit", "transfer_in_transit"]}},
@@ -5629,6 +5643,11 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 {"transferPartnerId": {"$in": all_partner_values}},
                 {"deliveryPartnerId": {"$in": all_partner_values}},
                 {"partnerId": {"$in": all_partner_values}},
+                {"assignedPartnerId": {"$in": all_partner_values}},
+                {"assignedToPartnerId": {"$in": all_partner_values}},
+                {"assignedToUserId": {"$in": all_partner_values}},
+                {"deliveryPartnerUserId": {"$in": all_partner_values}},
+                {"partnerUserId": {"$in": all_partner_values}},
             ]},
             {"$or": [
                 {"transferStatus": {"$in": [
@@ -5644,6 +5663,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                     "destination_warehouse_transfer_pending",
                 ]}},
                 {"status": {"$in": [
+                    "dispatched", "ready_for_dispatch", "transfer_pending",
                     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
                     "partner_assigned", "assigned", "destination_warehouse_in_transit",
                     "destination_warehouse_transfer_in_transit", "in_transit",
@@ -6056,7 +6076,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # Normalize legacy parent-order status aliases for the partner UI.
         raw_transfer_status = str(item.get("status") or "").strip().lower()
         if raw_transfer_status in {
-            "partner_assigned", "destination_warehouse_transfer_assigned",
+            "partner_assigned", "dispatched", "ready_for_dispatch", "transfer_pending", "destination_warehouse_transfer_assigned",
             "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
         }:
             item["status"] = "assigned"
