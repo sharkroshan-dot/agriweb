@@ -5680,8 +5680,10 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         destination_id = str(order.get("destinationWarehouseId") or "")
         if not ObjectId.is_valid(order_id):
             continue
-        if order_id in known_order_ids:
-            continue
+        # Do not skip a parent-order assignment just because an older transfer
+        # leg for this order was already collected above. That stale leg may have
+        # obsolete/missing warehouse IDs and be removed by the final route filters,
+        # which previously caused a valid assigned order to disappear entirely.
 
         # Farmer-fulfillment orders can be assigned after the source warehouse
         # has physically received stock, while older parent order documents may
@@ -5717,18 +5719,49 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "destinationWarehouseId": ObjectId(destination_id),
             "deletedAt": {"$in": [None, False, ""]},
         })
+        # If a legacy leg exists for this order but has stale route endpoints,
+        # repair it in place instead of inserting a duplicate transfer leg.
+        if not existing:
+            existing = await legs.find_one({
+                "orderId": ObjectId(order_id),
+                "deletedAt": {"$in": [None, False, ""]},
+                "$or": [
+                    {"legType": {"$in": ["warehouse_to_destination_warehouse", "warehouse_transfer", "inter_district_warehouse_transfer"]}},
+                    {"legType": {"$in": [None, ""]}},
+                ],
+            })
         now = datetime.utcnow()
         if existing:
-            existing_status = str(existing.get("status") or "")
-            next_leg_status = existing_status if existing_status in ("in_transit", "arrived_at_destination", "received_at_destination") else "assigned"
-            await legs.update_one({"_id": existing["_id"]}, {"$set": {
+            existing_status = str(existing.get("status") or "").strip().lower()
+            next_leg_status = existing_status if existing_status in (
+                "in_transit", "started", "destination_warehouse_in_transit",
+                "destination_warehouse_transfer_in_transit", "arrived_at_destination",
+                "destination_warehouse_arrived_pending_receipt", "received_at_destination", "completed",
+            ) else "assigned"
+            repair_fields = {
+                "legType": "warehouse_to_destination_warehouse",
+                "sourceWarehouseId": ObjectId(source_id),
+                "destinationWarehouseId": ObjectId(destination_id),
+                "sourceWarehouseName": order.get("sourceWarehouseName") or order.get("warehouseName") or existing.get("sourceWarehouseName") or "Source Warehouse",
+                "destinationWarehouseName": order.get("destinationWarehouseName") or existing.get("destinationWarehouseName") or "Destination Warehouse",
+                "destinationDistrict": order.get("destinationDistrict") or order.get("deliveryDistrict") or existing.get("destinationDistrict") or "",
+                "destinationFacilityType": "warehouse",
+                "isLocalHub": False,
                 "status": next_leg_status,
                 "assignedDeliveryPartnerId": profile_ids[0] if profile_ids else existing.get("assignedDeliveryPartnerId"),
                 "assignedPartnerUserId": user_oid,
+                "assignedPartnerName": order.get("assignedPartnerName") or existing.get("assignedPartnerName") or partner_profile.get("name") or "Delivery Partner",
                 "assignedAt": existing.get("assignedAt") or order.get("transferAssignedAt") or now,
                 "updatedAt": now,
-            }})
+                "deletedAt": None,
+            }
+            await legs.update_one({"_id": existing["_id"]}, {"$set": repair_fields})
             recovered = await legs.find_one({"_id": existing["_id"]})
+            # Keep the already-collected in-memory row in sync. It is later
+            # deduplicated by leg ID, so the repaired canonical route survives.
+            for collected_row in rows:
+                if str(collected_row.get("_id") or "") == str(existing["_id"]):
+                    collected_row.update(repair_fields)
         else:
             outgoing_rows = await outgoing_collection.find({
                 "orderId": {"$in": [ObjectId(order_id), order_id]},
