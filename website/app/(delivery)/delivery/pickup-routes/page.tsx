@@ -617,7 +617,13 @@ export default function DeliveryPickupRoutesPage() {
       return getWarehousePointForTransfer(stop,"destination",warehouseMapCoordinates[key]);
     });
     if (!isPlausibleWarehousePoint(source) || destinations.some((point:any)=>!isPlausibleWarehousePoint(point))) return [];
-    return [source,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
+    // Begin the driving route at the partner's current/last reported GPS
+    // position, then visit the source warehouse before the destination stops.
+    const origin = displayedPartnerLocation &&
+      distanceBetweenWarehousePointsKm(displayedPartnerLocation, source) > 0.05
+      ? [displayedPartnerLocation, source]
+      : [source];
+    return [...origin,...destinations].map((point:any)=>({lat:Number(point.lat),lng:Number(point.lng)}));
   })();
   const selectedWarehouseRoutePointsKey = selectedWarehouseRoutePoints.map((point:any)=>point.lat+","+point.lng).join("|");
   // Keep the map marker order aligned with the selected route: source first,
