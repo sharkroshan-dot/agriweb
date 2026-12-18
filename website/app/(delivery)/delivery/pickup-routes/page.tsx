@@ -762,6 +762,44 @@ export default function DeliveryPickupRoutesPage() {
           .filter((marker:any)=>Number.isFinite(Number(marker.lat))&&Number.isFinite(Number(marker.lng)))
           .map((marker:any)=>({lat:Number(marker.lat),lng:Number(marker.lng)}))
   );
+  // Bulk actions apply to the entire selected source route, not one map pin.
+  const operationWarehouseTransfers = selectedWarehouseTransfers;
+  const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
+  const operationCollectedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="collected_at_source").length;
+  const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
+  const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status||"").toLowerCase()) && item.destinationReceiptStatus!=="received").length;
+  const operationArrivedCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status))).length;
+  const rawOperationDestinationStops = groupWarehouseDestinationStops(operationWarehouseTransfers);
+  // Use the same nearest-neighbour route order for the operation panel,
+  // timeline and map. Keep already-arrived stops first and the active in-transit
+  // stop next, but preserve the planned nearest-neighbour order within each
+  // progress group so the displayed sequence never contradicts the map.
+  const operationDestinationStops = orderedDestinationStopsForDisplay;
+  // Visit one destination at a time. The next stop opens only after every
+  // transfer assigned to the current destination has recorded physical arrival.
+  const operationStopRows = operationDestinationStops.map((stop:any) => {
+    const stopId=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
+    const transfers=operationWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===stopId);
+    const assigned=transfers.filter((x:any)=>x.status==="assigned");
+    const collected=transfers.filter((x:any)=>x.status==="collected_at_source");
+    const inTransit=transfers.filter((x:any)=>x.status==="in_transit");
+    const arrived=transfers.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status)));
+    const receiptPending=arrived.filter((x:any)=>x.destinationReceiptStatus!=="received");
+    const receiptConfirmed=arrived.filter((x:any)=>x.destinationReceiptStatus==="received");
+    return {stop,stopId,transfers,assigned,collected,inTransit,arrived,receiptPending,receiptConfirmed,complete:transfers.length>0&&arrived.length===transfers.length};
+  });
+  const activeOperationStop=operationStopRows.find((x:any)=>!x.complete&&x.transfers.length>0)||null;
+  const activeOperationTransfers=activeOperationStop?.transfers||[];
+  const activeOperationAssigned=activeOperationStop?.assigned||[];
+  const activeOperationCollected=activeOperationStop?.collected||[];
+  const activeOperationInTransit=activeOperationStop?.inTransit||[];
+  // Any still-assigned orders are outstanding source collections, even when
+  // other orders in this same multi-destination route are already in transit
+  // or have arrived. Confirm only those remaining orders; never reset progress.
+  const sourceCollectionPending=operationAssignedCount>0;
+  const sourceCollectionOrders=operationWarehouseTransfers.filter((item:any)=>item.status==="assigned");
+  const completedOperationStops=operationStopRows.filter((x:any)=>x.complete).length;
+  const operationRouteComplete=operationStopRows.length>0&&completedOperationStops===operationStopRows.length;
   // Show the full itinerary before departure; after Start Transfer, focus only
   // on the active leg from the source/last completed warehouse to this stop.
   const activeLegInTransit = activeOperationInTransit.length > 0 && Boolean(activeOperationStop);
@@ -866,44 +904,6 @@ export default function DeliveryPickupRoutesPage() {
     return ()=>{cancelled=true;};
   },[selectedWarehouseRoute?.key,selectedWarehouseRouteDisplayPointsKey,warehouseMapCoordinates]);
 
-  // Bulk actions apply to the entire selected source route, not one map pin.
-  const operationWarehouseTransfers = selectedWarehouseTransfers;
-  const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
-  const operationCollectedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="collected_at_source").length;
-  const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
-  const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status||"").toLowerCase()) && item.destinationReceiptStatus!=="received").length;
-  const operationArrivedCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status))).length;
-  const rawOperationDestinationStops = groupWarehouseDestinationStops(operationWarehouseTransfers);
-  // Use the same nearest-neighbour route order for the operation panel,
-  // timeline and map. Keep already-arrived stops first and the active in-transit
-  // stop next, but preserve the planned nearest-neighbour order within each
-  // progress group so the displayed sequence never contradicts the map.
-  const operationDestinationStops = orderedDestinationStopsForDisplay;
-  // Visit one destination at a time. The next stop opens only after every
-  // transfer assigned to the current destination has recorded physical arrival.
-  const operationStopRows = operationDestinationStops.map((stop:any) => {
-    const stopId=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
-    const transfers=operationWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===stopId);
-    const assigned=transfers.filter((x:any)=>x.status==="assigned");
-    const collected=transfers.filter((x:any)=>x.status==="collected_at_source");
-    const inTransit=transfers.filter((x:any)=>x.status==="in_transit");
-    const arrived=transfers.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status)));
-    const receiptPending=arrived.filter((x:any)=>x.destinationReceiptStatus!=="received");
-    const receiptConfirmed=arrived.filter((x:any)=>x.destinationReceiptStatus==="received");
-    return {stop,stopId,transfers,assigned,collected,inTransit,arrived,receiptPending,receiptConfirmed,complete:transfers.length>0&&arrived.length===transfers.length};
-  });
-  const activeOperationStop=operationStopRows.find((x:any)=>!x.complete&&x.transfers.length>0)||null;
-  const activeOperationTransfers=activeOperationStop?.transfers||[];
-  const activeOperationAssigned=activeOperationStop?.assigned||[];
-  const activeOperationCollected=activeOperationStop?.collected||[];
-  const activeOperationInTransit=activeOperationStop?.inTransit||[];
-  // Any still-assigned orders are outstanding source collections, even when
-  // other orders in this same multi-destination route are already in transit
-  // or have arrived. Confirm only those remaining orders; never reset progress.
-  const sourceCollectionPending=operationAssignedCount>0;
-  const sourceCollectionOrders=operationWarehouseTransfers.filter((item:any)=>item.status==="assigned");
-  const completedOperationStops=operationStopRows.filter((x:any)=>x.complete).length;
-  const operationRouteComplete=operationStopRows.length>0&&completedOperationStops===operationStopRows.length;
   useEffect(() => {
     if (!warehouseRouteGroups.length) {
       setSelectedWarehouseRouteKey("");
