@@ -5364,7 +5364,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "collected_at_source", "source_collection_confirmed",
             "in_transit", "started", "destination_warehouse_in_transit",
             "destination_warehouse_transfer_in_transit", "arrived_at_destination",
-            "destination_warehouse_arrived_pending_receipt",
+            "destination_warehouse_arrived_pending_receipt", "received_at_destination", "completed",
         ]},
         "$or": [
             {"assignedPartnerUserId": {"$in": all_partner_values}},
@@ -5380,7 +5380,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     warehouse_transfers = MongoDB.get_collection("warehouse_order_transfers")
     warehouse_rows = await warehouse_transfers.find({
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["assigned", "collected_at_source", "in_transit", "arrived_at_destination"]},
+        "status": {"$in": ["assigned", "collected_at_source", "in_transit", "arrived_at_destination", "received_at_destination", "completed"]},
         "$or": [
             {"transferTeamUserId": {"$in": assigned_user_values}},
             {"transferTeamId": {"$in": assigned_profile_values}},
