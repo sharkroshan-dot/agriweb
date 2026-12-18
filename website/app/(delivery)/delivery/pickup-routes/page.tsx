@@ -752,19 +752,6 @@ export default function DeliveryPickupRoutesPage() {
       };
       return stopOrder(a)-stopOrder(b);
     });
-  const activeWarehouseOriginId = activeLegInTransit
-    ? String(previousCompletedStop?.stop?.destinationWarehouseId || previousCompletedStop?.stop?.destinationWarehouseName || previousCompletedStop?.stop?.id ||
-      selectedSourceWarehouse?.sourceWarehouseId || selectedSourceWarehouse?.warehouseId || selectedSourceWarehouse?.sourceWarehouseName || "")
-    : "";
-  const activeWarehouseDestinationId = activeLegInTransit
-    ? String(activeOperationStop?.stop?.destinationWarehouseId || activeOperationStop?.stop?.destinationWarehouseName || activeOperationStop?.stop?.id || "")
-    : "";
-  const warehouseMapMarkersForDisplay = activeLegInTransit
-    ? selectedWarehouseRouteMarkers.filter((marker:any) => {
-        const markerWarehouseId = String(marker.id || "").replace(/^warehouse-/,"");
-        return markerWarehouseId === activeWarehouseOriginId || markerWarehouseId === activeWarehouseDestinationId;
-      })
-    : selectedWarehouseRouteMarkers;
   // The marker list is built from each warehouse's resolved coordinates. Use it
   // as a resilient route fallback when one transfer record lacks a coordinate
   // field even though its corresponding map marker has a valid resolved point.
@@ -816,6 +803,19 @@ export default function DeliveryPickupRoutesPage() {
   // Show the full itinerary before departure; after Start Transfer, focus only
   // on the active leg from the source/last completed warehouse to this stop.
   const activeLegInTransit = activeOperationInTransit.length > 0 && Boolean(activeOperationStop);
+  const activeWarehouseOriginId = activeLegInTransit
+    ? String(previousCompletedStop?.stop?.destinationWarehouseId || previousCompletedStop?.stop?.destinationWarehouseName || previousCompletedStop?.stop?.id ||
+      selectedSourceWarehouse?.sourceWarehouseId || selectedSourceWarehouse?.warehouseId || selectedSourceWarehouse?.sourceWarehouseName || "")
+    : "";
+  const activeWarehouseDestinationId = activeLegInTransit
+    ? String(activeOperationStop?.stop?.destinationWarehouseId || activeOperationStop?.stop?.destinationWarehouseName || activeOperationStop?.stop?.id || "")
+    : "";
+  const warehouseMapMarkersForDisplay = activeLegInTransit
+    ? selectedWarehouseRouteMarkers.filter((marker:any) => {
+        const markerWarehouseId = String(marker.id || "").replace(/^warehouse-/,"");
+        return markerWarehouseId === activeWarehouseOriginId || markerWarehouseId === activeWarehouseDestinationId;
+      })
+    : selectedWarehouseRouteMarkers;
   const previousCompletedStop = activeLegInTransit
     ? [...operationStopRows].slice(0, operationStopRows.findIndex((entry:any)=>entry.stopId===activeOperationStop.stopId)).filter((entry:any)=>entry.complete).slice(-1)[0]
     : null;
