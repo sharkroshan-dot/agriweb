@@ -125,6 +125,19 @@ const getWarehouseDistrict = (item: any, kind: "source" | "destination") => {
   ).trim();
 };
 
+const normalizeWarehouseDistrictKey = (value: any) => {
+  const raw = String(value || "").trim().replace(/\\s+district$/i, "").toLowerCase();
+  const key = raw.replace(/[^a-z]/g, "");
+  if (["trichy", "tiruchirappalli", "tiruchirapalli", "trichirappalli"].includes(key)) return "tiruchirappalli";
+  return key;
+};
+
+const isSameDistrictWarehouseTransfer = (item: any) => {
+  const sourceDistrict = normalizeWarehouseDistrictKey(getWarehouseDistrict(item, "source"));
+  const destinationDistrict = normalizeWarehouseDistrictKey(getWarehouseDistrict(item, "destination"));
+  return Boolean(sourceDistrict && destinationDistrict && sourceDistrict === destinationDistrict);
+};
+
 const getWarehouseDisplayName = (item: any, kind: "source" | "destination") => {
   const prefix = kind === "source" ? "sourceWarehouse" : "destinationWarehouse";
   const name = item?.[`${prefix}Name`] || (kind === "source" ? "Source warehouse" : "Destination warehouse");
@@ -417,7 +430,12 @@ export default function DeliveryPickupRoutesPage() {
       item?.isLocalHub === true || item?.destinationIsLocalHub === true ||
       Boolean(item?.localHubId || item?.destinationLocalHubId);
   };
-  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) => !isLocalHubDestination(item)).map((item: any) => {
+  // This workspace is exclusively for inter-district physical-warehouse legs.
+  // Keep Local Hub and same-district records out even if a legacy API row is
+  // missing its destinationFacilityType or still points at a hub login profile.
+  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) =>
+    !isLocalHubDestination(item) && !isSameDistrictWarehouseTransfer(item)
+  ).map((item: any) => {
     const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
     return [key, item] as const;
   })).values()).map((item: any) => {
@@ -657,7 +675,7 @@ export default function DeliveryPickupRoutesPage() {
     return ordered;
   })();
   const workflowOrderedDestinationStops = nearestNeighbourDestinationStops;
-  const mapOrderedDestinationStops = nearestNeighbourDestinationStops;
+  const mapOrderedDestinationStops = operationDestinationStops;
 
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
@@ -827,7 +845,17 @@ export default function DeliveryPickupRoutesPage() {
   const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status||"").toLowerCase()) && item.destinationReceiptStatus!=="received").length;
   const operationArrivedCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status))).length;
   const rawOperationDestinationStops = groupWarehouseDestinationStops(operationWarehouseTransfers);
-  const operationDestinationStops = sortWarehouseStopsByWorkflow(rawOperationDestinationStops);
+  // Use the same nearest-neighbour route order for the operation panel,
+  // timeline and map. Keep already-arrived stops first and the active in-transit
+  // stop next, but preserve the planned nearest-neighbour order within each
+  // progress group so the displayed sequence never contradicts the map.
+  const operationDestinationStops = nearestNeighbourDestinationStops
+    .map((stop:any,index:number)=>({stop,index}))
+    .sort((a:any,b:any)=>{
+      const priority=getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop);
+      return priority !== 0 ? priority : a.index-b.index;
+    })
+    .map((entry:any)=>entry.stop);
   // Visit one destination at a time. The next stop opens only after every
   // transfer assigned to the current destination has recorded physical arrival.
   const operationStopRows = operationDestinationStops.map((stop:any) => {
