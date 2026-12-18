@@ -15692,9 +15692,41 @@ async def assign_warehouse_transfer_partners(
             or destination_district
         ).strip()
         source_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
-        source_district = str(warehouse.get("district") or source_address.get("district") or "").strip()
-        if source_district and source_district.casefold() == resolved_destination_district.casefold():
-            raise HTTPException(status_code=409, detail=f"{order.get('orderNumber') or order_id} is not an inter-district transfer")
+        source_district = str(
+            warehouse.get("district") or warehouse.get("districtName")
+            or source_address.get("district") or source_address.get("districtName") or ""
+        ).strip()
+        normalized_source_district = normalize_collection_district(source_district)
+        normalized_customer_district = normalize_collection_district(destination_district)
+        normalized_destination_warehouse_district = normalize_collection_district(resolved_destination_district)
+
+        # This endpoint is exclusively for inter-district warehouse transfers.
+        # Compare the source warehouse with the customer's actual delivery
+        # district BEFORE resolving/assigning another warehouse. Comparing only
+        # the resolved warehouse's district allowed same-district orders to be
+        # sent to a second warehouse in the same district.
+        if (
+            normalized_source_district
+            and normalized_customer_district
+            and normalized_source_district == normalized_customer_district
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{order.get('orderNumber') or order_id} is a same-district order "
+                    f"({source_district}). It must follow the separate Local Hub / "
+                    "same-district fulfillment workflow, not Warehouse Transfer Routes."
+                ),
+            )
+        if (
+            normalized_source_district
+            and normalized_destination_warehouse_district
+            and normalized_source_district == normalized_destination_warehouse_district
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"{order.get('orderNumber') or order_id} cannot be transferred to another warehouse in the same district.",
+            )
 
         members = await warehouse_pickup_team_repository.get_approved_members(source_id)
         member = next((row for row in members if str(row.get("deliveryPartnerId") or "") == partner_id), None)
