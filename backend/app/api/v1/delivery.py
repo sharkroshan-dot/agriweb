@@ -6045,8 +6045,8 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current_status}")
             next_status, time_field = "collected_at_source", "sourceCollectedAt"
         elif transfer_status == "started":
-            if current_status not in ("assigned", "collected_at_source"):
-                raise HTTPException(status_code=409, detail=f"Cannot start warehouse transfer from status {current_status}")
+            if current_status != "collected_at_source":
+                raise HTTPException(status_code=409, detail=f"Cannot start warehouse transfer before source collection is confirmed (current status: {current_status})")
             next_status, time_field = "in_transit", "startedAt"
         else:
             if current_status != "in_transit":
@@ -6228,8 +6228,8 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current}")
             next_status, time_field = "collected_at_source", "sourceCollectedAt"
         elif transfer_status == "started":
-            if current not in ("assigned", "collected_at_source"):
-                raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
+            if current != "collected_at_source":
+                raise HTTPException(status_code=409, detail=f"Cannot start B2B transfer before source collection is confirmed (current status: {current})")
             next_status, time_field = "in_transit", "transferPartnerStartedAt"
         else:
             if current != "in_transit":
@@ -6287,9 +6287,9 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
             raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current}")
         next_status, time_field, allowed_current = "collected_at_source", "sourceCollectedAt", assigned_aliases
     elif transfer_status == "started":
-        if current not in assigned_aliases | collected_aliases:
-            raise HTTPException(status_code=409, detail=f"Cannot start transfer from status {current}")
-        next_status, time_field, allowed_current = "in_transit", "startedAt", assigned_aliases | collected_aliases
+        if current not in collected_aliases:
+            raise HTTPException(status_code=409, detail=f"Cannot start transfer before source collection is confirmed (current status: {current})")
+        next_status, time_field, allowed_current = "in_transit", "startedAt", collected_aliases
     else:
         if current not in in_transit_aliases:
             raise HTTPException(status_code=409, detail=f"Cannot confirm destination arrival from status {current}")
