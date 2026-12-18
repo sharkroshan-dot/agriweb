@@ -6060,15 +6060,40 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 {"destinationFacilityType": "local_hub"},
                 {"destinationType": "local_hub"},
                 {"destinationEntityType": "local_hub"},
-                {"logisticsMode": "warehouse_to_local_hub"},
                 {"warehouseFulfillmentStage": {"$in": ["local_hub_transfer_pending", "local_hub_transfer_in_transit", "hub_arrived_pending_receipt"]}},
                 {"fulfillmentDecision.nearbyFulfillmentType": "local_hub"},
                 {"fulfillmentDecision.logisticsMode": "warehouse_to_local_hub"},
                 {"decision.nearbyFulfillmentType": "local_hub"},
                 {"decision.logisticsMode": "warehouse_to_local_hub"},
             ],
-        }, {"_id": 1}).to_list(length=2000)
-        local_hub_order_ids = {str(order.get("_id")) for order in local_hub_orders}
+        }, {
+            "_id": 1, "routeCategory": 1, "warehouseRouteCategory": 1,
+            "farmerFulfillmentRouteType": 1, "transferStatus": 1,
+            "destinationWarehouseId": 1, "destinationDistrict": 1,
+        }).to_list(length=2000)
+        # Explicit inter-district warehouse routing takes precedence over stale
+        # nearby/local-hub metadata left on older order documents. Otherwise an
+        # order can be correctly assigned to a destination warehouse, then
+        # silently removed from the partner response by this legacy exclusion.
+        local_hub_order_ids = set()
+        for local_order in local_hub_orders:
+            route_values = {
+                str(local_order.get(field) or "").strip().lower().replace("-", "_")
+                for field in ("routeCategory", "warehouseRouteCategory", "farmerFulfillmentRouteType")
+            }
+            if "inter_district" in route_values:
+                continue
+            if str(local_order.get("transferStatus") or "").strip().lower() in {
+                "destination_warehouse_transfer_assigned",
+                "destination_warehouse_partner_assigned",
+                "destination_warehouse_transfer_in_transit",
+                "destination_warehouse_in_transit",
+                "destination_warehouse_arrived_pending_receipt",
+                "arrived_at_destination",
+                "received_at_destination",
+            } and local_order.get("destinationWarehouseId"):
+                continue
+            local_hub_order_ids.add(str(local_order.get("_id")))
     if local_hub_order_ids:
         rows = [
             transfer_row for transfer_row in rows
