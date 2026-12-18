@@ -6124,6 +6124,42 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             item["destinationWarehouseDistrict"] = None
             item["destinationWarehouseState"] = None
             item["destinationWarehouseLocation"] = None
+
+    # Final authoritative classification uses the same canonical Warehouse
+    # Settings records used above to render the map. The earlier pre-enrichment
+    # filter could miss districts stored under location.district, address.city,
+    # or legacy district_name fields, allowing same-district Local Hub work to
+    # remain visible as a physical warehouse transfer.
+    inter_district_output = []
+    for item in output:
+        source_district = str(item.get("sourceWarehouseDistrict") or "").strip()
+        destination_district = str(item.get("destinationWarehouseDistrict") or "").strip()
+        source_key, source_state = _canonicalize_warehouse_place(source_district, item.get("sourceWarehouseState"))
+        destination_key, destination_state = _canonicalize_warehouse_place(destination_district, item.get("destinationWarehouseState"))
+        source_norm = "".join(ch.casefold() for ch in source_key if ch.isalnum())
+        destination_norm = "".join(ch.casefold() for ch in destination_key if ch.isalnum())
+        if source_norm and destination_norm and source_norm == destination_norm:
+            logger.info(
+                "Excluding same-district transfer %s from warehouse route response: %s -> %s",
+                item.get("orderNumber") or item.get("orderId"),
+                source_district, destination_district,
+            )
+            continue
+        # Missing canonical warehouse metadata must not be treated as proof
+        # that this is an inter-district route. Keep the record visible only
+        # when its transfer snapshot independently identifies two districts.
+        if not source_norm or not destination_norm:
+            source_snapshot = str(item.get("sourceDistrict") or item.get("sourceWarehouseDistrict") or "").strip()
+            destination_snapshot = str(item.get("destinationDistrict") or item.get("destinationWarehouseDistrict") or "").strip()
+            source_snapshot_key, _ = _canonicalize_warehouse_place(source_snapshot, "")
+            destination_snapshot_key, _ = _canonicalize_warehouse_place(destination_snapshot, "")
+            source_snapshot_norm = "".join(ch.casefold() for ch in source_snapshot_key if ch.isalnum())
+            destination_snapshot_norm = "".join(ch.casefold() for ch in destination_snapshot_key if ch.isalnum())
+            if source_snapshot_norm and destination_snapshot_norm and source_snapshot_norm == destination_snapshot_norm:
+                continue
+        inter_district_output.append(item)
+    output = inter_district_output
+
     live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one(
         {"partnerUserId": str(current_user["_id"])},
         {"_id": 0},
