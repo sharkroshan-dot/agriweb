@@ -608,15 +608,44 @@ export default function DeliveryPickupRoutesPage() {
         return a.index-b.index;
       })
       .map((entry:any)=>entry.stop);
-  const workflowOrderedDestinationStops = sortWarehouseStopsByWorkflow(rawSelectedDestinationStops);
-  // Stable planned stop order for the map; it must not change with live GPS.
-  const mapOrderedDestinationStops = rawSelectedDestinationStops
-    .map((stop:any,index:number)=>({stop,index,sequence:Number(stop.routeStopSequence ?? stop.destinationSequence ?? stop.stopSequence ?? stop.visitOrder ?? stop.routeOrder ?? stop.sequence ?? stop.sortOrder)}))
-    .sort((a:any,b:any)=>{
-      const av=Number.isFinite(a.sequence)&&a.sequence>0?a.sequence:Number.POSITIVE_INFINITY;
-      const bv=Number.isFinite(b.sequence)&&b.sequence>0?b.sequence:Number.POSITIVE_INFINITY;
-      return av!==bv?av-bv:a.index-b.index;
-    }).map((entry:any)=>entry.stop);
+  // Plan destination order with a nearest-neighbour route: start at the
+  // registered source warehouse, then repeatedly choose the closest unvisited
+  // destination from the previous warehouse. Never use partner GPS for planning.
+  const nearestNeighbourDestinationStops = (() => {
+    const first = selectedWarehouseTransfers[0] || {};
+    if (!first || rawSelectedDestinationStops.length < 2) return rawSelectedDestinationStops;
+    const sourceId = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
+    const sourceDistrict = getWarehouseDistrict(first,"source");
+    const sourceKey = getWarehouseMapCoordinateKey(sourceId,sourceDistrict);
+    const sourcePoint = getWarehousePointForTransfer(first,"source",warehouseMapCoordinates[sourceKey]);
+    const candidates = rawSelectedDestinationStops.map((stop:any,index:number)=>{
+      const id=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
+      const district=getWarehouseDistrict(stop,"destination");
+      const key=getWarehouseMapCoordinateKey(id,district);
+      return {stop,index,point:getWarehousePointForTransfer(stop,"destination",warehouseMapCoordinates[key])};
+    });
+    // If any warehouse is missing valid coordinates, keep the established
+    // workflow order instead of inventing a route or guessing a district centre.
+    if (!isPlausibleWarehousePoint(sourcePoint) || candidates.some((entry:any)=>!isPlausibleWarehousePoint(entry.point))) {
+      return sortWarehouseStopsByWorkflow(rawSelectedDestinationStops);
+    }
+    const remaining=[...candidates];
+    const ordered:any[]=[];
+    let current=sourcePoint;
+    while(remaining.length){
+      remaining.sort((a:any,b:any)=>{
+        const da=distanceBetweenWarehousePointsKm(current,a.point);
+        const db=distanceBetweenWarehousePointsKm(current,b.point);
+        return Math.abs(da-db)>0.001?da-db:a.index-b.index;
+      });
+      const next=remaining.shift();
+      ordered.push(next.stop);
+      current=next.point;
+    }
+    return ordered;
+  })();
+  const workflowOrderedDestinationStops = nearestNeighbourDestinationStops;
+  const mapOrderedDestinationStops = nearestNeighbourDestinationStops;
 
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
