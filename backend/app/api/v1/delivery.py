@@ -5751,18 +5751,42 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     fulfillment_hubs = MongoDB.get_collection("fulfillment_hubs")
     active_hubs = await fulfillment_hubs.find({
         "deletedAt": {"$in": [None, False, ""]},
-    }, {"_id": 1, "name": 1}).to_list(length=5000)
-    local_hub_ids = {str(hub.get("_id")) for hub in active_hubs if hub.get("_id") is not None}
-    if local_hub_ids:
-        rows = [
-            row for row in rows
-            if str(
-                row.get("destinationWarehouseId")
-                or row.get("targetWarehouseId")
-                or row.get("toWarehouseId")
-                or ""
-            ) not in local_hub_ids
-        ]
+    }, {"_id": 1, "name": 1, "warehouseId": 1, "linkedWarehouseId": 1, "associatedWarehouseId": 1}).to_list(length=5000)
+    local_hub_ids = set()
+    local_hub_names = set()
+    for hub in active_hubs:
+        for field in ("_id", "warehouseId", "linkedWarehouseId", "associatedWarehouseId"):
+            value = hub.get(field)
+            if value is not None:
+                local_hub_ids.add(str(value).strip().lower())
+        hub_name = str(hub.get("name") or "").strip().lower()
+        if hub_name:
+            local_hub_names.add(" ".join(hub_name.split()))
+
+    def _is_local_hub_destination(row):
+        # Historical assignments may point at the linked warehouse login ID,
+        # a hub ID, or carry only the hub's display name. Check all known aliases
+        # so a Local Hub cannot leak into the warehouse-to-warehouse route.
+        id_values = (
+            row.get("destinationWarehouseId"), row.get("targetWarehouseId"),
+            row.get("toWarehouseId"), row.get("destinationHubId"),
+            row.get("targetHubId"), row.get("nearbyFulfillmentLocationId"),
+            row.get("destinationFacilityId"),
+        )
+        if any(str(value).strip().lower() in local_hub_ids for value in id_values if value is not None):
+            return True
+        nested = row.get("destinationWarehouse") if isinstance(row.get("destinationWarehouse"), dict) else {}
+        name_values = (
+            row.get("destinationWarehouseName"), row.get("targetWarehouseName"),
+            row.get("toWarehouseName"), row.get("destinationHubName"),
+            row.get("nearbyFulfillmentLocation"), nested.get("name"),
+        )
+        return any(
+            " ".join(str(value).strip().lower().split()) in local_hub_names
+            for value in name_values if value
+        )
+
+    rows = [row for row in rows if not _is_local_hub_destination(row)]
 
     output = []
     seen = set()
