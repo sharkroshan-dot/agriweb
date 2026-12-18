@@ -5764,14 +5764,28 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             local_hub_names.add(" ".join(hub_name.split()))
 
     def _is_local_hub_destination(row):
-        # Historical assignments may point at the linked warehouse login ID,
-        # a hub ID, or carry only the hub's display name. Check all known aliases
-        # so a Local Hub cannot leak into the warehouse-to-warehouse route.
+        # The dedicated Local Hub workflow stores its warehouse transfer rows
+        # with destinationFacilityType="local_hub". Recovery from outgoing_stock
+        # can re-add those rows after the initial Mongo query, so classify every
+        # row at the final response boundary.
+        facility_type = str(
+            row.get("destinationFacilityType")
+            or row.get("destinationType")
+            or row.get("destinationEntityType")
+            or row.get("facilityType")
+            or ""
+        ).strip().lower().replace("-", "_").replace(" ", "_")
+        if facility_type in {"local_hub", "hub", "fulfillment_hub"}:
+            return True
+        if row.get("isLocalHub") is True or row.get("destinationIsLocalHub") is True:
+            return True
+        if str(row.get("logisticsMode") or "").strip().lower() == "warehouse_to_local_hub":
+            return True
         id_values = (
             row.get("destinationWarehouseId"), row.get("targetWarehouseId"),
             row.get("toWarehouseId"), row.get("destinationHubId"),
             row.get("targetHubId"), row.get("nearbyFulfillmentLocationId"),
-            row.get("destinationFacilityId"),
+            row.get("destinationFacilityId"), row.get("localHubId"),
         )
         if any(str(value).strip().lower() in local_hub_ids for value in id_values if value is not None):
             return True
@@ -5807,6 +5821,14 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 {"logisticsMode": "warehouse_to_local_hub"},
                 {"fulfillmentType": "local_hub"},
                 {"destinationFacilityType": "local_hub"},
+                {"destinationType": "local_hub"},
+                {"destinationEntityType": "local_hub"},
+                {"logisticsMode": "warehouse_to_local_hub"},
+                {"warehouseFulfillmentStage": {"$in": ["local_hub_transfer_pending", "local_hub_transfer_in_transit", "hub_arrived_pending_receipt"]}},
+                {"fulfillmentDecision.nearbyFulfillmentType": "local_hub"},
+                {"fulfillmentDecision.logisticsMode": "warehouse_to_local_hub"},
+                {"decision.nearbyFulfillmentType": "local_hub"},
+                {"decision.logisticsMode": "warehouse_to_local_hub"},
             ],
         }, {"_id": 1}).to_list(length=2000)
         local_hub_order_ids = {str(order.get("_id")) for order in local_hub_orders}
