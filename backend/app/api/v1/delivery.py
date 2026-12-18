@@ -6055,9 +6055,13 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
                 source_lat = source_lon = None
                 if isinstance(source_coordinates, (list, tuple)) and len(source_coordinates) >= 2:
                     source_lon, source_lat = float(source_coordinates[0]), float(source_coordinates[1])
-                if source_lat is None or source_lon is None:
-                    source_lat = (source_location.get("lat", source_location.get("latitude")) if isinstance(source_location, dict) else None) or source_warehouse.get("latitude", source_warehouse.get("lat"))
-                    source_lon = (source_location.get("lng", source_location.get("lon", source_location.get("longitude")) if isinstance(source_location, dict) else None) or source_warehouse.get("longitude", source_warehouse.get("lng", source_warehouse.get("lon")))
+                if isinstance(source_location, dict):
+                    source_lat = source_location.get("lat") or source_location.get("latitude")
+                    source_lon = source_location.get("lng") or source_location.get("lon") or source_location.get("longitude")
+                if source_lat is None:
+                    source_lat = source_warehouse.get("latitude") or source_warehouse.get("lat")
+                if source_lon is None:
+                    source_lon = source_warehouse.get("longitude") or source_warehouse.get("lng") or source_warehouse.get("lon")
                 # If the warehouse has no registered coordinates, retain the
                 # existing manual confirmation flow; otherwise require fresh GPS.
                 if source_lat is not None and source_lon is not None:
