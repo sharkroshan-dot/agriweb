@@ -755,13 +755,35 @@ export default function DeliveryPickupRoutesPage() {
   // The marker list is built from each warehouse's resolved coordinates. Use it
   // as a resilient route fallback when one transfer record lacks a coordinate
   // field even though its corresponding map marker has a valid resolved point.
-  const selectedWarehouseRouteDisplayPoints = (
+  const fullWarehouseRouteDisplayPoints = (
     selectedWarehouseRoutePoints.length > 1
       ? selectedWarehouseRoutePoints
       : selectedWarehouseRouteMarkers
           .filter((marker:any)=>Number.isFinite(Number(marker.lat))&&Number.isFinite(Number(marker.lng)))
           .map((marker:any)=>({lat:Number(marker.lat),lng:Number(marker.lng)}))
   );
+  // Show the full itinerary before departure; after Start Transfer, focus only
+  // on the active leg from the source/last completed warehouse to this stop.
+  const activeLegInTransit = activeOperationInTransit.length > 0 && Boolean(activeOperationStop);
+  const previousCompletedStop = activeLegInTransit
+    ? [...operationStopRows].slice(0, operationStopRows.findIndex((entry:any)=>entry.stopId===activeOperationStop.stopId)).filter((entry:any)=>entry.complete).slice(-1)[0]
+    : null;
+  const activeLegOrigin = previousCompletedStop?.stop || selectedSourceWarehouse;
+  const activeLegDestination = activeOperationStop?.stop;
+  const getMapPointForWarehouse = (item:any, kind:"source"|"destination") => {
+    if (!item) return null;
+    const id=String(kind==="source"?(item.sourceWarehouseId||item.warehouseId||item.sourceWarehouseName):(item.destinationWarehouseId||item.destinationWarehouseName||item.id));
+    const district=getWarehouseDistrict(item,kind);
+    const key=getWarehouseMapCoordinateKey(id,district);
+    const point=getWarehousePointForTransfer(item,kind,warehouseMapCoordinates[key]);
+    return isPlausibleWarehousePoint(point)?{lat:Number(point.lat),lng:Number(point.lng)}:null;
+  };
+  const activeLegPoints = activeLegInTransit
+    ? [getMapPointForWarehouse(activeLegOrigin,"source"),getMapPointForWarehouse(activeLegDestination,"destination")].filter(Boolean) as {lat:number;lng:number}[]
+    : [];
+  const selectedWarehouseRouteDisplayPoints = activeLegInTransit && activeLegPoints.length===2
+    ? activeLegPoints
+    : fullWarehouseRouteDisplayPoints;
   const selectedWarehouseRouteDisplayPointsKey = selectedWarehouseRouteDisplayPoints
     .map((point:any)=>point.lat+","+point.lng).join("|");
   // Native Google Maps directions give the transfer map the same road-route
@@ -1598,6 +1620,11 @@ export default function DeliveryPickupRoutesPage() {
                     <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
                   ) : sourceCollectionPending && canConfirmSourceCollection ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}><CheckCircle2 className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":collected_at_source")?"Confirming collection…":`Confirm Source Collection · ${sourceCollectionOrders.length} orders`}</Button>
+                  ) : sourceCollectionPending ? (
+                    <a className="flex w-full items-center justify-center rounded-md border border-emerald-300 bg-white px-4 py-4 text-sm font-bold text-emerald-800 hover:bg-emerald-50" target="_blank" rel="noreferrer"
+                      href={(()=>{const point=getMapPointForWarehouse(selectedSourceWarehouse,"source");return point?"https://www.google.com/maps/dir/?api=1&destination="+encodeURIComponent(point.lat+","+point.lng)+"&travelmode=driving":"https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(getWarehouseDisplayName(selectedSourceWarehouse,"source"));})()}>
+                      <Navigation className="mr-2 h-5 w-5"/>Navigate to Source Warehouse · {sourceCollectionOrders.length} orders
+                    </a>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
                   ) : null}
