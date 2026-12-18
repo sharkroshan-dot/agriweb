@@ -5715,7 +5715,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             continue
         # Reuse the same status buttons as existing warehouse transfer routes.
         partner_status = str(b2b.get("transferPartnerStatus") or "assigned")
-        if partner_status not in ("assigned", "in_transit", "arrived_at_destination"):
+        if partner_status not in ("assigned", "collected_at_source", "in_transit", "arrived_at_destination"):
             partner_status = "assigned"
         rows.append({
             "_id": b2b["_id"],
