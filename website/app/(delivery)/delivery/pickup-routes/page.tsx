@@ -675,7 +675,14 @@ export default function DeliveryPickupRoutesPage() {
     return ordered;
   })();
   const workflowOrderedDestinationStops = nearestNeighbourDestinationStops;
-  const mapOrderedDestinationStops = operationDestinationStops;
+  const orderedDestinationStopsForDisplay = nearestNeighbourDestinationStops
+    .map((stop:any,index:number)=>({stop,index}))
+    .sort((a:any,b:any)=>{
+      const priority=getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop);
+      return priority !== 0 ? priority : a.index-b.index;
+    })
+    .map((entry:any)=>entry.stop);
+  const mapOrderedDestinationStops = orderedDestinationStopsForDisplay;
 
   const warehouseMapMarkers = Array.from(warehouseRouteGroups.reduce((markers:Map<string,any>,group) => {
     const add=(item:any,kind:"source"|"destination",count:number) => {
@@ -849,13 +856,7 @@ export default function DeliveryPickupRoutesPage() {
   // timeline and map. Keep already-arrived stops first and the active in-transit
   // stop next, but preserve the planned nearest-neighbour order within each
   // progress group so the displayed sequence never contradicts the map.
-  const operationDestinationStops = nearestNeighbourDestinationStops
-    .map((stop:any,index:number)=>({stop,index}))
-    .sort((a:any,b:any)=>{
-      const priority=getWarehouseStopPriority(a.stop)-getWarehouseStopPriority(b.stop);
-      return priority !== 0 ? priority : a.index-b.index;
-    })
-    .map((entry:any)=>entry.stop);
+  const operationDestinationStops = orderedDestinationStopsForDisplay;
   // Visit one destination at a time. The next stop opens only after every
   // transfer assigned to the current destination has recorded physical arrival.
   const operationStopRows = operationDestinationStops.map((stop:any) => {
