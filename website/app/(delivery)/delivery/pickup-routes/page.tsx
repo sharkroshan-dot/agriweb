@@ -701,9 +701,13 @@ export default function DeliveryPickupRoutesPage() {
       const markerAddress=!point && address
         ? [address,district,state,"India"].filter(Boolean).join(", ")
         : undefined;
+      const completed = kind==="source"
+        ? group.transfers.length>0 && group.transfers.every((x:any)=>x.status!=="assigned")
+        : group.transfers.length>0 && group.transfers.every((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status||"").toLowerCase()));
+      const markerType = completed ? "completed" : kind;
       const old=markers.get(id);
-      if(old){old.orderCount+=count;old.routeKeys=Array.from(new Set([...old.routeKeys,group.key]));if(!old.roles.includes(kind))old.roles.push(kind);old.markerType=old.roles.length>1?"both":old.roles[0];old.color=old.markerType==="both"?"#7c3aed":kind==="source"?"#15803d":"#dc2626";old.label=String(old.orderCount);}
-      else markers.set(id,{id:"warehouse-"+id,lat:point?.lat!=null?Number(point.lat):undefined,lng:point?.lng!=null?Number(point.lng):undefined,address:markerAddress,title:name||"Warehouse",markerType:kind,roles:[kind],color:kind==="source"?"#15803d":"#dc2626",label:String(count),info:(kind==="source"?"Source · Collect":"Destination · Transfer")+" · "+count+" order(s)",routeKey:group.key,routeKeys:[group.key],orderCount:count});
+      if(old){old.orderCount+=count;old.routeKeys=Array.from(new Set([...old.routeKeys,group.key]));if(!old.roles.includes(kind))old.roles.push(kind);old.completed=old.completed&&completed;old.markerType=old.completed?"completed":old.roles.length>1?"both":old.roles[0];old.color=old.markerType==="completed"?"#15803d":old.markerType==="both"?"#7c3aed":kind==="source"?"#15803d":"#dc2626";old.label=String(old.orderCount);}
+      else markers.set(id,{id:"warehouse-"+id,lat:point?.lat!=null?Number(point.lat):undefined,lng:point?.lng!=null?Number(point.lng):undefined,address:markerAddress,title:name||"Warehouse",markerType,completed,roles:[kind],color:completed?"#15803d":kind==="source"?"#15803d":"#dc2626",label:String(count),info:(kind==="source"?"Source · Collect":"Destination · Transfer")+" · "+count+" order(s) · "+(completed?"Completed ✓":"Pending"),routeKey:group.key,routeKeys:[group.key],orderCount:count});
     };
     const first=group.transfers[0]||{};
     add(first,"source",group.transfers.length);
@@ -1625,6 +1629,15 @@ export default function DeliveryPickupRoutesPage() {
                   <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationRouteComplete?(operationReceiptPendingCount>0?"Transport complete · "+operationReceiptPendingCount+" receipt(s) pending":"All destination receipts confirmed"):activeOperationInTransit.length?"In Transit · "+(activeOperationStop?.stop?.destinationWarehouseName||"Current destination"):activeOperationCollected.length?"Source collected · Ready to depart":activeOperationAssigned.length?"Awaiting source collection":operationArrivedCount?"Arrival recorded":"Awaiting transfer"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Car route distance</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key&&warehouseRouteMetrics.distanceKm!=null?warehouseRouteMetrics.distanceKm.toFixed(1)+" km"+(warehouseRouteMetrics.source==="straight_line"?" (approx.)":warehouseRouteMetrics.source==="driving"?" (car route)":""):"Calculating route…"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">4-wheeler driving ETA</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key?formatTravelMinutes(warehouseRouteMetrics.durationMinutes):"Calculating…"}</strong></div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Warehouse className="h-4 w-4"/>Source Warehouse · Pickup</p>
+                    <Badge className={sourceCollectionPending?"bg-amber-100 text-amber-800":"bg-emerald-700"}>{sourceCollectionPending?"Collection Pending":"✓ Collection Complete"}</Badge>
+                  </div>
+                  <p className="mt-1 text-sm font-semibold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse not identified"}</p>
+                  <p className="mt-1 text-xs text-slate-600">{sourceCollectionOrders.length} order(s) still awaiting collection · {operationCollectedCount} collected · {operationInTransitCount} in transit</p>
+                  <p className="mt-1 text-xs text-slate-600">{liveDistanceToSourceKm!==null?"Your current GPS is "+liveDistanceToSourceKm.toFixed(1)+" km from the source.":"Waiting for current GPS location."}</p>
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
