@@ -409,7 +409,15 @@ export default function DeliveryPickupRoutesPage() {
   const allPickupJobs = marketplaceQ.data?.data?.openJobs || [];
   const allAcceptedPickupJobs = marketplaceQ.data?.data?.acceptedJobs || [];
   const allHubTransfers = hubTransfersQ.data?.data?.transfers || [];
-  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).map((item: any) => {
+  // Warehouse-to-warehouse routes must never include same-district
+  // warehouse-to-Local-Hub legs. Local Hubs have their own route tab and API.
+  const isLocalHubDestination = (item: any) => {
+    const facilityType = String(item?.destinationFacilityType || item?.destinationType || item?.destinationEntityType || item?.destinationWarehouseType || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+    return facilityType === "local_hub" || facilityType === "hub" ||
+      item?.isLocalHub === true || item?.destinationIsLocalHub === true ||
+      Boolean(item?.localHubId || item?.destinationLocalHubId);
+  };
+  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) => !isLocalHubDestination(item)).map((item: any) => {
     const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
     return [key, item] as const;
   })).values()).map((item: any) => {
