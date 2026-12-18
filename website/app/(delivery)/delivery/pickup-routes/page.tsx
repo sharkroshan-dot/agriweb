@@ -535,7 +535,24 @@ export default function DeliveryPickupRoutesPage() {
   const displayedPartnerLocation = partnerLiveLocation || storedPartnerLocation;
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
-  const rawSelectedDestinationStops = Array.from(new Map(selectedWarehouseTransfers.map((item:any)=>[String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item])).values());
+  const groupWarehouseDestinationStops = (items:any[]) => {
+    const groups = new Map<string, any[]>();
+    items.forEach((item:any) => {
+      const key = String(item.destinationWarehouseId || item.destinationWarehouseName || item.id);
+      groups.set(key, [...(groups.get(key) || []), item]);
+    });
+    return Array.from(groups.entries()).map(([key, transfers]) => {
+      const arrivedCount = transfers.filter((x:any) => ["arrived_at_destination","completed","received_at_destination"].includes(String(x.status || "").toLowerCase())).length;
+      const inTransitCount = transfers.filter((x:any) => ["in_transit","started","destination_warehouse_in_transit","destination_warehouse_transfer_in_transit"].includes(String(x.status || "").toLowerCase())).length;
+      const collectedCount = transfers.filter((x:any) => ["collected_at_source","source_collection_confirmed"].includes(String(x.status || "").toLowerCase())).length;
+      const assignedCount = transfers.filter((x:any) => ["assigned","accepted","partner_assigned","destination_warehouse_transfer_assigned","destination_warehouse_partner_assigned","destination_warehouse_transfer_pending"].includes(String(x.status || "").toLowerCase())).length;
+      const status = inTransitCount ? "in_transit" : assignedCount ? "assigned" : collectedCount ? "collected_at_source" : "arrived_at_destination";
+      return { ...transfers[0], id: key, status, destinationTransferCount: transfers.length,
+        destinationArrivedCount: arrivedCount, destinationInTransitCount: inTransitCount,
+        destinationCollectedCount: collectedCount, destinationAssignedCount: assignedCount };
+    });
+  };
+  const rawSelectedDestinationStops = groupWarehouseDestinationStops(selectedWarehouseTransfers);
   // Preserve the actual workflow order on the map and in the operation panel.
   // Completed stops stay first, the stop currently in transit stays next, and
   // waiting/assigned destinations follow. Re-optimizing all stops by distance
@@ -748,9 +765,7 @@ export default function DeliveryPickupRoutesPage() {
   const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>item.status==="arrived_at_destination" && item.destinationReceiptStatus!=="received").length;
   const operationArrivedCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status))).length;
-  const rawOperationDestinationStops = Array.from(new Map(operationWarehouseTransfers.map((item:any)=>[
-    String(item.destinationWarehouseId||item.destinationWarehouseName||item.id),item
-  ])).values());
+  const rawOperationDestinationStops = groupWarehouseDestinationStops(operationWarehouseTransfers);
   const operationDestinationStops = sortWarehouseStopsByWorkflow(rawOperationDestinationStops);
   // Visit one destination at a time. The next stop opens only after every
   // transfer assigned to the current destination has recorded physical arrival.
@@ -1474,7 +1489,7 @@ export default function DeliveryPickupRoutesPage() {
                     return <div key={entry.stopId} className={"flex items-center gap-2 rounded-lg border p-2.5 "+(active?"border-blue-300 bg-blue-50":"bg-white")}>
                       <span className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white "+(complete?"bg-emerald-600":"bg-red-600")}>{complete?"✓":i+1}</span>
                       <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{getWarehouseDisplayName(stop,"destination")} {active?"· Current stop":""}</p><p className="text-[11px] text-slate-500">{rows.length} orders · Qty {qty}{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p>{latestArrival&&<p className="mt-1 text-[10px] text-emerald-700">Arrived: {new Date(latestArrival).toLocaleString()}</p>}</div>
-                      <Badge variant="outline" className="shrink-0">{complete?(entry.receiptPending.length?"Arrived · Receipt Pending":"Receipt Confirmed"):inTransit.length?"In Transit":entry.collected.length?"Collected at Source":assigned.length?"Awaiting Source Collection":"Review"}</Badge>
+                      <Badge variant="outline" className="shrink-0">{complete?(entry.receiptPending.length?entry.receiptPending.length+" receipt pending":"Receipt Confirmed"):arrived.length>0?"Partially Arrived · "+arrived.length+"/"+rows.length:inTransit.length?"In Transit · "+inTransit.length:entry.collected.length?"Collected · "+entry.collected.length+"/"+rows.length:assigned.length?"Partner Assigned · "+assigned.length:"Review"}</Badge>
                     </div>;
                   }):<p className="rounded-lg border border-dashed p-3 text-xs text-slate-500">No destination warehouses are attached to this route.</p>}
                 </div>
@@ -1503,14 +1518,16 @@ export default function DeliveryPickupRoutesPage() {
                   {workflowOrderedDestinationStops.map((stop:any,i:number)=>{
                     const stopKey=String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id);
                     const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===stopKey);
-                    const assigned=rows.filter((x:any)=>x.status==="assigned").length;
-                    const moving=rows.filter((x:any)=>x.status==="in_transit").length;
-                    const arrived=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(x.status)).length;
+                    const assigned=rows.filter((x:any)=>["assigned","accepted","partner_assigned","destination_warehouse_transfer_assigned","destination_warehouse_partner_assigned"].includes(String(x.status||"").toLowerCase())).length;
+                    const collected=rows.filter((x:any)=>["collected_at_source","source_collection_confirmed"].includes(String(x.status||"").toLowerCase())).length;
+                    const moving=rows.filter((x:any)=>["in_transit","started","destination_warehouse_in_transit","destination_warehouse_transfer_in_transit"].includes(String(x.status||"").toLowerCase())).length;
+                    const arrived=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status||"").toLowerCase())).length;
+                    const receiptPending=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status||"").toLowerCase())&&x.destinationReceiptStatus!=="received").length;
                     const quantity=rows.reduce((n:number,x:any)=>n+Number(x.quantity??x.quantityKg??0),0);
                     return <section key={stopKey} className="overflow-hidden rounded-xl border border-rose-200 bg-white">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-100 bg-rose-50/70 px-3 py-2.5">
                         <div className="flex min-w-0 items-center gap-2"><Badge className="shrink-0 bg-rose-600 text-white">Stop {i+1}</Badge><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{getWarehouseDisplayName(stop,"destination")}</p><p className="text-xs text-slate-500">{rows.length} {rows.length===1?"order":"orders"} · {quantity} units{stop.distanceKm!=null?" · "+stop.distanceKm+" km":""}</p></div></div>
-                        <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{assigned} assigned</Badge><Badge variant="outline">{moving} in transit</Badge><Badge variant="outline">{arrived} arrived</Badge></div>
+                        <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{assigned} assigned</Badge><Badge variant="outline">{collected} collected</Badge><Badge variant="outline">{moving} in transit</Badge><Badge variant="outline">{arrived} arrived</Badge>{arrived>0&&<Badge variant="outline">{receiptPending} receipt pending</Badge>}{arrived>0&&<Badge variant="outline">{arrived-receiptPending} received</Badge>}</div>
                       </div>
                       <div className="px-3 py-2.5">
                         {rows.length ? (
