@@ -5811,6 +5811,54 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
 
     rows = [row for row in rows if not _is_local_hub_destination(row)]
 
+    # This endpoint is only for inter-district physical-warehouse transfers.
+    # Same-district fulfillment is handled by the dedicated Local Hub workflow,
+    # even when an older row incorrectly points at a warehouse-login record.
+    warehouse_collection = MongoDB.get_collection("warehouses")
+    warehouse_ids_to_check = set()
+    for transfer_row in rows:
+        for field in ("sourceWarehouseId", "warehouseId", "destinationWarehouseId", "targetWarehouseId"):
+            raw_id = str(transfer_row.get(field) or "")
+            if ObjectId.is_valid(raw_id):
+                warehouse_ids_to_check.add(ObjectId(raw_id))
+    warehouse_docs = await warehouse_collection.find(
+        {"_id": {"$in": list(warehouse_ids_to_check)}, "deletedAt": {"$in": [None, False, ""]}},
+        {"_id": 1, "district": 1, "districtName": 1, "state": 1, "address": 1,
+         "isLocalFulfillmentHub": 1, "isActive": 1}
+    ).to_list(length=5000)
+    warehouse_by_id = {str(doc.get("_id")): doc for doc in warehouse_docs}
+
+    def _district_key(value):
+        district, state = _canonicalize_warehouse_place(value, "")
+        return "".join(ch.casefold() for ch in str(district or value or "") if ch.isalnum())
+
+    cross_district_rows = []
+    for transfer_row in rows:
+        source_id = str(transfer_row.get("sourceWarehouseId") or transfer_row.get("warehouseId") or "")
+        destination_id = str(transfer_row.get("destinationWarehouseId") or transfer_row.get("targetWarehouseId") or "")
+        source_doc = warehouse_by_id.get(source_id) or {}
+        destination_doc = warehouse_by_id.get(destination_id) or {}
+        if destination_doc.get("isLocalFulfillmentHub") is True:
+            continue
+        source_address = source_doc.get("address") if isinstance(source_doc.get("address"), dict) else {}
+        destination_address = destination_doc.get("address") if isinstance(destination_doc.get("address"), dict) else {}
+        source_district = (
+            source_doc.get("district") or source_doc.get("districtName")
+            or source_address.get("district") or source_address.get("districtName")
+            or transfer_row.get("sourceDistrict") or transfer_row.get("sourceWarehouseDistrict")
+        )
+        destination_district = (
+            destination_doc.get("district") or destination_doc.get("districtName")
+            or destination_address.get("district") or destination_address.get("districtName")
+            or transfer_row.get("destinationDistrict") or transfer_row.get("destinationWarehouseDistrict")
+        )
+        source_key = _district_key(source_district)
+        destination_key = _district_key(destination_district)
+        if source_key and destination_key and source_key == destination_key:
+            continue
+        cross_district_rows.append(transfer_row)
+    rows = cross_district_rows
+
     # Local-hub routes are identified on the ORDER itself as well as on the
     # destination record. Legacy transfer rows can point at a warehouse login
     # profile for a hub and omit destinationFacilityType / use a different ID.
