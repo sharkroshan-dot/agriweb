@@ -277,7 +277,7 @@ class WarehouseService:
         transfer = await transfers.find_one({
             "_id": ObjectId(str(transfer_id)),
             "deletedAt": {"$in": [None, False, ""]},
-            "status": "arrived_at_destination",
+            "status": {"$in": ["arrived_at_destination", "destination_warehouse_arrived_pending_receipt"]},
         })
         if not transfer:
             return []
