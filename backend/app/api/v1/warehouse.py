@@ -16379,3 +16379,667 @@ async def correct_order_route_details(
             "route processing."
         ),
     }
+
+
+
+# ---------------------------------------------------------------------------
+# Customer, Weekly Basket and B2B order consolidation
+# ---------------------------------------------------------------------------
+
+def _order_consolidation_source_ids(order: Dict[str, Any], destination_id: str = "") -> set:
+    """Collect physical source warehouses without treating the destination as a source by default."""
+    sources = set()
+    for field in ("warehouseIds", "sourceWarehouseIds"):
+        for value in order.get(field) or []:
+            token = str(value or "").strip()
+            if token:
+                sources.add(token)
+    for field in ("warehouseAllocations", "allocations"):
+        for portion in order.get(field) or []:
+            if not isinstance(portion, dict):
+                continue
+            token = str(portion.get("sourceWarehouseId") or portion.get("warehouseId") or "").strip()
+            if token:
+                sources.add(token)
+    for item in order.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        selection = item.get("warehouseSelection") or {}
+        token = str(
+            item.get("sourceWarehouseId")
+            or item.get("warehouseId")
+            or (selection.get("warehouseId") if isinstance(selection, dict) else "")
+            or ""
+        ).strip()
+        if token:
+            sources.add(token)
+    source_id = str(order.get("sourceWarehouseId") or "").strip()
+    if source_id:
+        sources.add(source_id)
+    # warehouseId is a source only for older single-source records where no
+    # explicit allocation/source metadata exists.
+    if not sources:
+        legacy_source = str(order.get("warehouseId") or "").strip()
+        if legacy_source and legacy_source != str(destination_id or ""):
+            sources.add(legacy_source)
+    return sources
+
+
+def _order_consolidation_received(status_value: Any) -> bool:
+    return str(status_value or "").strip().lower() in {
+        "received", "stored", "approved", "received_at_destination",
+        "destination_warehouse_received", "received_at_consolidation",
+    }
+
+
+def _order_consolidation_quality_ok(row: Dict[str, Any]) -> bool:
+    status_value = str(row.get("status") or "").strip().lower()
+    if not _order_consolidation_received(status_value):
+        return False
+    quality = str(
+        row.get("qualityCheck") or row.get("qualityStatus")
+        or row.get("warehouseQualityCheck") or row.get("inspectionStatus") or ""
+    ).strip().lower()
+    if quality:
+        return quality in {"passed", "pass", "approved", "accepted", "good", "ok"}
+    source_mode = str(row.get("sourceMode") or "").strip().lower()
+    return (
+        row.get("qualityCheckRequired") is False
+        or source_mode in {
+            "warehouse_to_warehouse_transfer",
+            "farmer_fulfillment_transfer",
+            "packed_orders_transfer",
+        }
+    )
+
+
+def _order_consolidation_date_key(value: Any) -> str:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    token = str(value or "").strip()
+    return token[:10] if token else ""
+
+
+def _order_consolidation_address_key(value: Any) -> str:
+    if isinstance(value, str):
+        return " ".join(value.lower().split())
+    if not isinstance(value, dict):
+        return ""
+    parts = (
+        value.get("addressLine1") or value.get("address_line1") or value.get("line1") or value.get("street"),
+        value.get("addressLine2") or value.get("address_line2") or value.get("line2"),
+        value.get("locality") or value.get("town") or value.get("city"),
+        value.get("district") or value.get("districtName"),
+        value.get("state"),
+        value.get("postalCode") or value.get("pincode") or value.get("zipCode"),
+    )
+    return " ".join(" ".join(str(part or "").lower().split()) for part in parts if str(part or "").strip())
+
+
+async def _order_consolidation_buyer_name(buyer_id: str, fallback: str = "", business: bool = False) -> str:
+    if str(fallback or "").strip():
+        return str(fallback).strip()
+    if ObjectId.is_valid(str(buyer_id or "")):
+        user = await MongoDB.get_collection("users").find_one({"_id": ObjectId(str(buyer_id))})
+        if user:
+            name = str(user.get("name") or "").strip()
+            if not name:
+                name = " ".join(
+                    part for part in (
+                        str(user.get("firstName") or "").strip(),
+                        str(user.get("lastName") or "").strip(),
+                    ) if part
+                )
+            if name:
+                return name
+        if business:
+            profile = await MongoDB.get_collection("business_profiles").find_one({
+                "$or": [
+                    {"userId": ObjectId(str(buyer_id))},
+                    {"userId": str(buyer_id)},
+                ],
+                "deletedAt": None,
+            })
+            if profile:
+                return str(profile.get("businessName") or profile.get("companyName") or "Business buyer")
+    return "Business buyer" if business else "Customer"
+
+
+async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Build only genuine multi-source groups for the logged-in delivery-address warehouse."""
+    import hashlib
+
+    warehouse_id = str(warehouse.get("_id") or "")
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    terminal_statuses = ["cancelled", "canceled", "refunded", "delivered", "completed"]
+
+    incoming_rows = await incoming_stock_repository.find_many({
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, skip=0, limit=5000, sort=[("updatedAt", -1)])
+    incoming_by_order: Dict[str, List[Dict[str, Any]]] = {}
+    for row in incoming_rows:
+        order_ref = str(row.get("orderId") or "")
+        if order_ref:
+            incoming_by_order.setdefault(order_ref, []).append(row)
+
+    transfer_collections = [
+        MongoDB.get_collection("warehouse_order_transfers"),
+        MongoDB.get_collection("farmer_fulfillment_transfer_legs"),
+    ]
+    destination_transfers: List[Dict[str, Any]] = []
+    for collection in transfer_collections:
+        rows = await collection.find({
+            "destinationWarehouseId": {"$in": warehouse_refs},
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=5000)
+        destination_transfers.extend(rows)
+    transfers_by_order: Dict[str, List[Dict[str, Any]]] = {}
+    for row in destination_transfers:
+        order_ref = str(row.get("orderId") or "")
+        if order_ref:
+            transfers_by_order.setdefault(order_ref, []).append(row)
+
+    candidate_orders = await order_repository.find_many({
+        "deletedAt": None,
+        "$or": [
+            {"destinationWarehouseId": {"$in": warehouse_refs}},
+            {"consolidationWarehouseId": {"$in": warehouse_refs}},
+            {"currentWarehouseId": {"$in": warehouse_refs}},
+            {"warehouseId": {"$in": warehouse_refs}},
+            {"warehouseIds": {"$in": warehouse_refs}},
+            {"sourceWarehouseIds": {"$in": warehouse_refs}},
+            {"warehouseAllocations.warehouseId": {"$in": warehouse_refs}},
+            {"warehouseAllocations.sourceWarehouseId": {"$in": warehouse_refs}},
+            {"items.sourceWarehouseId": {"$in": warehouse_refs}},
+            {"items.warehouseId": {"$in": warehouse_refs}},
+        ],
+    }, skip=0, limit=1500, sort=[("updatedAt", -1)])
+
+    candidate_by_id = {
+        str(order.get("_id")): order for order in candidate_orders if order.get("_id")
+    }
+    for order_ref in set(incoming_by_order) | set(transfers_by_order):
+        if order_ref in candidate_by_id or not ObjectId.is_valid(order_ref):
+            continue
+        linked_order = await order_repository.get_by_id(order_ref)
+        if linked_order:
+            candidate_by_id[order_ref] = linked_order
+
+    groups: List[Dict[str, Any]] = []
+    for order_id, order in candidate_by_id.items():
+        if order.get("businessUserId"):
+            continue
+        status_value = str(order.get("orderStatus") or order.get("status") or "").lower()
+        if status_value in terminal_statuses:
+            continue
+        items = order.get("items") or []
+        if len(items) < 2:
+            continue
+        is_basket = bool(
+            order.get("isBasketOrder") or order.get("subscriptionId")
+            or order.get("basketPlanId")
+        )
+        if not order.get("customerId") and not is_basket:
+            continue
+        if str(order.get("consolidationStatus") or "").lower() == "consolidated":
+            continue
+
+        order_transfers = transfers_by_order.get(order_id, [])
+        order_incoming = incoming_by_order.get(order_id, [])
+        target_id = str(
+            order.get("consolidationWarehouseId")
+            or order.get("destinationWarehouseId")
+            or (
+                order.get("currentWarehouseId")
+                if str(order.get("currentWarehouseRole") or "").lower() == "destination"
+                else ""
+            )
+            or ""
+        )
+        if target_id and target_id != warehouse_id:
+            continue
+        # If the destination id is not on a legacy order, receipt/transfer
+        # records at this warehouse are the proof that it is the destination.
+        has_destination_receipt = bool(order_transfers or order_incoming)
+        if not target_id and not has_destination_receipt:
+            continue
+        sources = _order_consolidation_source_ids(order, warehouse_id)
+        for transfer in order_transfers:
+            source = str(transfer.get("sourceWarehouseId") or "").strip()
+            if source:
+                sources.add(source)
+        if len(sources) < 2:
+            continue
+
+        received_sources = set()
+        for transfer in order_transfers:
+            source = str(transfer.get("sourceWarehouseId") or "").strip()
+            if source and _order_consolidation_received(transfer.get("status")):
+                received_sources.add(source)
+        for incoming in order_incoming:
+            if not _order_consolidation_quality_ok(incoming):
+                continue
+            source = str(
+                incoming.get("sourceWarehouseId")
+                or incoming.get("originWarehouseId")
+                or ""
+            ).strip()
+            if not source:
+                product_id = str(incoming.get("productId") or "")
+                matching_allocation = next((
+                    portion for portion in (order.get("warehouseAllocations") or [])
+                    if str(portion.get("productId") or "") == product_id
+                ), None)
+                source = str((matching_allocation or {}).get("sourceWarehouseId") or (matching_allocation or {}).get("warehouseId") or "")
+            if source:
+                received_sources.add(source)
+
+        missing_sources = sorted(sources - received_sources)
+        is_ready = not missing_sources
+        source_rows = []
+        for source in sorted(sources):
+            source_doc = await warehouse_repository.get_by_id(source) if ObjectId.is_valid(source) else None
+            source_rows.append({
+                "id": source,
+                "name": (source_doc or {}).get("name") or (source_doc or {}).get("warehouseName") or source,
+                "received": source in received_sources,
+            })
+
+        buyer_id = str(order.get("customerId") or "")
+        buyer_name = await _order_consolidation_buyer_name(
+            buyer_id,
+            order.get("customerName") or order.get("buyerName") or "",
+            False,
+        )
+        item_rows = []
+        for item in items:
+            product_id = str(item.get("productId") or "")
+            source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
+            if not source_id:
+                allocation = next((
+                    portion for portion in (order.get("warehouseAllocations") or [])
+                    if str(portion.get("productId") or "") == product_id
+                ), None)
+                source_id = str((allocation or {}).get("sourceWarehouseId") or (allocation or {}).get("warehouseId") or "")
+            source_doc = await warehouse_repository.get_by_id(source_id) if ObjectId.is_valid(source_id) else None
+            item_rows.append({
+                "productId": product_id,
+                "productName": item.get("productName") or item.get("name") or "Product",
+                "quantity": float(item.get("quantity") or item.get("packedQuantity") or 0),
+                "unit": item.get("unit") or "kg",
+                "sourceWarehouseId": source_id,
+                "sourceWarehouseName": (source_doc or {}).get("name") or (source_doc or {}).get("warehouseName") or "Source warehouse",
+            })
+        groups.append({
+            "groupKey": "customer:" + order_id,
+            "orderType": "weekly_basket" if is_basket else "customer_multi_product",
+            "buyerId": buyer_id,
+            "buyerName": buyer_name,
+            "buyerType": "customer",
+            "orderIds": [order_id],
+            "orderNumbers": [order.get("orderNumber") or order_id[-6:]],
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress") or {},
+            "deliveryDate": order.get("deliveryDate") or order.get("requestedDeliveryDate"),
+            "items": item_rows,
+            "sourceWarehouses": source_rows,
+            "sourceWarehouseCount": len(sources),
+            "receivedSourceCount": len(received_sources),
+            "missingSourceWarehouseIds": missing_sources,
+            "isReady": is_ready,
+        })
+
+    # B2B stores one farmer/product portion per row. Join portions belonging
+    # to the same buyer, RFQ, destination address and delivery occurrence.
+    b2b_collection = MongoDB.get_collection("b2b_orders")
+    b2b_candidates = await b2b_collection.find({
+        "deletedAt": None,
+        "status": {"$nin": terminal_statuses},
+        "$or": [
+            {"destinationWarehouseId": {"$in": warehouse_refs}},
+            {"receivedAtWarehouseId": {"$in": warehouse_refs}},
+            {"currentWarehouseId": {"$in": warehouse_refs}},
+            {"warehouseId": {"$in": warehouse_refs}},
+        ],
+    }).sort("updatedAt", -1).to_list(length=2500)
+
+    grouped_b2b: Dict[str, List[Dict[str, Any]]] = {}
+    b2b_meta: Dict[str, Dict[str, Any]] = {}
+    for order in b2b_candidates:
+        destination_id = str(
+            order.get("destinationWarehouseId")
+            or order.get("receivedAtWarehouseId")
+            or (
+                order.get("currentWarehouseId")
+                if str(order.get("currentWarehouseRole") or "").lower() == "destination"
+                else ""
+            )
+            or order.get("warehouseId") or ""
+        )
+        if destination_id != warehouse_id:
+            continue
+        buyer_id = str(order.get("businessUserId") or "")
+        rfq_id = str(order.get("rfqId") or "")
+        if not buyer_id or not rfq_id:
+            continue
+        recurring = bool(
+            order.get("contractId") or order.get("scheduledDeliveryDate")
+            or order.get("isRecurring")
+        )
+        order_type = "b2b_recurring" if recurring else "b2b_one_off"
+        date_value = (
+            order.get("scheduledDeliveryDate") or order.get("deliveryDeadline")
+            or order.get("requiredDate") or order.get("nextDeliveryAt")
+            or order.get("createdAt")
+        )
+        date_key = _order_consolidation_date_key(date_value)
+        address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("businessAddress") or {}
+        address_key = _order_consolidation_address_key(address)
+        raw_key = "|".join((order_type, buyer_id, rfq_id, warehouse_id, date_key, address_key))
+        group_key = order_type + ":" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
+        grouped_b2b.setdefault(group_key, []).append(order)
+        b2b_meta[group_key] = {
+            "buyerId": buyer_id,
+            "rfqId": rfq_id,
+            "orderType": order_type,
+            "deliveryDate": date_value,
+            "deliveryAddress": address,
+        }
+
+    for group_key, rows in grouped_b2b.items():
+        if any(str(row.get("consolidationStatus") or "").lower() == "consolidated" for row in rows):
+            continue
+        source_ids = set()
+        received_sources = set()
+        item_rows = []
+        order_ids = []
+        order_numbers = []
+        all_rows_ready = True
+        for row in rows:
+            order_id = str(row.get("_id") or "")
+            if not order_id:
+                continue
+            order_ids.append(order_id)
+            order_numbers.append(str(row.get("orderNumber") or order_id[-6:]))
+            source = str(
+                row.get("sourceWarehouseId") or row.get("pickupWarehouseId")
+                or row.get("assignedWarehouseId") or row.get("warehouseId") or ""
+            ).strip()
+            if source:
+                source_ids.add(source)
+            status_value = str(row.get("status") or "").strip().lower()
+            quality_value = str(
+                row.get("warehouseQualityCheck") or row.get("qualityCheck")
+                or row.get("qualityStatus") or ""
+            ).strip().lower()
+            quality_ok = quality_value in {"passed", "pass", "approved", "accepted", "good", "ok"}
+            receipt_ok = (
+                status_value in {"warehouse_received", "destination_warehouse_received", "received_at_destination", "received", "stored"}
+                and quality_ok
+            )
+            if not receipt_ok:
+                all_rows_ready = False
+            elif source:
+                received_sources.add(source)
+            item_rows.append({
+                "orderNumber": row.get("orderNumber") or order_id[-6:],
+                "productId": str(row.get("productId") or ""),
+                "productName": row.get("productName") or row.get("cropName") or "Product",
+                "quantity": float(row.get("quantityKg") or row.get("quantity") or row.get("requestedQuantityKg") or 0),
+                "unit": row.get("unit") or "kg",
+                "sourceWarehouseId": source,
+                "sourceWarehouseName": row.get("sourceWarehouseName") or row.get("assignedWarehouseName") or "Source warehouse",
+            })
+        if len(order_ids) < 2 or len(source_ids) < 2:
+            continue
+        missing_sources = sorted(source_ids - received_sources)
+        meta = b2b_meta[group_key]
+        profile = await MongoDB.get_collection("business_profiles").find_one({
+            "$or": [
+                {"userId": ObjectId(meta["buyerId"])},
+                {"userId": meta["buyerId"]},
+            ],
+            "deletedAt": None,
+        }) if ObjectId.is_valid(meta["buyerId"]) else None
+        buyer_name = (
+            (profile or {}).get("businessName")
+            or (profile or {}).get("companyName")
+            or next((row.get("businessName") for row in rows if row.get("businessName")), None)
+            or "Business buyer"
+        )
+        source_rows = []
+        for source in sorted(source_ids):
+            source_doc = await warehouse_repository.get_by_id(source) if ObjectId.is_valid(source) else None
+            source_rows.append({
+                "id": source,
+                "name": (source_doc or {}).get("name") or (source_doc or {}).get("warehouseName") or source,
+                "received": source in received_sources,
+            })
+        groups.append({
+            "groupKey": group_key,
+            "orderType": meta["orderType"],
+            "buyerId": meta["buyerId"],
+            "rfqId": meta["rfqId"],
+            "buyerName": buyer_name,
+            "buyerType": "business",
+            "orderIds": order_ids,
+            "orderNumbers": order_numbers,
+            "deliveryAddress": meta["deliveryAddress"],
+            "deliveryDate": meta["deliveryDate"],
+            "items": item_rows,
+            "sourceWarehouses": source_rows,
+            "sourceWarehouseCount": len(source_ids),
+            "receivedSourceCount": len(received_sources),
+            "missingSourceWarehouseIds": missing_sources,
+            "isReady": all_rows_ready and not missing_sources,
+        })
+
+    groups.sort(key=lambda group: (
+        0 if group.get("isReady") else 1,
+        str(group.get("buyerName") or "").lower(),
+        str(group.get("deliveryDate") or ""),
+    ))
+    return groups
+
+
+@router.get("/me/order-consolidations")
+async def list_order_consolidations(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse users can access order consolidation")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    groups = await _build_order_consolidation_groups(warehouse)
+    return {
+        "success": True,
+        "data": {
+            "warehouse": {
+                "id": str(warehouse.get("_id")),
+                "name": warehouse.get("name") or warehouse.get("warehouseName") or "Warehouse",
+            },
+            "groups": groups,
+            "count": len(groups),
+        },
+    }
+
+
+@router.post("/me/order-consolidations/complete")
+async def complete_order_consolidation(payload: Dict[str, Any], current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse users can consolidate orders")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    group_key = str(payload.get("groupKey") or "").strip()
+    order_type = str(payload.get("orderType") or "").strip()
+    allowed_types = {"weekly_basket", "customer_multi_product", "b2b_one_off", "b2b_recurring"}
+    if not group_key or order_type not in allowed_types:
+        raise HTTPException(status_code=400, detail="A valid consolidation group is required")
+
+    warehouse_id = str(warehouse.get("_id"))
+    consolidation_col = MongoDB.get_collection("order_consolidations")
+    existing = await consolidation_col.find_one({
+        "groupKey": group_key,
+        "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+        "status": "consolidated",
+    })
+    if existing:
+        return {
+            "success": True,
+            "data": {"consolidationId": str(existing.get("_id")), "status": "consolidated"},
+            "message": "This order group has already been consolidated.",
+        }
+
+    groups = await _build_order_consolidation_groups(warehouse)
+    group = next((
+        entry for entry in groups
+        if entry.get("groupKey") == group_key and entry.get("orderType") == order_type
+    ), None)
+    if not group:
+        raise HTTPException(status_code=404, detail="Consolidation group is no longer available. Refresh the page.")
+    if not group.get("isReady"):
+        raise HTTPException(
+            status_code=409,
+            detail="All products must be received at this delivery warehouse and pass the required quality checks before consolidation.",
+        )
+
+    order_ids = [str(value) for value in (group.get("orderIds") or []) if ObjectId.is_valid(str(value))]
+    if not order_ids:
+        raise HTTPException(status_code=409, detail="No original orders were found for this consolidation group.")
+    now = datetime.utcnow()
+    consolidation_id = ObjectId()
+    record = {
+        "groupKey": group_key,
+        "orderType": order_type,
+        "buyerId": ObjectId(str(group.get("buyerId"))) if ObjectId.is_valid(str(group.get("buyerId") or "")) else None,
+        "buyerName": group.get("buyerName"),
+        "buyerType": group.get("buyerType"),
+        "warehouseId": ObjectId(warehouse_id),
+        "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Warehouse",
+        "orderIds": [ObjectId(value) for value in order_ids],
+        "orderNumbers": group.get("orderNumbers") or [],
+        "sourceWarehouses": group.get("sourceWarehouses") or [],
+        "sourceWarehouseCount": int(group.get("sourceWarehouseCount") or 0),
+        "items": group.get("items") or [],
+        "deliveryAddress": group.get("deliveryAddress") or {},
+        "deliveryDate": group.get("deliveryDate"),
+        "status": "consolidated",
+        "consolidatedBy": ObjectId(str(current_user["_id"])),
+        "consolidatedAt": now,
+        "createdAt": now,
+        "updatedAt": now,
+        "deletedAt": None,
+    }
+    # Upsert by the stable group key so a repeated click cannot create a duplicate manifest.
+    saved = await consolidation_col.find_one_and_update(
+        {
+            "groupKey": group_key,
+            "warehouseId": ObjectId(warehouse_id),
+        },
+        {"$set": record, "$setOnInsert": {"_id": consolidation_id}},
+        upsert=True,
+        return_document=True,
+    )
+    if isinstance(saved, dict) and saved.get("_id"):
+        consolidation_id = saved["_id"]
+    else:
+        persisted = await consolidation_col.find_one({"groupKey": group_key, "warehouseId": ObjectId(warehouse_id)})
+        if persisted and persisted.get("_id"):
+            consolidation_id = persisted["_id"]
+
+    if order_type in {"weekly_basket", "customer_multi_product"}:
+        for order_id in order_ids:
+            await order_repository.update({"_id": ObjectId(order_id)}, {
+                "consolidationId": consolidation_id,
+                "consolidationStatus": "consolidated",
+                "warehouseFulfillmentStage": "consolidated",
+                "consolidatedAt": now,
+                "consolidatedBy": ObjectId(str(current_user["_id"])),
+                "updatedAt": now,
+            })
+            try:
+                await order_repository.append_tracking_event(
+                    order_id,
+                    "order_consolidated",
+                    "Order consolidated",
+                    "All products from the source warehouses were received and approved at the delivery warehouse.",
+                    actor_id=str(current_user["_id"]),
+                    actor_role="warehouse",
+                    metadata={"consolidationId": str(consolidation_id), "groupKey": group_key},
+                )
+            except Exception:
+                logger.exception("Could not append consolidation tracking event for order %s", order_id)
+    else:
+        b2b_collection = MongoDB.get_collection("b2b_orders")
+        await b2b_collection.update_many(
+            {"_id": {"$in": [ObjectId(value) for value in order_ids]}, "deletedAt": None},
+            {"$set": {
+                "consolidationId": consolidation_id,
+                "consolidationStatus": "consolidated",
+                "consolidationCompletedAt": now,
+                "warehouseFulfillmentStage": "consolidated",
+                "consolidatedAt": now,
+                "consolidatedBy": ObjectId(str(current_user["_id"])),
+                "updatedAt": now,
+            }},
+        )
+    return {
+        "success": True,
+        "data": {
+            "consolidationId": str(consolidation_id),
+            "groupKey": group_key,
+            "orderIds": order_ids,
+            "orderNumbers": group.get("orderNumbers") or [],
+            "status": "consolidated",
+        },
+        "message": "Orders consolidated. Original order IDs and product tracking are preserved for the existing fulfillment workflow.",
+    }
+
+
+async def _order_waiting_for_customer_consolidation(order: Dict[str, Any], order_id: str, warehouse_id: str) -> bool:
+    """Keep multi-source customer orders out of dispatch until the consolidation action is completed."""
+    if str(order.get("consolidationStatus") or "").strip().lower() in {"consolidated", "completed"}:
+        return False
+    destination_id = str(
+        order.get("consolidationWarehouseId") or order.get("destinationWarehouseId")
+        or (
+            order.get("currentWarehouseId")
+            if str(order.get("currentWarehouseRole") or "").lower() == "destination"
+            else ""
+        )
+        or ""
+    )
+    order_refs = [ObjectId(order_id), order_id] if ObjectId.is_valid(order_id) else [order_id]
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id] if ObjectId.is_valid(warehouse_id) else [warehouse_id]
+    transfers = await MongoDB.get_collection("warehouse_order_transfers").find({
+        "orderId": {"$in": order_refs},
+        "destinationWarehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=1000)
+    legs = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find({
+        "orderId": {"$in": order_refs},
+        "destinationWarehouseId": {"$in": warehouse_refs},
+        "legType": "warehouse_to_destination_warehouse",
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=1000)
+    incoming = await incoming_stock_repository.find_many({
+        "orderId": {"$in": order_refs},
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }, skip=0, limit=1000)
+    source_ids = _order_consolidation_source_ids(order, destination_id or warehouse_id)
+    for row in transfers + legs:
+        source = str(row.get("sourceWarehouseId") or "").strip()
+        if source:
+            source_ids.add(source)
+    # Do not mistake the destination warehouse itself for a source merely
+    # because a legacy order's warehouseId was rewritten on destination receipt.
+    if destination_id or transfers or legs:
+        source_ids.discard(destination_id or warehouse_id)
+    return len(source_ids) >= 2 and (
+        destination_id == warehouse_id
+        or bool(transfers)
+        or bool(legs)
+        or any(_order_consolidation_quality_ok(row) for row in incoming)
+    )
