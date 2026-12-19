@@ -12904,6 +12904,8 @@ async def get_my_outgoing_stock(
         if not order or not _is_warehouse_dispatch_task(order, task, str(warehouse["_id"])):
             # Farmer Fulfillment uses its dedicated transfer workflow.
             continue
+        if await _order_waiting_for_customer_consolidation(order, order_id, str(warehouse["_id"])):
+            continue
         if bool(order.get("shortageResolutionRequired")) or str(
             order.get("warehouseFulfillmentStage") or ""
         ).lower() == "shortage_pending":
@@ -13333,6 +13335,8 @@ async def get_my_outgoing_stock(
         order = await order_repository.get_by_id(receipt_order_id)
         if not order or bool(order.get("shortageResolutionRequired")):
             continue
+        if await _order_waiting_for_customer_consolidation(order, receipt_order_id, str(warehouse["_id"])):
+            continue
         display = await _resolve_dispatch_order_display(order)
         latest_receipt = max(
             receipt_rows,
@@ -13412,6 +13416,8 @@ async def get_my_outgoing_stock(
         order = await order_repository.get_by_id(transfer_order_id)
         if not order:
             logger.warning("Received warehouse transfer %s references missing order %s", transfer.get("_id"), transfer_order_id)
+            continue
+        if await _order_waiting_for_customer_consolidation(order, transfer_order_id, str(warehouse["_id"])):
             continue
         display = await _resolve_dispatch_order_display(order)
         source_warehouse_id = str(
@@ -13520,6 +13526,8 @@ async def get_my_outgoing_stock(
                 "Received destination transfer leg %s references missing order %s",
                 leg.get("_id"), leg_order_id,
             )
+            continue
+        if await _order_waiting_for_customer_consolidation(order, leg_order_id, str(warehouse["_id"])):
             continue
 
         display = await _resolve_dispatch_order_display(order)
@@ -13649,6 +13657,8 @@ async def get_my_outgoing_stock(
             )
             continue
         if bool(order.get("shortageResolutionRequired")):
+            continue
+        if await _order_waiting_for_customer_consolidation(order, transfer_order_id, str(warehouse["_id"])):
             continue
 
         # Source-warehouse transfers are already packed and quality-checked.
@@ -17029,8 +17039,8 @@ async def _order_waiting_for_customer_consolidation(order: Dict[str, Any], order
         "deletedAt": {"$in": [None, False, ""]},
     }, skip=0, limit=1000)
     source_ids = _order_consolidation_source_ids(order, destination_id or warehouse_id)
-    for row in transfers + legs:
-        source = str(row.get("sourceWarehouseId") or "").strip()
+    for row in transfers + legs + incoming:
+        source = str(row.get("sourceWarehouseId") or row.get("originWarehouseId") or "").strip()
         if source:
             source_ids.add(source)
     # Do not mistake the destination warehouse itself for a source merely
