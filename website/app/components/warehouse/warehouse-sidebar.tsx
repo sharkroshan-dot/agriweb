@@ -37,6 +37,7 @@ const navSections = [
   {
     title: "Unified Fulfillment Operations",
     items: [
+      { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
       { name: "Fulfillment & Dispatch", href: "/warehouse/fulfillment-dispatch", icon: Truck },
     ],
   },
