@@ -16728,6 +16728,10 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
 
         if len(order_ids) == 0 or len(item_rows) < 2 or len(source_ids) < 2:
             continue
+        # Products sourced by this destination warehouse are already physically
+        # present here; they do not need an inter-warehouse receipt record.
+        if warehouse_id in source_ids:
+            received_sources.add(warehouse_id)
         missing_sources = sorted(source_ids - received_sources)
         source_rows = []
         for source in sorted(source_ids):
@@ -16863,6 +16867,10 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             })
         if len(order_ids) < 2 or len(source_ids) < 2:
             continue
+        # Stock already held at the destination warehouse is ready for this
+        # leg as soon as the order itself passes its receipt and QC checks.
+        if warehouse_id in source_ids and all_rows_ready:
+            received_sources.add(warehouse_id)
         missing_sources = sorted(source_ids - received_sources)
         meta = b2b_meta[group_key]
         profile = await MongoDB.get_collection("business_profiles").find_one({
