@@ -297,9 +297,40 @@ class WarehouseService:
             "warehouseId": {"$in": [ObjectId(source_id), source_id]},
             "deletedAt": {"$in": [None, False, ""]},
         }, skip=0, limit=1000)
+
+        # Some older warehouse transfers were assigned and dispatched before
+        # their outgoing_stock snapshots were materialized. Do not hide a
+        # physically arrived order from the destination warehouse for that
+        # reason: recover its product lines from the canonical order itself.
         if not outgoing_rows:
-            logger.warning("No source outgoing-stock rows found for arrived warehouse transfer %s", transfer_id)
-            return []
+            order_lines = order.get("items") or order.get("products") or []
+            recovered_rows = []
+            if isinstance(order_lines, list):
+                for index, line in enumerate(order_lines):
+                    if not isinstance(line, dict):
+                        continue
+                    product_id = str(line.get("productId") or line.get("product_id") or line.get("product") or "")
+                    quantity = line.get("actualPackedQuantity")
+                    if quantity is None:
+                        quantity = line.get("packedQuantity")
+                    if quantity is None:
+                        quantity = line.get("quantity") or line.get("orderedQuantity")
+                    if ObjectId.is_valid(product_id) and float(quantity or 0) > 0:
+                        recovered_rows.append({
+                            "productId": product_id,
+                            "variantId": line.get("variantId") or line.get("variant_id"),
+                            "quantity": float(quantity),
+                            "itemKey": str(line.get("itemId") or line.get("sku") or index),
+                        })
+            if not recovered_rows:
+                product_id = str(order.get("productId") or "")
+                quantity = order.get("actualPackedQuantity") or order.get("packedQuantity") or order.get("quantity")
+                if ObjectId.is_valid(product_id) and float(quantity or 0) > 0:
+                    recovered_rows.append({"productId": product_id, "quantity": float(quantity), "itemKey": "order"})
+            outgoing_rows = recovered_rows
+            if not outgoing_rows:
+                logger.warning("No outgoing-stock or recoverable order product lines for arrived warehouse transfer %s", transfer_id)
+                return []
 
         source = await warehouse_repository.get_by_id(source_id)
         destination = await warehouse_repository.get_by_id(destination_id)
@@ -318,9 +349,10 @@ class WarehouseService:
                 "warehouseId": {"$in": [ObjectId(destination_id), destination_id]},
                 "orderId": {"$in": [ObjectId(order_id), order_id]},
                 "productId": {"$in": [ObjectId(product_id), product_id]},
-                "sourceOutgoingStockId": {"$in": [outgoing["_id"], str(outgoing["_id"])]},
                 "deletedAt": {"$in": [None, False, ""]},
             }
+            if outgoing.get("_id") is not None:
+                identity["sourceOutgoingStockId"] = {"$in": [outgoing["_id"], str(outgoing["_id"])]}
             incoming = await incoming_stock_repository.find_one(identity)
             # Backward-compatible duplicate guard for records created before the
             # sourceOutgoingStockId link was added.
@@ -339,7 +371,7 @@ class WarehouseService:
                 "destinationWarehouseId": ObjectId(destination_id),
                 "destinationWarehouseName": (destination or {}).get("name") or (destination or {}).get("warehouseName") or transfer.get("destinationWarehouseName") or "Destination Warehouse",
                 "warehouseTransferId": transfer["_id"],
-                "sourceOutgoingStockId": outgoing["_id"],
+                **({"sourceOutgoingStockId": outgoing["_id"]} if outgoing.get("_id") is not None else {}),
                 "orderId": ObjectId(order_id),
                 "orderNumber": order.get("orderNumber") or transfer.get("orderNumber"),
                 "productId": ObjectId(product_id),
