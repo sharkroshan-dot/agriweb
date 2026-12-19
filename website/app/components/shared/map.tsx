@@ -282,7 +282,16 @@ export function Map({
       const l = libsRef.current;
       if (!inst || !l) return;
       const markerStops = stopsRef.current.filter(Boolean);
-      const stops = route.length > 0 ? route.filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng)) : markerStops;
+      // The explicit route prop is the single source of truth for this map.
+      // Remove duplicate/consecutive coordinates before requesting directions;
+      // marker coordinates must never be appended as a second route.
+      const rawStops = route.length > 0 ? route : markerStops;
+      const stops = rawStops.filter((point, index) => {
+        if (!Number.isFinite(Number(point.lat)) || !Number.isFinite(Number(point.lng))) return false;
+        const previous = rawStops[index - 1];
+        return !previous || Math.abs(Number(previous.lat)-Number(point.lat)) > 0.00001 ||
+          Math.abs(Number(previous.lng)-Number(point.lng)) > 0.00001;
+      }).map((point) => ({lat:Number(point.lat),lng:Number(point.lng)}));
       if (stops.length === 0) return;
       const user = userPosRef.current;
 
@@ -324,8 +333,8 @@ export function Map({
         // Try two OSRM-compatible public driving routers. Never draw a
         // straight-line polyline as if it were a navigable road route.
         const endpoints = [
-          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false`,
-          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false`,
+          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
+          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
         ];
         for (const endpoint of endpoints) {
           try {
