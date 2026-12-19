@@ -1,11 +1,19 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { PlusCircle } from "lucide-react";
 import { Button } from "../../../../components/ui/button";
 import { CreateRfqForm } from "../../../../components/business/create-rfq-form";
 
 export default function NewRfqPage() {
+  const [initialRecurring, setInitialRecurring] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setInitialRecurring(params.get("recurring") === "1");
+  }, []);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -17,7 +25,7 @@ export default function NewRfqPage() {
           <Button variant="outline" size="sm">My RFQs</Button>
         </Link>
       </div>
-      <CreateRfqForm />
+      <CreateRfqForm key={initialRecurring ? "recurring" : "standard"} initialRecurring={initialRecurring} />
     </div>
   );
 }

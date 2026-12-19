@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, Loader2, Plus, MapPin, LocateFixed } from "lucide-react";
 import { api } from "../../lib/api/client";
@@ -18,13 +18,11 @@ const emptyForm = {
   productName: "",
   category: "",
   recurring: false,
-  quantityKg: 500,
-  quantityPerWeekKg: 50,
   recurrenceFrequency: "weekly",
   recurrenceInterval: 1,
   scheduleStartDate: "",
   scheduleEndDate: "",
-  paymentTerms: "net_7",
+  paymentTerms: "",
   cancellationTerms: "",
   qualityGrade: "Grade A",
   requiredDate: "",
@@ -42,11 +40,15 @@ const emptyForm = {
   notes: "",
 };
 
-export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
+export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: () => void; initialRecurring?: boolean }) {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState(emptyForm);
+  const [form, setForm] = useState(() => ({ ...emptyForm, recurring: initialRecurring }));
   const [productLines, setProductLines] = useState([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
   const [aiRec, setAiRec] = useState<any>(null);
+  const [productSuggestions, setProductSuggestions] = useState<any[]>([]);
+  const [activeProductIndex, setActiveProductIndex] = useState<number | null>(null);
+  const [addressSuggestions, setAddressSuggestions] = useState<any[]>([]);
+  const [addressFocused, setAddressFocused] = useState(false);
 
   const createMutation = useMutation({
     mutationFn: (payload: any) => api.post("/b2b/rfqs", payload),
@@ -67,7 +69,103 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
 
   const [locationLoading, setLocationLoading] = useState(false);
 
+  // Load the selected category's product catalogue and filter locally. This
+  // deliberately does not send a one-character query to the API because some
+  // search indexes ignore very short terms; one-letter and partial matches
+  // therefore behave consistently.
+  useEffect(() => {
+    const activeLine = activeProductIndex === null ? null : productLines[activeProductIndex];
+    if (!activeLine?.category || !activeLine.productName.trim()) {
+      setProductSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response: any = await api.get("/products/search", {
+          params: { limit: 100, sortBy: "createdAt", sortOrder: "desc" },
+        });
+        const rows = response?.products || response?.data?.products || response?.data?.data?.products ||
+          (Array.isArray(response?.data) ? response.data : Array.isArray(response) ? response : []);
+        const needle = activeLine.productName.trim().toLocaleLowerCase();
+        const selectedCategory = activeLine.category.trim().toLocaleLowerCase();
+        const normalize = (value: any) => String(
+          typeof value === "object" && value !== null
+            ? value.name || value.title || value.label || value.categoryName || ""
+            : value || ""
+        ).trim().toLocaleLowerCase().replace(/s$/, "");
+        const matches = rows.filter((item: any) => {
+          const name = String(item.name || item.productName || item.title || "").trim().toLocaleLowerCase();
+          const category = normalize(item.category || item.categoryName || item.categoryDetails);
+          return name.includes(needle) && category === normalize(selectedCategory);
+        }).slice(0, 10);
+        if (!cancelled) setProductSuggestions(matches);
+      } catch {
+        if (!cancelled) setProductSuggestions([]);
+      }
+    }, 120);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [activeProductIndex, productLines]);
+
+  // Address autocomplete is only a suggestion list. Coordinates and address
+  // fields are committed after the buyer selects a suggestion or clicks Find.
+  useEffect(() => {
+    const query = form.deliveryAddress.trim();
+    if (!addressFocused || query.length < 2) {
+      setAddressSuggestions([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&countrycodes=in&q=${encodeURIComponent(query)}`,
+          { headers: { Accept: "application/json" }, signal: controller.signal },
+        );
+        if (!response.ok) return;
+        const rows = await response.json();
+        setAddressSuggestions(Array.isArray(rows) ? rows : []);
+      } catch {
+        if (!controller.signal.aborted) setAddressSuggestions([]);
+      }
+    }, 350);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [form.deliveryAddress, addressFocused]);
+
+  const applyAddressResult = (match: any) => {
+    const address = match.address || {};
+    const addressParts = String(match.display_name || "").split(",").map((part: string) => part.trim()).filter(Boolean);
+    // In rural Indian addresses Nominatim commonly returns hamlet/village and
+    // county without a separate city field. Use the first meaningful locality
+    // token as locality, and keep district/state distinct.
+    const city = address.suburb || address.neighbourhood || address.quarter || address.village ||
+      address.hamlet || address.town || address.city || address.municipality ||
+      address.city_district || addressParts[0] || "";
+    const district = address.state_district || address.district || address.county ||
+      addressParts.find((part: string) => /district/i.test(part))?.replace(/district/i, "").trim() || "";
+    const state = address.state || address.region || "";
+    const latitude = Number(match.lat);
+    const longitude = Number(match.lon);
+    setForm((current) => ({
+      ...current,
+      deliveryAddress: match.display_name || current.deliveryAddress,
+      deliveryCity: city || current.deliveryCity,
+      deliveryDistrict: district || current.deliveryDistrict || city,
+      deliveryState: state || current.deliveryState,
+      deliveryLocation: Number.isFinite(latitude) && Number.isFinite(longitude) ? {
+        type: "Point", coordinates: [longitude, latitude], latitude, longitude,
+      } : current.deliveryLocation,
+    }));
+    setAddressSuggestions([]);
+    setAddressFocused(false);
+  };
+
   const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
+
+  // The RFQ form now stores product names in productLines, not form.productName.
+  // Use the first entered product for the shared AI price/budget recommendation.
+  const priceCheckProductName =
+    productLines.find((line) => line.productName.trim())?.productName.trim() || "";
 
   const geocodeManualAddress = async () => {
     const query = form.deliveryAddress.trim();
@@ -79,7 +177,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
     setLocationLoading(true);
     try {
       const response = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&q=${encodeURIComponent(query)}`,
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&countrycodes=in&q=${encodeURIComponent(query)}`,
         { headers: { Accept: "application/json" } },
       );
       if (!response.ok) throw new Error("Address lookup failed");
@@ -96,9 +194,12 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
       setForm((current) => ({
         ...current,
         deliveryAddress: current.deliveryAddress.trim() || match.display_name || query,
-        deliveryCity: current.deliveryCity || address.city || address.town || address.village || address.municipality || address.county || "",
+        deliveryCity: current.deliveryCity || address.suburb || address.neighbourhood || address.quarter ||
+          address.village || address.hamlet || address.town || address.city || address.municipality ||
+          address.city_district || String(match.display_name || "").split(",")[0]?.trim() || "",
         deliveryState: current.deliveryState || address.state || address.region || "",
-        deliveryDistrict: current.deliveryDistrict || address.state_district || address.county || address.city_district || "",
+        deliveryDistrict: current.deliveryDistrict || address.state_district || address.district ||
+          address.county || "",
         deliveryLocation: {
           type: "Point",
           coordinates: [longitude, latitude],
@@ -203,11 +304,22 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
             <div key={index} className="grid gap-3 rounded-lg border bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Product {index + 1} *</label>
-                <Input value={line.productName} onChange={(e) => setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: e.target.value } : row))} placeholder="e.g. Brinjal" />
+                <div className="relative">
+                  <Input value={line.productName} onFocus={() => setActiveProductIndex(index)} onChange={(e) => { setActiveProductIndex(index); setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: e.target.value } : row)); }} placeholder="Type product name…" autoComplete="off" />
+                  {activeProductIndex === index && productSuggestions.length > 0 && (
+                    <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
+                      {productSuggestions.map((item: any) => (
+                        <button key={item._id || item.id || item.name} type="button" className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-emerald-50" onMouseDown={(event) => event.preventDefault()} onClick={() => { setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: item.name || item.productName } : row)); setProductSuggestions([]); setActiveProductIndex(null); }}>
+                          <span className="font-medium text-slate-800">{item.name || item.productName}</span><span className="text-xs text-slate-500">{item.category}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Category *</label>
-                <select value={line.category} onChange={(e) => setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, category: e.target.value } : row))} className="h-9 w-full rounded-md border border-gray-200 bg-white px-2 text-sm">
+                <select value={line.category} onChange={(e) => { setActiveProductIndex(index); setProductSuggestions([]); setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, category: e.target.value } : row)); }} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
                   <option value="">Select category</option>
                   {PRODUCT_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
                 </select>
@@ -232,7 +344,10 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
                 key={String(o.key)}
                 type="button"
                 aria-pressed={form.recurring === o.key}
-                onClick={() => set("recurring", o.key)}
+                onClick={() => setForm((current) => ({
+                  ...current,
+                  recurring: o.key,
+                }))}
                 className={`flex flex-1 items-center justify-center rounded-lg px-4 py-2.5 text-sm font-medium transition-colors ${
                   form.recurring === o.key
                     ? "bg-emerald-600 text-white shadow-sm"
@@ -245,34 +360,62 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
           </div>
         </div>
 
-        {form.recurring ? (
+        {form.recurring && (
           <>
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-gray-500">Quantity (kg/week) *</label>
-            <Input type="number" min="1" value={form.quantityPerWeekKg} onChange={(e) => set("quantityPerWeekKg", Number(e.target.value))} />
-          </div>
-          <div className="space-y-1"><label className="text-xs font-medium text-gray-500">Delivery frequency *</label><select value={form.recurrenceFrequency} onChange={(e) => set("recurrenceFrequency", e.target.value)} className="h-9 w-full rounded-md border border-gray-200 px-2 text-sm"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
-          <div className="space-y-1"><label className="text-xs font-medium text-gray-500">Repeat every *</label><Input type="number" min="1" max="12" value={form.recurrenceInterval} onChange={(e) => set("recurrenceInterval", Number(e.target.value))} /></div>
-          <div className="space-y-1"><label className="text-xs font-medium text-gray-500">Schedule start date *</label><Input type="date" value={form.scheduleStartDate} onChange={(e) => set("scheduleStartDate", e.target.value)} /></div>
-          <div className="space-y-1"><label className="text-xs font-medium text-gray-500">Schedule end date *</label><Input type="date" min={form.scheduleStartDate || undefined} value={form.scheduleEndDate} onChange={(e) => set("scheduleEndDate", e.target.value)} /></div>
-          <div className="space-y-1"><label className="text-xs font-medium text-gray-500">Payment terms</label><select value={form.paymentTerms} onChange={(e) => set("paymentTerms", e.target.value)} className="h-9 w-full rounded-md border border-gray-200 px-2 text-sm"><option value="advance">Advance</option><option value="cod">Cash on delivery</option><option value="net_7">Net 7 days</option><option value="net_15">Net 15 days</option><option value="net_30">Net 30 days</option></select></div>
-          <div className="space-y-1 sm:col-span-2"><label className="text-xs font-medium text-gray-500">Cancellation / quality terms</label><Input value={form.cancellationTerms} onChange={(e) => set("cancellationTerms", e.target.value)} placeholder="Quality checks, notice period, cancellation rules" /></div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-gray-500">Delivery frequency *</label>
+              <select value={form.recurrenceFrequency} onChange={(e) => set("recurrenceFrequency", e.target.value)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-gray-500">Repeat every *</label>
+              <Input type="number" min="1" max="12" value={form.recurrenceInterval} onChange={(e) => set("recurrenceInterval", Number(e.target.value))} />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-gray-500">Schedule start date *</label>
+              <Input type="date" value={form.scheduleStartDate} onChange={(e) => set("scheduleStartDate", e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-gray-500">Schedule end date *</label>
+              <Input type="date" min={form.scheduleStartDate || undefined} value={form.scheduleEndDate} onChange={(e) => set("scheduleEndDate", e.target.value)} />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-xs font-medium text-gray-500">Cancellation / quality terms</label>
+              <Input value={form.cancellationTerms} onChange={(e) => set("cancellationTerms", e.target.value)} placeholder="Quality checks, notice period, cancellation rules" />
+            </div>
           </>
-        ) : (
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-gray-500">Quantity (kg) *</label>
-            <Input type="number" min="1" value={form.quantityKg} onChange={(e) => set("quantityKg", Number(e.target.value))} />
-          </div>
         )}
         <div className="space-y-1">
           <label className="text-xs font-medium text-gray-500">Quality grade</label>
           <select
             value={form.qualityGrade}
             onChange={(e) => set("qualityGrade", e.target.value)}
-            className="h-9 w-full rounded-md border border-gray-200 px-2 text-sm"
+            className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10"
           >
             {QUALITY_GRADES.map((q) => <option key={q} value={q}>{q}</option>)}
           </select>
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs font-medium text-gray-500">Payment terms *</label>
+          <select
+            value={form.paymentTerms}
+            onChange={(e) => set("paymentTerms", e.target.value)}
+            required
+            className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10"
+          >
+            <option value="" disabled>Select a payment method</option>
+            <option value="advance">Advance payment</option>
+            <option value="cod">Cash on delivery</option>
+            <option value="net_7">Payment within 7 days</option>
+            <option value="net_15">Payment within 15 days</option>
+            <option value="net_30">Payment within 30 days</option>
+          </select>
+          <p className="text-xs text-slate-500">
+            These agreed payment terms are published with the RFQ so farmers can review them before quoting. The actual payment channel (Razorpay, UPI, card or COD collection) is selected when the quote is accepted or the order is paid.
+          </p>
         </div>
 
         {!form.recurring && (
@@ -322,7 +465,7 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
           <select
             value={form.visibility}
             onChange={(e) => set("visibility", e.target.value)}
-            className="h-9 w-full rounded-md border border-gray-200 px-2 text-sm"
+            className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10"
           >
             {VISIBILITY.map((v) => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}
           </select>
@@ -342,11 +485,30 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
               </Button>
             </div>
           </div>
-          <Input
-            value={form.deliveryAddress}
-            onChange={(e) => setForm((current) => ({ ...current, deliveryAddress: e.target.value, deliveryLocation: null }))}
-            placeholder="Enter full business delivery address manually"
-          />
+          <div className="relative">
+            <Input
+              value={form.deliveryAddress}
+              onFocus={() => setAddressFocused(true)}
+              onBlur={() => window.setTimeout(() => setAddressFocused(false), 160)}
+              onChange={(e) => setForm((current) => ({ ...current, deliveryAddress: e.target.value, deliveryLocation: null, deliveryCity: "", deliveryDistrict: "", deliveryState: "" }))}
+              placeholder="Start typing street, locality, city or PIN code"
+              autoComplete="off"
+            />
+            {addressFocused && addressSuggestions.length > 0 && (
+              <div className="absolute z-40 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
+                {addressSuggestions.map((match: any) => (
+                  <button key={match.place_id} type="button" className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-emerald-50" onMouseDown={(event) => event.preventDefault()} onClick={() => applyAddressResult(match)}>
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /><span>{match.display_name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input value={form.deliveryCity} onChange={(e) => set("deliveryCity", e.target.value)} placeholder="City / locality *" />
+            <Input value={form.deliveryDistrict} onChange={(e) => set("deliveryDistrict", e.target.value)} placeholder="District *" />
+            <Input value={form.deliveryState} onChange={(e) => set("deliveryState", e.target.value)} placeholder="State *" />
+          </div>
           <p className="text-xs text-gray-500">
             Enter the complete address manually, choose Find address on map to save coordinates for distance routing, or use live location. Verify the address before publishing.
           </p>
@@ -362,14 +524,21 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
           <Input value={form.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Quality requirements, packaging, etc." />
         </div>
 
-        {form.productName.trim() && (
+        {priceCheckProductName && (
           <div className="sm:col-span-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
               disabled={aiMutation.isPending}
-              onClick={() => aiMutation.mutate({ productName: form.productName.trim(), city: form.deliveryCity.trim() || undefined, qualityGrade: form.qualityGrade || undefined })}
+              onClick={() => {
+                setAiRec(null);
+                aiMutation.mutate({
+                  productName: priceCheckProductName,
+                  city: form.deliveryCity.trim() || form.deliveryDistrict.trim() || undefined,
+                  qualityGrade: form.qualityGrade || undefined,
+                });
+              }}
             >
               {aiMutation.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Bot className="mr-1.5 h-4 w-4" />}
               AI price check
@@ -450,8 +619,9 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
         )}
 
         <div className="sm:col-span-2">
+          <div className="flex flex-wrap items-center gap-3">
           <Button
-            disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryAddress.trim()}
+            disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryDistrict.trim() || !form.deliveryState.trim() || !form.deliveryAddress.trim() || !form.deliveryLocation?.coordinates?.every(Number.isFinite) || !form.paymentTerms}
             onClick={() =>
               createMutation.mutate({
                 ...form,
@@ -474,14 +644,12 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
                 budgetMinPerKg: form.budgetMinPerKg ? Number(form.budgetMinPerKg) : null,
                 budgetMaxPerKg: form.budgetMaxPerKg ? Number(form.budgetMaxPerKg) : null,
                 deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
-                quantityKg: form.recurring ? null : form.quantityKg,
-                quantityPerWeekKg: form.recurring ? form.quantityPerWeekKg : null,
                 recurrenceFrequency: form.recurring ? form.recurrenceFrequency : null,
-                recurrenceInterval: form.recurring ? form.recurrenceInterval : null,
+                recurrenceInterval: Number.isInteger(Number(form.recurrenceInterval)) && Number(form.recurrenceInterval) >= 1 ? Number(form.recurrenceInterval) : 1,
                 scheduleStartDate: form.recurring && form.scheduleStartDate ? new Date(form.scheduleStartDate).toISOString() : null,
                 scheduleEndDate: form.recurring && form.scheduleEndDate ? new Date(form.scheduleEndDate).toISOString() : null,
                 contractRequired: form.recurring,
-                paymentTerms: form.recurring ? form.paymentTerms : null,
+                paymentTerms: form.paymentTerms,
                 cancellationTerms: form.recurring ? form.cancellationTerms : null,
               })
             }
@@ -489,6 +657,30 @@ export function CreateRfqForm({ onDone }: { onDone?: () => void }) {
             {createMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
             Publish RFQ
           </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={createMutation.isPending}
+            onClick={() => {
+              setForm({ ...emptyForm });
+              setProductLines([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
+              setAiRec(null);
+              setProductSuggestions([]);
+              setActiveProductIndex(null);
+              setAddressSuggestions([]);
+              setAddressFocused(false);
+              createMutation.reset();
+              toast.success("Form cleared. You can create a new RFQ.");
+            }}
+          >
+            Clear Form
+          </Button>
+          </div>
+          {createMutation.isSuccess && (
+            <p className="mt-2 text-sm text-emerald-700" role="status">
+              RFQ published successfully. Your entered details are still here; clear the form when you are ready to create another RFQ.
+            </p>
+          )}
         </div>
       </CardContent>
     </Card>

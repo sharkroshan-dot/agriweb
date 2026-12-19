@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Loader2, Plus, RefreshCw, CheckCircle, Star, ShieldCheck, AlertTriangle, CalendarDays, MapPin, Truck, Bot, ShoppingBag, PackageSearch, Clock } from "lucide-react";
 import { api } from "../../../lib/api/client";
@@ -12,13 +12,19 @@ import { Badge } from "../../../components/ui/badge";
 import { CreateRfqForm } from "../../../components/business/create-rfq-form";
 import { AcceptOfferDialog } from "../../../components/business/accept-offer-dialog";
 import toast from "react-hot-toast";
+import { BusinessPageHeader } from "../../../components/business/business-page-header";
 
 const RFQ_STATUSES = ["", "open", "awarded", "closed", "cancelled"];
 
 function formatRfqDeadline(rfq: any): string | null {
   const raw = rfq.deadline ?? rfq.closesAt ?? rfq.closingAt ?? rfq.closingDate ?? null;
   if (!raw) return null;
-  const date = new Date(raw);
+  // API timestamps without an offset are legacy UTC values (Mongo strips tzinfo).
+  // Explicitly mark them UTC instead of letting the browser parse them as local time.
+  const timestamp = typeof raw === "string" && !/(Z|[+-]\d{2}:\d{2})$/i.test(raw.trim())
+    ? `${raw.trim().replace(" ", "T")}Z`
+    : raw;
+  const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return null;
   return new Intl.DateTimeFormat("en-IN", {
     day: "2-digit",
@@ -54,6 +60,28 @@ export default function BusinessRfqsPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"one-off" | "recurring">("one-off");
+  const [replacementRoute, setReplacementRoute] = useState<{ rfqId: string; contractId: string; scheduledDate: string } | null>(null);
+  useEffect(() => {
+    // Supply Contracts can deep-link directly into recurring RFQ creation.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("create") === "1") {
+      setShowForm(true);
+      if (params.get("recurring") === "1") setView("recurring");
+    }
+  }, []);
+
+  useEffect(() => {
+    // Parse replacement deep links on the client after hydration.
+    const params = new URLSearchParams(window.location.search);
+    const rfqId = params.get("rfqId");
+    const contractId = params.get("replacementContractId");
+    const scheduledDate = params.get("scheduledDate");
+    if (rfqId && contractId && scheduledDate) setReplacementRoute({ rfqId, contractId, scheduledDate });
+  }, []);
+  const requestedRfqId = replacementRoute?.rfqId ?? null;
+  const replacementContractId = replacementRoute?.contractId ?? null;
+  const replacementScheduledDate = replacementRoute?.scheduledDate ?? null;
+  const replacementContextActive = Boolean(requestedRfqId && replacementContractId && replacementScheduledDate);
 
   const { data: rfqData, isLoading, isError, error, refetch } = useQuery({
     // Load the complete RFQ list once; status tabs filter it locally so each
@@ -67,6 +95,28 @@ export default function BusinessRfqsPage() {
     queryFn: () => api.get(`/b2b/rfqs/${expandedRfq}/offers`),
     enabled: Boolean(expandedRfq),
   });
+
+  const rawRfqs = rfqData?.data?.rfqs ?? rfqData?.rfqs ?? rfqData?.data?.data?.rfqs ?? [];
+  const allRfqs = Array.isArray(rawRfqs) ? rawRfqs : [];
+  const requestedReplacementRfq = allRfqs.find((rfq: any) => String(rfq.id) === String(requestedRfqId));
+
+  useEffect(() => {
+    if (!requestedRfqId || isLoading || allRfqs.length === 0) return;
+    const target = allRfqs.find((rfq: any) => String(rfq.id) === String(requestedRfqId));
+    if (!target) {
+      toast.error("The requested RFQ was not found in your business RFQ list. Return to the supply contract and refresh.");
+      return;
+    }
+    setStatusFilter("");
+    setSearch("");
+    setView(target.recurring ? "recurring" : "one-off");
+    setExpandedRfq(String(target.id));
+  }, [requestedRfqId, isLoading, allRfqs]);
+
+  const isReplacementSourcingRfq = (rfq: any) =>
+    replacementContextActive
+    && String(rfq.id) === String(requestedRfqId)
+    && Boolean(rfq.replacementSourcingOpen);
 
   if (isLoading) {
     return (
@@ -92,8 +142,6 @@ export default function BusinessRfqsPage() {
     );
   }
 
-  const rawRfqs = rfqData?.data?.rfqs ?? rfqData?.rfqs ?? rfqData?.data?.data?.rfqs ?? [];
-  const allRfqs = Array.isArray(rawRfqs) ? rawRfqs : [];
   const rfqs = allRfqs.filter((r: any) => {
     const matchesStatus =
       !statusFilter || String(r.status || "").toLowerCase() === statusFilter.toLowerCase();
@@ -139,18 +187,30 @@ export default function BusinessRfqsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <FileText className="h-6 w-6 text-emerald-600" />
-          <h1 className="text-2xl font-bold">My Requests for Quote</h1>
-        </div>
-        <Button onClick={() => setShowForm(!showForm)}>
+      <BusinessPageHeader title="Requests for quote" description="Create one-time or recurring procurement requests, review farmer offers and award only when quantity, quality and delivery terms are clear.">
+        <Button variant="outline" onClick={() => setShowForm(!showForm)}>
           {showForm ? <RefreshCw className="mr-2 h-4 w-4" /> : <Plus className="mr-2 h-4 w-4" />}
           {showForm ? "Cancel" : "New RFQ"}
         </Button>
-      </div>
+      </BusinessPageHeader>
 
-      {showForm && <CreateRfqForm onDone={() => setShowForm(false)} />}
+      {replacementContextActive && (
+        <Card className="border-amber-300 bg-amber-50">
+          <CardContent className="flex flex-wrap items-start justify-between gap-3 p-4">
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold text-amber-950">Replacement sourcing · {requestedReplacementRfq?.rfqNumber || requestedRfqId}</p>
+              <p className="mt-1 text-sm text-amber-900">
+                Contract {replacementContractId} · scheduled delivery {replacementScheduledDate}. This awarded recurring RFQ is open only for replacement quote collection; do not accept quotes as a normal RFQ award. Review newly submitted and previously declined quotes, then return to the shortage panel to compare live stock and assign the missing quantity.
+              </p>
+            </div>
+            <Button size="sm" onClick={() => window.location.assign(`/business/contracts?replacementContractId=${encodeURIComponent(replacementContractId || "")}&scheduledDate=${encodeURIComponent(replacementScheduledDate || "")}`)}>
+              Return to shortage &amp; assign
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {showForm && <CreateRfqForm initialRecurring={new URLSearchParams(typeof window !== "undefined" ? window.location.search : "").get("recurring") === "1"} onDone={() => setShowForm(false)} /> }
 
       {/* One-off / Recurring toggle */}
       <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
@@ -234,6 +294,9 @@ export default function BusinessRfqsPage() {
                         <Badge variant="outline">{r.recurring ? "Recurring supply" : "One-off order"}</Badge>
                         <Badge variant="outline">{String(r.visibility || "state").replace(/^./, (v: string) => v.toUpperCase())} reach</Badge>
                       </div>
+                      <p className="text-xs font-semibold tracking-wide text-emerald-700">
+                        B2B RFQ ID: {r.rfqNumber || `RFQ-${String(r.id || "").slice(-8).toUpperCase()}`}
+                      </p>
                       <p className="text-sm text-slate-500">
                         {r.recurring
                           ? `Regular supply: ${r.quantityPerWeekKg ?? r.quantityKg ?? "—"} kg per week`
@@ -243,6 +306,7 @@ export default function BusinessRfqsPage() {
                     <Badge variant={statusVariant[String(r.status || "").toLowerCase()] || "secondary"}>
                       {({ open: "Open for quotes", awarded: "Awarded", closed: "Closed", cancelled: "Cancelled" } as Record<string, string>)[String(r.status || "").toLowerCase()] || String(r.status || "Unknown")}
                     </Badge>
+                    {isReplacementSourcingRfq(r) && <Badge variant="success">Replacement sourcing open</Badge>}
                   </div>
 
                   <div className="grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -269,6 +333,10 @@ export default function BusinessRfqsPage() {
                     <div className="flex items-start gap-2">
                       <Clock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                       <div><p className="text-xs text-slate-500">Quote deadline</p><p className="text-sm font-semibold text-slate-800">{formatRfqDeadline(r) || r.closingIn || "No deadline specified"}</p></div>
+                    </div>
+                    <div className="flex items-start gap-2">
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                      <div><p className="text-xs text-slate-500">Published payment terms</p><p className="text-sm font-semibold text-slate-800">{r.paymentTerms ? String(r.paymentTerms).replace(/_/g, " ").replace(/^./, (v: string) => v.toUpperCase()) : "Not selected"}</p></div>
                     </div>
                   </div>
 
@@ -317,7 +385,7 @@ export default function BusinessRfqsPage() {
                       <p className="py-4 text-center text-sm text-gray-400">No quotes yet — share the RFQ with your farmers.</p>
                     ) : (
                       <>
-                        {(() => {
+                        {!isReplacementSourcingRfq(r) && (() => {
                           const pendingOffers = rankOffers(r, offersData?.data?.offers || []).filter((offer: any) => String(offer.status).toLowerCase() === "pending");
                           const selected = pendingOffers.filter((offer: any) => Number(selectedQuantities[offer.id] || 0) > 0);
                           const required = Number(r.quantityKg ?? r.quantityPerWeekKg ?? 0);
@@ -340,11 +408,16 @@ export default function BusinessRfqsPage() {
                                 <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Selected quantity</p><p className="text-lg font-semibold">{selectedKg.toLocaleString("en-IN")} kg</p></div>
                                 <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Remaining after selection</p><p className="text-lg font-semibold">{Math.max(0, remainingBeforeSelection - selectedKg).toLocaleString("en-IN")} kg</p></div>
                               </div>
+                              {String(r.paymentTerms || "").toLowerCase() === "advance" ? (
+                                <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                                  This RFQ requires an advance. Accept each farmer quote individually so you can review the final order total and enter the agreed advance amount before creating the order.
+                                </p>
+                              ) : null}
                               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-emerald-200 pt-3">
                                 <div><p className="text-xs text-slate-600">Estimated selected amount</p><p className="text-xl font-bold text-emerald-800">₹{selectedAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</p></div>
                                 <div className="flex gap-2">
                                   <Button variant="outline" size="sm" disabled={selected.length === 0 || acceptingSelected} onClick={() => setSelectedQuantities({})}>Clear selection</Button>
-                                  <Button size="sm" disabled={selected.length === 0 || selectedKg <= 0 || selectedKg > remainingBeforeSelection || acceptingSelected} onClick={async () => {
+                                  <Button size="sm" disabled={selected.length === 0 || selectedKg <= 0 || selectedKg > remainingBeforeSelection || acceptingSelected || String(r.paymentTerms || "").toLowerCase() === "advance"} onClick={async () => {
                                     const allocationLines = selected.map((offer: any) => `${offer.farmerInfo?.farmName || "Farmer"}: ${selectedQuantities[offer.id]} kg × ₹${offer.pricePerKg}/kg = ₹${(Number(selectedQuantities[offer.id]) * Number(offer.pricePerKg || 0)).toLocaleString("en-IN")}`).join("\\n");
                                     const remainingAfter = Math.max(0, remainingBeforeSelection - selectedKg);
                                     const confirmed = window.confirm(`Review procurement before creating orders\\n\\n${allocationLines}\\n\\nTotal selected: ${selectedKg} kg\\nEstimated subtotal: ₹${selectedAmount.toLocaleString("en-IN")}\\nRemaining after selection: ${remainingAfter} kg\\n\\nCreate one B2B order per selected farmer?`);
@@ -358,7 +431,7 @@ export default function BusinessRfqsPage() {
                                         items: selected.map((offer: any) => ({ offerId: offer.id, quantityKg: Number(selectedQuantities[offer.id] || 0) })),
                                         idempotencyKey,
                                         deliveryMethod: "dedicated_transport",
-                                        paymentMode: "cod",
+                                        paymentMode: String(r.paymentTerms || (r.recurring ? "net_7" : "cod")).toLowerCase() === "cod" ? "cod" : "online",
                                         advanceAmount: 0,
                                         notes: "",
                                       });
@@ -488,8 +561,12 @@ export default function BusinessRfqsPage() {
                                 {o.message ? <p className="mt-1 text-xs text-gray-500">{o.message}</p> : null}
                               </div>
                               <div className="flex flex-col items-end gap-2">
-                                <Badge variant={o.status === "accepted" ? "success" : "secondary"}>{o.status}</Badge>
-                                {o.status === "pending" && (
+                                <Badge variant={o.status === "accepted" ? "success" : "secondary"}>
+                                   {isReplacementSourcingRfq(r) && String(o.status).toLowerCase() === "declined"
+                                     ? "Previously submitted · available for replacement review"
+                                     : o.status}
+                                 </Badge>
+                                {o.status === "pending" && !isReplacementSourcingRfq(r) && (
                                   <div className="flex flex-wrap items-center justify-end gap-2">
                                     <label className="flex cursor-pointer items-center gap-1.5 text-sm font-medium text-emerald-800">
                                       <input
