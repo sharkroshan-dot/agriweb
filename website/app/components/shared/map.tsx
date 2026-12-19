@@ -444,7 +444,10 @@ export function Map({
           (s) => Math.abs(s.lat - marker.lat) < 1e-4 && Math.abs(s.lng - marker.lng) < 1e-4
         );
         if (!exists) stopsRef.current.push({ lat: marker.lat, lng: marker.lng });
-        drawRouteNow();
+        // With an explicit ordered route, wait until every marker is mounted
+        // and draw that single itinerary once below. Per-marker redraws can
+        // launch overlapping road requests and leave confusing route segments.
+        if (route.length === 0) drawRouteNow();
       }
     };
 
