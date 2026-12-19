@@ -409,6 +409,7 @@ export default function DeliveryPickupRoutesPage() {
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
   const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy?:number} | null>(null);
+  const [sourceNavigationOpened, setSourceNavigationOpened] = useState(false);
   const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
   const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
   const lastWarehouseLocationSentAt = useRef(0);
@@ -565,6 +566,7 @@ export default function DeliveryPickupRoutesPage() {
   }) }));
   const selectedWarehouseRoute = warehouseRouteGroups.find((group) => group.key === selectedWarehouseRouteKey) || warehouseRouteGroups[0] || null;
   const selectedWarehouseTransfers = selectedWarehouseRoute?.transfers || [];
+  useEffect(() => { setSourceNavigationOpened(false); }, [selectedWarehouseRouteKey]);
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
   const storedPartnerLocation = selectedWarehouseTransfers.map((item:any)=>getStoredPartnerPoint(item)).find(Boolean) || null;
   const displayedPartnerLocation = partnerLiveLocation || storedPartnerLocation;
@@ -1663,10 +1665,28 @@ export default function DeliveryPickupRoutesPage() {
                   ) : sourceCollectionPending && canConfirmSourceCollection ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}><CheckCircle2 className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":collected_at_source")?"Confirming collection…":`Confirm Source Collection · ${sourceCollectionOrders.length} orders`}</Button>
                   ) : sourceCollectionPending ? (
-                    <a className="flex w-full items-center justify-center rounded-md border border-emerald-300 bg-white px-4 py-4 text-sm font-bold text-emerald-800 hover:bg-emerald-50" target="_blank" rel="noreferrer"
-                      href={(()=>{const point=getMapPointForWarehouse(selectedSourceWarehouse,"source");return point?"https://www.google.com/maps/dir/?api=1&destination="+encodeURIComponent(point.lat+","+point.lng)+"&travelmode=driving":"https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(getWarehouseDisplayName(selectedSourceWarehouse,"source"));})()}>
-                      <Navigation className="mr-2 h-5 w-5"/>Navigate to Source Warehouse · {sourceCollectionOrders.length} orders
-                    </a>
+                    <div className="space-y-2">
+                      <Button className="w-full border border-emerald-300 bg-white py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" variant="outline"
+                        onClick={()=>{
+                          const point=getMapPointForWarehouse(selectedSourceWarehouse,"source");
+                          const url=point
+                            ? "https://www.google.com/maps/dir/?api=1&destination="+encodeURIComponent(point.lat+","+point.lng)+"&travelmode=driving"
+                            : "https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(getWarehouseDisplayName(selectedSourceWarehouse,"source"));
+                          window.open(url,"_blank","noopener,noreferrer");
+                          setSourceNavigationOpened(true);
+                        }}>
+                        <Navigation className="mr-2 h-5 w-5"/>{sourceNavigationOpened
+                          ? "Continue Navigation to Source · "+sourceCollectionOrders.length+" orders"
+                          : "Navigate to Source Warehouse · "+sourceCollectionOrders.length+" orders"}
+                      </Button>
+                      <p className="text-center text-[11px] text-slate-600">
+                        {canConfirmSourceCollection
+                          ? "You have reached the source area. Confirm collection for the remaining orders."
+                          : sourceNavigationOpened
+                            ? "Navigation opened. Return to AgriConnect after arrival; live GPS updates automatically. "+(liveDistanceToSourceKm!==null?liveDistanceToSourceKm.toFixed(1)+" km remaining.":"Waiting for a GPS fix.")
+                            : "Open driving directions. AgriConnect will keep checking your live GPS location."}
+                      </p>
+                    </div>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
                   ) : null}
