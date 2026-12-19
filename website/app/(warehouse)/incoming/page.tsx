@@ -850,11 +850,25 @@ export default function WarehouseIncomingPage() {
     const rows = visibleReceivedWarehouseOrders.filter((transfer: any) =>
       transferReceiptFlowIds.includes(String(transfer.id || transfer.orderId || transfer._id || transfer.orderNumber || "").trim())
     );
-    const orderIds = Array.from(new Set(rows.map((transfer: any) =>
-      String(transfer.orderId || transfer.order_id || transfer.order?.id || transfer.order?._id || "").trim()
-    ).filter(Boolean)));
+    // Transfer list records can be keyed by a transfer-leg/manifest ID while
+    // their customer order ID is nested in incomingItems. Resolve both shapes
+    // before handing off to Fulfillment & Dispatch.
+    const extractCustomerOrderIds = (record: any): string[] => {
+      if (!record || typeof record !== "object") return [];
+      const direct = [
+        record.customerOrderId, record.customer_order_id,
+        record.orderId, record.order_id,
+        record.order?.id, record.order?._id,
+        record.customerOrder?.id, record.customerOrder?._id,
+      ].map((value: any) => String(value || "").trim()).filter(Boolean);
+      const nested = Array.isArray(record.incomingItems)
+        ? record.incomingItems.flatMap((item: any) => extractCustomerOrderIds(item))
+        : [];
+      return [...direct, ...nested];
+    };
+    const orderIds = Array.from(new Set(rows.flatMap(extractCustomerOrderIds)));
     if (!orderIds.length) {
-      toast.error("No customer order IDs are available for Fulfillment & Dispatch.");
+      toast.error("The selected transfer has no linked customer order ID in its incoming shipment details. Refresh Incoming Stock; if it persists, check the transfer API's orderId and incomingItems fields.");
       return;
     }
     window.location.href = "/warehouse/fulfillment-dispatch?orderIds=" + encodeURIComponent(orderIds.join(","));
