@@ -361,8 +361,10 @@ export function Map({
             routeLineRef.current = line;
             originDrawnRef.current = origin;
             const bounds = new _maps.LatLngBounds();
+            // Fit the complete ordered itinerary, including every requested stop.
             path.forEach((point:any) => bounds.extend(point));
-            inst.fitBounds(bounds, 56);
+            points.forEach((point:any) => bounds.extend({lat:Number(point.lat),lng:Number(point.lng)}));
+            inst.fitBounds(bounds, 88);
             return;
           } catch (error) {
             if (cancelled || requestId !== routeRequestIdRef.current) return;
@@ -437,16 +439,8 @@ export function Map({
 
       markersRef.current.push(markerInstance);
 
-      if (markersRef.current.length > 1) {
-        // With the modular Maps API, LatLngBounds is exported by the
-        // `core` library rather than the `maps` library.
-        const bounds = new core.LatLngBounds();
-        markersRef.current.forEach((m) => {
-          const pos = m.getPosition();
-          if (pos) bounds.extend(pos);
-        });
-        mapInstance.fitBounds(bounds);
-      }
+      // The completed road route controls the viewport. Avoid fitting once per marker,
+      // which can leave the map zoomed into the last warehouse cluster.
 
       if (marker.lat != null && marker.lng != null) {
         const exists = stopsRef.current.some(
