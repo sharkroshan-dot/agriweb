@@ -16515,6 +16515,131 @@ async def _order_consolidation_buyer_name(buyer_id: str, fallback: str = "", bus
     return "Business buyer" if business else "Customer"
 
 
+def _order_consolidation_portions_ready(
+    order: Dict[str, Any],
+    incoming_rows: List[Dict[str, Any]],
+    transfer_rows: List[Dict[str, Any]],
+) -> Tuple[bool, set]:
+    """Require every known product/source portion to be physically received and QC-cleared."""
+    allocations = order.get("warehouseAllocations") or []
+    if not allocations:
+        allocations = []
+        for item in order.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "").strip()
+            if source_id:
+                allocations.append({
+                    "sourceWarehouseId": source_id,
+                    "productId": item.get("productId"),
+                    "variantId": item.get("variantId"),
+                    "quantity": item.get("quantity"),
+                })
+
+    # Legacy records without line-level source allocations fall back to
+    # source-level receipt evidence gathered by the caller.
+    if not allocations:
+        received = set()
+        for row in transfer_rows:
+            source = str(row.get("sourceWarehouseId") or "").strip()
+            if source and _order_consolidation_received(row.get("status")):
+                received.add(source)
+        for row in incoming_rows:
+            if _order_consolidation_quality_ok(row):
+                source = str(row.get("sourceWarehouseId") or row.get("originWarehouseId") or "").strip()
+                if source:
+                    received.add(source)
+        expected = _order_consolidation_source_ids(order)
+        return expected.issubset(received), received
+
+    ready_sources = set()
+    all_ready = True
+    for allocation in allocations:
+        if not isinstance(allocation, dict):
+            all_ready = False
+            continue
+        source_id = str(
+            allocation.get("sourceWarehouseId") or allocation.get("warehouseId") or ""
+        ).strip()
+        product_id = str(allocation.get("productId") or "").strip()
+        variant_id = str(allocation.get("variantId") or "").strip()
+        try:
+            expected_quantity = float(
+                allocation.get("quantity") or allocation.get("quantityKg")
+                or allocation.get("allocatedQuantityKg") or 0
+            )
+        except (TypeError, ValueError):
+            expected_quantity = 0.0
+        if not source_id or not product_id or expected_quantity <= 0:
+            all_ready = False
+            continue
+
+        # A completed source-to-destination transfer for this source represents
+        # the already packed/checked portion moved on that transfer. When the
+        # transfer carries line identifiers, match those too.
+        transfer_matches = []
+        for transfer in transfer_rows:
+            if not _order_consolidation_received(transfer.get("status")):
+                continue
+            transfer_source = str(transfer.get("sourceWarehouseId") or "").strip()
+            if transfer_source != source_id:
+                continue
+            transfer_product = str(transfer.get("productId") or "").strip()
+            transfer_variant = str(transfer.get("variantId") or "").strip()
+            if transfer_product and transfer_product != product_id:
+                continue
+            if transfer_variant and transfer_variant != variant_id:
+                continue
+            transfer_matches.append(transfer)
+        if transfer_matches:
+            ready_sources.add(source_id)
+            continue
+
+        matching_receipts = []
+        for receipt in incoming_rows:
+            if not _order_consolidation_quality_ok(receipt):
+                continue
+            receipt_product = str(receipt.get("productId") or "").strip()
+            receipt_variant = str(receipt.get("variantId") or "").strip()
+            if receipt_product != product_id or receipt_variant != variant_id:
+                continue
+            receipt_source = str(
+                receipt.get("sourceWarehouseId") or receipt.get("originWarehouseId") or ""
+            ).strip()
+            if receipt_source and receipt_source != source_id:
+                continue
+            matching_receipts.append(receipt)
+
+        received_quantity = 0.0
+        usable_quantity = 0.0
+        for receipt in matching_receipts:
+            try:
+                received_quantity += float(
+                    receipt.get("quantityReceived")
+                    if receipt.get("quantityReceived") is not None
+                    else receipt.get("receivedQuantity")
+                    if receipt.get("receivedQuantity") is not None
+                    else receipt.get("actualQuantityReceived") or 0
+                )
+                usable_quantity += float(
+                    receipt.get("usableQuantity")
+                    if receipt.get("usableQuantity") is not None
+                    else receipt.get("usableQuantityKg")
+                    if receipt.get("usableQuantityKg") is not None
+                    else receipt.get("quantityReceived")
+                    if receipt.get("quantityReceived") is not None
+                    else receipt.get("quantity") or 0
+                )
+            except (TypeError, ValueError):
+                continue
+        if received_quantity + 1e-9 >= expected_quantity and usable_quantity + 1e-9 >= expected_quantity:
+            ready_sources.add(source_id)
+        else:
+            all_ready = False
+
+    return all_ready, ready_sources
+
+
 async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Build only genuine multi-source groups for the logged-in delivery-address warehouse."""
     import hashlib
@@ -16611,7 +16736,8 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
         )
         date_key = _order_consolidation_date_key(delivery_date)
         subscription_key = str(order.get("subscriptionId") or order.get("basketPlanId") or "") if is_basket else ""
-        raw_key = "|".join((order_type, buyer_id, warehouse_id, address_key, date_key, subscription_key))
+        delivery_time_key = str(order.get("deliveryTimeSlot") or order.get("timeSlot") or "")
+        raw_key = "|".join((order_type, buyer_id, warehouse_id, address_key, date_key, delivery_time_key, subscription_key))
         group_key = "customer:" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
 
         order_transfers = transfers_by_order.get(order_id, [])
@@ -16646,6 +16772,7 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
         source_ids = set()
         received_sources = set()
         item_rows = []
+        all_portions_ready = True
         order_ids = []
         order_numbers = []
         for order in grouped_orders:
@@ -16657,6 +16784,12 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             order_transfers = transfers_by_order.get(order_id, [])
             order_incoming = incoming_by_order.get(order_id, [])
             order_sources = _order_consolidation_source_ids(order, warehouse_id)
+            order_portions_ready, ready_order_sources = _order_consolidation_portions_ready(
+                order, order_incoming, order_transfers
+            )
+            if not order_portions_ready:
+                all_portions_ready = False
+            received_sources.update(ready_order_sources)
             for transfer in order_transfers:
                 source = str(transfer.get("sourceWarehouseId") or "").strip()
                 if source:
@@ -16730,8 +16863,6 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             continue
         # Products sourced by this destination warehouse are already physically
         # present here; they do not need an inter-warehouse receipt record.
-        if warehouse_id in source_ids:
-            received_sources.add(warehouse_id)
         missing_sources = sorted(source_ids - received_sources)
         source_rows = []
         for source in sorted(source_ids):
@@ -16760,7 +16891,7 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             "sourceWarehouseCount": len(source_ids),
             "receivedSourceCount": len(received_sources),
             "missingSourceWarehouseIds": missing_sources,
-            "isReady": not missing_sources,
+            "isReady": all_portions_ready and not missing_sources,
         })
 
     # B2B stores one farmer/product portion per row. Join portions belonging
@@ -16867,10 +16998,6 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             })
         if len(order_ids) < 2 or len(source_ids) < 2:
             continue
-        # Stock already held at the destination warehouse is ready for this
-        # leg as soon as the order itself passes its receipt and QC checks.
-        if warehouse_id in source_ids and all_rows_ready:
-            received_sources.add(warehouse_id)
         missing_sources = sorted(source_ids - received_sources)
         meta = b2b_meta[group_key]
         profile = await MongoDB.get_collection("business_profiles").find_one({
