@@ -431,18 +431,15 @@ export default function DeliveryPickupRoutesPage() {
       item?.isLocalHub === true || item?.destinationIsLocalHub === true ||
       Boolean(item?.localHubId || item?.destinationLocalHubId);
   };
-  // The dedicated backend endpoint is the authority for classifying
-  // inter-district warehouse transfers. Do not re-apply Local Hub / district
-  // exclusions in the browser: older assigned orders can retain stale
-  // localHubId, destinationFacilityType, or district snapshots even after a
-  // valid physical destination warehouse has been assigned. A second client
-  // filter caused assigned jobs to appear briefly and then disappear on polling.
-  // Keep every transfer returned by the endpoint and only deduplicate it.
-  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || [])
-    .map((item: any) => {
-      const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
-      return [key, item] as const;
-    })).values()).map((item: any) => {
+  // This workspace is exclusively for inter-district physical-warehouse legs.
+  // Keep Local Hub and same-district records out even if a legacy API row is
+  // missing its destinationFacilityType or still points at a hub login profile.
+  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) =>
+    !isLocalHubDestination(item) && !isSameDistrictWarehouseTransfer(item)
+  ).map((item: any) => {
+    const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
+    return [key, item] as const;
+  })).values()).map((item: any) => {
     const rawStatus = String(item?.status || "").trim().toLowerCase();
     const status = [
       "partner_assigned", "destination_warehouse_transfer_assigned",
