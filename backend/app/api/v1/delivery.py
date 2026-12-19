@@ -5952,7 +5952,35 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             if hub_name:
                 local_hub_names.add(" ".join(hub_name.split()))
 
+    # Parent order route classification is authoritative when a legacy transfer
+    # leg carries stale Local Hub flags. Check this before the row-level Local Hub
+    # filter; otherwise a valid inter-district warehouse transfer is discarded
+    # before the later parent-order safeguard can run.
+    candidate_order_ids = []
+    for candidate_row in rows:
+        candidate_order_id = str(candidate_row.get("orderId") or "")
+        if ObjectId.is_valid(candidate_order_id):
+            candidate_order_ids.append(ObjectId(candidate_order_id))
+    explicit_inter_district_order_ids = set()
+    if candidate_order_ids:
+        explicit_route_orders = await MongoDB.get_collection("orders").find({
+            "_id": {"$in": list(set(candidate_order_ids))},
+            "$or": [
+                {"routeCategory": {"$in": ["inter_district", "inter-district"]}},
+                {"warehouseRouteCategory": {"$in": ["inter_district", "inter-district"]}},
+                {"farmerFulfillmentRouteType": {"$in": ["inter_district", "inter-district"]}},
+            ],
+        }, {"_id": 1, "destinationWarehouseId": 1}).to_list(length=2000)
+        for explicit_order in explicit_route_orders:
+            explicit_destination_id = str(explicit_order.get("destinationWarehouseId") or "").strip().lower()
+            # Never use the override to turn a genuine Local Hub into a warehouse.
+            if ObjectId.is_valid(explicit_destination_id) and explicit_destination_id not in local_hub_ids:
+                explicit_inter_district_order_ids.add(str(explicit_order.get("_id")))
+
     def _is_local_hub_destination(row):
+        order_key = str(row.get("orderId") or "")
+        if order_key in explicit_inter_district_order_ids:
+            return False
         # The dedicated Local Hub workflow stores its warehouse transfer rows
         # with destinationFacilityType="local_hub". Recovery from outgoing_stock
         # can re-add those rows after the initial Mongo query, so classify every
