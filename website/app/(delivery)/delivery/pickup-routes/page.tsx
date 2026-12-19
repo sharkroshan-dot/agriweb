@@ -844,13 +844,25 @@ export default function DeliveryPickupRoutesPage() {
   const livePartnerRoutePoint = partnerLiveLocation && isPlausibleWarehousePoint(partnerLiveLocation)
     ? {lat:Number(partnerLiveLocation.lat),lng:Number(partnerLiveLocation.lng)}
     : null;
-  const selectedWarehouseRouteDisplayPoints = activeLegInTransit
-    ? (livePartnerRoutePoint && activeLegPoints.length===2
-        ? [livePartnerRoutePoint,activeLegPoints[1]]
-        : activeLegPoints)
-    : (livePartnerRoutePoint
-        ? [livePartnerRoutePoint,...fullWarehouseRouteDisplayPoints]
-        : fullWarehouseRouteDisplayPoints);
+  const sourceWarehouseRoutePoint = fullWarehouseRouteDisplayPoints[0] || null;
+  const firstDestinationRoutePoint = fullWarehouseRouteDisplayPoints[1] || null;
+  // Before source collection is complete, the only actionable journey is
+  // partner GPS -> source warehouse. Do not draw future destination legs yet;
+  // that makes the map look like multiple competing routes while the partner
+  // is still travelling to the pickup point.
+  const selectedWarehouseRouteDisplayPoints = sourceCollectionPending
+    ? (livePartnerRoutePoint && sourceWarehouseRoutePoint
+        ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
+        : sourceWarehouseRoutePoint ? [sourceWarehouseRoutePoint] : [])
+    : activeLegInTransit
+      ? (livePartnerRoutePoint && activeLegPoints.length===2
+          ? [livePartnerRoutePoint,activeLegPoints[1]]
+          : activeLegPoints)
+      : (activeLegPoints.length===2
+          ? activeLegPoints
+          : fullWarehouseRouteDisplayPoints.length>1
+            ? fullWarehouseRouteDisplayPoints
+            : [sourceWarehouseRoutePoint,firstDestinationRoutePoint].filter(Boolean));
   const warehouseMapMarkersWithPartner = livePartnerRoutePoint
     ? [...warehouseMapMarkersForDisplay.filter((marker:any)=>marker.markerType!=="partner"),{
         id:"warehouse-partner-live",lat:livePartnerRoutePoint.lat,lng:livePartnerRoutePoint.lng,
