@@ -6113,6 +6113,10 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "_id": 1, "routeCategory": 1, "warehouseRouteCategory": 1,
             "farmerFulfillmentRouteType": 1, "transferStatus": 1,
             "destinationWarehouseId": 1, "destinationDistrict": 1,
+            "fulfillmentMethod": 1, "fulfillment_method": 1, "fulfillmentType": 1,
+            "fulfillment_route": 1, "logisticsMode": 1, "sourceMode": 1,
+            "farmerId": 1, "farmerName": 1, "sourceFarmerId": 1,
+            "assignedTransferPartnerId": 1, "assignedTransferPartnerUserId": 1,
         }).to_list(length=2000)
         # Explicit inter-district warehouse routing takes precedence over stale
         # nearby/local-hub metadata left on older order documents. Otherwise an
@@ -6126,6 +6130,32 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             }
             if "inter_district" in route_values:
                 continue
+            # Farmer Fulfillment orders can retain a stale nearby Local Hub
+            # decision after a physical destination warehouse was assigned.
+            # Keep only explicitly identified farmer orders with a valid
+            # non-hub destination and a persisted delivery-partner assignment.
+            fulfillment_values = {
+                str(local_order.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+                for field in ("fulfillmentMethod", "fulfillment_method", "fulfillmentType", "fulfillment_route", "logisticsMode", "sourceMode")
+            }
+            is_farmer_fulfillment = (
+                bool(fulfillment_values.intersection({
+                    "farmer", "farm_direct", "farmer_fulfillment",
+                    "farmer_fulfillment_transfer", "farmer_to_warehouse",
+                    "farmer_to_source_warehouse",
+                }))
+                or any(value.startswith("farmer_to_") for value in fulfillment_values)
+                or bool(local_order.get("farmerId") or local_order.get("farmerName") or local_order.get("sourceFarmerId"))
+            )
+            destination_id = str(local_order.get("destinationWarehouseId") or "")
+            has_partner_assignment = bool(
+                local_order.get("assignedTransferPartnerId")
+                or local_order.get("assignedTransferPartnerUserId")
+            )
+            if is_farmer_fulfillment and ObjectId.is_valid(destination_id) and has_partner_assignment:
+                destination_doc = warehouse_by_id.get(destination_id) or {}
+                if destination_doc and destination_doc.get("isLocalFulfillmentHub") is not True:
+                    continue
             if str(local_order.get("transferStatus") or "").strip().lower() in {
                 "destination_warehouse_transfer_assigned",
                 "destination_warehouse_partner_assigned",
