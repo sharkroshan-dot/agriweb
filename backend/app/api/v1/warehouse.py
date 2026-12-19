@@ -16653,10 +16653,14 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
         "deletedAt": {"$in": [None, False, ""]},
     }, skip=0, limit=5000, sort=[("updatedAt", -1)])
     incoming_by_order: Dict[str, List[Dict[str, Any]]] = {}
+    incoming_by_b2b_order: Dict[str, List[Dict[str, Any]]] = {}
     for row in incoming_rows:
         order_ref = str(row.get("orderId") or "")
         if order_ref:
             incoming_by_order.setdefault(order_ref, []).append(row)
+        b2b_order_ref = str(row.get("b2bOrderId") or "")
+        if b2b_order_ref:
+            incoming_by_b2b_order.setdefault(b2b_order_ref, []).append(row)
 
     transfer_collections = [
         MongoDB.get_collection("warehouse_order_transfers"),
@@ -16973,16 +16977,67 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             ).strip()
             if source:
                 source_ids.add(source)
+            b2b_receipts = incoming_by_b2b_order.get(order_id, [])
+            receipt_ok_from_stock = False
+            if b2b_receipts:
+                expected_qty = float(
+                    row.get("packedQuantityKg") or row.get("quantityKg")
+                    or row.get("quantity") or row.get("requestedQuantityKg") or 0
+                )
+                received_qty = 0.0
+                usable_qty = 0.0
+                for receipt in b2b_receipts:
+                    if not _order_consolidation_quality_ok(receipt):
+                        continue
+                    received_qty += float(
+                        receipt.get("quantityReceived")
+                        if receipt.get("quantityReceived") is not None
+                        else receipt.get("receivedQuantity")
+                        if receipt.get("receivedQuantity") is not None
+                        else receipt.get("quantity") or 0
+                    )
+                    usable_qty += float(
+                        receipt.get("usableQuantity")
+                        if receipt.get("usableQuantity") is not None
+                        else receipt.get("usableQuantityKg")
+                        if receipt.get("usableQuantityKg") is not None
+                        else receipt.get("quantityReceived")
+                        if receipt.get("quantityReceived") is not None
+                        else receipt.get("quantity") or 0
+                    )
+                receipt_ok_from_stock = (
+                    expected_qty > 0
+                    and received_qty + 1e-9 >= expected_qty
+                    and usable_qty + 1e-9 >= expected_qty
+                )
+
             status_value = str(row.get("status") or "").strip().lower()
+            fulfillment_stage = str(row.get("warehouseFulfillmentStage") or "").strip().lower()
             quality_value = str(
                 row.get("warehouseQualityCheck") or row.get("qualityCheck")
                 or row.get("qualityStatus") or ""
             ).strip().lower()
             quality_ok = quality_value in {"passed", "pass", "approved", "accepted", "good", "ok"}
-            receipt_ok = (
+            if not quality_ok:
+                for event in row.get("statusHistory") or []:
+                    if not isinstance(event, dict):
+                        continue
+                    event_status = str(event.get("status") or event.get("action") or "").strip().lower()
+                    if event_status not in {"quality_check", "quality_approved", "quality_passed", "order_quality_check"}:
+                        continue
+                    event_result = str(event.get("qualityCheck") or event.get("result") or "").strip().lower()
+                    event_details = str(event.get("details") or event.get("note") or "").casefold()
+                    if event_result in {"passed", "pass", "approved"} or re.search(r"\\bpassed\\b", event_details):
+                        quality_ok = True
+                        break
+
+            receipt_status_ok = (
                 status_value in {"warehouse_received", "destination_warehouse_received", "received_at_destination", "received", "stored"}
-                and quality_ok
+                or fulfillment_stage in {"received", "received_transfer", "warehouse_received", "destination_warehouse_received", "quality_approved", "stored"}
+                or bool(row.get("warehouseReceivedAt") or row.get("destinationWarehouseReceivedAt"))
             )
+            receipt_ok_from_order = receipt_status_ok and quality_ok
+            receipt_ok = receipt_ok_from_stock or receipt_ok_from_order
             if not receipt_ok:
                 all_rows_ready = False
             elif source:
