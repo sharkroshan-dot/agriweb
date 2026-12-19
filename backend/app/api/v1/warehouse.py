@@ -10468,8 +10468,22 @@ async def get_my_incoming_stock(
         }).to_list(length=1000)
         for transfer in arrived_transfers:
             await WarehouseService.create_warehouse_transfer_incoming(str(transfer["_id"]))
+
+        # Farmer Fulfillment inter-district transfers are stored separately
+        # from canonical warehouse_order_transfers. Reconcile already-arrived
+        # legs for THIS destination whenever Incoming Stock is opened, so
+        # arrivals recorded before the materializer fix become receivable too.
+        farmer_transfer_legs = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+        arrived_legs = await farmer_transfer_legs.find({
+            "destinationWarehouseId": {"$in": destination_refs},
+            "legType": "warehouse_to_destination_warehouse",
+            "status": {"$in": ["arrived_at_destination", "destination_warehouse_arrived_pending_receipt"]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }).to_list(length=1000)
+        for leg in arrived_legs:
+            await WarehouseService.create_warehouse_transfer_incoming(str(leg["_id"]))
     except Exception:
-        logger.exception("Failed to reconcile arrived warehouse transfers into destination Incoming Stock")
+        logger.exception("Failed to reconcile arrived warehouse transfers/legs into destination Incoming Stock")
 
     skip = (page - 1) * limit
     incoming, total = await WarehouseService.get_incoming_stock(
