@@ -305,6 +305,10 @@ class OrderService:
         farmer_id = None
         warehouse_id = None
         warehouse_selection = None
+        # Preserve the selected source warehouse for every product line.
+        # The legacy parent warehouseId remains available to existing consumers.
+        warehouse_ids = []
+        warehouse_allocations = []
         fulfillment_method = (
             data.fulfillmentMethod.value
             if hasattr(data.fulfillmentMethod, "value")
@@ -398,6 +402,21 @@ class OrderService:
                     "availableCapacity": selected.get("availableCapacity"),
                     "reason": selected.get("selectionReason"),
                 }
+                if warehouse_id not in warehouse_ids:
+                    warehouse_ids.append(warehouse_id)
+                item_warehouse_selection = dict(warehouse_selection)
+                warehouse_allocations.append({
+                    "warehouseId": ObjectId(warehouse_id),
+                    "sourceWarehouseId": ObjectId(warehouse_id),
+                    "warehouseName": selected.get("name") or selected.get("warehouseName"),
+                    "productId": ObjectId(item.productId),
+                    "variantId": ObjectId(item.variantId) if item.variantId else None,
+                    "productName": product.get("name") or "Product",
+                    "quantity": float(item.quantity or 0),
+                    "unit": getattr(item, "unit", None) or "kg",
+                })
+            else:
+                item_warehouse_selection = None
             
             min_bulk = product.get("minBulkQty", 0)
             bulk_price = product.get("bulkPrice")
@@ -459,6 +478,12 @@ class OrderService:
                 "attributes": product.get("attributes", {}),
                 "pickupAvailable": product.get("pickupAvailable", False),
                 "farmAddress": product.get("farmAddress", ""),
+                # Product-level source information is essential when one cart
+                # contains goods allocated to more than one physical warehouse.
+                "sourceWarehouseId": ObjectId(item_warehouse_selection["warehouseId"]) if item_warehouse_selection else None,
+                "sourceWarehouseName": item_warehouse_selection.get("warehouseName") if item_warehouse_selection else None,
+                "warehouseId": ObjectId(item_warehouse_selection["warehouseId"]) if item_warehouse_selection else None,
+                "warehouseSelection": item_warehouse_selection,
             })
             
             if data.deliveryType == DeliveryType.PICKUP:
@@ -710,6 +735,9 @@ class OrderService:
             "farmerId": ObjectId(farmer_id),
             "warehouseId": ObjectId(warehouse_id) if fulfillment_method == FulfillmentMethod.WAREHOUSE.value and warehouse_id else None,
             "warehouseSelection": warehouse_selection,
+            "warehouseIds": [ObjectId(value) for value in warehouse_ids],
+            "warehouseAllocations": warehouse_allocations,
+            "sourceWarehouseIds": [ObjectId(value) for value in warehouse_ids],
             "fulfillmentMethod": fulfillment_method,
             "fulfillmentStage": FulfillmentStage.PENDING.value,
             "fulfillmentRouteSelected": False,
