@@ -850,6 +850,10 @@ export default function DeliveryPickupRoutesPage() {
   // partner GPS -> source warehouse. Do not draw future destination legs yet;
   // that makes the map look like multiple competing routes while the partner
   // is still travelling to the pickup point.
+  const plannedNextLegPoints = activeOperationStop
+    ? [getMapPointForWarehouse(previousCompletedStop?.stop || selectedSourceWarehouse,"source"),
+       getMapPointForWarehouse(activeOperationStop.stop,"destination")].filter(Boolean) as {lat:number;lng:number}[]
+    : [];
   const selectedWarehouseRouteDisplayPoints = sourceCollectionPending
     ? (livePartnerRoutePoint && sourceWarehouseRoutePoint
         ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
@@ -858,8 +862,8 @@ export default function DeliveryPickupRoutesPage() {
       ? (livePartnerRoutePoint && activeLegPoints.length===2
           ? [livePartnerRoutePoint,activeLegPoints[1]]
           : activeLegPoints)
-      : (activeLegPoints.length===2
-          ? activeLegPoints
+      : (plannedNextLegPoints.length===2
+          ? plannedNextLegPoints
           : fullWarehouseRouteDisplayPoints.length>1
             ? fullWarehouseRouteDisplayPoints
             : [sourceWarehouseRoutePoint,firstDestinationRoutePoint].filter(Boolean));
