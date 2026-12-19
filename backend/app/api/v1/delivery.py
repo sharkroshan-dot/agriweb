@@ -5654,20 +5654,23 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
                     "partner_assigned", "assigned", "destination_warehouse_in_transit",
                     "destination_warehouse_transfer_in_transit", "in_transit",
-                    "destination_warehouse_transfer_pending",
+                    "destination_warehouse_transfer_pending", "destination_warehouse_arrived_pending_receipt",
+                    "arrived_at_destination", "received_at_destination", "destination_warehouse_received", "completed",
                 ]}},
                 {"warehouseFulfillmentStage": {"$in": [
                     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
                     "partner_assigned", "assigned", "destination_warehouse_in_transit",
                     "destination_warehouse_transfer_in_transit", "in_transit",
-                    "destination_warehouse_transfer_pending",
+                    "destination_warehouse_transfer_pending", "destination_warehouse_arrived_pending_receipt",
+                    "arrived_at_destination", "received_at_destination", "destination_warehouse_received", "completed",
                 ]}},
                 {"status": {"$in": [
                     "dispatched", "ready_for_dispatch", "transfer_pending",
                     "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
                     "partner_assigned", "assigned", "destination_warehouse_in_transit",
                     "destination_warehouse_transfer_in_transit", "in_transit",
-                    "destination_warehouse_transfer_pending",
+                    "destination_warehouse_transfer_pending", "destination_warehouse_arrived_pending_receipt",
+                    "arrived_at_destination", "received_at_destination", "destination_warehouse_received", "completed",
                 ]}},
             ]},
         ]
@@ -5793,7 +5796,11 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             inserted = await legs.insert_one(leg_doc)
             leg_doc["_id"] = inserted.inserted_id
             recovered = leg_doc
-        if recovered and str(recovered.get("status") or "") in ("assigned", "in_transit", "arrived_at_destination"):
+        if recovered and str(recovered.get("status") or "").strip().lower() in (
+            "assigned", "in_transit", "arrived_at_destination",
+            "destination_warehouse_arrived_pending_receipt", "received_at_destination",
+            "destination_warehouse_received", "completed",
+        ):
             rows.append(recovered)
             known_order_ids.add(order_id)
 
