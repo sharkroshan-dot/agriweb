@@ -542,6 +542,7 @@ export default function DeliveryPickupRoutesPage() {
   // Yesterday. Date filters apply only to completed transfer history.
   const isActiveWarehouseTransfer = (item: any) => [
     "assigned", "accepted", "collected_at_source", "started", "in_transit", "arrived_at_destination",
+    "received_at_destination", "destination_warehouse_received",
     "partner_assigned", "destination_warehouse_transfer_assigned",
     "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
     "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
