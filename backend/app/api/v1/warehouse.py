@@ -16577,23 +16577,42 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             candidate_by_id[order_ref] = linked_order
 
     groups: List[Dict[str, Any]] = []
+
+    # Customer orders may be represented by one order document with several
+    # product lines or by multiple farmer-specific order documents. Group both
+    # representations by customer, destination address and delivery cycle.
+    customer_group_orders: Dict[str, List[Dict[str, Any]]] = {}
+    customer_group_meta: Dict[str, Dict[str, Any]] = {}
     for order_id, order in candidate_by_id.items():
         if order.get("businessUserId"):
             continue
         status_value = str(order.get("orderStatus") or order.get("status") or "").lower()
         if status_value in terminal_statuses:
             continue
-        items = order.get("items") or []
-        if len(items) < 2:
+        if str(order.get("consolidationStatus") or "").lower() == "consolidated":
+            continue
+        buyer_id = str(order.get("customerId") or "")
+        if not buyer_id:
+            continue
+        order_items = order.get("items") or []
+        if not order_items:
             continue
         is_basket = bool(
             order.get("isBasketOrder") or order.get("subscriptionId")
             or order.get("basketPlanId")
         )
-        if not order.get("customerId") and not is_basket:
-            continue
-        if str(order.get("consolidationStatus") or "").lower() == "consolidated":
-            continue
+        order_type = "weekly_basket" if is_basket else "customer_multi_product"
+        delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+        address_key = _order_consolidation_address_key(delivery_address)
+        delivery_date = (
+            order.get("deliveryDate") or order.get("requestedDeliveryDate")
+            or order.get("scheduledDeliveryDate") or order.get("deliverySlotDate")
+            or order.get("createdAt")
+        )
+        date_key = _order_consolidation_date_key(delivery_date)
+        subscription_key = str(order.get("subscriptionId") or order.get("basketPlanId") or "") if is_basket else ""
+        raw_key = "|".join((order_type, buyer_id, warehouse_id, address_key, date_key, subscription_key))
+        group_key = "customer:" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
 
         order_transfers = transfers_by_order.get(order_id, [])
         order_incoming = incoming_by_order.get(order_id, [])
@@ -16609,94 +16628,135 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
         )
         if target_id and target_id != warehouse_id:
             continue
-        # If the destination id is not on a legacy order, receipt/transfer
-        # records at this warehouse are the proof that it is the destination.
-        has_destination_receipt = bool(order_transfers or order_incoming)
-        if not target_id and not has_destination_receipt:
-            continue
-        sources = _order_consolidation_source_ids(order, warehouse_id)
-        for transfer in order_transfers:
-            source = str(transfer.get("sourceWarehouseId") or "").strip()
-            if source:
-                sources.add(source)
-        if len(sources) < 2:
+        # When older orders lack an explicit destination ID, a receipt/transfer
+        # record at this warehouse is the authoritative destination evidence.
+        if not target_id and not (order_transfers or order_incoming):
             continue
 
+        customer_group_orders.setdefault(group_key, []).append(order)
+        customer_group_meta[group_key] = {
+            "orderType": order_type,
+            "buyerId": buyer_id,
+            "buyerName": order.get("customerName") or order.get("buyerName") or "",
+            "deliveryAddress": delivery_address,
+            "deliveryDate": delivery_date,
+        }
+
+    for group_key, grouped_orders in customer_group_orders.items():
+        source_ids = set()
         received_sources = set()
-        for transfer in order_transfers:
-            source = str(transfer.get("sourceWarehouseId") or "").strip()
-            if source and _order_consolidation_received(transfer.get("status")):
-                received_sources.add(source)
-        for incoming in order_incoming:
-            if not _order_consolidation_quality_ok(incoming):
+        item_rows = []
+        order_ids = []
+        order_numbers = []
+        for order in grouped_orders:
+            order_id = str(order.get("_id") or "")
+            if not order_id:
                 continue
-            source = str(
-                incoming.get("sourceWarehouseId")
-                or incoming.get("originWarehouseId")
-                or ""
-            ).strip()
-            if not source:
-                product_id = str(incoming.get("productId") or "")
-                matching_allocation = next((
-                    portion for portion in (order.get("warehouseAllocations") or [])
-                    if str(portion.get("productId") or "") == product_id
-                ), None)
-                source = str((matching_allocation or {}).get("sourceWarehouseId") or (matching_allocation or {}).get("warehouseId") or "")
-            if source:
-                received_sources.add(source)
+            order_ids.append(order_id)
+            order_numbers.append(str(order.get("orderNumber") or order_id[-6:]))
+            order_transfers = transfers_by_order.get(order_id, [])
+            order_incoming = incoming_by_order.get(order_id, [])
+            order_sources = _order_consolidation_source_ids(order, warehouse_id)
+            for transfer in order_transfers:
+                source = str(transfer.get("sourceWarehouseId") or "").strip()
+                if source:
+                    order_sources.add(source)
+                    if _order_consolidation_received(transfer.get("status")):
+                        received_sources.add(source)
+            source_ids.update(order_sources)
 
-        missing_sources = sorted(sources - received_sources)
-        is_ready = not missing_sources
+            for incoming in order_incoming:
+                if not _order_consolidation_quality_ok(incoming):
+                    continue
+                source = str(
+                    incoming.get("sourceWarehouseId")
+                    or incoming.get("originWarehouseId")
+                    or ""
+                ).strip()
+                if not source:
+                    product_id = str(incoming.get("productId") or "")
+                    matching_line = next((
+                        line for line in (order.get("items") or [])
+                        if str(line.get("productId") or "") == product_id
+                    ), None)
+                    matching_allocation = next((
+                        portion for portion in (order.get("warehouseAllocations") or [])
+                        if str(portion.get("productId") or "") == product_id
+                    ), None)
+                    source = str(
+                        (matching_allocation or {}).get("sourceWarehouseId")
+                        or (matching_allocation or {}).get("warehouseId")
+                        or (matching_line or {}).get("sourceWarehouseId")
+                        or (matching_line or {}).get("warehouseId")
+                        or ""
+                    )
+                if source:
+                    source_ids.add(source)
+                    received_sources.add(source)
+
+            # Each order may be just one farmer/source portion. Keep all its
+            # product lines under the same customer group and keep the original
+            # order number visible so traceability is not lost.
+            for item in (order.get("items") or []):
+                product_id = str(item.get("productId") or "")
+                source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
+                if not source_id:
+                    allocation = next((
+                        portion for portion in (order.get("warehouseAllocations") or [])
+                        if str(portion.get("productId") or "") == product_id
+                    ), None)
+                    source_id = str(
+                        (allocation or {}).get("sourceWarehouseId")
+                        or (allocation or {}).get("warehouseId")
+                        or ""
+                    )
+                source_doc = await warehouse_repository.get_by_id(source_id) if ObjectId.is_valid(source_id) else None
+                item_rows.append({
+                    "orderNumber": order.get("orderNumber") or order_id[-6:],
+                    "productId": product_id,
+                    "productName": item.get("productName") or item.get("name") or "Product",
+                    "quantity": float(item.get("quantity") or item.get("packedQuantity") or 0),
+                    "unit": item.get("unit") or "kg",
+                    "sourceWarehouseId": source_id,
+                    "sourceWarehouseName": (
+                        (source_doc or {}).get("name")
+                        or (source_doc or {}).get("warehouseName")
+                        or item.get("sourceWarehouseName")
+                        or "Source warehouse"
+                    ),
+                })
+
+        if len(order_ids) == 0 or len(item_rows) < 2 or len(source_ids) < 2:
+            continue
+        missing_sources = sorted(source_ids - received_sources)
         source_rows = []
-        for source in sorted(sources):
+        for source in sorted(source_ids):
             source_doc = await warehouse_repository.get_by_id(source) if ObjectId.is_valid(source) else None
             source_rows.append({
                 "id": source,
                 "name": (source_doc or {}).get("name") or (source_doc or {}).get("warehouseName") or source,
                 "received": source in received_sources,
             })
-
-        buyer_id = str(order.get("customerId") or "")
+        meta = customer_group_meta[group_key]
         buyer_name = await _order_consolidation_buyer_name(
-            buyer_id,
-            order.get("customerName") or order.get("buyerName") or "",
-            False,
+            meta["buyerId"], meta.get("buyerName") or "", False
         )
-        item_rows = []
-        for item in items:
-            product_id = str(item.get("productId") or "")
-            source_id = str(item.get("sourceWarehouseId") or item.get("warehouseId") or "")
-            if not source_id:
-                allocation = next((
-                    portion for portion in (order.get("warehouseAllocations") or [])
-                    if str(portion.get("productId") or "") == product_id
-                ), None)
-                source_id = str((allocation or {}).get("sourceWarehouseId") or (allocation or {}).get("warehouseId") or "")
-            source_doc = await warehouse_repository.get_by_id(source_id) if ObjectId.is_valid(source_id) else None
-            item_rows.append({
-                "productId": product_id,
-                "productName": item.get("productName") or item.get("name") or "Product",
-                "quantity": float(item.get("quantity") or item.get("packedQuantity") or 0),
-                "unit": item.get("unit") or "kg",
-                "sourceWarehouseId": source_id,
-                "sourceWarehouseName": (source_doc or {}).get("name") or (source_doc or {}).get("warehouseName") or "Source warehouse",
-            })
         groups.append({
-            "groupKey": "customer:" + order_id,
-            "orderType": "weekly_basket" if is_basket else "customer_multi_product",
-            "buyerId": buyer_id,
+            "groupKey": group_key,
+            "orderType": meta["orderType"],
+            "buyerId": meta["buyerId"],
             "buyerName": buyer_name,
             "buyerType": "customer",
-            "orderIds": [order_id],
-            "orderNumbers": [order.get("orderNumber") or order_id[-6:]],
-            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress") or {},
-            "deliveryDate": order.get("deliveryDate") or order.get("requestedDeliveryDate"),
+            "orderIds": order_ids,
+            "orderNumbers": order_numbers,
+            "deliveryAddress": meta["deliveryAddress"],
+            "deliveryDate": meta["deliveryDate"],
             "items": item_rows,
             "sourceWarehouses": source_rows,
-            "sourceWarehouseCount": len(sources),
+            "sourceWarehouseCount": len(source_ids),
             "receivedSourceCount": len(received_sources),
             "missingSourceWarehouseIds": missing_sources,
-            "isReady": is_ready,
+            "isReady": not missing_sources,
         })
 
     # B2B stores one farmer/product portion per row. Join portions belonging
@@ -16745,7 +16805,8 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
         date_key = _order_consolidation_date_key(date_value)
         address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("businessAddress") or {}
         address_key = _order_consolidation_address_key(address)
-        raw_key = "|".join((order_type, buyer_id, rfq_id, warehouse_id, date_key, address_key))
+        delivery_time_key = str(order.get("deliveryTimeSlot") or order.get("timeSlot") or "")
+        raw_key = "|".join((order_type, buyer_id, warehouse_id, date_key, address_key, delivery_time_key))
         group_key = order_type + ":" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
         grouped_b2b.setdefault(group_key, []).append(order)
         b2b_meta[group_key] = {
@@ -17043,10 +17104,8 @@ async def _order_waiting_for_customer_consolidation(order: Dict[str, Any], order
         source = str(row.get("sourceWarehouseId") or row.get("originWarehouseId") or "").strip()
         if source:
             source_ids.add(source)
-    # Do not mistake the destination warehouse itself for a source merely
-    # because a legacy order's warehouseId was rewritten on destination receipt.
-    if destination_id or transfers or legs:
-        source_ids.discard(destination_id or warehouse_id)
+    # Explicit line allocations may legitimately include the destination warehouse
+    # as one of the product sources, so do not discard that source ID.
     return len(source_ids) >= 2 and (
         destination_id == warehouse_id
         or bool(transfers)
