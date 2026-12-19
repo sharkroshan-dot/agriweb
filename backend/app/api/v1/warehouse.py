@@ -7895,6 +7895,8 @@ async def dispatch_farmer_fulfillment_to_destination(
         existing_leg = await legs.find_one({
             "orderId": ObjectId(order_id),
             "legType": "warehouse_to_destination_warehouse",
+            "isFarmerFulfillment": bool(row["isFarmerFulfillment"]),
+            "fulfillmentType": "farmer_fulfillment" if row["isFarmerFulfillment"] else "warehouse_fulfillment",
             "sourceWarehouseId": ObjectId(source_id),
             "destinationWarehouseId": ObjectId(destination_id),
             "deletedAt": None,
