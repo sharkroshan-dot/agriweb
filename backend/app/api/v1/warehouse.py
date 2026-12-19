@@ -8307,8 +8307,11 @@ async def receive_farmer_fulfillment_at_destination(
         {"_id": leg["_id"], "status": leg.get("status")},
         {"$set": {
             "status": "received_at_destination",
+            "transferStatus": "destination_warehouse_received",
             "receivedAtDestination": now,
             "receivedByDestination": ObjectId(str(current_user["_id"])),
+            "destinationReceiptConfirmed": True,
+            "destinationReceiptConfirmedAt": now,
             "updatedAt": now,
         }},
     )
@@ -8341,8 +8344,15 @@ async def receive_farmer_fulfillment_at_destination(
     for collection_name in ("incoming_stock", "warehouse_collections"):
         operational_collection = MongoDB.get_collection(collection_name)
         await operational_collection.update_many(
-            {"orderId": {"$in": order_refs}, "deletedAt": {"$in": [None, False, ""]}},
+            {
+                "orderId": {"$in": order_refs},
+                "warehouseId": {"$in": warehouse_refs},
+                "deletedAt": {"$in": [None, False, ""]},
+                "status": {"$nin": ["stored", "rejected", "cancelled"]},
+            },
             {"$set": {
+                "status": "received",
+                "transferStatus": "destination_warehouse_received",
                 "sourceWarehouseId": ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id,
                 "destinationWarehouseId": ObjectId(warehouse_id),
                 "destinationWarehouseName": destination_name,
@@ -8350,6 +8360,11 @@ async def receive_farmer_fulfillment_at_destination(
                 "currentWarehouseName": destination_name,
                 "currentWarehouseRole": "destination",
                 "destinationWarehouseReceivedAt": now,
+                "receivedAt": now,
+                "warehouseReceivedAt": now,
+                "warehouseArrivalConfirmed": True,
+                "destinationReceiptConfirmed": True,
+                "destinationReceiptConfirmedAt": now,
                 "updatedAt": now,
             }},
         )
