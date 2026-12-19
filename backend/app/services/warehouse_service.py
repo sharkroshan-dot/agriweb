@@ -279,7 +279,20 @@ class WarehouseService:
             "deletedAt": {"$in": [None, False, ""]},
             "status": {"$in": ["arrived_at_destination", "destination_warehouse_arrived_pending_receipt"]},
         })
+        transfer_collection = transfers
         if not transfer:
+            # Farmer-fulfillment inter-district legs use their own collection.
+            # They must materialize destination Incoming Stock as soon as the
+            # delivery partner confirms arrival, just like canonical transfers.
+            transfer_collection = MongoDB.get_collection("farmer_fulfillment_transfer_legs")
+            transfer = await transfer_collection.find_one({
+                "_id": ObjectId(str(transfer_id)),
+                "legType": "warehouse_to_destination_warehouse",
+                "deletedAt": {"$in": [None, False, ""]},
+                "status": {"$in": ["arrived_at_destination", "destination_warehouse_arrived_pending_receipt"]},
+            })
+        if not transfer:
+            logger.warning("No arrived warehouse transfer or farmer-fulfillment leg found for %s", transfer_id)
             return []
 
         destination_id = str(transfer.get("destinationWarehouseId") or "")
@@ -407,7 +420,7 @@ class WarehouseService:
                 incoming_ids.append(incoming["_id"])
 
         if incoming_ids:
-            await transfers.update_one({"_id": transfer["_id"]}, {"$set": {
+            await transfer_collection.update_one({"_id": transfer["_id"]}, {"$set": {
                 "destinationIncomingStockIds": incoming_ids,
                 "destinationIncomingCreatedAt": datetime.utcnow(),
                 "updatedAt": datetime.utcnow(),
