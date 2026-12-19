@@ -114,7 +114,8 @@ function classify(row:any,source:Source):RouteKey {
     if(from!==to)return "route_review";
     return "same_district";
   }
-  // Once the warehouse confirms consolidation, route the complete customer order from this warehouse to its final delivery address.\n  if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
+  // Once the warehouse confirms consolidation, route the complete customer order from this warehouse to its final delivery address.
+  if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
   if(["nearby","direct","nearby_delivery"].includes(raw)) return "nearby";
   if(["same_district","local_hub","same_district_warehouse"].includes(raw)) return "same_district";
   if(["inter_district","destination_warehouse","warehouse_transfer"].includes(raw)) return "inter_district";
