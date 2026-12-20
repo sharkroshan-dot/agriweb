@@ -142,11 +142,37 @@ export default function BusinessRfqsPage() {
     );
   }
 
+  const productLinesOf = (rfq: any) => Array.isArray(rfq.products) && rfq.products.length
+    ? rfq.products
+    : [{
+        productName: rfq.productName,
+        quantityKg: rfq.quantityKg,
+        quantityPerDeliveryKg: rfq.quantityPerWeekKg,
+        totalQuantityKg: rfq.quantityKg ?? rfq.quantityPerWeekKg,
+        remainingQuantityKg: rfq.remainingQuantityKg ?? rfq.quantityKg ?? rfq.quantityPerWeekKg,
+        qualityGrade: rfq.qualityGrade,
+        priceCeilingPerKg: rfq.priceCeilingPerKg,
+        budgetMinPerKg: rfq.budgetMinPerKg,
+        budgetMaxPerKg: rfq.budgetMaxPerKg,
+        productIndex: 0,
+      }];
+
+  const productLineForOffer = (rfq: any, offer: any) => {
+    const products = productLinesOf(rfq);
+    const offerIndex = Number(offer.rfqProductIndex);
+    if (Number.isInteger(offerIndex) && offerIndex >= 0 && offerIndex < products.length) return products[offerIndex];
+    const name = String(offer.productName || "").trim().toLowerCase();
+    return products.find((line: any) => String(line.productName || "").trim().toLowerCase() === name) || products[0];
+  };
+
   const rfqs = allRfqs.filter((r: any) => {
     const matchesStatus =
       !statusFilter || String(r.status || "").toLowerCase() === statusFilter.toLowerCase();
+    const needle = search.trim().toLowerCase();
     const matchesSearch =
-      !search.trim() || String(r.productName || "").toLowerCase().includes(search.trim().toLowerCase());
+      !needle
+      || String(r.productName || "").toLowerCase().includes(needle)
+      || productLinesOf(r).some((line: any) => String(line.productName || "").toLowerCase().includes(needle));
     return matchesStatus && matchesSearch;
   });
 
@@ -155,9 +181,11 @@ export default function BusinessRfqsPage() {
   const visibleRfqs = view === "one-off" ? oneOffRfqs : recurringRfqs;
 
   const rankOffers = (rfq: any, offers: any[]) => {
-    const requested = Number(rfq.remainingQuantityKg ?? rfq.quantityKg ?? rfq.quantityPerWeekKg ?? 0);
-    const budget = Number(rfq.budgetMaxPerKg ?? rfq.priceCeilingPerKg ?? 0);
     return offers.map((o: any) => {
+      const line = productLineForOffer(rfq, o) || {};
+      const productIndex = Number(o.rfqProductIndex ?? line.productIndex ?? 0);
+      const requested = Number(line.remainingQuantityKg ?? line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? rfq.remainingQuantityKg ?? rfq.quantityKg ?? rfq.quantityPerWeekKg ?? 0);
+      const budget = Number(line.budgetMaxPerKg ?? line.priceCeilingPerKg ?? rfq.budgetMaxPerKg ?? rfq.priceCeilingPerKg ?? 0);
       const price = Number(o.pricePerKg ?? 0);
       const quantity = Number(o.availableQuantityKg ?? o.minOrderKg ?? 0);
       const rating = Number(o.farmerInfo?.rating ?? 0);
@@ -166,14 +194,23 @@ export default function BusinessRfqsPage() {
       const priceScore = budget > 0 ? Math.max(0, 100 - (price / budget) * 100) : Math.max(0, 100 - price);
       const ratingScore = Math.min(5, Math.max(0, rating)) * 12;
       const verificationScore = o.farmerInfo?.isVerified ? 10 : 0;
-      const requestedGrade = String(rfq.qualityGrade || "").trim().toLowerCase();
+      const requestedGrade = String(line.qualityGrade || rfq.qualityGrade || "").trim().toLowerCase();
       const offeredGrade = String(o.qualityGrade || "").trim().toLowerCase();
       const qualityMatches = !requestedGrade || !offeredGrade || requestedGrade === offeredGrade;
       const qualityScore = !requestedGrade ? 5 : (offeredGrade === requestedGrade ? 15 : (offeredGrade ? -15 : 0));
       const quantityScore = requested > 0 ? Math.min(100, (quantity / requested) * 100) * 0.2 : 10;
       const budgetScore = withinBudget ? 15 : -35;
       const score = priceScore * 0.45 + ratingScore + verificationScore + quantityScore + budgetScore + qualityScore;
-      return { ...o, _rankScore: score, _withinBudget: withinBudget, _canCoverRemaining: canCoverRemaining, _qualityMatches: qualityMatches };
+      return {
+        ...o,
+        _productIndex: productIndex,
+        _productName: line.productName || o.productName || rfq.productName,
+        _requestedRemainingQuantity: requested,
+        _rankScore: score,
+        _withinBudget: withinBudget,
+        _canCoverRemaining: canCoverRemaining,
+        _qualityMatches: qualityMatches,
+      };
     }).sort((a: any, b: any) => {
       if (a.status === "pending" && b.status !== "pending") return -1;
       if (b.status === "pending" && a.status !== "pending") return 1;
@@ -289,8 +326,12 @@ export default function BusinessRfqsPage() {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-lg font-semibold text-slate-900">{r.productName || "Product request"}</h3>
-                        {r.qualityGrade ? <Badge variant="outline">{r.qualityGrade}</Badge> : null}
+                        <h3 className="text-lg font-semibold text-slate-900">
+                          {productLinesOf(r).length > 1
+                            ? productLinesOf(r).map((line: any) => line.productName).filter(Boolean).join(" + ")
+                            : (r.productName || "Product request")}
+                        </h3>
+                        {productLinesOf(r).length > 1 ? <Badge variant="success">{productLinesOf(r).length} products · one RFQ</Badge> : (r.qualityGrade ? <Badge variant="outline">{r.qualityGrade}</Badge> : null)}
                         <Badge variant="outline">{r.recurring ? "Recurring supply" : "One-off order"}</Badge>
                         <Badge variant="outline">{String(r.visibility || "state").replace(/^./, (v: string) => v.toUpperCase())} reach</Badge>
                       </div>
@@ -298,10 +339,24 @@ export default function BusinessRfqsPage() {
                         B2B RFQ ID: {r.rfqNumber || `RFQ-${String(r.id || "").slice(-8).toUpperCase()}`}
                       </p>
                       <p className="text-sm text-slate-500">
-                        {r.recurring
-                          ? `Regular supply: ${r.quantityPerWeekKg ?? r.quantityKg ?? "—"} kg per week`
-                          : `Requested quantity: ${r.quantityKg ?? "—"} kg`}
+                        {productLinesOf(r).length > 1
+                          ? `One RFQ containing ${productLinesOf(r).length} product lines`
+                          : r.recurring
+                            ? `Regular supply: ${r.quantityPerWeekKg ?? r.quantityKg ?? "—"} kg per week`
+                            : `Requested quantity: ${r.quantityKg ?? "—"} kg`}
                       </p>
+                      {productLinesOf(r).length > 1 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {productLinesOf(r).map((line: any, index: number) => (
+                            <span key={index} className="rounded-lg border border-emerald-100 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900">
+                              <strong>{line.productName}</strong> · {Number(line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0).toLocaleString("en-IN")} kg
+                              {Number(line.remainingQuantityKg ?? line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0) < Number(line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0)
+                                ? ` · ${line.remainingQuantityKg} kg remaining`
+                                : ""}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                     <Badge variant={statusVariant[String(r.status || "").toLowerCase()] || "secondary"}>
                       {({ open: "Open for quotes", awarded: "Awarded", closed: "Closed", cancelled: "Cancelled" } as Record<string, string>)[String(r.status || "").toLowerCase()] || String(r.status || "Unknown")}
@@ -312,7 +367,7 @@ export default function BusinessRfqsPage() {
                   <div className="grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-3">
                     <div className="flex items-start gap-2">
                       <PackageSearch className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                      <div><p className="text-xs text-slate-500">Quantity needed</p><p className="text-sm font-semibold text-slate-800">{r.recurring ? `${r.quantityPerWeekKg ?? r.quantityKg ?? "—"} kg/week` : `${r.quantityKg ?? "—"} kg`}</p></div>
+                      <div><p className="text-xs text-slate-500">Quantity needed</p><p className="text-sm font-semibold text-slate-800">{r.recurring ? `${r.totalQuantityKg ?? r.quantityPerWeekKg ?? r.quantityKg ?? "—"} kg/week` : `${r.totalQuantityKg ?? r.quantityKg ?? "—"} kg total`}</p></div>
                     </div>
                     <div className="flex items-start gap-2">
                       <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
