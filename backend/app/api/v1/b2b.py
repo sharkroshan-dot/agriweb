@@ -1971,7 +1971,7 @@ async def create_rfq(
                 str(fdoc.get("userId")),
                 NotificationType.PROMOTION,
                 "New B2B opportunity 💼",
-                f"{rfq.get('productName')} {rfq.get('quantityKg') or rfq.get('quantityPerWeekKg')} kg needed near {rfq.get('deliveryCity') or 'you'}.",
+                f"{', '.join(str(line.get('productName')) for line in product_lines)} · {len(product_lines)} product line(s) needed near {rfq.get('deliveryCity') or 'you'}.",
                 {"rfqId": str(rfq_id), "type": "b2b"},
                 NotificationPriority.HIGH,
             )
@@ -2833,8 +2833,30 @@ async def accept_offer(
         raise HTTPException(status_code=404, detail="RFQ not found")
     if str(rfq.get("businessUserId")) != str(current_user["_id"]):
         raise HTTPException(status_code=403, detail="Not your RFQ")
-    default_quantity = _rfq_quantity(rfq) if rfq.get("recurring") else float(
-        offer.get("availableQuantityKg") or offer.get("minOrderKg") or _rfq_quantity(rfq)
+    offer_product_index = offer.get("rfqProductIndex")
+    try:
+        offer_product_index = int(offer_product_index) if offer_product_index is not None else None
+    except (TypeError, ValueError):
+        offer_product_index = None
+    offer_product_name = str(offer.get("productName") or "").strip().casefold()
+    product_lines = _rfq_product_lines(rfq)
+    selected_line = None
+    if offer_product_index is not None and 0 <= offer_product_index < len(product_lines):
+        selected_line = product_lines[offer_product_index]
+    if selected_line is None:
+        selected_line = next(
+            (line for line in product_lines
+             if str(line.get("productName") or "").strip().casefold() == offer_product_name),
+            product_lines[0] if product_lines else {},
+        )
+    requested_for_offer = float(
+        offer.get("requestedQuantityKg")
+        or (_rfq_product_quantity(rfq, selected_line) if selected_line else _rfq_quantity(rfq))
+    )
+    default_quantity = (
+        requested_for_offer
+        if rfq.get("recurring")
+        else float(offer.get("availableQuantityKg") or offer.get("minOrderKg") or requested_for_offer)
     )
     quantity = float(data.quantityKg) if data and data.quantityKg is not None else default_quantity
     stable_key = f"single-{offer_id}-{quantity:.2f}"
