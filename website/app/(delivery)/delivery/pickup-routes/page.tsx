@@ -1875,7 +1875,11 @@ export default function DeliveryPickupRoutesPage() {
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><div className="flex items-center justify-between gap-3"><div><CardTitle className="text-base">Live 4-wheeler driving route</CardTitle><p className="mt-1 text-xs text-slate-500">{activeLegInTransit ? "Car route · current GPS to active destination warehouse" : "Car route · current GPS → source warehouse → ordered destination warehouses"}</p></div>{selectedWarehouseRouteOpenUrl && <a href={selectedWarehouseRouteOpenUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-semibold text-emerald-700 hover:underline">Open in Maps</a>}</div></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap
-                center={selectedWarehouseRouteDisplayPoints[0] || {lat:11.0,lng:78.0}}
+                center={partnerLiveLocation
+                  ? { lat: partnerLiveLocation.lat, lng: partnerLiveLocation.lng }
+                  : partnerApproximateLocation
+                    ? { lat: partnerApproximateLocation.lat, lng: partnerApproximateLocation.lng }
+                    : selectedWarehouseRouteDisplayPoints[0] || {lat:11.0,lng:78.0}}
                 zoom={7}
                 markers={warehouseMapMarkersWithPartner}
                 route={selectedWarehouseRouteDisplayPoints}
