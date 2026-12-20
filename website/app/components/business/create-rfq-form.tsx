@@ -454,9 +454,11 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
                             </Button>
                             <Button type="button" size="sm" variant="outline" onClick={() => setProductLines((rows) => rows.map((row) => row.id === line.id ? {
                               ...row,
+                              budgetMinPerKg: String(aiRec.suggestedPricePerKg),
+                              budgetMaxPerKg: String(aiRec.suggestedPricePerKg),
                               priceCeilingPerKg: String(aiRec.suggestedPricePerKg),
                             } : row))}>
-                              Use suggested ₹{aiRec.suggestedPricePerKg}/kg
+                              Use ₹{aiRec.suggestedPricePerKg}/kg as this product's budget
                             </Button>
                           </div>
                         </>
