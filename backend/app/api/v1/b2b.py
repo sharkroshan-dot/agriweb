@@ -1927,6 +1927,28 @@ async def create_rfq(
         quantity = line.get("quantityPerDeliveryKg") if data.recurring else line.get("quantityKg")
         if not quantity or float(quantity) <= 0:
             raise HTTPException(status_code=400, detail=f"Enter a valid {'per-delivery' if data.recurring else 'one-off'} quantity for {line['productName']}")
+        # New multi-product RFQs must carry independent price bounds for each
+        # item. Keep the legacy one-product endpoint compatible when callers
+        # still submit the older top-level RFQ fields without a products array.
+        if data.products is not None:
+            minimum = line.get("budgetMinPerKg")
+            maximum = line.get("budgetMaxPerKg")
+            ceiling = line.get("priceCeilingPerKg")
+            if minimum is None or maximum is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Enter both minimum and maximum budgets for {line['productName']}",
+                )
+            if float(minimum) < 0 or float(maximum) <= 0 or float(maximum) < float(minimum):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Budget maximum for {line['productName']} must be greater than zero and at least its minimum budget",
+                )
+            if ceiling is not None and (float(ceiling) <= 0 or float(ceiling) < float(maximum)):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Price ceiling for {line['productName']} cannot be below its maximum budget",
+                )
     primary_product = product_lines[0]
     if not data.productName:
         data.productName = str(primary_product["productName"]).strip()
