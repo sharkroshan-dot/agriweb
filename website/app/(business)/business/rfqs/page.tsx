@@ -411,11 +411,13 @@ export default function BusinessRfqsPage() {
               {expandedRfq === r.id && (
                 <Card className="border-emerald-200">
                   <CardHeader>
-                    <CardTitle className="text-sm">Farmer quotes for {r.productName}</CardTitle>
+                    <CardTitle className="text-sm">Farmer quotes for this RFQ</CardTitle>
                     <CardDescription>
-                      {r.recurring
-                        ? "Accepting awards the full recurring supply order."
-                        : `Split procurement enabled — accept multiple farmers until ${r.quantityKg} kg is covered (${r.remainingQuantityKg ?? r.quantityKg} kg remaining).`}
+                      {productLinesOf(r).length > 1
+                        ? `This RFQ contains ${productLinesOf(r).length} products. Each product has its own farmer-quote section and quantity balance.`
+                        : r.recurring
+                          ? "Accepting awards the full recurring supply order."
+                          : `Review quotes for ${r.productName} and accept one or more farmers until the requested quantity is covered.`}
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -436,11 +438,9 @@ export default function BusinessRfqsPage() {
                       <div className="flex justify-center py-4">
                         <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
                       </div>
-                    ) : (offersData?.data?.offers ?? []).length === 0 ? (
-                      <p className="py-4 text-center text-sm text-gray-400">No quotes yet — share the RFQ with your farmers.</p>
                     ) : (
                       <>
-                        {!isReplacementSourcingRfq(r) && (() => {
+                        {!isReplacementSourcingRfq(r) && (offersData?.data?.offers || []).length > 0 && (() => {
                           const pendingOffers = rankOffers(r, offersData?.data?.offers || []).filter((offer: any) => String(offer.status).toLowerCase() === "pending");
                           const selected = pendingOffers.filter((offer: any) => Number(selectedQuantities[offer.id] || 0) > 0);
                           const required = Number(r.totalQuantityKg ?? productLinesOf(r).reduce((sum: number, line: any) => sum + Number(line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0), 0));
@@ -561,19 +561,46 @@ export default function BusinessRfqsPage() {
                             </tbody>
                           </table>
                         </div>
-                        {rankOffers(r, offersData?.data?.offers || []).filter((offer: any) => {
-                          const requestedGrade = String(productLineForOffer(r, offer)?.qualityGrade || r.qualityGrade || "").trim();
-                          if (offerFilter === "budget") return offer._withinBudget;
-                          if (offerFilter === "quantity") return offer._canCoverRemaining;
-                          if (offerFilter === "delivery") {
-                            if (!offer.expectedDeliveryDate || !r.requiredDate) return false;
-                            const delivery = new Date(offer.expectedDeliveryDate).getTime();
-                            const deadline = new Date(r.requiredDate).getTime();
-                            return Number.isFinite(delivery) && Number.isFinite(deadline) && delivery <= deadline;
-                          }
-                          if (offerFilter === "quality") return Boolean(requestedGrade) && String(offer.qualityGrade || "").trim().toLowerCase() === requestedGrade.toLowerCase();
-                          return true;
-                        }).map((o: any) => {
+                        {productLinesOf(r).map((productLine: any, productIndex: number) => {
+                        const productOffers = rankOffers(r, offersData?.data?.offers || [])
+                          .filter((offer: any) => Number(offer._productIndex ?? 0) === productIndex)
+                          .filter((offer: any) => {
+                            const requestedGrade = String(productLineForOffer(r, offer)?.qualityGrade || productLine.qualityGrade || r.qualityGrade || "").trim();
+                            if (offerFilter === "budget") return offer._withinBudget;
+                            if (offerFilter === "quantity") return offer._canCoverRemaining;
+                            if (offerFilter === "delivery") {
+                              if (!offer.expectedDeliveryDate || !r.requiredDate) return false;
+                              const delivery = new Date(offer.expectedDeliveryDate).getTime();
+                              const deadline = new Date(r.requiredDate).getTime();
+                              return Number.isFinite(delivery) && Number.isFinite(deadline) && delivery <= deadline;
+                            }
+                            if (offerFilter === "quality") return Boolean(requestedGrade) && String(offer.qualityGrade || "").trim().toLowerCase() === requestedGrade.toLowerCase();
+                            return true;
+                          });
+                        return (
+                          <section key={productIndex} className="space-y-3 rounded-xl border border-slate-200 p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                              <div>
+                                <h4 className="font-semibold text-slate-900">Farmer quotes for {productLine.productName}</h4>
+                                <p className="text-xs text-slate-500">
+                                  {r.recurring
+                                    ? `${productLine.totalQuantityKg ?? productLine.quantityPerDeliveryKg ?? productLine.quantityKg ?? "—"} kg per delivery`
+                                    : `${productLine.totalQuantityKg ?? productLine.quantityKg ?? "—"} kg requested`}
+                                  {" · "}
+                                  {Number(productLine.remainingQuantityKg ?? productLine.totalQuantityKg ?? productLine.quantityKg ?? productLine.quantityPerDeliveryKg ?? 0).toLocaleString("en-IN")} kg remaining
+                                </p>
+                              </div>
+                              <Badge variant={productOffers.length > 0 ? "success" : "secondary"}>
+                                {productOffers.length} quote{productOffers.length === 1 ? "" : "s"}
+                              </Badge>
+                            </div>
+                            {productOffers.length === 0 ? (
+                              <p className="rounded-lg bg-slate-50 px-3 py-4 text-center text-sm text-slate-500">
+                                No {productLine.productName} quotes yet. Farmers can submit a separate quote for this product under the same RFQ.
+                              </p>
+                            ) : (
+                              <div className="space-y-3">
+                                {productOffers.map((o: any) => {
                           const isBest = bestOffer(r, offersData?.data?.offers || [])?.id === o.id;
                           const offerQty = Math.max(0, Number(o.availableQuantityKg ?? o.minOrderKg ?? 0));
                           const rfqRemaining = Math.max(0, Number(o._requestedRemainingQuantity ?? 0));
@@ -652,7 +679,12 @@ export default function BusinessRfqsPage() {
                                         <Input id={`qty-${o.id}`} className="w-24" type="number" min="0.01" step="0.01" max={maxForThisOffer} value={selectedQty} onChange={(event) => {
                                           const value = Number(event.target.value);
                                           setSelectedQuantities((current) => {
-                                            const other = Object.entries(current).reduce((sum, [id, qty]) => sum + (id === o.id ? 0 : Math.max(0, Number(qty) || 0)), 0);
+                                            const other = Object.entries(current).reduce((sum, [id, qty]) => {
+                                              if (id === o.id) return sum;
+                                              const otherOffer = (offersData?.data?.offers || []).find((candidate: any) => candidate.id === id);
+                                              if (!otherOffer || Number(otherOffer.rfqProductIndex ?? otherOffer._productIndex ?? 0) !== Number(o.rfqProductIndex ?? o._productIndex ?? 0)) return sum;
+                                              return sum + Math.max(0, Number(qty) || 0);
+                                            }, 0);
                                             const allowed = Math.max(0, Math.min(offerQty, rfqRemaining - other));
                                             if (!event.target.value || value <= 0) return { ...current, [o.id]: 0 };
                                             return { ...current, [o.id]: Math.min(value, allowed) };
@@ -669,7 +701,12 @@ export default function BusinessRfqsPage() {
                               </div>
                             </div>
                           );
-                        })}
+                                })}
+                              </div>
+                            )}
+                          </section>
+                        );
+                      })}
                       </>
                     )}
                   </CardContent>
