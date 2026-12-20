@@ -80,7 +80,11 @@ function QuoteForm({ rfq, onDone }: { rfq: any; onDone: () => void }) {
   // Default to the buyer requested quantity, not the farmer stock quantity.
   const requestedQty = Number(rfq.remainingQuantityKg ?? rfq.quantityKg ?? rfq.quantityPerDeliveryKg ?? rfq.quantityPerWeekKg ?? 0) || 0;
   const farmerStockQty = Number(rfq.availableKg ?? 0) || 0;
-  const [qty, setQty] = useState(String(requestedQty > 0 ? Math.min(requestedQty, farmerStockQty > 0 ? farmerStockQty : requestedQty) : farmerStockQty || ""));
+  const canQuoteProduct = rfq.canSupply === true && farmerStockQty > 0;
+  const maxQuoteQty = canQuoteProduct
+    ? Math.min(farmerStockQty, requestedQty > 0 ? requestedQty : farmerStockQty)
+    : 0;
+  const [qty, setQty] = useState(String(maxQuoteQty > 0 ? maxQuoteQty : ""));
   const [eta, setEta] = useState("");
   const [qualityGrade, setQualityGrade] = useState(String(rfq.qualityGrade || "Standard"));
   const [message, setMessage] = useState("");
@@ -128,15 +132,18 @@ function QuoteForm({ rfq, onDone }: { rfq: any; onDone: () => void }) {
           <label className="text-xs font-medium text-gray-500">Quantity you can supply (kg) *</label>
           <Input
             type="number"
-            min="1"
-            max={farmerStockQty > 0 ? Math.min(farmerStockQty, requestedQty > 0 ? requestedQty : farmerStockQty) : requestedQty || undefined}
+            min="0.1"
+            step="0.1"
+            max={maxQuoteQty > 0 ? maxQuoteQty : undefined}
             value={qty}
+            disabled={!canQuoteProduct}
             onChange={(e) => setQty(e.target.value)}
           />
           <p className="text-[11px] text-slate-500">
             Buyer needs: <strong>{requestedQty > 0 ? `${requestedQty} kg` : "quantity not specified"}</strong>
             {rfq.availableKg != null ? ` · Your stock: ${rfq.availableKg} kg` : ""}
           </p>
+          {!canQuoteProduct ? <p className="text-[11px] font-medium text-amber-700">You cannot submit this quote until this product has available stock in your farm inventory.</p> : null}
           {requestedQty > 0 && qtyNum > requestedQty ? (
             <p className="text-[11px] text-amber-700">Your quote quantity cannot exceed the buyer's requested quantity.</p>
           ) : null}
@@ -197,7 +204,7 @@ function QuoteForm({ rfq, onDone }: { rfq: any; onDone: () => void }) {
         <div className="sm:col-span-2">
           <Button
             className="w-full"
-            disabled={!price || !qty || Number(price) <= 0 || Number(qty) <= 0 || submit.isPending}
+            disabled={!canQuoteProduct || !price || !qty || Number(price) <= 0 || Number(qty) <= 0 || Number(qty) > maxQuoteQty || submit.isPending}
             onClick={() =>
               submit.mutate({
                 productName: rfq.productName,
@@ -516,6 +523,8 @@ export default function FarmerB2bRfqsPage() {
                 ) || (index === 0 && r.myOfferStatus ? { status: r.myOfferStatus } : null);
                 const required = Number(line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0);
                 const remaining = Number(line.remainingQuantityKg ?? required);
+                const availableStock = Number(line.availableKg ?? 0);
+                const canQuoteProduct = line.canSupply === true && Number.isFinite(availableStock) && availableStock > 0;
                 const isOpen = openFor === `${r.id}:${productIndex}`;
                 const quoteRfq = {
                   ...r,
@@ -528,6 +537,8 @@ export default function FarmerB2bRfqsPage() {
                   budgetMinPerKg: line.budgetMinPerKg ?? r.budgetMinPerKg,
                   budgetMaxPerKg: line.budgetMaxPerKg ?? r.budgetMaxPerKg,
                   remainingQuantityKg: remaining,
+                  canSupply: canQuoteProduct,
+                  availableKg: availableStock,
                 };
                 return (
                   <div key={productIndex} className="flex flex-wrap items-center justify-between gap-3 p-3">
@@ -545,9 +556,9 @@ export default function FarmerB2bRfqsPage() {
                           ? <span>Budget ₹{line.budgetMinPerKg}–₹{line.budgetMaxPerKg}/kg</span>
                           : (line.priceCeilingPerKg != null ? <span>Max ₹{line.priceCeilingPerKg}/kg</span> : null)}
                       </div>
-                      {line.canSupply
-                        ? <p className="mt-1 flex items-center gap-1 text-xs font-medium text-emerald-700"><CheckCircle className="h-3.5 w-3.5" /> Your farm can supply this product</p>
-                        : <p className="mt-1 text-xs text-slate-500">This product is listed in the RFQ. Your current stock does not match this request.</p>}
+                      {canQuoteProduct
+                        ? <p className="mt-1 flex items-center gap-1 text-xs font-medium text-emerald-700"><CheckCircle className="h-3.5 w-3.5" /> Available to quote · {availableStock} kg in your stock</p>
+                        : <p className="mt-1 flex items-center gap-1 text-xs font-medium text-amber-700"><AlertCircle className="h-3.5 w-3.5" /> {line.canSupply ? "No available stock for this product. Restock it before submitting a quote." : "This product is not listed in your farm inventory. Add it and record available stock before quoting."}</p>}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {offer ? (
@@ -556,14 +567,14 @@ export default function FarmerB2bRfqsPage() {
                         <Button
                           size="sm"
                           variant={isOpen ? "outline" : "default"}
-                          disabled={remaining <= 0 || r.replacementSourcingOpen}
+                          disabled={isOpen ? false : (remaining <= 0 || !canQuoteProduct || r.replacementSourcingOpen)}
                           onClick={() => setOpenFor(isOpen ? null : `${r.id}:${productIndex}`)}
                         >
-                          {isOpen ? "Close quote" : `Quote ${line.productName}`}
+                          {isOpen ? "Close quote" : canQuoteProduct ? `Quote ${line.productName}` : "No stock"}
                         </Button>
                       )}
                     </div>
-                    {isOpen ? (
+                    {isOpen && canQuoteProduct ? (
                       <div className="w-full">
                         <QuoteForm rfq={quoteRfq} onDone={() => setOpenFor(null)} />
                       </div>
