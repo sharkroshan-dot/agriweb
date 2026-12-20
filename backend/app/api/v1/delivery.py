@@ -5642,11 +5642,8 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         # starts the trip. An older outgoing_stock row can still contain the
         # pre-departure assignment status; recovery must never downgrade an
         # in-transit/arrived leg and make Start Transfer appear again.
-        existing_leg_status = str((existing_leg or {}).get("status") or "").strip().lower()
-        if existing_leg_status in arrived_statuses:
-            canonical_status = "arrived_at_destination"
-        elif existing_leg_status in in_transit_statuses:
-            canonical_status = "in_transit"
+        if existing_leg:
+            canonical_status = _active_transfer_status_from_legs(existing_leg, canonical_status)
         recovery_fields = {
             "orderId": ObjectId(order_id),
             "orderNumber": (parent_order or {}).get("orderNumber") or shipment.get("orderNumber") or order_id,
@@ -5779,30 +5776,38 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             "destinationWarehouseId": ObjectId(destination_id),
             "deletedAt": {"$in": [None, False, ""]},
         })
-        # If a legacy leg exists for this order but has stale route endpoints,
-        # repair it in place instead of inserting a duplicate transfer leg.
+        # Reuse a legacy leg only when its endpoints are missing or already
+        # match this assignment. A leg with different warehouse endpoints is
+        # a separate journey for the same order and must remain untouched.
         if not existing:
             existing = await legs.find_one({
-                "orderId": ObjectId(order_id),
-                "deletedAt": {"$in": [None, False, ""]},
-                "$or": [
-                    {"legType": {"$in": ["warehouse_to_destination_warehouse", "warehouse_transfer", "inter_district_warehouse_transfer"]}},
-                    {"legType": {"$in": [None, ""]}},
-                ],
+                "$and": [
+                    {
+                        "orderId": ObjectId(order_id),
+                        "deletedAt": {"$in": [None, False, ""]},
+                        "$or": [
+                            {"legType": {"$in": ["warehouse_to_destination_warehouse", "warehouse_transfer", "inter_district_warehouse_transfer"]}},
+                            {"legType": {"$in": [None, ""]}},
+                        ],
+                    },
+                    {"$or": [
+                        {"sourceWarehouseId": {"$exists": False}},
+                        {"sourceWarehouseId": None},
+                        {"sourceWarehouseId": ""},
+                        {"sourceWarehouseId": {"$in": [ObjectId(source_id), source_id]}},
+                    ]},
+                    {"$or": [
+                        {"destinationWarehouseId": {"$exists": False}},
+                        {"destinationWarehouseId": None},
+                        {"destinationWarehouseId": ""},
+                        {"destinationWarehouseId": {"$in": [ObjectId(destination_id), destination_id]}},
+                    ]},
+                ]
             })
         now = datetime.utcnow()
         if existing:
-            existing_status = str(existing.get("status") or "").strip().lower()
-            # Preserve the complete Farmer Fulfillment lifecycle. Recovery
-            # must never reset a collected, departed, arrived, or receipt-confirmed
-            # transfer back to assigned when rebuilding a missing/stale route row.
-            next_leg_status = existing_status if existing_status in (
-                "assigned", "partner_assigned", "collected_at_source", "source_collection_confirmed",
-                "in_transit", "started", "destination_warehouse_in_transit",
-                "destination_warehouse_transfer_in_transit", "arrived_at_destination",
-                "destination_warehouse_arrived_pending_receipt", "received_at_destination",
-                "destination_warehouse_received", "received", "completed",
-            ) else "assigned"
+            # Preserve status only when repairing this exact transfer leg.
+            next_leg_status = _active_transfer_status_from_legs(existing, "assigned")
             repair_fields = {
                 "legType": "warehouse_to_destination_warehouse",
                 "sourceWarehouseId": ObjectId(source_id),
@@ -6234,10 +6239,10 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
     # records when they exist, but do not collapse different legs only because
     # they share one parent orderId (an order can move through multiple
     # destination warehouses).
-    canonical_order_ids = {
-        str(row.get("orderId") or "")
+    canonical_leg_keys = {
+        _warehouse_transfer_leg_key(row)
         for row in rows
-        if row.get("isWarehouseFulfillmentOrder") and row.get("orderId") is not None
+        if row.get("isWarehouseFulfillmentOrder") and _warehouse_transfer_leg_key(row)
     }
     terminal_transfer_statuses = {
         "arrived",
@@ -6261,9 +6266,9 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         "transfer_completed",
     }
     for row in rows:
-        order_key = str(row.get("orderId") or row.get("eventRequestId") or "")
+        leg_key = _warehouse_transfer_leg_key(row)
         is_canonical_warehouse = bool(row.get("isWarehouseFulfillmentOrder"))
-        if order_key and order_key in canonical_order_ids and not is_canonical_warehouse:
+        if leg_key and leg_key in canonical_leg_keys and not is_canonical_warehouse:
             continue
 
         leg_id = str(row.get("_id") or "")
