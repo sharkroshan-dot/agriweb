@@ -40,29 +40,6 @@ const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | nul
 const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
   normalizeWarehousePoint(value) !== null;
 
-const getStoredPartnerPoint = (transfer: any) => {
-  const candidates = [
-    transfer?.transferPartnerLocation,
-    transfer?.partnerLiveLocation,
-    transfer?.deliveryPartnerLocation,
-    transfer?.currentPartnerLocation,
-    transfer?.lastKnownPartnerLocation,
-    transfer?.partnerLocation,
-    transfer?.driverLocation,
-    transfer?.lastKnownLocation,
-    transfer?.currentLocation,
-    transfer?.partner?.location,
-    transfer?.deliveryPartner?.location,
-  ];
-  for (const candidate of candidates) {
-    const point = normalizeWarehousePoint(candidate);
-    if (point) return point;
-  }
-  const lat = transfer?.transferPartnerLatitude ?? transfer?.partnerLatitude ?? transfer?.driverLatitude ?? transfer?.currentLatitude;
-  const lng = transfer?.transferPartnerLongitude ?? transfer?.partnerLongitude ?? transfer?.driverLongitude ?? transfer?.currentLongitude;
-  return normalizeWarehousePoint({ lat, lng });
-};
-
 const formatTravelMinutes = (minutes: number | null | undefined) => {
   if (minutes == null || !Number.isFinite(minutes) || minutes < 0) return "Not recorded";
   const rounded = Math.round(minutes);
@@ -408,7 +385,7 @@ export default function DeliveryPickupRoutesPage() {
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
-  const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy?:number} | null>(null);
+  const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy:number;timestamp:number} | null>(null);
   const [sourceNavigationOpened, setSourceNavigationOpened] = useState(false);
   const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
   const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
@@ -440,7 +417,7 @@ export default function DeliveryPickupRoutesPage() {
     const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
     return [key, item] as const;
   })).values()).map((item: any) => {
-    const rawStatus = String(item?.status || "").trim().toLowerCase();
+    const rawStatus = String(item?.status || item?.transferStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
     const status = [
       "partner_assigned", "destination_warehouse_transfer_assigned",
       "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
@@ -453,10 +430,38 @@ export default function DeliveryPickupRoutesPage() {
             "destination_warehouse_transfer_in_transit",
           ].includes(rawStatus)
           ? "in_transit"
-          : rawStatus === "destination_warehouse_arrived_pending_receipt"
+          : ["destination_warehouse_arrived_pending_receipt", "destination_warehouse_arrived"].includes(rawStatus)
             ? "arrived_at_destination"
-            : rawStatus;
+            : rawStatus || "assigned";
     return { ...item, status };
+  }).filter((item: any) => {
+    const status = String(item.status || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+    const arrivedOrReceived = new Set([
+      "arrived_at_destination",
+      "destination_warehouse_arrived_pending_receipt",
+      "destination_warehouse_arrived",
+      "received_at_destination",
+      "destination_warehouse_received",
+      "warehouse_received",
+      "receipt_confirmed",
+      "received",
+      "stored",
+      "completed",
+      "transfer_completed",
+    ]);
+    const hasArrivalTimestamp = Boolean(
+      item.arrivedAtDestination ||
+      item.transferPartnerArrivedAtDestination ||
+      item.transferArrivedAtDestination ||
+      item.destinationWarehouseReceivedAt ||
+      item.warehouseReceivedAt
+    );
+    const receiptConfirmed = ["received", "approved", "accepted", "confirmed"].includes(
+      String(item.destinationReceiptStatus || "").trim().toLowerCase()
+    );
+    // Arrived orders are completed driver work. Keep only orders that still
+    // need source collection or transport on the active route workspace.
+    return !arrivedOrReceived.has(status) && !hasArrivalTimestamp && !receiptConfirmed;
   });
   const b2bDeliveries = b2bDeliveriesQ.data?.data?.orders || [];
 
@@ -569,8 +574,9 @@ export default function DeliveryPickupRoutesPage() {
   const selectedWarehouseTransfers = selectedWarehouseRoute?.transfers || [];
   useEffect(() => { setSourceNavigationOpened(false); }, [selectedWarehouseRouteKey]);
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
-  const storedPartnerLocation = selectedWarehouseTransfers.map((item:any)=>getStoredPartnerPoint(item)).find(Boolean) || null;
-  const displayedPartnerLocation = partnerLiveLocation || storedPartnerLocation;
+  // Never present a location saved on an old transfer as the partner's current
+  // location. Only the fresh browser GPS watcher can populate this value.
+  const displayedPartnerLocation = partnerLiveLocation;
   const sourceWarehousePoint = (() => {
     const first = selectedWarehouseTransfers[0] || {};
     const id = String(first.sourceWarehouseId || first.warehouseId || first.sourceWarehouseName || "source");
@@ -582,7 +588,13 @@ export default function DeliveryPickupRoutesPage() {
     : null;
   // Collection confirmation is a physical handover action. Require a fresh
   // browser GPS fix within 2 km of the source warehouse before enabling it.
-  const canConfirmSourceCollection = Boolean(partnerLiveLocation && liveDistanceToSourceKm !== null && liveDistanceToSourceKm <= 2 && (partnerLiveLocation.accuracy == null || partnerLiveLocation.accuracy <= 150));
+  const canConfirmSourceCollection = Boolean(
+    partnerLiveLocation &&
+    Date.now() - partnerLiveLocation.timestamp <= 30000 &&
+    liveDistanceToSourceKm !== null &&
+    liveDistanceToSourceKm <= 2 &&
+    partnerLiveLocation.accuracy <= 150
+  );
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const groupWarehouseDestinationStops = (items:any[]) => {
@@ -1045,31 +1057,70 @@ export default function DeliveryPickupRoutesPage() {
   }, [warehouseTransfersQ.data]);
 
   useEffect(() => {
-    if (routeView!=="transfers" || !warehouseTransfers.length) return;
+    if (routeView !== "transfers" || !warehouseTransfers.length) {
+      setPartnerLiveLocation(null);
+      setPartnerLocationStatus("Open an active warehouse transfer route to start GPS tracking");
+      return;
+    }
     if (!navigator.geolocation) {
+      setPartnerLiveLocation(null);
       setPartnerLocationStatus("This browser does not support GPS location");
       return;
     }
-    setPartnerLocationStatus("Requesting GPS permission…");
-    const watch=navigator.geolocation.watchPosition(position=>{
-      const point={lat:position.coords.latitude,lng:position.coords.longitude,accuracy:position.coords.accuracy};
-      if(!isPlausibleWarehousePoint(point)) {
-        setPartnerLocationStatus("GPS returned an invalid location");
+    setPartnerLiveLocation(null);
+    setPartnerLocationStatus("Requesting a fresh, accurate GPS fix…");
+    const watch = navigator.geolocation.watchPosition(position => {
+      const timestamp = Number(position.timestamp);
+      const ageMs = Date.now() - timestamp;
+      const accuracy = Number(position.coords.accuracy);
+      const point = {
+        lat: Number(position.coords.latitude),
+        lng: Number(position.coords.longitude),
+        accuracy,
+      };
+      if (!isPlausibleWarehousePoint(point)) {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus("GPS returned an invalid location. Waiting for a new fix.");
         return;
       }
-      setPartnerLiveLocation(point);
-      setPartnerLocationStatus("Live GPS active");
-      if(Date.now()-lastWarehouseLocationSentAt.current<15000) return;
-      lastWarehouseLocationSentAt.current=Date.now();
-      void api.post("/delivery/me/warehouse-fulfillment-transfers/location",undefined,{params:{latitude:point.lat,longitude:point.lng,accuracy:point.accuracy}})
-        .catch((error:any)=>console.warn("Unable to sync live transfer location",error));
-    },error=>{
-      const message = error.code === 1 ? "Location permission denied — allow location access in the browser" : error.code === 2 ? "Device location unavailable" : error.code === 3 ? "GPS request timed out" : "GPS unavailable";
+      // Do not reuse cached or coarse network-based locations as a live marker.
+      // The same 150 m accuracy threshold is used by the source-arrival action.
+      if (!Number.isFinite(timestamp) || ageMs < -5000 || ageMs > 30000) {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus("GPS fix is stale. Waiting for a fresh position…");
+        return;
+      }
+      if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus(
+          Number.isFinite(accuracy)
+            ? `GPS accuracy is ±${Math.round(accuracy)} m. Waiting for a fix within 150 m…`
+            : "GPS accuracy is unavailable. Waiting for a more accurate fix…"
+        );
+        return;
+      }
+      const livePoint = { ...point, timestamp };
+      setPartnerLiveLocation(livePoint);
+      setPartnerLocationStatus(`Live GPS active · ±${Math.round(accuracy)} m`);
+      if (Date.now() - lastWarehouseLocationSentAt.current < 15000) return;
+      lastWarehouseLocationSentAt.current = Date.now();
+      void api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
+        params: { latitude: livePoint.lat, longitude: livePoint.lng, accuracy: livePoint.accuracy },
+      }).catch((error: any) => console.warn("Unable to sync live transfer location", error));
+    }, error => {
+      setPartnerLiveLocation(null);
+      const message = error.code === 1
+        ? "Location permission denied — allow location access in the browser"
+        : error.code === 2
+          ? "Device location unavailable"
+          : error.code === 3
+            ? "GPS request timed out"
+            : "GPS unavailable";
       setPartnerLocationStatus(message);
-      console.warn("Live location unavailable",error.message);
-    },{enableHighAccuracy:true,maximumAge:10000,timeout:15000});
-    return ()=>navigator.geolocation.clearWatch(watch);
-  },[routeView,warehouseTransfers.length]);
+      console.warn("Live location unavailable", error.message);
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    return () => navigator.geolocation.clearWatch(watch);
+  }, [routeView, warehouseTransfers.length]);
 
   // The same route can appear in both "My Routes" and the offers feed.
   // Count each actual route once; pickup jobs are stops/orders within routes,
@@ -1644,7 +1695,7 @@ export default function DeliveryPickupRoutesPage() {
                   ].map((metric:any)=><div key={metric.label} className={ "rounded-xl border p-3 "+metric.tone }><p className="text-[11px] text-slate-500">{metric.label}</p><p className={"mt-1 text-2xl font-extrabold "+metric.valueTone}>{metric.value}</p>{metric.label==="Total Quantity"&&<p className="text-[10px] text-slate-500">Units / quantity</p>}</div>)}
                 </div>
                 <div className="space-y-2 rounded-xl border p-3">
-                  <div className="flex items-start gap-2 text-sm"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto max-w-[65%] text-right">{displayedPartnerLocation?(partnerLiveLocation?"Live GPS":"Last reported")+" · "+displayedPartnerLocation.lat.toFixed(5)+", "+displayedPartnerLocation.lng.toFixed(5):partnerLocationStatus}</strong></div>
+                  <div className="flex items-start gap-2 text-sm"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto max-w-[65%] text-right">{displayedPartnerLocation?"Live GPS ±"+Math.round(displayedPartnerLocation.accuracy)+" m · "+displayedPartnerLocation.lat.toFixed(5)+", "+displayedPartnerLocation.lng.toFixed(5):partnerLocationStatus}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationRouteComplete?(operationReceiptPendingCount>0?"Transport complete · "+operationReceiptPendingCount+" receipt(s) pending":"All destination receipts confirmed"):activeOperationInTransit.length?"In Transit · "+(activeOperationStop?.stop?.destinationWarehouseName||"Current destination"):activeOperationCollected.length?"Source collected · Ready to depart":activeOperationAssigned.length?"Awaiting source collection":operationArrivedCount?"Arrival recorded":"Awaiting transfer"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Car route distance</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key&&warehouseRouteMetrics.distanceKm!=null?warehouseRouteMetrics.distanceKm.toFixed(1)+" km"+(warehouseRouteMetrics.source==="straight_line"?" (approx.)":warehouseRouteMetrics.source==="driving"?" (car route)":""):"Calculating route…"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">4-wheeler driving ETA</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key?formatTravelMinutes(warehouseRouteMetrics.durationMinutes):"Calculating…"}</strong></div>
@@ -1770,7 +1821,7 @@ export default function DeliveryPickupRoutesPage() {
               </>:<p className="py-8 text-center text-sm text-slate-500">Select a source route.</p>}
             </CardContent></Card>
             <Card className="flex h-full min-h-0 flex-col overflow-hidden border-emerald-200"><CardHeader className="shrink-0 border-b bg-emerald-50/60 py-3"><div className="flex items-center justify-between gap-2"><CardTitle className="text-base">Route Review · Live Timeline</CardTitle><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live":"GPS unavailable"}</Badge></div><p className="text-xs text-slate-600">Partner position and warehouse transfer progress.</p></CardHeader><CardContent className="min-h-0 flex-1 overflow-y-auto p-4">{selectedWarehouseRoute?<ol className="relative ml-2 space-y-4 border-l-2 border-emerald-200 pl-5">
-              <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-blue-600"/><p className="text-sm font-semibold">Your live location</p><p className="text-xs text-slate-500">{partnerLiveLocation?partnerLiveLocation.lat.toFixed(5)+", "+partnerLiveLocation.lng.toFixed(5):"Allow browser location access to enable live tracking."}</p></li>
+              <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-blue-600"/><p className="text-sm font-semibold">Your live location</p><p className="text-xs text-slate-500">{partnerLiveLocation?partnerLiveLocation.lat.toFixed(5)+", "+partnerLiveLocation.lng.toFixed(5)+" · ±"+Math.round(partnerLiveLocation.accuracy)+" m accuracy":"Allow device location access. A fresh GPS fix within 150 m accuracy is required for live tracking."}</p></li>
               <li className="relative"><span className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white bg-emerald-700"/><p className="text-sm font-semibold">S · SOURCE WAREHOUSE · START — {selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse"}</p><p className="text-xs text-slate-500">{selectedWarehouseTransfers.length} transfer orders assigned to this source</p>{(()=>{const awaiting=selectedWarehouseTransfers.filter((x:any)=>x.status==="assigned").length;const progressed=selectedWarehouseTransfers.length-awaiting;const collectedAt=selectedWarehouseTransfers.map((x:any)=>x.sourceCollectedAt||x.sourceCollectionConfirmedAt||x.transferSourceCollectedAt).filter(Boolean).sort((a:any,b:any)=>new Date(a).getTime()-new Date(b).getTime())[0];const label=awaiting===selectedWarehouseTransfers.length?"Awaiting source collection":awaiting>0?`${progressed}/${selectedWarehouseTransfers.length} collected or beyond · ${awaiting} awaiting pickup`:"All orders collected at source";return <><Badge variant="outline">{label}</Badge>{collectedAt&&<p className="mt-1 text-[11px] text-slate-500">First collection: {new Date(collectedAt).toLocaleString()}</p>}</>;})()}</li>
               {mapOrderedDestinationStops.map((stop:any,i:number)=>{const rows=selectedWarehouseTransfers.filter((x:any)=>String(x.destinationWarehouseId||x.destinationWarehouseName||x.id)===String(stop.destinationWarehouseId||stop.destinationWarehouseName||stop.id));const arrivedCount=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status||"").toLowerCase())).length;const receiptPending=rows.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status||"").toLowerCase())&&x.destinationReceiptStatus!=="received").length;const inTransit=rows.filter((x:any)=>["in_transit","started"].includes(String(x.status||"").toLowerCase())).length;const collected=rows.filter((x:any)=>["collected_at_source","source_collection_confirmed"].includes(String(x.status||"").toLowerCase())).length;const assigned=rows.filter((x:any)=>["assigned","accepted","partner_assigned","destination_warehouse_transfer_assigned","destination_warehouse_partner_assigned"].includes(String(x.status||"").toLowerCase())).length;const fullyArrived=rows.length>0&&arrivedCount===rows.length;const statusLabel=fullyArrived?(receiptPending>0?"Arrived · "+receiptPending+" Receipt Pending":"Receipt Confirmed"):arrivedCount>0?"Partially Arrived · "+arrivedCount+"/"+rows.length:inTransit>0?"In Transit · "+inTransit:collected>0?"Collected at Source · "+collected+"/"+rows.length:assigned>0?"Partner Assigned · "+assigned:"Status unavailable";const latestArrival=rows.map((x:any)=>x.transferPartnerArrivedAtDestination||x.arrivedAtDestination||x.transferArrivedAtDestination).filter(Boolean).sort((a:any,b:any)=>new Date(b).getTime()-new Date(a).getTime())[0];return <li key={String(stop.destinationWarehouseId||stop.id)} className="relative"><span className={"absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-white "+(fullyArrived?"bg-emerald-600":inTransit>0?"bg-blue-600":arrivedCount>0?"bg-amber-500":"bg-slate-300")}/><p className="text-sm font-semibold">{i+1} · DESTINATION WAREHOUSE — {getWarehouseDisplayName(stop,"destination")}</p><p className="text-xs text-slate-500">{rows.length} orders · {(stop.routeLegDistanceKm??stop.distanceKm)!=null?Number(stop.routeLegDistanceKm??stop.distanceKm).toFixed(1)+" km from previous stop":"Distance unavailable — checking warehouse coordinates"}</p><Badge variant="outline">{statusLabel}</Badge>{receiptPending>0&&<p className="mt-1 text-[11px] text-amber-700">{receiptPending} order(s) awaiting destination warehouse receipt</p>}{latestArrival&&<p className="mt-1 text-[11px] text-emerald-700">Latest arrival: {new Date(latestArrival).toLocaleString()}</p>}</li>;})}
             </ol>:<p className="text-sm text-slate-500">Select a route to review the timeline.</p>}</CardContent></Card>
