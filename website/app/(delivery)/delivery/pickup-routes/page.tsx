@@ -606,20 +606,36 @@ export default function DeliveryPickupRoutesPage() {
   );
   // Active assignments must remain visible until the partner completes the
   // transfer, even when the original assignment date is older than Today or
-  // Yesterday. Date filters apply only to completed transfer history.
+  // Yesterday. However, the date filter must never re-add a terminal arrival:
+  // the previous "date OR active status" expression brought completed rows
+  // from today back into the active route section.
+  const terminalWarehouseTransferStatuses = new Set([
+    "arrived", "arrived_at_destination", "destination_warehouse_arrived",
+    "destination_warehouse_arrived_pending_receipt", "destination_warehouse_received",
+    "received_at_destination", "warehouse_received", "receipt_confirmed",
+    "received", "quality_check", "quality_passed", "ready_to_store",
+    "stored", "approved", "completed", "transfer_completed",
+    "arrived_at_warehouse", "arrived_warehouse", "arrival_recorded",
+    "arrival_at_destination", "arrived_at_destination_warehouse",
+  ]);
+  const isTerminalWarehouseTransfer = (item: any) => terminalWarehouseTransferStatuses.has(
+    normalizeRouteKey(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage)
+  );
   const isActiveWarehouseTransfer = (item: any) => [
-    "assigned", "accepted", "collected_at_source", "started", "in_transit", "arrived_at_destination",
-    "received_at_destination", "destination_warehouse_received",
-    "partner_assigned", "destination_warehouse_transfer_assigned",
+    "assigned", "accepted", "collected_at_source", "source_collection_confirmed",
+    "started", "in_transit", "partner_assigned", "destination_warehouse_transfer_assigned",
     "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
     "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
-    "destination_warehouse_arrived_pending_receipt",
-  ].includes(normalizeRouteKey(item?.status));
+  ].includes(normalizeRouteKey(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage));
   const hubTransfers = allHubTransfers.filter((item: any) =>
-    isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
+    !isTerminalWarehouseTransfer(item) && (
+      isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
+    )
   );
   const warehouseTransfers = allWarehouseTransfers.filter((item: any) =>
-    isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
+    !isTerminalWarehouseTransfer(item) && (
+      isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
+    )
   );
 
   // One map route represents a source → destination warehouse pair. Multiple
