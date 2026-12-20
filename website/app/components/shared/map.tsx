@@ -393,7 +393,14 @@ export function Map({
         both: {color:"#7c3aed",short:"S/D"},
         partner: {color:"#2563eb",short:"YOU"},
       };
-      const style = markerStyles[markerType] || markerStyles.source;
+      const baseStyle = markerStyles[markerType] || markerStyles.source;
+      const style = {
+        ...baseStyle,
+        // Allow callers to distinguish approximate GPS from verified live GPS.
+        color: typeof marker.color === "string" && marker.color.trim()
+          ? marker.color
+          : baseStyle.color,
+      };
       const count = String(marker.label || "");
       const escapeSvg = (value: string) => value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
       const badgeWidth = Math.max(22, count.length * 8 + 12);
