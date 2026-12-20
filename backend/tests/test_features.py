@@ -478,6 +478,69 @@ async def test_farmer_cannot_quote_product_without_available_inventory(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_farmer_b2b_order_feed_recovers_order_through_accepted_offer(monkeypatch):
+    from bson import ObjectId
+
+    farmer_user_id = ObjectId(OID)
+    legacy_profile_id = ObjectId(OID3)
+    order = {
+        "_id": ObjectId(OID2),
+        "orderNumber": "B2B-000901",
+        "farmerId": legacy_profile_id,
+        "offerId": ObjectId(OID3),
+        "status": "confirmed",
+        "deletedAt": None,
+    }
+    accepted_offer = {
+        "_id": ObjectId(OID3),
+        "farmerId": farmer_user_id,
+        "status": b2b_mod.OFFER_ACCEPTED,
+        "deletedAt": None,
+    }
+    monkeypatch.setattr(
+        b2b_mod,
+        "_farmer_b2b_order_owner_ids",
+        AsyncMock(return_value=[farmer_user_id, str(farmer_user_id)]),
+    )
+    monkeypatch.setattr(b2b_mod.order_repo, "find_many", AsyncMock(side_effect=[[], [order]]))
+    monkeypatch.setattr(b2b_mod.offer_repo, "find_many", AsyncMock(return_value=[accepted_offer]))
+    monkeypatch.setattr(b2b_mod, "_enrich_order", AsyncMock())
+
+    result = await b2b_mod.list_b2b_orders(_farmer_user())
+
+    assert result["success"] is True
+    assert result["data"]["count"] == 1
+    assert result["data"]["orders"][0]["orderNumber"] == "B2B-000901"
+
+
+@pytest.mark.asyncio
+async def test_farmer_can_open_legacy_b2b_order_through_accepted_offer(monkeypatch):
+    from bson import ObjectId
+
+    order = {
+        "_id": ObjectId(OID2),
+        "orderNumber": "B2B-000902",
+        "farmerId": ObjectId(OID3),
+        "offerId": ObjectId(OID3),
+        "status": "confirmed",
+        "deletedAt": None,
+    }
+    monkeypatch.setattr(
+        b2b_mod,
+        "_farmer_b2b_order_owner_ids",
+        AsyncMock(return_value=[ObjectId(OID), OID]),
+    )
+    monkeypatch.setattr(b2b_mod.order_repo, "find_one", AsyncMock(side_effect=[None, order]))
+    monkeypatch.setattr(b2b_mod, "_b2b_order_belongs_to_farmer", AsyncMock(return_value=True))
+    monkeypatch.setattr(b2b_mod, "_enrich_order", AsyncMock())
+
+    result = await b2b_mod.get_b2b_order(OID2, _farmer_user())
+
+    assert result["success"] is True
+    assert result["data"]["orderNumber"] == "B2B-000902"
+
+
+@pytest.mark.asyncio
 async def test_farmer_cannot_create_rfq(monkeypatch):
     from app.api.v1.b2b import RFQCreate
     with pytest.raises(Exception):
