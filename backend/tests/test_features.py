@@ -40,6 +40,45 @@ async def _noop_notification(*a, **k):
     return None
 
 
+def test_b2b_rfq_visibility_uses_farmer_saved_farm_address():
+    farmer = {
+        "city": "Coimbatore",
+        "farmAddress": "Village Road, Coimbatore, Tamil Nadu, India",
+    }
+    state_rfq = {"visibility": "state", "deliveryState": "Tamil Nadu"}
+    district_rfq = {"visibility": "district", "deliveryDistrict": "Coimbatore"}
+
+    assert b2b_mod._visibility_match(state_rfq, farmer, None) is True
+    assert b2b_mod._visibility_match(district_rfq, farmer, None) is True
+
+
+def test_b2b_rfq_visibility_uses_product_location_fallback():
+    farmer = {"city": "Coimbatore", "farmAddress": "Village Road"}
+    product_locations = [{"state": "Tamil Nadu", "district": "Coimbatore"}]
+
+    assert b2b_mod._visibility_match(
+        {"visibility": "state", "deliveryState": "Tamil Nadu"},
+        farmer,
+        None,
+        product_locations,
+    ) is True
+    assert b2b_mod._visibility_match(
+        {"visibility": "district", "deliveryDistrict": "Coimbatore"},
+        farmer,
+        None,
+        product_locations,
+    ) is True
+
+
+def test_b2b_nearby_visibility_still_requires_measured_distance():
+    farmer = {"state": "Tamil Nadu", "district": "Coimbatore"}
+    nearby_rfq = {"visibility": "nearby", "deliveryState": "Tamil Nadu"}
+
+    assert b2b_mod._visibility_match(nearby_rfq, farmer, None) is False
+    assert b2b_mod._visibility_match(nearby_rfq, farmer, 30.0) is True
+    assert b2b_mod._visibility_match(nearby_rfq, farmer, 55.0) is False
+
+
 # ============ Feature A: Harvest calendar + pre-order + notify ============
 
 @pytest.mark.asyncio
