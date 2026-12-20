@@ -306,6 +306,10 @@ export default function FarmerBulkOrdersPage() {
   const { data: b2bData, isLoading: b2bLoading } = useQuery({
     queryKey: ["b2b", "farmer", "orders"],
     queryFn: () => api.get("/b2b/orders"),
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    refetchInterval: 15000,
   });
   const b2bOrders = useMemo(() => b2bData?.data?.orders || [], [b2bData]);
 
