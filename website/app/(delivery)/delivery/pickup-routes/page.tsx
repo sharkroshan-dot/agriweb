@@ -866,8 +866,12 @@ export default function DeliveryPickupRoutesPage() {
   const operationAssignedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const operationCollectedCount = operationWarehouseTransfers.filter((item:any)=>item.status==="collected_at_source").length;
   const operationInTransitCount = operationWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
-  const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status||"").toLowerCase()) && item.destinationReceiptStatus!=="received").length;
-  const operationArrivedCount = operationWarehouseTransfers.filter((item:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(item.status))).length;
+  const operationReceiptPendingCount = operationWarehouseTransfers.filter((item:any) =>
+    item.status === "arrived_at_destination" && !isDestinationReceiptConfirmed(item)
+  ).length;
+  const operationArrivedCount = operationWarehouseTransfers.filter((item:any) =>
+    item.status === "arrived_at_destination"
+  ).length;
   const rawOperationDestinationStops = groupWarehouseDestinationStops(operationWarehouseTransfers);
   // Use the same nearest-neighbour route order for the operation panel,
   // timeline and map. Keep already-arrived stops first and the active in-transit
@@ -882,10 +886,12 @@ export default function DeliveryPickupRoutesPage() {
     const assigned=transfers.filter((x:any)=>x.status==="assigned");
     const collected=transfers.filter((x:any)=>x.status==="collected_at_source");
     const inTransit=transfers.filter((x:any)=>x.status==="in_transit");
-    const arrived=transfers.filter((x:any)=>["arrived_at_destination","completed","received_at_destination"].includes(String(x.status)));
-    const receiptPending=arrived.filter((x:any)=>x.destinationReceiptStatus!=="received");
-    const receiptConfirmed=arrived.filter((x:any)=>x.destinationReceiptStatus==="received");
-    return {stop,stopId,transfers,assigned,collected,inTransit,arrived,receiptPending,receiptConfirmed,complete:transfers.length>0&&arrived.length===transfers.length};
+    const arrived=transfers.filter((x:any)=>x.status==="arrived_at_destination");
+    const receiptPending=arrived.filter((x:any)=>!isDestinationReceiptConfirmed(x));
+    const receiptConfirmed=arrived.filter((x:any)=>isDestinationReceiptConfirmed(x));
+    // Physical arrival is not a completed warehouse transfer. Keep the stop
+    // active until destination receipt is explicitly confirmed.
+    return {stop,stopId,transfers,assigned,collected,inTransit,arrived,receiptPending,receiptConfirmed,complete:transfers.length>0&&receiptConfirmed.length===transfers.length};
   });
   const activeOperationStop=operationStopRows.find((x:any)=>!x.complete&&x.transfers.length>0)||null;
   const activeOperationTransfers=activeOperationStop?.transfers||[];
@@ -1818,7 +1824,7 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                   <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Navigation className="h-4 w-4"/>Next Operation</p>
-                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination transport legs have physically arrived. "+operationReceiptPendingCount+" order(s) remain visible until destination warehouse receipt is confirmed.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record physical arrival. Destination warehouse receipt is a separate action.":sourceCollectionPending&&canConfirmSourceCollection?"You are within "+(liveDistanceToSourceKm??0).toFixed(1)+" km of "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+". Confirm collection for the "+sourceCollectionOrders.length+" remaining assigned order(s).":activeOperationCollected.length?"Source collection is confirmed for "+activeOperationCollected.length+" order(s). Start the transfer to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next unfinished destination")+".":sourceCollectionPending?"Travel to "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+(liveDistanceToSourceKm!==null?" · "+liveDistanceToSourceKm.toFixed(1)+" km away":". Live GPS is required")+". Confirm collection only after arriving at the source.":"Waiting for the next eligible transfer operation."}</p>
+                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination warehouse receipts are confirmed.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record physical arrival. Destination warehouse receipt is a separate action.":sourceCollectionPending&&canConfirmSourceCollection?"You are within "+(liveDistanceToSourceKm??0).toFixed(1)+" km of "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+". Confirm collection for the "+sourceCollectionOrders.length+" remaining assigned order(s).":activeOperationCollected.length?"Source collection is confirmed for "+activeOperationCollected.length+" order(s). Start the transfer to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next unfinished destination")+".":sourceCollectionPending?"Travel to "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+(liveDistanceToSourceKm!==null?" · "+liveDistanceToSourceKm.toFixed(1)+" km away":". Live GPS is required")+". Confirm collection only after arriving at the source.":operationReceiptPendingCount>0?"Arrived at destination. Waiting for the destination warehouse to confirm receipt. The order remains visible until receipt is confirmed.":"Waiting for the next eligible transfer operation."}</p>
                 </div>
                 <div className="space-y-2 border-t pt-3">
                   {activeOperationInTransit.length>0 ? (
