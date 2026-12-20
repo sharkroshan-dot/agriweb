@@ -363,6 +363,81 @@ async def test_business_creates_rfq(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_business_creates_multi_product_rfq_with_individual_budgets(monkeypatch):
+    created = {}
+
+    async def fake_create(data):
+        created.update(data)
+        return OID
+
+    async def fake_find_one(_filter):
+        return {"_id": OID3}
+
+    async def fake_find_many(*_args, **_kwargs):
+        return []
+
+    async def fake_next_number(*_args, **_kwargs):
+        return "RFQ-000123"
+
+    monkeypatch.setattr(b2b_mod.rfq_repo, "create", fake_create)
+    monkeypatch.setattr(b2b_mod.profile_repo, "find_one", fake_find_one)
+    monkeypatch.setattr(b2b_mod.farmer_profile_repo, "find_many", fake_find_many)
+    monkeypatch.setattr(b2b_mod, "_next_number", fake_next_number)
+
+    from app.api.v1.b2b import RFQCreate
+    data = RFQCreate(
+        products=[
+            {"productName": "potato", "category": "Vegetables", "quantityKg": 10,
+             "qualityGrade": "Grade A", "budgetMinPerKg": 12, "budgetMaxPerKg": 18},
+            {"productName": "brinjal", "category": "Vegetables", "quantityKg": 5,
+             "qualityGrade": "Grade B", "budgetMinPerKg": 25, "budgetMaxPerKg": 40},
+        ],
+        recurring=False,
+        paymentTerms="cod",
+        visibility="state",
+    )
+    result = await b2b_mod.create_rfq(data, _business_user())
+
+    assert result["success"] is True
+    assert len(created["products"]) == 2
+    assert created["products"][0]["budgetMinPerKg"] == 12
+    assert created["products"][0]["budgetMaxPerKg"] == 18
+    assert created["products"][1]["budgetMinPerKg"] == 25
+    assert created["products"][1]["budgetMaxPerKg"] == 40
+    assert created["products"][0]["qualityGrade"] == "Grade A"
+    assert created["products"][1]["qualityGrade"] == "Grade B"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "product_lines, expected_message",
+    [
+        (
+            [{"productName": "potato", "quantityKg": 10, "budgetMinPerKg": None, "budgetMaxPerKg": 18}],
+            "Enter both minimum and maximum budgets for potato",
+        ),
+        (
+            [{"productName": "brinjal", "quantityKg": 5, "budgetMinPerKg": 25, "budgetMaxPerKg": 20}],
+            "Budget maximum for brinjal must be greater than zero and at least its minimum budget",
+        ),
+        (
+            [{"productName": "potato", "quantityKg": 10, "budgetMinPerKg": 12, "budgetMaxPerKg": 18, "priceCeilingPerKg": 16}],
+            "Price ceiling for potato cannot be below its maximum budget",
+        ),
+    ],
+)
+async def test_business_multi_product_rfq_rejects_invalid_budget_ranges(monkeypatch, product_lines, expected_message):
+    from fastapi import HTTPException
+    from app.api.v1.b2b import RFQCreate
+
+    data = RFQCreate(products=product_lines, recurring=False, paymentTerms="cod", visibility="state")
+    with pytest.raises(HTTPException) as exc:
+        await b2b_mod.create_rfq(data, _business_user())
+    assert exc.value.status_code == 400
+    assert exc.value.detail == expected_message
+
+
+@pytest.mark.asyncio
 async def test_farmer_cannot_create_rfq(monkeypatch):
     from app.api.v1.b2b import RFQCreate
     with pytest.raises(Exception):
