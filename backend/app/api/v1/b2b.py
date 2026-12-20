@@ -3332,6 +3332,15 @@ async def get_b2b_order(order_id: str, current_user: dict = Depends(get_current_
             ownership,
         ]
     })
+    if not order and role == "farmer":
+        # For a legacy order with a mismatched farmerId, verify the accepted
+        # offer's supplier identity before returning the order.
+        candidate = await order_repo.find_one({
+            "_id": ObjectId(order_id),
+            "deletedAt": None,
+        })
+        if candidate and await _b2b_order_belongs_to_farmer(candidate, owner_ids):
+            order = candidate
     if not order:
         raise HTTPException(status_code=404, detail="B2B order not found")
     await _enrich_order(order)
