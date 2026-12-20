@@ -2303,6 +2303,18 @@ async def submit_offer(
     if requested_quantity <= 0:
         raise HTTPException(status_code=400, detail=f"The requested quantity for {selected_product_name} is invalid")
 
+    # A farmer may only quote a product that is actually present in their
+    # own active farm inventory with positive sellable stock. A quote must
+    # never be accepted merely because the product appears in the buyer RFQ
+    # or because a cooperative has stock the farmer does not personally list.
+    individual_supply = await _farmer_can_supply(str(current_user["_id"]), selected_product_name)
+    individual_available = float(individual_supply.get("availableKg") or 0)
+    if not individual_supply.get("canSupply") or individual_available <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"You cannot quote {selected_product_name} because it is not listed in your farm inventory or has no available stock. Add the product and record available stock before submitting a quote.",
+        )
+
     existing_query = {
         "rfqId": ObjectId(rfq_id),
         "farmerId": ObjectId(current_user["_id"]),
@@ -2331,7 +2343,6 @@ async def submit_offer(
     # Prefer direct fulfilment whenever this farmer can meet the selected product line.
     # Use the cooperative only when the individual farmer is short and the active
     # cooperative members together can cover that same product requirement.
-    individual_supply = await _farmer_can_supply(str(current_user["_id"]), selected_product_name)
     cooperative = None
     cooperative_supply = {"canSupply": False, "availableKg": 0, "rows": []}
     if float(individual_supply.get("availableKg") or 0) < float(qty):
