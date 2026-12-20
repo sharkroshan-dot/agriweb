@@ -438,6 +438,46 @@ async def test_business_multi_product_rfq_rejects_invalid_budget_ranges(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "supply_result",
+    [
+        {"canSupply": False, "availableKg": 0},
+        {"canSupply": True, "availableKg": 0},
+    ],
+    ids=["product-not-listed", "product-has-zero-available-stock"],
+)
+async def test_farmer_cannot_quote_product_without_available_inventory(monkeypatch, supply_result):
+    from bson import ObjectId
+    from fastapi import HTTPException
+    from app.api.v1.b2b import OfferCreate
+
+    rfq = {
+        "_id": ObjectId(OID2),
+        "businessUserId": ObjectId(OID3),
+        "productName": "potato",
+        "products": [
+            {"productName": "potato", "quantityKg": 10, "unit": "kg"},
+            {"productName": "brinjal", "quantityKg": 5, "unit": "kg"},
+        ],
+        "recurring": False,
+        "status": "open",
+    }
+    monkeypatch.setattr(b2b_mod.rfq_repo, "find_one", AsyncMock(return_value=rfq))
+    monkeypatch.setattr(b2b_mod, "_maybe_close_rfq", AsyncMock())
+    monkeypatch.setattr(b2b_mod, "_farmer_can_supply", AsyncMock(return_value=supply_result))
+
+    with pytest.raises(HTTPException) as exc:
+        await b2b_mod.submit_offer(
+            OID2,
+            OfferCreate(productName="potato", pricePerKg=15, availableQuantityKg=1),
+            _farmer_user(),
+        )
+
+    assert exc.value.status_code == 400
+    assert "not listed in your farm inventory or has no available stock" in exc.value.detail
+
+
+@pytest.mark.asyncio
 async def test_farmer_cannot_create_rfq(monkeypatch):
     from app.api.v1.b2b import RFQCreate
     with pytest.raises(Exception):
