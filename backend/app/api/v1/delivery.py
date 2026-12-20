@@ -6175,54 +6175,86 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
 
     output = []
     seen = set()
-    seen_business_orders = set()
-    # The same retail order may exist in the canonical warehouse transfer
-    # collection and in a legacy farmer-fulfillment transfer-leg record.
-    # The warehouse transfer is authoritative for Warehouse Fulfillment;
-    # never return the stale legacy leg as a second card or let its old
-    # in_transit status override the real partner-start status.
+    # The same transfer can be recovered from a canonical transfer document,
+    # a transfer-leg document, and outgoing stock. Prefer canonical warehouse
+    # records when they exist, but do not collapse different legs only because
+    # they share one parent orderId (an order can move through multiple
+    # destination warehouses).
     canonical_order_ids = {
         str(row.get("orderId") or "")
         for row in rows
         if row.get("isWarehouseFulfillmentOrder") and row.get("orderId") is not None
+    }
+    terminal_transfer_statuses = {
+        "arrived",
+        "arrived_at_destination",
+        "arrived_at_warehouse",
+        "arrived_warehouse",
+        "arrival_recorded",
+        "destination_warehouse_arrived",
+        "destination_warehouse_arrived_pending_receipt",
+        "destination_warehouse_received",
+        "received_at_destination",
+        "warehouse_received",
+        "receipt_confirmed",
+        "received",
+        "quality_check",
+        "quality_passed",
+        "ready_to_store",
+        "stored",
+        "approved",
+        "completed",
+        "transfer_completed",
     }
     for row in rows:
         order_key = str(row.get("orderId") or row.get("eventRequestId") or "")
         is_canonical_warehouse = bool(row.get("isWarehouseFulfillmentOrder"))
         if order_key and order_key in canonical_order_ids and not is_canonical_warehouse:
             continue
-        if order_key and order_key in seen_business_orders:
-            continue
+
         leg_id = str(row.get("_id") or "")
-        if leg_id in seen:
+        if leg_id and leg_id in seen:
             continue
-        seen.add(leg_id)
-        if order_key:
-            seen_business_orders.add(order_key)
+        if leg_id:
+            seen.add(leg_id)
+
         item = dict(row)
+        # A transfer leg's own status is authoritative. Parent order fields
+        # may still describe the preceding leg (e.g. arrived at warehouse 1)
+        # after a new source->destination-2 leg has been assigned.
+        raw_transfer_status = str(
+            item.get("status") or item.get("transferStatus") or item.get("warehouseFulfillmentStage") or ""
+        ).strip().lower()
+        normalized_status = re.sub(r"[^a-z0-9]+", "_", raw_transfer_status).strip("_")
+        if normalized_status in terminal_transfer_statuses:
+            # Arrival, receipt and later statuses are completed driver work.
+            # Exclude them before deduplication so a completed first leg cannot
+            # hide a newer active leg for the same order.
+            continue
+
         for key in ("_id", "orderId", "sourceWarehouseId", "destinationWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId", "eventRequestId"):
             if item.get(key) is not None:
                 item[key] = str(item[key])
         item["id"] = item.pop("_id", leg_id)
-        # Normalize legacy parent-order status aliases for the partner UI.
-        raw_transfer_status = str(item.get("status") or "").strip().lower()
-        if raw_transfer_status in {
-            "partner_assigned", "dispatched", "ready_for_dispatch", "transfer_pending", "destination_warehouse_transfer_assigned",
-            "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+
+        # Normalize active lifecycle aliases for the partner UI.
+        if normalized_status in {
+            "partner_assigned", "dispatched", "ready_for_dispatch", "transfer_pending",
+            "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+            "destination_warehouse_transfer_pending",
         }:
             item["status"] = "assigned"
-        elif raw_transfer_status in {"collected_at_source", "source_collection_confirmed"}:
+        elif normalized_status in {"collected_at_source", "source_collection_confirmed"}:
             item["status"] = "collected_at_source"
-        elif raw_transfer_status in {
-            "started", "destination_warehouse_in_transit",
-            "destination_warehouse_transfer_in_transit",
+        elif normalized_status in {
+            "started", "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
         }:
             item["status"] = "in_transit"
-        elif raw_transfer_status == "destination_warehouse_arrived_pending_receipt":
-            item["status"] = "arrived_at_destination"
-        # Physical arrival and destination receipt are separate facts. Read the
-        # destination Incoming Stock record so the partner route can show whether
-        # the warehouse has actually accepted the shipment without hiding it.
+        elif normalized_status:
+            item["status"] = normalized_status
+
+        # Physical arrival and destination receipt are separate facts, but
+        # arrived rows have already been removed from this active route feed.
         item["destinationReceiptStatus"] = "pending"
         order_id_for_receipt = str(item.get("orderId") or "")
         destination_id_for_receipt = str(item.get("destinationWarehouseId") or item.get("targetWarehouseId") or "")
@@ -6232,7 +6264,7 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
                 "orderId": {"$in": [ObjectId(order_id_for_receipt), order_id_for_receipt]},
                 "deletedAt": {"$in": [None, False, ""]},
             }).to_list(length=100)
-            receipt_statuses = {str(row.get("status") or "").strip().lower() for row in incoming_rows}
+            receipt_statuses = {str(receipt.get("status") or "").strip().lower() for receipt in incoming_rows}
             if receipt_statuses & {"received", "quality_check", "quality_passed", "ready_to_store", "stored", "approved"}:
                 item["destinationReceiptStatus"] = "received"
             elif "rejected" in receipt_statuses:
