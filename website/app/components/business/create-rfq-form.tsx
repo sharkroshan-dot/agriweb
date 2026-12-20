@@ -14,6 +14,18 @@ const QUALITY_GRADES = ["Grade A", "Grade B", "Grade C", "Premium", "Organic", "
 const PRODUCT_CATEGORIES = ["Vegetables", "Fruits", "Grains", "Pulses", "Spices", "Dairy", "Oilseeds", "Flowers", "Other"];
 const VISIBILITY = ["nearby", "district", "state", "national"];
 
+const createProductLine = (id: string) => ({
+  id,
+  productName: "",
+  category: "",
+  quantityKg: 1,
+  quantityPerDeliveryKg: 1,
+  qualityGrade: "Grade A",
+  budgetMinPerKg: "",
+  budgetMaxPerKg: "",
+  priceCeilingPerKg: "",
+});
+
 const emptyForm = {
   productName: "",
   category: "",
@@ -43,8 +55,8 @@ const emptyForm = {
 export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: () => void; initialRecurring?: boolean }) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState(() => ({ ...emptyForm, recurring: initialRecurring }));
-  const [productLines, setProductLines] = useState([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
-  const [aiRec, setAiRec] = useState<any>(null);
+  const [productLines, setProductLines] = useState([createProductLine("product-1")]);
+  const [aiRecByProduct, setAiRecByProduct] = useState<Record<string, any>>({});
   const [productSuggestions, setProductSuggestions] = useState<any[]>([]);
   const [activeProductIndex, setActiveProductIndex] = useState<number | null>(null);
   const [addressSuggestions, setAddressSuggestions] = useState<any[]>([]);
@@ -61,9 +73,15 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
   });
 
   const aiMutation = useMutation({
-    mutationFn: (payload: { productName: string; city?: string; qualityGrade?: string }) =>
-      api.post("/b2b/ai/price-recommendation", payload),
-    onSuccess: (res: any) => setAiRec(res?.data),
+    mutationFn: async (payload: { productLineId: string; productName: string; city?: string; qualityGrade?: string }) => {
+      const { productLineId, ...request } = payload;
+      const response: any = await api.post("/b2b/ai/price-recommendation", request);
+      return { productLineId, recommendation: response?.data };
+    },
+    onSuccess: (result) => setAiRecByProduct((current) => ({
+      ...current,
+      [result.productLineId]: result.recommendation,
+    })),
     onError: (err: any) => toast.error(err?.message || "AI price check failed"),
   });
 
@@ -161,11 +179,6 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
   };
 
   const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
-
-  // The RFQ form now stores product names in productLines, not form.productName.
-  // Use the first entered product for the shared AI price/budget recommendation.
-  const priceCheckProductName =
-    productLines.find((line) => line.productName.trim())?.productName.trim() || "";
 
   const geocodeManualAddress = async () => {
     const query = form.deliveryAddress.trim();
@@ -294,46 +307,158 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-semibold text-slate-900">Products in this RFQ</h3>
-              <p className="text-xs text-slate-500">Add every product the business needs. Each row has its own quantity and category.</p>
+              <p className="text-xs text-slate-500">Each product has its own quantity, quality grade, minimum budget, maximum budget and AI price check. Delivery and payment details remain shared by this RFQ.</p>
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => setProductLines((rows) => [...rows, { productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }])}>
+            <Button type="button" variant="outline" size="sm" onClick={() => setProductLines((rows) => [...rows, createProductLine(`product-${Date.now()}`)])}>
               <Plus className="mr-1 h-4 w-4" /> Add Product
             </Button>
           </div>
-          {productLines.map((line, index) => (
-            <div key={index} className="grid gap-3 rounded-lg border bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600">Product {index + 1} *</label>
-                <div className="relative">
-                  <Input value={line.productName} onFocus={() => setActiveProductIndex(index)} onChange={(e) => { setActiveProductIndex(index); setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: e.target.value } : row)); }} placeholder="Type product name…" autoComplete="off" />
-                  {activeProductIndex === index && productSuggestions.length > 0 && (
-                    <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
-                      {productSuggestions.map((item: any) => (
-                        <button key={item._id || item.id || item.name} type="button" className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-emerald-50" onMouseDown={(event) => event.preventDefault()} onClick={() => { setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, productName: item.name || item.productName } : row)); setProductSuggestions([]); setActiveProductIndex(null); }}>
-                          <span className="font-medium text-slate-800">{item.name || item.productName}</span><span className="text-xs text-slate-500">{item.category}</span>
-                        </button>
-                      ))}
+          {productLines.map((line, index) => {
+            const aiRec = aiRecByProduct[line.id];
+            return (
+              <div key={line.id} className="space-y-3 rounded-lg border border-slate-200 bg-white p-3 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900">Product {index + 1} · {line.productName || "New product"}</p>
+                  <Button type="button" size="sm" variant="outline" disabled={productLines.length === 1} onClick={() => {
+                    setProductLines((rows) => rows.filter((row) => row.id !== line.id));
+                    setAiRecByProduct((current) => {
+                      const next = { ...current };
+                      delete next[line.id];
+                      return next;
+                    });
+                    if (activeProductIndex === index) setActiveProductIndex(null);
+                  }}>Remove product</Button>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">Product name *</label>
+                    <div className="relative">
+                      <Input value={line.productName} onFocus={() => setActiveProductIndex(index)} onChange={(e) => {
+                        setActiveProductIndex(index);
+                        setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, productName: e.target.value } : row));
+                        setAiRecByProduct((current) => ({ ...current, [line.id]: null }));
+                      }} placeholder="Type product name…" autoComplete="off" />
+                      {activeProductIndex === index && productSuggestions.length > 0 && (
+                        <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
+                          {productSuggestions.map((item: any) => (
+                            <button key={item._id || item.id || item.name} type="button" className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-emerald-50" onMouseDown={(event) => event.preventDefault()} onClick={() => {
+                              setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, productName: item.name || item.productName } : row));
+                              setAiRecByProduct((current) => ({ ...current, [line.id]: null }));
+                              setProductSuggestions([]);
+                              setActiveProductIndex(null);
+                            }}>
+                              <span className="font-medium text-slate-800">{item.name || item.productName}</span><span className="text-xs text-slate-500">{item.category}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">Category *</label>
+                    <select value={line.category} onChange={(e) => {
+                      setActiveProductIndex(index);
+                      setProductSuggestions([]);
+                      setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, category: e.target.value } : row));
+                    }} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
+                      <option value="">Select category</option>
+                      {PRODUCT_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">{form.recurring ? "Quantity per delivery (kg) *" : "Quantity (kg) *"}</label>
+                    <Input type="number" min="0.1" step="0.1" value={form.recurring ? line.quantityPerDeliveryKg : line.quantityKg} onChange={(e) => setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, [form.recurring ? "quantityPerDeliveryKg" : "quantityKg"]: Number(e.target.value) } : row))} />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">Quality grade for {line.productName || "this product"} *</label>
+                    <select value={line.qualityGrade} onChange={(e) => {
+                      setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, qualityGrade: e.target.value } : row));
+                      setAiRecByProduct((current) => ({ ...current, [line.id]: null }));
+                    }} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
+                      {QUALITY_GRADES.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">Budget minimum (₹/kg) *</label>
+                    <Input type="number" min="0" step="0.01" required value={line.budgetMinPerKg} onChange={(e) => setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, budgetMinPerKg: e.target.value } : row))} placeholder="Minimum rate" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">Budget maximum (₹/kg) *</label>
+                    <Input type="number" min="0.01" step="0.01" required value={line.budgetMaxPerKg} onChange={(e) => setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, budgetMaxPerKg: e.target.value } : row))} placeholder="Maximum rate" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600">Price ceiling (₹/kg, optional)</label>
+                    <Input type="number" min="0.01" step="0.01" value={line.priceCeilingPerKg} onChange={(e) => setProductLines((rows) => rows.map((row) => row.id === line.id ? { ...row, priceCeilingPerKg: e.target.value } : row))} placeholder="Optional upper cap" />
+                  </div>
+                </div>
+                <div className="space-y-2 rounded-lg border border-violet-100 bg-violet-50/50 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-violet-950">AI price check · {line.productName || "Select a product"}</p>
+                      <p className="text-xs text-violet-700">Recommendations are calculated separately for this product and quality grade.</p>
+                    </div>
+                    <Button type="button" variant="outline" size="sm" disabled={!line.productName.trim() || aiMutation.isPending} onClick={() => {
+                      setAiRecByProduct((current) => ({ ...current, [line.id]: null }));
+                      aiMutation.mutate({
+                        productLineId: line.id,
+                        productName: line.productName.trim(),
+                        city: form.deliveryCity.trim() || form.deliveryDistrict.trim() || undefined,
+                        qualityGrade: line.qualityGrade || undefined,
+                      });
+                    }}>
+                      {aiMutation.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Bot className="mr-1.5 h-4 w-4" />}
+                      AI price check
+                    </Button>
+                  </div>
+                  {aiRec && (
+                    <div className="space-y-2.5 rounded-lg border border-violet-200 bg-white p-3 text-sm text-violet-800">
+                      {aiRec.count === 0 ? (
+                        <p>🤖 {aiRec.notes || "Not enough price data yet. Enter your own budget range for this product."}</p>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold">🤖 {line.productName} price intelligence</span>
+                              <Badge variant="outline" className="border-violet-300 bg-white/60 text-xs capitalize text-violet-700">
+                                {aiRec.source === "blended" ? "Market blend" : aiRec.source}{aiRec.cityMatched ? " · selected city" : ""}
+                              </Badge>
+                            </div>
+                            <span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">Confidence {aiRec.confidenceScore}%</span>
+                          </div>
+                          <div className="rounded-lg bg-violet-50/60 p-2.5">
+                            <p className="flex items-center justify-between"><span className="text-xs">Current market range</span><span className="font-medium">₹{aiRec.minPerKg}–₹{aiRec.maxPerKg}/kg</span></p>
+                            <p className="mt-1 flex items-center justify-between"><span className="text-xs">Recommended RFQ budget</span><span className="font-semibold">₹{aiRec.recommendedMin}–₹{aiRec.recommendedMax}/kg</span></p>
+                            <p className="mt-1 flex items-center justify-between"><span className="text-xs">Suggested price</span><span className="text-base font-bold text-emerald-700">₹{aiRec.suggestedPricePerKg}/kg</span></p>
+                          </div>
+                          {aiRec.reasons?.length > 0 && <ul className="list-inside list-disc space-y-0.5 text-xs">{aiRec.reasons.map((reason: string) => <li key={reason}>{reason}</li>)}</ul>}
+                          <p className="text-xs text-violet-700">{aiRec.notes}</p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="sm" onClick={() => setProductLines((rows) => rows.map((row) => row.id === line.id ? {
+                              ...row,
+                              budgetMinPerKg: String(aiRec.recommendedMin),
+                              budgetMaxPerKg: String(aiRec.recommendedMax),
+                              priceCeilingPerKg: String(aiRec.recommendedMax),
+                            } : row))}>
+                              Use {line.productName} budget ₹{aiRec.recommendedMin}–₹{aiRec.recommendedMax}/kg
+                            </Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => setProductLines((rows) => rows.map((row) => row.id === line.id ? {
+                              ...row,
+                              priceCeilingPerKg: String(aiRec.suggestedPricePerKg),
+                            } : row))}>
+                              Use suggested ₹{aiRec.suggestedPricePerKg}/kg
+                            </Button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
               </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600">Category *</label>
-                <select value={line.category} onChange={(e) => { setActiveProductIndex(index); setProductSuggestions([]); setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, category: e.target.value } : row)); }} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10">
-                  <option value="">Select category</option>
-                  {PRODUCT_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600">{form.recurring ? "Quantity per delivery (kg) *" : "Quantity (kg) *"}</label>
-                <Input type="number" min="0.1" step="0.1" value={form.recurring ? line.quantityPerDeliveryKg : line.quantityKg} onChange={(e) => setProductLines((rows) => rows.map((row, i) => i === index ? { ...row, [form.recurring ? "quantityPerDeliveryKg" : "quantityKg"]: Number(e.target.value) } : row))} />
-              </div>
-              <div className="flex items-end justify-between gap-2">
-                <p className="pb-2 text-xs text-slate-500">Quality and budget set below apply to each product.</p>
-                <Button type="button" size="sm" variant="outline" disabled={productLines.length === 1} onClick={() => setProductLines((rows) => rows.filter((_, i) => i !== index))}>Remove</Button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="space-y-1 sm:col-span-2">
