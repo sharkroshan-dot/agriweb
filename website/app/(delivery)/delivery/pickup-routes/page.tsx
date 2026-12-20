@@ -40,6 +40,35 @@ const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | nul
 const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: number } =>
   normalizeWarehousePoint(value) !== null;
 
+const normalizeTransferStatus = (value: any) =>
+  String(value || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+
+const getTransferLifecycleRank = (item: any) => {
+  const status = normalizeTransferStatus(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage);
+  if ([
+    "received", "received_at_destination", "destination_warehouse_received",
+    "warehouse_received", "receipt_confirmed", "quality_check", "quality_passed",
+    "ready_to_store", "stored", "approved", "completed", "transfer_completed",
+  ].includes(status)) return 5;
+  if ([
+    "arrived", "arrived_at_destination", "destination_warehouse_arrived",
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_warehouse",
+    "arrived_warehouse", "arrival_recorded", "arrival_at_destination",
+    "arrived_at_destination_warehouse",
+  ].includes(status)) return 4;
+  if ([
+    "in_transit", "started", "destination_warehouse_in_transit",
+    "destination_warehouse_transfer_in_transit", "transfer_in_transit",
+  ].includes(status)) return 3;
+  if (["collected_at_source", "source_collection_confirmed"].includes(status)) return 2;
+  if ([
+    "assigned", "accepted", "partner_assigned", "dispatched", "ready_for_dispatch",
+    "transfer_pending", "destination_warehouse_transfer_assigned",
+    "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
+  ].includes(status)) return 1;
+  return 0;
+};
+
 const formatTravelMinutes = (minutes: number | null | undefined) => {
   if (minutes == null || !Number.isFinite(minutes) || minutes < 0) return "Not recorded";
   const rounded = Math.round(minutes);
@@ -411,21 +440,47 @@ export default function DeliveryPickupRoutesPage() {
   // This workspace is exclusively for inter-district physical-warehouse legs.
   // Keep Local Hub and same-district records out even if a legacy API row is
   // missing its destinationFacilityType or still points at a hub login profile.
-  const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) =>
+  const warehouseTransferRows = (warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) =>
     !isLocalHubDestination(item) && !isSameDistrictWarehouseTransfer(item)
-  ).map((item: any) => {
-    // Deduplicate the same source→destination transfer leg, not the parent
-    // order. One customer order can have several sequential warehouse legs.
-    const orderId = String(item?.orderId || item?.eventRequestId || item?.orderNumber || "");
-    const sourceId = String(item?.sourceWarehouseId || item?.warehouseId || "");
-    const destinationId = String(item?.destinationWarehouseId || item?.targetWarehouseId || item?.toWarehouseId || "");
-    const transferId = String(item?.id || item?._id || "");
-    const key = orderId && sourceId && destinationId
-      ? [orderId, sourceId, destinationId].join("::")
-      : transferId || [orderId, sourceId, destinationId].join("::");
-    return [key, item] as const;
-  })).values()).map((item: any) => {
-    const rawStatus = String(item?.status || item?.transferStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+  );
+  // API recovery can return more than one copy of the same exact transfer leg
+  // (canonical transfer + legacy leg + outgoing-stock recovery). Select the
+  // most advanced status for that leg so an old "Assigned" copy cannot keep
+  // an already-arrived leg on the active route. Different endpoints remain
+  // distinct even when they share one parent order ID.
+  const dedupedWarehouseTransferRows = (() => {
+    const byLeg = new Map<string, any>();
+    for (const item of warehouseTransferRows) {
+      const orderId = String(item?.orderId || item?.eventRequestId || item?.orderNumber || "");
+      const sourceId = String(item?.sourceWarehouseId || item?.warehouseId || "");
+      const destinationId = String(item?.destinationWarehouseId || item?.targetWarehouseId || item?.toWarehouseId || "");
+      const transferId = String(item?.id || item?._id || "");
+      const key = orderId && sourceId && destinationId
+        ? [orderId, sourceId, destinationId].join("::")
+        : transferId || [orderId, sourceId, destinationId].join("::");
+      const existing = byLeg.get(key);
+      if (!existing) {
+        byLeg.set(key, item);
+        continue;
+      }
+      const incomingRank = getTransferLifecycleRank(item);
+      const existingRank = getTransferLifecycleRank(existing);
+      const incomingCanonical = Boolean(item?.isWarehouseFulfillmentOrder);
+      const existingCanonical = Boolean(existing?.isWarehouseFulfillmentOrder);
+      const incomingUpdated = new Date(item?.updatedAt || item?.arrivedAtDestination || item?.assignedAt || 0).getTime() || 0;
+      const existingUpdated = new Date(existing?.updatedAt || existing?.arrivedAtDestination || existing?.assignedAt || 0).getTime() || 0;
+      if (
+        incomingRank > existingRank ||
+        (incomingRank === existingRank && incomingCanonical && !existingCanonical) ||
+        (incomingRank === existingRank && incomingCanonical === existingCanonical && incomingUpdated > existingUpdated)
+      ) {
+        byLeg.set(key, item);
+      }
+    }
+    return Array.from(byLeg.values());
+  })();
+  const allWarehouseTransfers = dedupedWarehouseTransferRows.map((item: any) => {
+    const rawStatus = normalizeTransferStatus(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage);
     const status = [
       "partner_assigned", "destination_warehouse_transfer_assigned",
       "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
@@ -435,31 +490,39 @@ export default function DeliveryPickupRoutesPage() {
         ? "collected_at_source"
         : [
             "started", "destination_warehouse_in_transit",
-            "destination_warehouse_transfer_in_transit",
+            "destination_warehouse_transfer_in_transit", "transfer_in_transit",
           ].includes(rawStatus)
           ? "in_transit"
-          : ["destination_warehouse_arrived_pending_receipt", "destination_warehouse_arrived"].includes(rawStatus)
+          : [
+              "destination_warehouse_arrived_pending_receipt", "destination_warehouse_arrived",
+              "arrived", "arrived_at_warehouse", "arrived_warehouse", "arrival_recorded",
+              "arrival_at_destination", "arrived_at_destination_warehouse",
+            ].includes(rawStatus)
             ? "arrived_at_destination"
             : rawStatus || "assigned";
     return { ...item, status };
   }).filter((item: any) => {
-    const status = String(item.status || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+    const status = normalizeTransferStatus(item.status);
     const arrivedOrReceived = new Set([
+      "arrived",
       "arrived_at_destination",
       "destination_warehouse_arrived_pending_receipt",
       "destination_warehouse_arrived",
+      "arrived_at_warehouse",
+      "arrived_warehouse",
+      "arrival_recorded",
+      "arrival_at_destination",
+      "arrived_at_destination_warehouse",
       "received_at_destination",
       "destination_warehouse_received",
       "warehouse_received",
       "receipt_confirmed",
       "received",
       "stored",
+      "approved",
       "completed",
       "transfer_completed",
     ]);
-    // Use the status on this exact transfer record, not timestamps copied
-    // from its parent order. The same order may be assigned to a second
-    // warehouse leg after arriving at the first destination.
     return !arrivedOrReceived.has(status);
   });
   const b2bDeliveries = b2bDeliveriesQ.data?.data?.orders || [];
