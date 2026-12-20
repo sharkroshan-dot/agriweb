@@ -1374,6 +1374,99 @@ export default function DeliveryPickupRoutesPage() {
     }
   };
 
+  const verifyAndConfirmSourceCollection = async () => {
+    if (!selectedWarehouseRoute || !sourceCollectionOrders.length) {
+      toast.error("No orders are waiting for source collection.");
+      return;
+    }
+    if (!navigator.geolocation) {
+      toast.error("This browser does not support GPS. Use a device with location access enabled.");
+      return;
+    }
+    if (!sourceWarehousePoint) {
+      toast.error("The source warehouse coordinates are unavailable. Ask the warehouse to update its registered location.");
+      return;
+    }
+    if (sourceGpsCheckBusy || warehouseBulkBusy) return;
+    setSourceGpsCheckBusy(true);
+    try {
+      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 30000,
+        });
+      });
+      const timestamp = Number(position.timestamp);
+      const ageMs = Date.now() - timestamp;
+      const accuracy = Number(position.coords.accuracy);
+      const point = {
+        lat: Number(position.coords.latitude),
+        lng: Number(position.coords.longitude),
+        accuracy,
+        timestamp,
+      };
+      if (!isPlausibleWarehousePoint(point) || !Number.isFinite(timestamp) || ageMs < -5000 || ageMs > 30000) {
+        throw new Error("The device did not return a valid fresh GPS position. Try checking your location again.");
+      }
+      setPartnerApproximateLocation(point);
+      if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus(`Approximate GPS only · ±${Math.round(accuracy)} m. Need a fresh fix within 150 m to confirm collection.`);
+        throw new Error(`GPS accuracy is ±${Math.round(accuracy)} m. Move outdoors or enable precise device location, then try again. Collection has not been confirmed.`);
+      }
+      const distanceKm = distanceBetweenWarehousePointsKm(point, sourceWarehousePoint);
+      if (!Number.isFinite(distanceKm) || distanceKm > 2) {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus(`GPS verified · ${distanceKm.toFixed(1)} km from source warehouse`);
+        throw new Error(`You are ${distanceKm.toFixed(1)} km from the source warehouse. Travel within 2 km before confirming collection.`);
+      }
+
+      setPartnerLiveLocation(point);
+      setPartnerApproximateLocation(point);
+      setPartnerLocationStatus(`GPS verified · ±${Math.round(accuracy)} m · ${distanceKm.toFixed(1)} km from source`);
+      await api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
+        params: { latitude: point.lat, longitude: point.lng, accuracy: point.accuracy },
+      });
+
+      const failures: string[] = [];
+      let succeeded = 0;
+      for (const transfer of sourceCollectionOrders) {
+        try {
+          await api.put(
+            "/delivery/me/warehouse-fulfillment-transfers/" + transfer.id + "/status",
+            undefined,
+            { params: { status: "collected_at_source" } },
+          );
+          succeeded += 1;
+        } catch (error: any) {
+          failures.push(
+            String(transfer.orderNumber || transfer.orderId || transfer.id) +
+            ": " + (error?.response?.data?.detail || error?.message || "Failed")
+          );
+        }
+      }
+      await warehouseTransfersQ.refetch();
+      if (failures.length) {
+        toast.error(`${succeeded} of ${sourceCollectionOrders.length} orders collected. ${failures.length} failed; refresh and review the remaining orders.`);
+        console.error("Source collection verification errors", failures);
+      } else {
+        toast.success(`GPS verified. Source collection confirmed for all ${succeeded} order(s). Start Transfer is now available.`);
+      }
+    } catch (error: any) {
+      const message = error?.code === 1
+        ? "Location permission denied. Allow precise location access in the browser."
+        : error?.code === 2
+          ? "Device location is unavailable. Turn on Windows location services and try again."
+          : error?.code === 3
+            ? "GPS timed out. Move to an open area and check again."
+            : error?.message || "Could not verify your location.";
+      toast.error(message);
+    } finally {
+      setSourceGpsCheckBusy(false);
+    }
+  };
+
   const collectB2BCash = async (order: any) => {
     const orderId = String(order?.id || order?._id || order?.orderId || "").trim();
     if (!orderId) { toast.error("Order reference is missing. Refresh B2B deliveries and try again."); return; }
@@ -1885,11 +1978,24 @@ export default function DeliveryPickupRoutesPage() {
                       </Button>
                       <p className="text-center text-[11px] text-slate-600">
                         {canConfirmSourceCollection
-                          ? "You have reached the source area. Confirm collection for the remaining orders."
+                          ? "Your precise GPS is within the source area. Confirm collection for the remaining orders."
                           : sourceNavigationOpened
-                            ? "Navigation opened. Return to AgriConnect after arrival; live GPS updates automatically. "+(liveDistanceToSourceKm!==null?liveDistanceToSourceKm.toFixed(1)+" km remaining.":"Waiting for a GPS fix.")
-                            : "Open driving directions. AgriConnect will keep checking your live GPS location."}
+                            ? "Navigation opened. Return to AgriConnect and check your precise device location before confirming collection. "+(liveDistanceToSourceKm!==null?liveDistanceToSourceKm.toFixed(1)+" km away.":"Waiting for a GPS fix.")
+                            : "Open driving directions. AgriConnect will continue checking your device location."}
                       </p>
+                      {sourceNavigationOpened ? (
+                        <Button
+                          type="button"
+                          className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800"
+                          disabled={sourceGpsCheckBusy || !!warehouseBulkBusy}
+                          onClick={() => void verifyAndConfirmSourceCollection()}
+                        >
+                          <CheckCircle2 className="mr-2 h-5 w-5" />
+                          {sourceGpsCheckBusy
+                            ? "Checking GPS & confirming…"
+                            : "Check Location & Confirm Source Collection · " + sourceCollectionOrders.length + " orders"}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
