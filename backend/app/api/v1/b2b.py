@@ -588,12 +588,20 @@ def _calculate_warehouse_delivery_fee(route: Dict[str, Any], quantity_kg: float)
     }
 
 
-def _visibility_match(rfq: Dict[str, Any], farmer: Dict[str, Any], distance_km: Optional[float]) -> bool:
-    """Apply the business-selected RFQ audience consistently for every farmer.
+def _visibility_match(
+    rfq: Dict[str, Any],
+    farmer: Dict[str, Any],
+    distance_km: Optional[float],
+    region_sources: Optional[List[Dict[str, Any]]] = None,
+) -> bool:
+    """Apply the business-selected RFQ audience using the farmer's saved location.
 
-    Missing location data must not silently widen a district/state/nearby RFQ.
-    Distance is used only for the Nearby audience; it never changes the RFQ's
-    visibility label or the farmer UI tab.
+    Farmer profiles historically store farmAddress/city rather than always
+    storing state and district at the profile root. Include saved product
+    location metadata and nested address fields so State/District RFQs are not
+    hidden simply because the profile uses the older address-only shape.
+    Nearby remains coordinate-and-distance based; unknown locations never
+    widen a restricted RFQ to every farmer.
     """
     visibility = str(rfq.get("visibility") or "state").strip().lower()
     if visibility == "national":
@@ -602,21 +610,67 @@ def _visibility_match(rfq: Dict[str, Any], farmer: Dict[str, Any], distance_km: 
     def key(value: Any) -> str:
         return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
 
-    farmer_state = key(farmer.get("state") or farmer.get("stateName"))
-    target_state = key(rfq.get("deliveryState"))
-    farmer_district = key(farmer.get("district") or farmer.get("districtName"))
-    target_district = key(rfq.get("deliveryDistrict"))
+    sources = [item for item in (region_sources or []) if isinstance(item, dict)]
+    if isinstance(farmer, dict):
+        sources.insert(0, farmer)
+
+    def collect_values(field_names: set[str]) -> List[str]:
+        values: List[str] = []
+        nested_fields = {
+            "location", "farmLocation", "addressDetails", "farmAddressDetails",
+            "address", "farmAddress",
+        }
+        nested_value_fields = {
+            "state", "stateName", "district", "districtName", "city", "town",
+            "village", "suburb", "county", "state_district", "taluk",
+            "address", "formattedAddress", "displayName", "name",
+        }
+        for source in sources:
+            for field in field_names:
+                value = source.get(field)
+                if isinstance(value, str) and value.strip():
+                    values.append(value.strip())
+            for container_name in nested_fields:
+                nested = source.get(container_name)
+                if isinstance(nested, str) and nested.strip() and container_name in ("address", "farmAddress"):
+                    values.append(nested.strip())
+                elif isinstance(nested, dict):
+                    for nested_name in nested_value_fields:
+                        nested_value = nested.get(nested_name)
+                        if isinstance(nested_value, str) and nested_value.strip():
+                            values.append(nested_value.strip())
+        return values
+
+    def matches_target(target: Any, direct_values: List[str], address_values: List[str]) -> bool:
+        target_key = key(target)
+        if not target_key:
+            return False
+        if any(key(value) == target_key for value in direct_values):
+            return True
+        # farmAddress values commonly look like "Village, District, State, India".
+        # Normalize punctuation/spacing but require the complete target token.
+        return len(target_key) >= 4 and any(target_key in key(value) for value in address_values)
 
     if visibility == "nearby":
         # Do not substitute same-city or missing-coordinate guesses for a
         # measured distance. If we cannot establish distance, do not expose it.
         return distance_km is not None and distance_km <= 50
+
+    address_values = collect_values({
+        "farmAddress", "address", "formattedAddress", "addressLine",
+        "farmVillage", "farmTaluk", "city", "village", "town",
+    })
     if visibility == "district":
-        return bool(farmer_district and target_district and farmer_district == target_district)
+        farmer_districts = collect_values({"district", "districtName", "farmDistrict"})
+        return matches_target(rfq.get("deliveryDistrict"), farmer_districts, address_values)
+
+    farmer_states = collect_values({"state", "stateName", "farmState"})
+    target_state = rfq.get("deliveryState")
     if visibility == "state":
-        return bool(farmer_state and target_state and farmer_state == target_state)
-    # Unknown legacy visibility values are treated as state-scoped, not global.
-    return bool(farmer_state and target_state and farmer_state == target_state)
+        return matches_target(target_state, farmer_states, address_values)
+
+    # Unknown legacy visibility values remain state-scoped, not global.
+    return matches_target(target_state, farmer_states, address_values)
 
 
 async def _farmer_can_supply(farmer_user_id: str, product_name: str) -> Dict[str, Any]:
@@ -2009,8 +2063,34 @@ async def list_rfqs(
     rfqs = await rfq_repo.find_many(match, sort=[("createdAt", -1)], limit=limit)
 
     farmer: Optional[Dict[str, Any]] = None
+    farmer_region_sources: List[Dict[str, Any]] = []
     if role == "farmer":
         farmer = await farmer_repository.get_by_user_id(str(current_user["_id"]))
+        if farmer:
+            farmer_region_sources.append(farmer)
+        farmer_region_sources.append(current_user)
+        # Product records already carry normalized state/district fields when
+        # saved from the farm address. Use them as a location fallback because
+        # older farmer_profiles only contain city and farmAddress.
+        farmer_product_owner_ids = []
+        if farmer and farmer.get("_id"):
+            farmer_product_owner_ids.append(farmer["_id"])
+        try:
+            if ObjectId.is_valid(str(current_user.get("_id"))):
+                farmer_product_owner_ids.append(ObjectId(str(current_user["_id"])))
+            if farmer_product_owner_ids:
+                farmer_products = await product_repository.find_many(
+                    {
+                        "farmerId": {"$in": list({str(value): value for value in farmer_product_owner_ids}.values())},
+                        "deletedAt": None,
+                    },
+                    limit=100,
+                )
+                farmer_region_sources.extend(
+                    product for product in farmer_products if isinstance(product, dict)
+                )
+        except Exception as exc:
+            logger.warning("Could not load farmer product location metadata for RFQ visibility: %s", exc)
 
     results: List[Dict[str, Any]] = []
     for r in rfqs:
@@ -2030,7 +2110,7 @@ async def list_rfqs(
             r["replacementSourcingOpen"] = is_replacement_sourcing
             if farmer:
                 distance = _distance_km(farmer, r)
-                if not _visibility_match(r, farmer, distance):
+                if not _visibility_match(r, farmer, distance, farmer_region_sources):
                     continue
                 r["distanceKm"] = distance
                 product_availability = []
