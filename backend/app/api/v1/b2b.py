@@ -288,6 +288,37 @@ def _rfq_quantity(rfq: Dict[str, Any]) -> float:
     return float(qty)
 
 
+def _rfq_product_lines(rfq: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return normalized product rows for both multi-product and legacy RFQs."""
+    rows = rfq.get("products")
+    if isinstance(rows, list) and rows:
+        return [dict(row) for row in rows if isinstance(row, dict)]
+    name = str(rfq.get("productName") or "").strip()
+    if not name:
+        return []
+    return [{
+        "productName": name,
+        "category": rfq.get("category"),
+        "quantityKg": rfq.get("quantityKg"),
+        "quantityPerDeliveryKg": rfq.get("quantityPerWeekKg") if rfq.get("recurring") else None,
+        "unit": "kg",
+        "qualityGrade": rfq.get("qualityGrade"),
+        "priceCeilingPerKg": rfq.get("priceCeilingPerKg"),
+        "budgetMinPerKg": rfq.get("budgetMinPerKg"),
+        "budgetMaxPerKg": rfq.get("budgetMaxPerKg"),
+        "notes": None,
+    }]
+
+
+def _rfq_product_quantity(rfq: Dict[str, Any], line: Dict[str, Any]) -> float:
+    value = (
+        line.get("quantityPerDeliveryKg") or line.get("quantityKg") or 0
+        if rfq.get("recurring")
+        else line.get("quantityKg") or 0
+    )
+    return float(value)
+
+
 # Configurable B2B delivery pricing (INR). Override with backend environment variables.
 B2B_DELIVERY_BASE_FEE = max(0.0, float(os.getenv("B2B_DELIVERY_BASE_FEE", "40")))
 B2B_DELIVERY_RATE_PER_KM = max(0.0, float(os.getenv("B2B_DELIVERY_RATE_PER_KM", "8")))
@@ -735,7 +766,33 @@ async def _stringify_rfq(rfq: Dict[str, Any]) -> Dict[str, Any]:
     if not (rfq.get("recurring") and rfq.get("replacementSourcingOpen")):
         offer_count_filter["status"] = {"$ne": OFFER_DECLINED}
     rfq["offerCount"] = await offer_repo.count(offer_count_filter)
-    rfq["remainingQuantityKg"] = round(max(0.0, _rfq_quantity(rfq) - float(rfq.get("acceptedQuantityKg") or 0)), 2)
+    product_lines = _rfq_product_lines(rfq)
+    accepted_by_product = dict(rfq.get("acceptedProductQuantities") or {})
+    if product_lines:
+        serialized_products = []
+        total_required = 0.0
+        total_accepted = 0.0
+        for index, line in enumerate(product_lines):
+            required = _rfq_product_quantity(rfq, line)
+            accepted = float(accepted_by_product.get(str(index), 0) or 0)
+            if not accepted_by_product and len(product_lines) == 1:
+                accepted = float(rfq.get("acceptedQuantityKg") or 0)
+            remaining = max(0.0, required - accepted)
+            total_required += required
+            total_accepted += min(required, accepted)
+            serialized_products.append({
+                **line,
+                "productIndex": index,
+                "totalQuantityKg": round(required, 2),
+                "acceptedQuantityKg": round(min(required, accepted), 2),
+                "remainingQuantityKg": round(remaining, 2),
+            })
+        rfq["products"] = serialized_products
+        rfq["totalQuantityKg"] = round(total_required, 2)
+        rfq["acceptedQuantityKg"] = round(total_accepted, 2)
+        rfq["remainingQuantityKg"] = round(max(0.0, total_required - total_accepted), 2)
+    else:
+        rfq["remainingQuantityKg"] = round(max(0.0, _rfq_quantity(rfq) - float(rfq.get("acceptedQuantityKg") or 0)), 2)
     rfq["closingIn"] = _closing_in(rfq.get("deadline"))
     # Mongo stores UTC datetimes as naive values. Expose an explicit Z suffix so
     # browsers never interpret the UTC timestamp as the viewer's local timezone.
@@ -1979,19 +2036,40 @@ async def list_rfqs(
                 if not _visibility_match(r, farmer, distance):
                     continue
                 r["distanceKm"] = distance
-                supply = await _farmer_can_supply(str(current_user["_id"]), r.get("productName"))
-                r["canSupply"] = supply["canSupply"]
-                r["availableKg"] = supply["availableKg"]
-            # During replacement sourcing a declined original quote can be updated
-            # and resubmitted, so only an active quote should suppress the form.
-            my = await offer_repo.find_one({
+                product_availability = []
+                for product_index, product_line in enumerate(_rfq_product_lines(r)):
+                    supply = await _farmer_can_supply(str(current_user["_id"]), product_line.get("productName") or "")
+                    product_availability.append({
+                        **product_line,
+                        "productIndex": product_index,
+                        "canSupply": supply["canSupply"],
+                        "availableKg": supply["availableKg"],
+                    })
+                if product_availability:
+                    r["products"] = product_availability
+                    r["canSupplyAnyProduct"] = any(item["canSupply"] for item in product_availability)
+                    r["availableProductsCount"] = sum(1 for item in product_availability if item["canSupply"])
+                # Keep the legacy primary-product fields for older clients.
+                primary_supply = next((item for item in product_availability if item["productIndex"] == 0), None)
+                r["canSupply"] = bool(primary_supply and primary_supply["canSupply"])
+                r["availableKg"] = primary_supply.get("availableKg", 0) if primary_supply else 0
+            # A farmer can quote each product line once within this single RFQ.
+            my_products = await offer_repo.find_many({
                 "rfqId": r["_id"],
                 "farmerId": ObjectId(current_user["_id"]),
                 "status": {"$ne": OFFER_DECLINED},
                 "deletedAt": None,
-            })
-            r["myOfferId"] = str(my["_id"]) if my else None
-            r["myOfferStatus"] = my.get("status") if my else None
+            }, limit=100)
+            r["myProductOffers"] = [{
+                "productName": offer.get("productName") or r.get("productName"),
+                "productIndex": offer.get("rfqProductIndex", 0),
+                "offerId": str(offer["_id"]),
+                "status": offer.get("status"),
+            } for offer in my_products]
+            # Retain legacy fields for single-product RFQs and existing screens.
+            first_offer = next((offer for offer in my_products if int(offer.get("rfqProductIndex", 0) or 0) == 0), None)
+            r["myOfferId"] = str(first_offer["_id"]) if first_offer else None
+            r["myOfferStatus"] = first_offer.get("status") if first_offer else None
         results.append(r)
     return {"success": True, "data": {"rfqs": results, "count": len(results)}}
 
@@ -2016,9 +2094,29 @@ async def get_rfq(
     if role == "farmer":
         farmer = await farmer_repository.get_by_user_id(str(current_user["_id"]))
         rfq["distanceKm"] = _distance_km(farmer, rfq) if farmer else None
-        supply = await _farmer_can_supply(str(current_user["_id"]), rfq.get("productName"))
-        rfq["canSupply"] = supply["canSupply"]
-        rfq["availableKg"] = supply["availableKg"]
+        product_availability = []
+        for product_index, product_line in enumerate(_rfq_product_lines(rfq)):
+            product_supply = await _farmer_can_supply(str(current_user["_id"]), product_line.get("productName") or "")
+            product_availability.append({
+                **product_line,
+                "productIndex": product_index,
+                "canSupply": product_supply["canSupply"],
+                "availableKg": product_supply["availableKg"],
+            })
+        rfq["products"] = product_availability
+        rfq["canSupply"] = bool(product_availability and product_availability[0]["canSupply"])
+        rfq["availableKg"] = product_availability[0]["availableKg"] if product_availability else 0
+        my_products = await offer_repo.find_many({
+            "rfqId": rfq["_id"],
+            "farmerId": ObjectId(current_user["_id"]),
+            "deletedAt": None,
+        }, limit=100)
+        rfq["myProductOffers"] = [{
+            "productName": offer.get("productName") or rfq.get("productName"),
+            "productIndex": offer.get("rfqProductIndex", 0),
+            "offerId": str(offer["_id"]),
+            "status": offer.get("status"),
+        } for offer in my_products if offer.get("status") != OFFER_DECLINED]
         my = await offer_repo.find_one({
             "rfqId": rfq["_id"],
             "farmerId": ObjectId(current_user["_id"]),
@@ -2032,6 +2130,7 @@ async def get_rfq(
 # ================== FARMER OFFERS ==================
 
 class OfferCreate(BaseModel):
+    productName: Optional[str] = None
     pricePerKg: float = Field(..., gt=0)
     availableQuantityKg: Optional[float] = Field(None, gt=0)
     minOrderKg: Optional[float] = Field(0, ge=0)
@@ -2088,14 +2187,35 @@ async def submit_offer(
     if data.deliveryMethod and data.deliveryMethod not in DELIVERY_METHODS:
         raise HTTPException(status_code=400, detail="Invalid delivery method")
 
-    existing = await offer_repo.find_one({
+    product_lines = _rfq_product_lines(rfq)
+    requested_product_name = str(data.productName or rfq.get("productName") or "").strip()
+    product_index = next(
+        (index for index, line in enumerate(product_lines)
+         if str(line.get("productName") or "").strip().casefold() == requested_product_name.casefold()),
+        None,
+    )
+    if product_index is None and product_lines:
+        raise HTTPException(status_code=400, detail="Choose a product that belongs to this RFQ")
+    if not product_lines:
+        raise HTTPException(status_code=400, detail="This RFQ has no valid product lines")
+    selected_line = product_lines[product_index]
+    selected_product_name = str(selected_line.get("productName") or "").strip()
+    requested_quantity = _rfq_product_quantity(rfq, selected_line)
+    if requested_quantity <= 0:
+        raise HTTPException(status_code=400, detail=f"The requested quantity for {selected_product_name} is invalid")
+
+    existing_query = {
         "rfqId": ObjectId(rfq_id),
         "farmerId": ObjectId(current_user["_id"]),
         "status": {"$ne": OFFER_DECLINED},
         "deletedAt": None,
-    })
+    }
+    # A farmer may submit one quote for each product line within the same RFQ.
+    if len(product_lines) > 1:
+        existing_query["rfqProductIndex"] = product_index
+    existing = await offer_repo.find_one(existing_query)
     if existing:
-        raise HTTPException(status_code=400, detail="You already have an offer on this RFQ")
+        raise HTTPException(status_code=400, detail=f"You already have an active quote for {selected_product_name} in this RFQ")
     previously_declined = None
     if replacement_sourcing_open:
         previously_declined = await offer_repo.find_one({
@@ -2105,21 +2225,23 @@ async def submit_offer(
             "deletedAt": None,
         })
 
-    qty = data.availableQuantityKg or data.minOrderKg or _rfq_quantity(rfq)
-    ceiling = rfq.get("priceCeilingPerKg") or rfq.get("budgetMaxPerKg")
-    # Prefer direct fulfilment whenever this farmer can meet the full requirement.
+    qty = data.availableQuantityKg or data.minOrderKg or requested_quantity
+    if float(qty) - requested_quantity > 0.001:
+        raise HTTPException(status_code=400, detail=f"Quote quantity for {selected_product_name} cannot exceed the requested {requested_quantity:g} kg")
+    ceiling = selected_line.get("priceCeilingPerKg") or selected_line.get("budgetMaxPerKg") or rfq.get("priceCeilingPerKg") or rfq.get("budgetMaxPerKg")
+    # Prefer direct fulfilment whenever this farmer can meet the selected product line.
     # Use the cooperative only when the individual farmer is short and the active
-    # cooperative members together can cover the requested B2B quantity.
-    individual_supply = await _farmer_can_supply(str(current_user["_id"]), rfq.get("productName"))
+    # cooperative members together can cover that same product requirement.
+    individual_supply = await _farmer_can_supply(str(current_user["_id"]), selected_product_name)
     cooperative = None
     cooperative_supply = {"canSupply": False, "availableKg": 0, "rows": []}
     if float(individual_supply.get("availableKg") or 0) < float(qty):
         cooperative = await _cooperative_context(str(current_user["_id"]))
-        cooperative_supply = await _cooperative_can_supply(cooperative["_id"], rfq.get("productName")) if cooperative else cooperative_supply
+        cooperative_supply = await _cooperative_can_supply(cooperative["_id"], selected_product_name) if cooperative else cooperative_supply
     if cooperative and float(cooperative_supply.get("availableKg") or 0) >= float(qty):
         supply_allocations = _build_cooperative_allocations(cooperative_supply["rows"], float(qty))
     elif float(qty) <= float(individual_supply.get("availableKg") or 0):
-        supply_allocations = [{"farmerId": str(current_user["_id"]), "productId": individual_supply.get("productId"), "productName": rfq.get("productName"), "quantityKg": float(qty)}]
+        supply_allocations = [{"farmerId": str(current_user["_id"]), "productId": individual_supply.get("productId"), "productName": selected_product_name, "quantityKg": float(qty)}]
     else:
         raise HTTPException(status_code=400, detail="Your available stock is insufficient and your cooperative cannot cover the full B2B quantity")
     if not supply_allocations:
@@ -2131,7 +2253,9 @@ async def submit_offer(
         "farmerId": ObjectId(current_user["_id"]),
         "cooperativeId": cooperative["_id"] if cooperative and len(supply_allocations) > 1 else None,
         "supplyAllocations": supply_allocations,
-        "productName": rfq.get("productName"),
+        "productName": selected_product_name,
+        "rfqProductIndex": product_index,
+        "requestedQuantityKg": requested_quantity,
         "pricePerKg": data.pricePerKg,
         "qualityGrade": (data.qualityGrade or "").strip() or None,
         "availableQuantityKg": float(data.availableQuantityKg) if data.availableQuantityKg else float(qty),
@@ -2179,7 +2303,7 @@ async def submit_offer(
         str(rfq.get("businessUserId")),
         NotificationType.PROMOTION,
         "New quote on your RFQ 💼",
-        f"A farmer quoted ₹{data.pricePerKg}/kg for {rfq.get('productName')} (RFQ {rfq.get('rfqNumber')}).",
+        f"A farmer quoted ₹{data.pricePerKg}/kg for {selected_product_name} (RFQ {rfq.get('rfqNumber')}).",
         {"rfqId": rfq_id, "offerId": str(offer_id), "type": "b2b"},
         NotificationPriority.HIGH,
     )
