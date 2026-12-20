@@ -57,6 +57,14 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
   const [form, setForm] = useState(() => ({ ...emptyForm, recurring: initialRecurring }));
   const [productLines, setProductLines] = useState([createProductLine("product-1")]);
   const [aiRecByProduct, setAiRecByProduct] = useState<Record<string, any>>({});
+  const invalidProductPricing = productLines.some((line) => {
+    const min = line.budgetMinPerKg.trim() === "" ? NaN : Number(line.budgetMinPerKg);
+    const max = line.budgetMaxPerKg.trim() === "" ? NaN : Number(line.budgetMaxPerKg);
+    const ceiling = line.priceCeilingPerKg.trim() === "" ? null : Number(line.priceCeilingPerKg);
+    return !Number.isFinite(min) || min < 0
+      || !Number.isFinite(max) || max <= 0 || max < min
+      || (ceiling !== null && (!Number.isFinite(ceiling) || ceiling <= 0 || ceiling < max));
+  });
   const [productSuggestions, setProductSuggestions] = useState<any[]>([]);
   const [activeProductIndex, setActiveProductIndex] = useState<number | null>(null);
   const [addressSuggestions, setAddressSuggestions] = useState<any[]>([]);
@@ -514,16 +522,6 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
           </>
         )}
         <div className="space-y-1">
-          <label className="text-xs font-medium text-gray-500">Quality grade</label>
-          <select
-            value={form.qualityGrade}
-            onChange={(e) => set("qualityGrade", e.target.value)}
-            className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 pr-10 text-sm text-slate-900 shadow-sm outline-none transition hover:border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10"
-          >
-            {QUALITY_GRADES.map((q) => <option key={q} value={q}>{q}</option>)}
-          </select>
-        </div>
-        <div className="space-y-1">
           <label className="text-xs font-medium text-gray-500">Payment terms *</label>
           <select
             value={form.paymentTerms}
@@ -557,30 +555,6 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
         )}
 
         {/* City, state and district are derived from the delivery address lookup or live location. */}
-        <div className="space-y-1">
-          <label className="text-xs font-medium text-gray-500">Budget min (₹/kg)</label>
-          <Input type="number" min="0" value={form.budgetMinPerKg} onChange={(e) => set("budgetMinPerKg", e.target.value)} />
-        </div>
-        <div className="space-y-1">
-          <label className="text-xs font-medium text-gray-500">Budget max (₹/kg)</label>
-          <Input type="number" min="0" value={form.budgetMaxPerKg} onChange={(e) => set("budgetMaxPerKg", e.target.value)} />
-        </div>
-        <div className="space-y-1">
-          <label className="text-xs font-medium text-gray-500">Max price (₹/kg ceiling)</label>
-          <Input
-            type="number"
-            min="0"
-            value={form.priceCeilingPerKg}
-            onChange={(e) => set("priceCeilingPerKg", e.target.value)}
-            placeholder={aiRec?.suggestedPricePerKg != null ? `AI suggestion: ₹${aiRec.suggestedPricePerKg}/kg — click Use ₹${aiRec.suggestedPricePerKg}/kg below` : "Enter maximum price or use AI price check"}
-          />
-          <p className="text-xs text-gray-500">
-            {aiRec?.suggestedPricePerKg != null
-              ? `AI suggested ₹${aiRec.suggestedPricePerKg}/kg. Review the result below and click its Use button to fill this field, or enter your own price.`
-              : "Recommended: enter the product and delivery city, then click AI price check to get a price suggestion. You can also enter a price manually."}
-          </p>
-        </div>
-
         <div className="space-y-1">
           <label className="text-xs font-medium text-gray-500">RFQ deadline (closes)</label>
           <Input type="datetime-local" value={form.deadline} onChange={(e) => set("deadline", e.target.value)} />
@@ -649,104 +623,10 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
           <Input value={form.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Quality requirements, packaging, etc." />
         </div>
 
-        {priceCheckProductName && (
-          <div className="sm:col-span-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={aiMutation.isPending}
-              onClick={() => {
-                setAiRec(null);
-                aiMutation.mutate({
-                  productName: priceCheckProductName,
-                  city: form.deliveryCity.trim() || form.deliveryDistrict.trim() || undefined,
-                  qualityGrade: form.qualityGrade || undefined,
-                });
-              }}
-            >
-              {aiMutation.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Bot className="mr-1.5 h-4 w-4" />}
-              AI price check
-            </Button>
-            {aiRec && (
-              <div className="mt-2 space-y-2.5 rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm text-violet-800">
-                {aiRec.count === 0 ? (
-                  <p>🤖 {aiRec.notes || "Not enough price data yet. Publish a budget range and farmers will bid."}</p>
-                ) : (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold">🤖 AI Price Intelligence</span>
-                        <Badge variant="outline" className="border-violet-300 bg-white/60 text-xs capitalize text-violet-700">
-                          {aiRec.source === "blended" ? "Market blend" : aiRec.source}
-                          {aiRec.cityMatched ? " · your city" : ""}
-                        </Badge>
-                      </div>
-                      <span className="rounded-full bg-violet-200/70 px-2 py-0.5 text-xs font-medium text-violet-800">
-                        Confidence {aiRec.confidenceScore}%
-                      </span>
-                    </div>
-
-                    <div className="rounded-lg bg-white/70 p-2.5">
-                      <p className="flex items-center justify-between">
-                        <span className="text-xs text-violet-700/80">Current market range</span>
-                        <span className="font-medium">₹{aiRec.minPerKg} – ₹{aiRec.maxPerKg}/kg</span>
-                      </p>
-                      <p className="mt-1 flex items-center justify-between">
-                        <span className="text-xs text-violet-700/80">Recommended RFQ range</span>
-                        <span className="font-semibold text-violet-900">₹{aiRec.recommendedMin} – ₹{aiRec.recommendedMax}/kg</span>
-                      </p>
-                      <p className="mt-1 flex items-center justify-between">
-                        <span className="text-xs text-violet-700/80">Suggested price</span>
-                        <span className="text-base font-bold text-emerald-700">₹{aiRec.suggestedPricePerKg}/kg</span>
-                      </p>
-                    </div>
-
-                    {aiRec.reasons?.length > 0 && (
-                      <div>
-                        <p className="text-xs font-semibold text-violet-700/80">Why?</p>
-                        <ul className="mt-0.5 list-inside space-y-0.5 text-xs">
-                          {aiRec.reasons.map((r: string) => (
-                            <li key={r}>✓ {r}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    <p className="text-xs text-violet-700/80">{aiRec.notes}</p>
-
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => {
-                          set("priceCeilingPerKg", String(aiRec.recommendedMax));
-                          set("budgetMinPerKg", String(aiRec.recommendedMin));
-                          set("budgetMaxPerKg", String(aiRec.recommendedMax));
-                        }}
-                      >
-                        Use budget ₹{aiRec.recommendedMin}–₹{aiRec.recommendedMax}/kg
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => set("priceCeilingPerKg", String(aiRec.suggestedPricePerKg))}
-                      >
-                        Use ₹{aiRec.suggestedPricePerKg}/kg
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
         <div className="sm:col-span-2">
           <div className="flex flex-wrap items-center gap-3">
           <Button
-            disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryDistrict.trim() || !form.deliveryState.trim() || !form.deliveryAddress.trim() || !form.deliveryLocation?.coordinates?.every(Number.isFinite) || !form.paymentTerms}
+            disabled={productLines.some((line) => !line.productName.trim() || !line.category || (form.recurring ? line.quantityPerDeliveryKg <= 0 : line.quantityKg <= 0)) || invalidProductPricing || new Set(productLines.map((line) => line.productName.trim().toLowerCase())).size !== productLines.length || createMutation.isPending || (form.recurring && (!form.scheduleStartDate || !form.scheduleEndDate || form.scheduleEndDate < form.scheduleStartDate || !form.recurrenceFrequency || form.recurrenceInterval < 1)) || !form.deliveryCity.trim() || !form.deliveryDistrict.trim() || !form.deliveryState.trim() || !form.deliveryAddress.trim() || !form.deliveryLocation?.coordinates?.every(Number.isFinite) || !form.paymentTerms}
             onClick={() =>
               createMutation.mutate({
                 ...form,
@@ -758,16 +638,17 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
                   unit: "kg",
                   quantityKg: form.recurring ? null : Number(line.quantityKg),
                   quantityPerDeliveryKg: form.recurring ? Number(line.quantityPerDeliveryKg) : null,
-                  qualityGrade: form.qualityGrade,
-                  priceCeilingPerKg: form.priceCeilingPerKg ? Number(form.priceCeilingPerKg) : null,
-                  budgetMinPerKg: form.budgetMinPerKg !== "" ? Number(form.budgetMinPerKg) : null,
-                  budgetMaxPerKg: form.budgetMaxPerKg !== "" ? Number(form.budgetMaxPerKg) : null,
+                  qualityGrade: line.qualityGrade,
+                  priceCeilingPerKg: line.priceCeilingPerKg.trim() !== "" ? Number(line.priceCeilingPerKg) : null,
+                  budgetMinPerKg: Number(line.budgetMinPerKg),
+                  budgetMaxPerKg: Number(line.budgetMaxPerKg),
                 })),
                 quantityKg: form.recurring ? null : Number(productLines[0].quantityKg),
                 quantityPerWeekKg: form.recurring ? Number(productLines[0].quantityPerDeliveryKg) : null,
-                priceCeilingPerKg: form.priceCeilingPerKg ? Number(form.priceCeilingPerKg) : null,
-                budgetMinPerKg: form.budgetMinPerKg ? Number(form.budgetMinPerKg) : null,
-                budgetMaxPerKg: form.budgetMaxPerKg ? Number(form.budgetMaxPerKg) : null,
+                qualityGrade: productLines[0].qualityGrade,
+                priceCeilingPerKg: productLines[0].priceCeilingPerKg.trim() !== "" ? Number(productLines[0].priceCeilingPerKg) : null,
+                budgetMinPerKg: Number(productLines[0].budgetMinPerKg),
+                budgetMaxPerKg: Number(productLines[0].budgetMaxPerKg),
                 deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
                 recurrenceFrequency: form.recurring ? form.recurrenceFrequency : null,
                 recurrenceInterval: Number.isInteger(Number(form.recurrenceInterval)) && Number(form.recurrenceInterval) >= 1 ? Number(form.recurrenceInterval) : 1,
@@ -788,8 +669,8 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
             disabled={createMutation.isPending}
             onClick={() => {
               setForm({ ...emptyForm });
-              setProductLines([{ productName: "", category: "", quantityKg: 1, quantityPerDeliveryKg: 1 }]);
-              setAiRec(null);
+              setProductLines([createProductLine(`product-${Date.now()}`)]);
+              setAiRecByProduct({});
               setProductSuggestions([]);
               setActiveProductIndex(null);
               setAddressSuggestions([]);
@@ -801,6 +682,11 @@ export function CreateRfqForm({ onDone, initialRecurring = false }: { onDone?: (
             Clear Form
           </Button>
           </div>
+          {invalidProductPricing && (
+            <p className="mt-2 text-sm text-amber-700" role="status">
+              Enter a minimum and maximum budget for every product. The maximum must be greater than zero and at least the minimum; an optional price ceiling cannot be below the maximum budget.
+            </p>
+          )}
           {createMutation.isSuccess && (
             <p className="mt-2 text-sm text-emerald-700" role="status">
               RFQ published successfully. Your entered details are still here; clear the form when you are ready to create another RFQ.
