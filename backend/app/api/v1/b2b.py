@@ -311,12 +311,9 @@ def _rfq_product_lines(rfq: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _rfq_product_quantity(rfq: Dict[str, Any], line: Dict[str, Any]) -> float:
-    value = (
-        line.get("quantityPerDeliveryKg") or line.get("quantityKg") or 0
-        if rfq.get("recurring")
-        else line.get("quantityKg") or 0
-    )
-    return float(value)
+    if rfq.get("recurring"):
+        return float(line.get("quantityPerDeliveryKg") or line.get("quantityKg") or 0)
+    return float(line.get("quantityKg") or 0)
 
 
 # Configurable B2B delivery pricing (INR). Override with backend environment variables.
@@ -2471,18 +2468,55 @@ async def accept_offer_batch(
             status_code=409,
             detail="This recurring RFQ is collecting replacement quotes for a specific shortage. Do not accept quotes as a normal RFQ award; assign a replacement from the linked supply-contract shortage panel.",
         )
+    product_lines = _rfq_product_lines(rfq)
+    if not product_lines:
+        raise HTTPException(status_code=409, detail="This RFQ has no valid product lines")
+    requested_by_product = {
+        index: _rfq_product_quantity(rfq, line)
+        for index, line in enumerate(product_lines)
+    }
+    total_qty = sum(requested_by_product.values())
+    accepted_by_product = {
+        str(index): float(value or 0)
+        for index, value in dict(rfq.get("acceptedProductQuantities") or {}).items()
+    }
+    if len(product_lines) == 1 and not accepted_by_product:
+        accepted_by_product["0"] = float(rfq.get("acceptedQuantityKg") or 0)
+
     offers_by_id = {str(offer["_id"]): offer for offer in offers}
     requested_total = 0.0
+    requested_for_batch: Dict[str, float] = {}
     order_specs = []
     for item in data.items:
         offer = offers_by_id[item.offerId]
         if offer.get("status") != OFFER_PENDING:
             raise HTTPException(status_code=409, detail=f"Offer {item.offerId} is no longer pending")
-        available = float(offer.get("availableQuantityKg") or offer.get("minOrderKg") or _rfq_quantity(rfq))
+        product_index = offer.get("rfqProductIndex")
+        try:
+            product_index = int(product_index) if product_index is not None else None
+        except (TypeError, ValueError):
+            product_index = None
+        offer_product_name = str(offer.get("productName") or "").strip().casefold()
+        if product_index is None or product_index not in requested_by_product:
+            product_index = next(
+                (index for index, line in enumerate(product_lines)
+                 if str(line.get("productName") or "").strip().casefold() == offer_product_name),
+                0,
+            )
+        product_line = product_lines[product_index]
+        product_name = str(product_line.get("productName") or "Product")
+        requested_for_product = requested_by_product[product_index]
+        already_accepted = accepted_by_product.get(str(product_index), 0.0)
+        previously_selected = requested_for_batch.get(str(product_index), 0.0)
+        remaining_for_product = max(0.0, requested_for_product - already_accepted - previously_selected)
+        available = float(offer.get("availableQuantityKg") or offer.get("minOrderKg") or requested_for_product)
         qty = round(float(item.quantityKg), 2)
         if qty <= 0 or qty - available > 0.001:
-            raise HTTPException(status_code=400, detail=f"Requested quantity exceeds offer availability for {item.offerId} (maximum {available:g} kg)")
+            raise HTTPException(status_code=400, detail=f"Requested quantity exceeds {product_name} offer availability for {item.offerId} (maximum {available:g} kg)")
+        if qty - remaining_for_product > 0.001:
+            raise HTTPException(status_code=409, detail=f"Selected {qty:g} kg of {product_name}, but only {remaining_for_product:g} kg remains to source")
         requested_total += qty
+        requested_for_batch[str(product_index)] = previously_selected + qty
         accept_data = OfferAccept(
             quantityKg=qty,
             deliveryMethod=data.deliveryMethod,
@@ -2491,10 +2525,19 @@ async def accept_offer_batch(
             deliveryCharge=data.deliveryCharge,
             notes=data.notes,
         )
-        order_specs.append((offer, qty, accept_data))
-    total_qty = _rfq_quantity(rfq)
-    if rfq.get("recurring") and len(order_specs) != 1:
-        raise HTTPException(status_code=400, detail="Recurring RFQs can only be accepted from one offer at a time")
+        line_rfq = dict(rfq)
+        line_rfq.update({
+            "productName": product_name,
+            "category": product_line.get("category") or rfq.get("category"),
+            "qualityGrade": product_line.get("qualityGrade") or rfq.get("qualityGrade"),
+            "priceCeilingPerKg": product_line.get("priceCeilingPerKg") or rfq.get("priceCeilingPerKg"),
+            "budgetMinPerKg": product_line.get("budgetMinPerKg", rfq.get("budgetMinPerKg")),
+            "budgetMaxPerKg": product_line.get("budgetMaxPerKg", rfq.get("budgetMaxPerKg")),
+            "quantityKg": None if rfq.get("recurring") else requested_for_product,
+            "quantityPerWeekKg": requested_for_product if rfq.get("recurring") else None,
+            "products": [product_line],
+        })
+        order_specs.append((offer, qty, accept_data, product_index, product_line, line_rfq))
     if requested_total <= 0:
         raise HTTPException(status_code=400, detail="Batch quantity must be greater than zero")
 
@@ -2504,8 +2547,9 @@ async def accept_offer_batch(
     # otherwise the accepted quote and the first schedule would create duplicate deliveries.
     order_docs = []
     if not rfq.get("recurring"):
-        for offer, qty, accept_data in order_specs:
-            order = await _build_order(rfq, offer, qty, accept_data)
+        for offer, qty, accept_data, product_index, product_line, line_rfq in order_specs:
+            order = await _build_order(line_rfq, offer, qty, accept_data)
+            order["rfqProductIndex"] = product_index
             order["batchIdempotencyKey"] = data.idempotencyKey
             order["createdAt"] = now
             order_docs.append(order)
@@ -2546,19 +2590,33 @@ async def accept_offer_batch(
                         detail="This RFQ is in replacement-only sourcing mode. Finish replacement assignment from the supply-contract shortage panel.",
                     )
                 live_accepted = float(live_rfq.get("acceptedQuantityKg") or 0)
+                live_product_acceptances = {
+                    str(index): float(value or 0)
+                    for index, value in dict(live_rfq.get("acceptedProductQuantities") or {}).items()
+                }
+                if len(product_lines) == 1 and not live_product_acceptances:
+                    live_product_acceptances["0"] = live_accepted
+                for product_key, selected_qty in requested_for_batch.items():
+                    product_index = int(product_key)
+                    line_total = requested_by_product[product_index]
+                    already_accepted = live_product_acceptances.get(product_key, 0.0)
+                    if already_accepted + selected_qty > line_total + 1e-9:
+                        product_name = product_lines[product_index].get("productName") or "Product"
+                        raise HTTPException(status_code=409, detail=f"RFQ balance changed for {product_name}. Remaining quantity: {max(0.0, line_total-already_accepted):g} kg")
+                    live_product_acceptances[product_key] = already_accepted + selected_qty
                 if live_accepted + requested_total > total_qty + 1e-9:
-                    raise HTTPException(status_code=409, detail=f"RFQ balance changed. Remaining quantity: {max(0, total_qty-live_accepted):g} kg")
+                    raise HTTPException(status_code=409, detail=f"RFQ balance changed. Remaining quantity: {max(0.0, total_qty-live_accepted):g} kg")
                 reserve = await rfq_repo.collection.update_one(
                     {"_id": rfq_id, "businessUserId": ObjectId(current_user["_id"]), "status": {"$in": [RFQ_OPEN, RFQ_AWARDED]},
-                     "$expr": {"$lte": [{"$add": [{"$ifNull": ["$acceptedQuantityKg", 0]}, requested_total]}, total_qty]}},
+                     "$expr": {"$eq": [{"$ifNull": ["$acceptedQuantityKg", 0]}, live_accepted]}},
                     {"$inc": {"acceptedQuantityKg": requested_total},
                      "$push": {"awardedOfferIds": {"$each": offer_ids}},
-                     "$set": {"updatedAt": now}},
+                     "$set": {"acceptedProductQuantities": live_product_acceptances, "updatedAt": now}},
                     session=session,
                 )
                 if reserve.modified_count != 1:
                     raise HTTPException(status_code=409, detail="RFQ balance was claimed by another request; no orders were created")
-                for offer, qty, _ in order_specs:
+                for offer, qty, _, product_index, _, _ in order_specs:
                     claim = await offer_repo.collection.update_one(
                         {"_id": offer["_id"], "status": OFFER_PENDING, "deletedAt": None},
                         {"$set": {"status": OFFER_ACCEPTED, "acceptedAt": now, "acceptedQuantityKg": qty, "updatedAt": now}},
@@ -2569,7 +2627,7 @@ async def accept_offer_batch(
                 # Reserve each farmer's contributed cooperative inventory in the same
                 # transaction as RFQ acceptance and B2B order creation.
                 cooperative_inventory_collection = db["cooperative_inventory"]
-                for accepted_offer, accepted_qty, _ in order_specs:
+                for accepted_offer, accepted_qty, _, product_index, _, _ in order_specs:
                     if not accepted_offer.get("cooperativeId") or len(accepted_offer.get("supplyAllocations") or []) <= 1:
                         continue
                     allocated_total = 0.0
@@ -2607,7 +2665,7 @@ async def accept_offer_batch(
                 # A recurring RFQ creates one pending supply agreement per accepted farmer quote.
                 # The farmer must accept the contract before the scheduled-order generator can run.
                 if live_rfq.get("recurring"):
-                    for accepted_offer, accepted_qty, _ in order_specs:
+                    for accepted_offer, accepted_qty, _, product_index, product_line, line_rfq in order_specs:
                         existing_contract = await contract_repo.collection.find_one(
                             {"rfqId": rfq_id, "offerId": accepted_offer["_id"], "deletedAt": None},
                             session=session,
@@ -2624,7 +2682,8 @@ async def accept_offer_batch(
                                 "rfqId": rfq_id,
                                 "rfqNumber": live_rfq.get("rfqNumber"),
                                 "offerId": accepted_offer["_id"],
-                                "cropName": live_rfq.get("productName"),
+                                "cropName": product_line.get("productName") or accepted_offer.get("productName") or live_rfq.get("productName"),
+                                "rfqProductIndex": product_index,
                                 "quantityPerDeliveryKg": float(accepted_qty),
                                 "quantityPerMonthKg": float(accepted_qty),
                                 "pricePerKg": float(accepted_offer.get("pricePerKg") or 0),
@@ -2649,7 +2708,11 @@ async def accept_offer_batch(
                                 "deletedAt": None,
                             }, session=session)
                 accepted_now = live_accepted + requested_total
-                if accepted_now >= total_qty - 1e-9 or live_rfq.get("recurring"):
+                all_products_covered = all(
+                    live_product_acceptances.get(str(index), 0.0) >= line_total - 1e-9
+                    for index, line_total in requested_by_product.items()
+                )
+                if all_products_covered:
                     await rfq_repo.collection.update_one({"_id": rfq_id}, {"$set": {"status": RFQ_AWARDED, "updatedAt": now}}, session=session)
                     await offer_repo.collection.update_many(
                         {"rfqId": rfq_id, "_id": {"$nin": offer_ids}, "status": OFFER_PENDING},
@@ -2662,7 +2725,12 @@ async def accept_offer_batch(
                     "idempotencyKey": data.idempotencyKey,
                     "orderIds": [order["_id"] for order in order_docs],
                     "offerIds": offer_ids,
-                    "items": [{"offerId": offer["_id"], "quantityKg": qty} for offer, qty, _ in order_specs],
+                    "items": [{
+                        "offerId": offer["_id"],
+                        "quantityKg": qty,
+                        "productIndex": product_index,
+                        "productName": product_line.get("productName"),
+                    } for offer, qty, _, product_index, product_line, _ in order_specs],
                     "quantityKg": requested_total,
                     "createdAt": now,
                 }
@@ -2672,7 +2740,7 @@ async def accept_offer_batch(
             order["offerId"] = str(order.get("offerId"))
         # Notifications are deliberately outside the transaction; notification failure
         # must not undo a committed procurement batch.
-        for offer, qty, _ in order_specs:
+        for offer, qty, _, product_index, product_line, _ in order_specs:
             try:
                 await NotificationService.create_in_app_notification(
                     str(offer.get("farmerId")), NotificationType.ORDER, "Offer accepted! 🎉",
