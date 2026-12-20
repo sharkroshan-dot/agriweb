@@ -379,7 +379,19 @@ export default function BusinessRfqsPage() {
                     </div>
                     <div className="flex items-start gap-2">
                       <FileText className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                      <div><p className="text-xs text-slate-500">Buyer budget</p><p className="text-sm font-semibold text-slate-800">{r.budgetMinPerKg != null && r.budgetMaxPerKg != null ? `₹${r.budgetMinPerKg}–₹${r.budgetMaxPerKg}/kg` : r.priceCeilingPerKg != null ? `Up to ₹${r.priceCeilingPerKg}/kg` : "Not specified"}</p></div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs text-slate-500">Product budgets</p>
+                        <div className="mt-1 space-y-1">
+                          {productLinesOf(r).map((line: any, index: number) => (
+                            <p key={index} className="text-sm font-semibold text-slate-800">
+                              {line.productName}: {line.budgetMinPerKg != null && line.budgetMaxPerKg != null
+                                ? `₹${line.budgetMinPerKg}–₹${line.budgetMaxPerKg}/kg`
+                                : line.priceCeilingPerKg != null ? `Up to ₹${line.priceCeilingPerKg}/kg` : "Budget not specified"}
+                              {line.qualityGrade ? <span className="ml-1 text-xs font-normal text-slate-500">· {line.qualityGrade}</span> : null}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                     <div className="flex items-start gap-2">
                       <Bot className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
