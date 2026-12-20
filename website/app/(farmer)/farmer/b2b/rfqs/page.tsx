@@ -115,8 +115,8 @@ function QuoteForm({ rfq, onDone }: { rfq: any; onDone: () => void }) {
         <CardDescription>
           {rfq.quantityKg != null ? `${rfq.quantityKg} kg` : `${rfq.quantityPerWeekKg ?? "—"} kg/week`}
           {rfq.qualityGrade ? ` · ${rfq.qualityGrade}` : ""}
-          {rfq.budgetMinPerKg && rfq.budgetMaxPerKg ? ` · budget ₹${rfq.budgetMinPerKg}–₹${rfq.budgetMaxPerKg}/kg` : ""}
-          {rfq.priceCeilingPerKg ? ` · ceiling ₹${rfq.priceCeilingPerKg}/kg` : ""}
+          {rfq.budgetMinPerKg != null && rfq.budgetMaxPerKg != null ? ` · budget ₹${rfq.budgetMinPerKg}–₹${rfq.budgetMaxPerKg}/kg` : ""}
+          {rfq.priceCeilingPerKg != null ? ` · ceiling ₹${rfq.priceCeilingPerKg}/kg` : ""}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3 sm:grid-cols-2">
