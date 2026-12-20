@@ -380,6 +380,10 @@ export default function FarmerB2bRfqsPage() {
       throw new Error("The RFQ API returned an unexpected response. Please retry or check the backend response.");
     },
     retry: 2,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    refetchInterval: 15000,
   });
 
   const allRfqs = Array.isArray(rfqData?.rfqs) ? rfqData.rfqs : [];
