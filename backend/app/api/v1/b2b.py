@@ -1648,12 +1648,29 @@ async def _build_order(rfq: Dict[str, Any], offer: Dict[str, Any], qty: float, a
         planned_pickup_deadline = None
         planned_transfer_dispatch = None
     created_at = datetime.utcnow()
+    # New B2B orders always use the farmer's account userId as the canonical
+    # owner. Older quotes may contain a farmer-profile document ID instead;
+    # preserve that source ID separately so those records remain traceable.
+    canonical_farmer_user_id: Any = farmer_id
+    for source in (farmer_profile, farmer):
+        if isinstance(source, dict) and source.get("userId") not in (None, ""):
+            canonical_farmer_user_id = source.get("userId")
+            break
+    if ObjectId.is_valid(str(canonical_farmer_user_id)):
+        canonical_farmer_user_id = ObjectId(str(canonical_farmer_user_id))
+    farmer_profile_id = (
+        (farmer_profile or {}).get("_id")
+        or ((farmer or {}).get("_id") if isinstance(farmer, dict) else None)
+    )
     order = {
         "orderNumber": await _next_number("B2B", order_repo),
         "rfqId": rfq["_id"],
         "businessUserId": rfq.get("businessUserId"),
         "businessProfileId": rfq.get("businessProfileId"),
-        "farmerId": offer.get("farmerId"),
+        "farmerId": canonical_farmer_user_id,
+        "farmerUserId": canonical_farmer_user_id,
+        "farmerProfileId": farmer_profile_id,
+        "farmerSourceId": offer.get("farmerId"),
         # Set only for genuinely collective fulfilment (multiple farmer contributions).
         "cooperativeId": offer.get("cooperativeId") if len(offer.get("supplyAllocations") or []) > 1 else None,
         "supplyAllocations": offer.get("supplyAllocations") or [],
@@ -3072,6 +3089,40 @@ def payment_repo_for_b2b():
 
 # ================== ORDERS ==================
 
+async def _farmer_b2b_order_owner_ids(current_user: Dict[str, Any]) -> List[Any]:
+    """Resolve user and profile IDs used by current and legacy B2B order records."""
+    raw_user_id = current_user.get("_id") or current_user.get("id")
+    values: Dict[str, Any] = {}
+    def add(value: Any) -> None:
+        if value in (None, ""):
+            return
+        token = str(value)
+        values[token] = value
+        if ObjectId.is_valid(token):
+            values[token] = ObjectId(token)
+            values[f"str:{token}"] = token
+
+    add(raw_user_id)
+    user_token = str(raw_user_id or "")
+    if user_token:
+        try:
+            farmer_profile = await farmer_repository.get_by_user_id(user_token)
+        except Exception:
+            farmer_profile = None
+        if isinstance(farmer_profile, dict):
+            add(farmer_profile.get("_id"))
+            add(farmer_profile.get("userId"))
+    return list(values.values())
+
+
+def _b2b_order_belongs_to_farmer(order: Dict[str, Any], owner_ids: List[Any]) -> bool:
+    allowed = {str(value) for value in owner_ids if value not in (None, "")}
+    return any(
+        str(order.get(field) or "") in allowed
+        for field in ("farmerId", "farmerUserId", "farmerProfileId", "farmerSourceId")
+    )
+
+
 async def _enrich_order(o: Dict[str, Any]) -> None:
     previous_status = o.get("status")
     previous_quality_check = o.get("qualityCheck")
@@ -3183,7 +3234,18 @@ async def list_b2b_orders(current_user: dict = Depends(get_current_user)):
     if role == "business":
         match = {"businessUserId": ObjectId(current_user["_id"]), "deletedAt": None}
     elif role == "farmer":
-        match = {"farmerId": ObjectId(current_user["_id"]), "deletedAt": None}
+        owner_ids = await _farmer_b2b_order_owner_ids(current_user)
+        match = {
+            "$and": [
+                {"deletedAt": None},
+                {"$or": [
+                    {"farmerId": {"$in": owner_ids}},
+                    {"farmerUserId": {"$in": owner_ids}},
+                    {"farmerProfileId": {"$in": owner_ids}},
+                    {"farmerSourceId": {"$in": owner_ids}},
+                ]},
+            ]
+        }
     else:
         raise HTTPException(status_code=403, detail="Only business buyers and farmers can view B2B orders")
 
@@ -3201,7 +3263,13 @@ async def get_b2b_order(order_id: str, current_user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail="B2B order not found")
     role = str(current_user.get("role") or "").lower()
     if role == "farmer":
-        ownership = {"farmerId": ObjectId(str(current_user["_id"]))}
+        owner_ids = await _farmer_b2b_order_owner_ids(current_user)
+        ownership = {"$or": [
+            {"farmerId": {"$in": owner_ids}},
+            {"farmerUserId": {"$in": owner_ids}},
+            {"farmerProfileId": {"$in": owner_ids}},
+            {"farmerSourceId": {"$in": owner_ids}},
+        ]}
     elif role == "business":
         ownership = {"businessUserId": ObjectId(str(current_user["_id"]))}
     else:
@@ -3304,8 +3372,10 @@ async def update_order_status(
             detail="Payment status cannot be changed through the order-status endpoint. Use verified payment checkout or COD settlement.",
         )
     role = current_user.get("role")
-    if role == "farmer" and str(order.get("farmerId")) != str(current_user["_id"]):
-        raise HTTPException(status_code=403, detail="Not your order")
+    if role == "farmer":
+        owner_ids = await _farmer_b2b_order_owner_ids(current_user)
+        if not _b2b_order_belongs_to_farmer(order, owner_ids):
+            raise HTTPException(status_code=403, detail="Not your order")
     if role == "business" and str(order.get("businessUserId")) != str(current_user["_id"]):
         raise HTTPException(status_code=403, detail="Not your order")
     if role not in ("farmer", "business"):
