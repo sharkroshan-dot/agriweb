@@ -43,6 +43,37 @@ const isPlausibleWarehousePoint = (value: any): value is { lat: number; lng: num
 const normalizeTransferStatus = (value: any) =>
   String(value || "").trim().toLowerCase().replace(/[ -]+/g, "_");
 
+const destinationReceiptConfirmedStatuses = new Set([
+  "received_at_destination",
+  "destination_warehouse_received",
+  "warehouse_received",
+  "receipt_confirmed",
+  "received",
+  "quality_check",
+  "quality_passed",
+  "ready_to_store",
+  "stored",
+  "approved",
+  "completed",
+  "transfer_completed",
+]);
+
+const isDestinationReceiptConfirmed = (item: any) => {
+  // Prefer the status of this transfer leg. Do not use a parent order's
+  // previous-leg transferStatus to hide a newly assigned next leg.
+  const currentLegStatus = normalizeTransferStatus(
+    item?.status || item?.transferStatus || item?.warehouseFulfillmentStage
+  );
+  const receiptStatus = normalizeTransferStatus(
+    item?.destinationReceiptStatus ||
+    item?.destinationWarehouseReceiptStatus ||
+    item?.warehouseReceiptStatus ||
+    item?.receiptStatus
+  );
+  return destinationReceiptConfirmedStatuses.has(currentLegStatus) ||
+    ["received", "confirmed", "approved", "accepted", "quality_passed"].includes(receiptStatus);
+};
+
 const getTransferLifecycleRank = (item: any) => {
   const status = normalizeTransferStatus(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage);
   if ([
@@ -501,30 +532,7 @@ export default function DeliveryPickupRoutesPage() {
             ? "arrived_at_destination"
             : rawStatus || "assigned";
     return { ...item, status };
-  }).filter((item: any) => {
-    const status = normalizeTransferStatus(item.status);
-    const arrivedOrReceived = new Set([
-      "arrived",
-      "arrived_at_destination",
-      "destination_warehouse_arrived_pending_receipt",
-      "destination_warehouse_arrived",
-      "arrived_at_warehouse",
-      "arrived_warehouse",
-      "arrival_recorded",
-      "arrival_at_destination",
-      "arrived_at_destination_warehouse",
-      "received_at_destination",
-      "destination_warehouse_received",
-      "warehouse_received",
-      "receipt_confirmed",
-      "received",
-      "stored",
-      "approved",
-      "completed",
-      "transfer_completed",
-    ]);
-    return !arrivedOrReceived.has(status);
-  });
+  }).filter((item: any) => !isDestinationReceiptConfirmed(item));
   const b2bDeliveries = b2bDeliveriesQ.data?.data?.orders || [];
 
   // Keep unfinished routes from earlier days visible while viewing Today so a
@@ -609,23 +617,17 @@ export default function DeliveryPickupRoutesPage() {
   // Yesterday. However, the date filter must never re-add a terminal arrival:
   // the previous "date OR active status" expression brought completed rows
   // from today back into the active route section.
-  const terminalWarehouseTransferStatuses = new Set([
-    "arrived", "arrived_at_destination", "destination_warehouse_arrived",
-    "destination_warehouse_arrived_pending_receipt", "destination_warehouse_received",
-    "received_at_destination", "warehouse_received", "receipt_confirmed",
-    "received", "quality_check", "quality_passed", "ready_to_store",
-    "stored", "approved", "completed", "transfer_completed",
-    "arrived_at_warehouse", "arrived_warehouse", "arrival_recorded",
-    "arrival_at_destination", "arrived_at_destination_warehouse",
-  ]);
-  const isTerminalWarehouseTransfer = (item: any) => terminalWarehouseTransferStatuses.has(
-    normalizeRouteKey(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage)
-  );
+  const isTerminalWarehouseTransfer = (item: any) => isDestinationReceiptConfirmed(item);
   const isActiveWarehouseTransfer = (item: any) => [
     "assigned", "accepted", "collected_at_source", "source_collection_confirmed",
     "started", "in_transit", "partner_assigned", "destination_warehouse_transfer_assigned",
     "destination_warehouse_partner_assigned", "destination_warehouse_transfer_pending",
     "destination_warehouse_in_transit", "destination_warehouse_transfer_in_transit",
+    // Arrival remains active until the destination warehouse confirms receipt.
+    "arrived", "arrived_at_destination", "destination_warehouse_arrived",
+    "destination_warehouse_arrived_pending_receipt", "arrived_at_warehouse",
+    "arrived_warehouse", "arrival_recorded", "arrival_at_destination",
+    "arrived_at_destination_warehouse",
   ].includes(normalizeRouteKey(item?.status || item?.transferStatus || item?.warehouseFulfillmentStage));
   const hubTransfers = allHubTransfers.filter((item: any) =>
     !isTerminalWarehouseTransfer(item) && (
