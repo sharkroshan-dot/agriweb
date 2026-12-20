@@ -433,6 +433,60 @@ async def _available_delivery_balance(partner_id: str, user_id: str) -> float:
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+
+def _warehouse_transfer_leg_key(row: Dict[str, Any]) -> tuple:
+    """Stable key for one order's source→destination transfer leg."""
+    order_id = str(row.get("orderId") or row.get("eventRequestId") or row.get("orderNumber") or "")
+    source_id = str(row.get("sourceWarehouseId") or row.get("warehouseId") or "")
+    destination_id = str(
+        row.get("destinationWarehouseId")
+        or row.get("targetWarehouseId")
+        or row.get("toWarehouseId")
+        or ""
+    )
+    if not order_id or not source_id or not destination_id:
+        return ()
+    return order_id, source_id, destination_id
+
+
+def _normalize_warehouse_transfer_status(value: Any) -> str:
+    raw = re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
+    if raw in {
+        "partner_assigned", "dispatched", "ready_for_dispatch", "transfer_pending",
+        "destination_warehouse_transfer_assigned", "destination_warehouse_partner_assigned",
+        "destination_warehouse_transfer_pending",
+    }:
+        return "assigned"
+    if raw in {"collected_at_source", "source_collection_confirmed"}:
+        return "collected_at_source"
+    if raw in {
+        "started", "destination_warehouse_in_transit",
+        "destination_warehouse_transfer_in_transit", "transfer_in_transit",
+    }:
+        return "in_transit"
+    if raw in {
+        "destination_warehouse_arrived_pending_receipt", "destination_warehouse_arrived",
+        "arrived", "arrived_warehouse", "arrived_at_warehouse", "arrival_recorded",
+    }:
+        return "arrived_at_destination"
+    return raw
+
+
+def _active_transfer_status_from_legs(existing_leg: Dict[str, Any], fallback_status: str) -> str:
+    """Prefer the exact source→destination leg over stale parent/shipment state."""
+    existing_status = _normalize_warehouse_transfer_status(
+        existing_leg.get("status")
+        or existing_leg.get("transferStatus")
+        or existing_leg.get("warehouseFulfillmentStage")
+    )
+    if existing_status in {
+        "assigned", "collected_at_source", "in_transit", "arrived_at_destination",
+        "received_at_destination", "destination_warehouse_received", "received",
+        "stored", "approved", "completed",
+    }:
+        return existing_status
+    return fallback_status
+
 # B2B fulfillment orders live in their own collection; do not update them through
 # order_repository (the customer marketplace orders collection).
 b2b_order_repository = BaseRepository("b2b_orders")
