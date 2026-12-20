@@ -449,19 +449,10 @@ export default function DeliveryPickupRoutesPage() {
       "completed",
       "transfer_completed",
     ]);
-    const hasArrivalTimestamp = Boolean(
-      item.arrivedAtDestination ||
-      item.transferPartnerArrivedAtDestination ||
-      item.transferArrivedAtDestination ||
-      item.destinationWarehouseReceivedAt ||
-      item.warehouseReceivedAt
-    );
-    const receiptConfirmed = ["received", "approved", "accepted", "confirmed"].includes(
-      String(item.destinationReceiptStatus || "").trim().toLowerCase()
-    );
-    // Arrived orders are completed driver work. Keep only orders that still
-    // need source collection or transport on the active route workspace.
-    return !arrivedOrReceived.has(status) && !hasArrivalTimestamp && !receiptConfirmed;
+    // Use the status on this exact transfer record, not timestamps copied
+    // from its parent order. The same order may be assigned to a second
+    // warehouse leg after arriving at the first destination.
+    return !arrivedOrReceived.has(status);
   });
   const b2bDeliveries = b2bDeliveriesQ.data?.data?.orders || [];
 
@@ -1121,6 +1112,19 @@ export default function DeliveryPickupRoutesPage() {
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     return () => navigator.geolocation.clearWatch(watch);
   }, [routeView, warehouseTransfers.length]);
+
+  // A GPS marker is no longer "live" after 30 seconds without another
+  // accurate device fix. Clear it even when the browser stops firing updates.
+  useEffect(() => {
+    if (!partnerLiveLocation) return;
+    const expiryCheck = window.setInterval(() => {
+      if (Date.now() - partnerLiveLocation.timestamp > 30000) {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus("Live GPS fix expired. Waiting for a fresh position…");
+      }
+    }, 5000);
+    return () => window.clearInterval(expiryCheck);
+  }, [partnerLiveLocation]);
 
   // The same route can appear in both "My Routes" and the offers feed.
   // Count each actual route once; pickup jobs are stops/orders within routes,
