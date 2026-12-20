@@ -443,9 +443,9 @@ export default function BusinessRfqsPage() {
                         {!isReplacementSourcingRfq(r) && (() => {
                           const pendingOffers = rankOffers(r, offersData?.data?.offers || []).filter((offer: any) => String(offer.status).toLowerCase() === "pending");
                           const selected = pendingOffers.filter((offer: any) => Number(selectedQuantities[offer.id] || 0) > 0);
-                          const required = Number(r.quantityKg ?? r.quantityPerWeekKg ?? 0);
-                          const alreadyAccepted = Math.max(0, required - Number(r.remainingQuantityKg ?? required));
-                          const remainingBeforeSelection = Math.max(0, Number(r.remainingQuantityKg ?? required));
+                          const required = Number(r.totalQuantityKg ?? productLinesOf(r).reduce((sum: number, line: any) => sum + Number(line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0), 0));
+                          const remainingBeforeSelection = Number(r.remainingQuantityKg ?? required);
+                          const alreadyAccepted = Math.max(0, required - remainingBeforeSelection);
                           const selectedKg = selected.reduce((sum: number, offer: any) => sum + Number(selectedQuantities[offer.id] || 0), 0);
                           const selectedAmount = selected.reduce((sum: number, offer: any) => sum + Number(selectedQuantities[offer.id] || 0) * Number(offer.pricePerKg || 0), 0);
                           return (
@@ -473,7 +473,7 @@ export default function BusinessRfqsPage() {
                                 <div className="flex gap-2">
                                   <Button variant="outline" size="sm" disabled={selected.length === 0 || acceptingSelected} onClick={() => setSelectedQuantities({})}>Clear selection</Button>
                                   <Button size="sm" disabled={selected.length === 0 || selectedKg <= 0 || selectedKg > remainingBeforeSelection || acceptingSelected || String(r.paymentTerms || "").toLowerCase() === "advance"} onClick={async () => {
-                                    const allocationLines = selected.map((offer: any) => `${offer.farmerInfo?.farmName || "Farmer"}: ${selectedQuantities[offer.id]} kg × ₹${offer.pricePerKg}/kg = ₹${(Number(selectedQuantities[offer.id]) * Number(offer.pricePerKg || 0)).toLocaleString("en-IN")}`).join("\\n");
+                                    const allocationLines = selected.map((offer: any) => `${offer._productName || offer.productName || r.productName} · ${offer.farmerInfo?.farmName || "Farmer"}: ${selectedQuantities[offer.id]} kg × ₹${offer.pricePerKg}/kg = ₹${(Number(selectedQuantities[offer.id]) * Number(offer.pricePerKg || 0)).toLocaleString("en-IN")}`).join("\\n");
                                     const remainingAfter = Math.max(0, remainingBeforeSelection - selectedKg);
                                     const confirmed = window.confirm(`Review procurement before creating orders\\n\\n${allocationLines}\\n\\nTotal selected: ${selectedKg} kg\\nEstimated subtotal: ₹${selectedAmount.toLocaleString("en-IN")}\\nRemaining after selection: ${remainingAfter} kg\\n\\nCreate one B2B order per selected farmer?`);
                                     if (!confirmed) return;
@@ -530,63 +530,69 @@ export default function BusinessRfqsPage() {
                             <p className="text-xs text-slate-500">Compare price, supply, grade, delivery timing and farmer trust before selecting an offer.</p>
                           </div>
                           <table className="min-w-[760px] w-full text-left text-sm">
-                            <thead className="bg-white text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Farmer</th><th className="px-3 py-2">Price/kg</th><th className="px-3 py-2">Available</th><th className="px-3 py-2">Quality</th><th className="px-3 py-2">Delivery</th><th className="px-3 py-2">Reliability</th><th className="px-3 py-2">Budget</th></tr></thead>
+                            <thead className="bg-white text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Product</th><th className="px-3 py-2">Farmer</th><th className="px-3 py-2">Price/kg</th><th className="px-3 py-2">Available</th><th className="px-3 py-2">Quality</th><th className="px-3 py-2">Delivery</th><th className="px-3 py-2">Reliability</th><th className="px-3 py-2">Budget</th></tr></thead>
                             <tbody>
                               {rankOffers(r, offersData?.data?.offers || []).filter((offer: any) => {
                                 if (String(offer.status).toLowerCase() !== "pending") return false;
-                                const price = Number(offer.pricePerKg || 0);
-                                const qty = Number(offer.availableQuantityKg ?? offer.minOrderKg ?? 0);
-                                const budget = Number(r.budgetMaxPerKg ?? r.priceCeilingPerKg ?? 0);
-                                if (offerFilter === "budget") return budget <= 0 || price <= budget;
-                                if (offerFilter === "quantity") return qty >= Number(r.remainingQuantityKg ?? r.quantityKg ?? 0);
+                                const line = productLineForOffer(r, offer);
+                                const requestedGrade = String(line?.qualityGrade || r.qualityGrade || "").trim();
+                                if (offerFilter === "budget") return offer._withinBudget;
+                                if (offerFilter === "quantity") return offer._canCoverRemaining;
                                 if (offerFilter === "delivery") {
                                   if (!offer.expectedDeliveryDate || !r.requiredDate) return false;
                                   const d = new Date(offer.expectedDeliveryDate).getTime();
                                   const due = new Date(r.requiredDate).getTime();
                                   return Number.isFinite(d) && Number.isFinite(due) && d <= due;
                                 }
-                                if (offerFilter === "quality") return Boolean(r.qualityGrade) && String(offer.qualityGrade || "").trim().toLowerCase() === String(r.qualityGrade).trim().toLowerCase();
+                                if (offerFilter === "quality") return Boolean(requestedGrade) && String(offer.qualityGrade || "").trim().toLowerCase() === requestedGrade.toLowerCase();
                                 return true;
                               }).map((offer: any) => (
                                 <tr key={"compare-" + offer.id} className="border-t">
+                                  <td className="px-3 py-2 font-semibold text-emerald-800">{offer._productName || offer.productName || r.productName}</td>
                                   <td className="px-3 py-2 font-medium">{offer.farmerInfo?.farmName || "Farmer"}{offer.farmerInfo?.isVerified ? " ✓" : ""}</td>
                                   <td className="px-3 py-2">₹{Number(offer.pricePerKg || 0).toLocaleString("en-IN")}</td>
                                   <td className="px-3 py-2">{Number(offer.availableQuantityKg ?? offer.minOrderKg ?? 0).toLocaleString("en-IN")} kg</td>
-                                  <td className="px-3 py-2">{offer.qualityGrade || "Not specified"}{r.qualityGrade && String(offer.qualityGrade || "").toLowerCase() === String(r.qualityGrade).toLowerCase() ? " ✓" : ""}</td>
+                                  <td className="px-3 py-2">{offer.qualityGrade || "Not specified"}{productLineForOffer(r, offer)?.qualityGrade && String(offer.qualityGrade || "").toLowerCase() === String(productLineForOffer(r, offer).qualityGrade).toLowerCase() ? " ✓" : ""}</td>
                                   <td className="px-3 py-2">{offer.expectedDeliveryDate || "Not specified"}</td>
                                   <td className="px-3 py-2">{offer.farmerInfo?.rating ? "★ " + Number(offer.farmerInfo.rating).toFixed(1) + "/5" : "No rating"} · {offer.farmerInfo?.isVerified ? "Verified" : "Unverified"}</td>
-                                  <td className="px-3 py-2">{Number(r.budgetMaxPerKg ?? r.priceCeilingPerKg ?? 0) <= 0 || Number(offer.pricePerKg || 0) <= Number(r.budgetMaxPerKg ?? r.priceCeilingPerKg ?? 0) ? "Within budget" : "Over budget"}</td>
+                                  <td className="px-3 py-2">{offer._withinBudget ? "Within budget" : "Over budget"}</td>
                                 </tr>
                               ))}
                             </tbody>
                           </table>
                         </div>
                         {rankOffers(r, offersData?.data?.offers || []).filter((offer: any) => {
-                          const price = Number(offer.pricePerKg || 0);
-                          const qty = Number(offer.availableQuantityKg ?? offer.minOrderKg ?? 0);
-                          const budget = Number(r.budgetMaxPerKg ?? r.priceCeilingPerKg ?? 0);
-                          if (offerFilter === "budget") return budget <= 0 || price <= budget;
-                          if (offerFilter === "quantity") return qty >= Number(r.remainingQuantityKg ?? r.quantityKg ?? 0);
+                          const requestedGrade = String(productLineForOffer(r, offer)?.qualityGrade || r.qualityGrade || "").trim();
+                          if (offerFilter === "budget") return offer._withinBudget;
+                          if (offerFilter === "quantity") return offer._canCoverRemaining;
                           if (offerFilter === "delivery") {
                             if (!offer.expectedDeliveryDate || !r.requiredDate) return false;
                             const delivery = new Date(offer.expectedDeliveryDate).getTime();
                             const deadline = new Date(r.requiredDate).getTime();
                             return Number.isFinite(delivery) && Number.isFinite(deadline) && delivery <= deadline;
                           }
-                          if (offerFilter === "quality") return Boolean(r.qualityGrade) && String(offer.qualityGrade || "").trim().toLowerCase() === String(r.qualityGrade).trim().toLowerCase();
+                          if (offerFilter === "quality") return Boolean(requestedGrade) && String(offer.qualityGrade || "").trim().toLowerCase() === requestedGrade.toLowerCase();
                           return true;
                         }).map((o: any) => {
                           const isBest = bestOffer(r, offersData?.data?.offers || [])?.id === o.id;
                           const offerQty = Math.max(0, Number(o.availableQuantityKg ?? o.minOrderKg ?? 0));
-                          const rfqRemaining = Math.max(0, Number(r.remainingQuantityKg ?? r.quantityKg ?? 0));
+                          const rfqRemaining = Math.max(0, Number(o._requestedRemainingQuantity ?? 0));
                           const selectedQty = Number(selectedQuantities[o.id] || 0);
-                          const otherSelectedQty = Object.entries(selectedQuantities).reduce((sum, [id, qty]) => sum + (id === o.id ? 0 : Math.max(0, Number(qty) || 0)), 0);
+                          const otherSelectedQty = Object.entries(selectedQuantities).reduce((sum, [id, qty]) => {
+                            if (id === o.id) return sum;
+                            const otherOffer = (offersData?.data?.offers || []).find((candidate: any) => candidate.id === id);
+                            if (!otherOffer || Number(otherOffer.rfqProductIndex ?? otherOffer._productIndex ?? 0) !== Number(o.rfqProductIndex ?? o._productIndex ?? 0)) return sum;
+                            return sum + Math.max(0, Number(qty) || 0);
+                          }, 0);
                           const maxForThisOffer = Math.max(0, Math.min(offerQty, rfqRemaining - otherSelectedQty));
                           return (
                             <div key={o.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 ${isBest && o.status === "pending" ? "border-violet-300 bg-violet-50/40" : ""}`}>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <p className="font-medium">{o.farmerInfo?.farmName || "Farmer"}</p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="font-medium">{o.farmerInfo?.farmName || "Farmer"}</p>
+                                    <Badge variant="outline">{o._productName || o.productName || r.productName}</Badge>
+                                  </div>
                                   {o.farmerInfo?.isVerified ? <ShieldCheck className="h-4 w-4 text-emerald-600" /> : null}
                                   {isBest && o.status === "pending" ? <Badge variant="outline" className="text-violet-700">🤖 Best</Badge> : null}
                                 </div>
