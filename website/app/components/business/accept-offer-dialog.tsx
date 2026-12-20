@@ -11,7 +11,15 @@ import toast from "react-hot-toast";
 
 export function AcceptOfferDialog({ offer, rfq, onClose }: { offer: any; rfq: any; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const remaining = Number(rfq.remainingQuantityKg ?? rfq.quantityKg ?? offer.availableQuantityKg ?? 0);
+  const products = Array.isArray(rfq.products) ? rfq.products : [];
+  const selectedProduct = products.find((line: any, index: number) =>
+    Number(line.productIndex ?? index) === Number(offer.rfqProductIndex ?? -1)
+  ) || products.find((line: any) =>
+    String(line.productName || "").trim().toLowerCase() === String(offer.productName || "").trim().toLowerCase()
+  ) || null;
+  const productName = selectedProduct?.productName || offer.productName || rfq.productName || "product";
+  const productRequired = Number(selectedProduct?.totalQuantityKg ?? selectedProduct?.quantityKg ?? selectedProduct?.quantityPerDeliveryKg ?? rfq.quantityKg ?? rfq.quantityPerWeekKg ?? offer.availableQuantityKg ?? 0);
+  const remaining = Number(selectedProduct?.remainingQuantityKg ?? rfq.remainingQuantityKg ?? productRequired);
   const offerAvailable = Number(offer.availableQuantityKg ?? offer.minOrderKg ?? 0);
   const maxAcceptable = Math.min(remaining > 0 ? remaining : offerAvailable, offerAvailable);
   const [qty, setQty] = useState(String(maxAcceptable > 0 ? maxAcceptable : ""));
@@ -60,15 +68,15 @@ export function AcceptOfferDialog({ offer, rfq, onClose }: { offer: any; rfq: an
         <CardContent className="p-0" onClick={(e) => e.stopPropagation()}>
           <div className="space-y-4 p-5">
             <div>
-              <p className="text-lg font-semibold">Accept {offer.farmerInfo?.farmName || "farmer"}'s quote</p>
+              <p className="text-lg font-semibold">Accept {offer.farmerInfo?.farmName || "farmer"}'s {productName} quote</p>
               <p className="text-sm text-gray-500">
-                ₹{offer.pricePerKg}/kg · {offer.availableQuantityKg} kg available · RFQ needs {rfq.quantityKg ?? `${rfq.quantityPerWeekKg} kg/wk`} (remaining {Math.round(remaining)} kg)
+                ₹{offer.pricePerKg}/kg · {offer.availableQuantityKg} kg available · {productName} needs {productRequired} kg (remaining {Math.round(remaining)} kg)
               </p>
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium text-gray-500">Quantity to accept (kg) *</label>
               <Input type="number" min="1" max={maxAcceptable} value={qty} onChange={(e) => setQty(e.target.value)} />
-              <p className="text-xs text-slate-500">You can accept up to {maxAcceptable} kg from this farmer and up to the RFQ's remaining quantity.</p>
+              <p className="text-xs text-slate-500">You can accept up to {maxAcceptable} kg from this farmer and up to the remaining quantity for {productName}.</p>
               {Number(qty) > maxAcceptable ? <p className="text-xs text-red-600">Quantity cannot exceed this farmer's offer or the remaining RFQ quantity.</p> : null}
             </div>
             <div className="space-y-2 rounded-lg border border-emerald-100 bg-emerald-50/50 p-3">
