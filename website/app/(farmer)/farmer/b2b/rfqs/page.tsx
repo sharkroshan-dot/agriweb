@@ -78,7 +78,7 @@ function QuoteForm({ rfq, onDone }: { rfq: any; onDone: () => void }) {
   const queryClient = useQueryClient();
   const [price, setPrice] = useState(String(rfq.priceCeilingPerKg || rfq.budgetMaxPerKg || ""));
   // Default to the buyer requested quantity, not the farmer stock quantity.
-  const requestedQty = Number(rfq.quantityKg ?? rfq.quantityPerWeekKg ?? 0) || 0;
+  const requestedQty = Number(rfq.remainingQuantityKg ?? rfq.quantityKg ?? rfq.quantityPerDeliveryKg ?? rfq.quantityPerWeekKg ?? 0) || 0;
   const farmerStockQty = Number(rfq.availableKg ?? 0) || 0;
   const [qty, setQty] = useState(String(requestedQty > 0 ? Math.min(requestedQty, farmerStockQty > 0 ? farmerStockQty : requestedQty) : farmerStockQty || ""));
   const [eta, setEta] = useState("");
@@ -200,6 +200,7 @@ function QuoteForm({ rfq, onDone }: { rfq: any; onDone: () => void }) {
             disabled={!price || !qty || Number(price) <= 0 || Number(qty) <= 0 || submit.isPending}
             onClick={() =>
               submit.mutate({
+                productName: rfq.productName,
                 pricePerKg: Number(price),
                 availableQuantityKg: Number(qty),
                 deliveryMethod: "dedicated_transport",
@@ -414,7 +415,12 @@ export default function FarmerB2bRfqsPage() {
 
   const rfqs = allRfqs
     .filter((r: any) => (scope === "all" ? true : scopeOf(r) === scope))
-    .filter((r: any) => !search.trim() || (r.productName || "").toLowerCase().includes(search.trim().toLowerCase()));
+    .filter((r: any) => {
+      if (!search.trim()) return true;
+      const needle = search.trim().toLowerCase();
+      return String(r.productName || "").toLowerCase().includes(needle)
+        || (Array.isArray(r.products) && r.products.some((line: any) => String(line.productName || "").toLowerCase().includes(needle)));
+    });
 
   const oneOff = rfqs.filter((r: any) => !r.recurring);
   const recurring = rfqs.filter((r: any) => r.recurring);
@@ -451,7 +457,23 @@ export default function FarmerB2bRfqsPage() {
     );
   }
 
-  const renderRfq = (r: any) => (
+  const renderRfq = (r: any) => {
+    const products = Array.isArray(r.products) && r.products.length
+      ? r.products
+      : [{
+          productName: r.productName,
+          category: r.category,
+          quantityKg: r.quantityKg,
+          quantityPerDeliveryKg: r.quantityPerWeekKg,
+          qualityGrade: r.qualityGrade,
+          priceCeilingPerKg: r.priceCeilingPerKg,
+          budgetMinPerKg: r.budgetMinPerKg,
+          budgetMaxPerKg: r.budgetMaxPerKg,
+          canSupply: r.canSupply,
+          availableKg: r.availableKg,
+          productIndex: 0,
+        }];
+    return (
     <div key={r.id} className="space-y-2">
       <Card>
         <CardContent className="space-y-3 p-4">
@@ -474,18 +496,78 @@ export default function FarmerB2bRfqsPage() {
           </div>
 
           <div className="rounded-lg border p-3">
-            <div className="flex items-center gap-2">
-              <p className="text-lg font-semibold">{r.productName}</p>
-              {r.qualityGrade ? <Badge variant="outline">{r.qualityGrade}</Badge> : null}
-              {r.recurring ? <Badge variant="outline">recurring</Badge> : <Badge variant="outline">one-off</Badge>}
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-lg font-semibold">{products.length === 1 ? products[0].productName : `${products.length} products in one RFQ`}</p>
+              {r.recurring ? <Badge variant="outline">Recurring supply</Badge> : <Badge variant="outline">One-off order</Badge>}
               <Badge variant="outline">Payment: {r.paymentTerms ? String(r.paymentTerms).replace(/_/g, " ") : "Not selected"}</Badge>
               {r.replacementSourcingOpen ? <Badge variant="success">Replacement quote requested</Badge> : null}
             </div>
-            <p className="mt-1 text-sm text-gray-700">
-              {r.recurring
-                ? `Required supply: ${r.quantityPerWeekKg ?? r.quantityPerDeliveryKg ?? r.quantityKg ?? "—"} kg per ${String(r.recurrenceFrequency || "week").replace(/ly$/, "") === "week" ? "week" : String(r.recurrenceFrequency || "weekly")}`
-                : `One-time quantity: ${r.quantityKg ?? "—"} kg`}
-            </p>
+            <p className="mt-1 text-xs text-slate-500">One business request · {products.length} product line{products.length === 1 ? "" : "s"}. Submit a separate quote for each product you can supply.</p>
+            <div className="mt-3 divide-y rounded-lg border border-slate-200">
+              {products.map((line: any, index: number) => {
+                const productIndex = Number(line.productIndex ?? index);
+                const offer = (r.myProductOffers || []).find((item: any) =>
+                  Number(item.productIndex) === productIndex
+                  || String(item.productName || "").trim().toLowerCase() === String(line.productName || "").trim().toLowerCase()
+                ) || (index === 0 && r.myOfferStatus ? { status: r.myOfferStatus } : null);
+                const required = Number(line.totalQuantityKg ?? line.quantityKg ?? line.quantityPerDeliveryKg ?? 0);
+                const remaining = Number(line.remainingQuantityKg ?? required);
+                const isOpen = openFor === `${r.id}:${productIndex}`;
+                const quoteRfq = {
+                  ...r,
+                  ...line,
+                  productName: line.productName || r.productName,
+                  quantityKg: r.recurring ? null : (line.quantityKg ?? line.totalQuantityKg ?? required),
+                  quantityPerWeekKg: r.recurring ? (line.quantityPerDeliveryKg ?? line.totalQuantityKg ?? required) : null,
+                  qualityGrade: line.qualityGrade || r.qualityGrade,
+                  priceCeilingPerKg: line.priceCeilingPerKg ?? r.priceCeilingPerKg,
+                  budgetMinPerKg: line.budgetMinPerKg ?? r.budgetMinPerKg,
+                  budgetMaxPerKg: line.budgetMaxPerKg ?? r.budgetMaxPerKg,
+                  remainingQuantityKg: remaining,
+                };
+                return (
+                  <div key={productIndex} className="flex flex-wrap items-center justify-between gap-3 p-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-slate-900">{line.productName}</p>
+                        {line.category ? <Badge variant="outline">{line.category}</Badge> : null}
+                        {line.qualityGrade || r.qualityGrade ? <Badge variant="outline">{line.qualityGrade || r.qualityGrade}</Badge> : null}
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
+                        <span>{r.recurring ? `${required || "—"} kg per delivery` : `${required || "—"} kg requested`}</span>
+                        {remaining < required ? <span>{remaining} kg remaining</span> : null}
+                        {line.availableKg != null ? <span>Your available stock: {line.availableKg} kg</span> : null}
+                        {line.budgetMinPerKg != null && line.budgetMaxPerKg != null
+                          ? <span>Budget ₹{line.budgetMinPerKg}–₹{line.budgetMaxPerKg}/kg</span>
+                          : (line.priceCeilingPerKg != null ? <span>Max ₹{line.priceCeilingPerKg}/kg</span> : null)}
+                      </div>
+                      {line.canSupply
+                        ? <p className="mt-1 flex items-center gap-1 text-xs font-medium text-emerald-700"><CheckCircle className="h-3.5 w-3.5" /> Your farm can supply this product</p>
+                        : <p className="mt-1 text-xs text-slate-500">This product is listed in the RFQ. Your current stock does not match this request.</p>}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {offer ? (
+                        <Badge variant="success" className="gap-1"><CheckCircle className="h-3.5 w-3.5" /> Offered · {offer.status}</Badge>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant={isOpen ? "outline" : "default"}
+                          disabled={remaining <= 0 || r.replacementSourcingOpen}
+                          onClick={() => setOpenFor(isOpen ? null : `${r.id}:${productIndex}`)}
+                        >
+                          {isOpen ? "Close quote" : `Quote ${line.productName}`}
+                        </Button>
+                      )}
+                    </div>
+                    {isOpen ? (
+                      <div className="w-full">
+                        <QuoteForm rfq={quoteRfq} onDone={() => setOpenFor(null)} />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
             {r.recurring ? (
               <div className="mt-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3">
                 <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-emerald-900">
@@ -543,15 +625,6 @@ export default function FarmerB2bRfqsPage() {
                 <span className="flex items-center gap-1.5"><MapPin className="h-4 w-4" /> {[r.deliveryAddress, r.deliveryCity, r.deliveryDistrict, r.deliveryState].filter(Boolean).join(", ")}</span>
               ) : null}
             </div>
-            <div className="mt-2 flex flex-wrap gap-3 text-xs text-gray-500">
-              {r.budgetMinPerKg && r.budgetMaxPerKg ? (
-                <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-700">Business budget ₹{r.budgetMinPerKg}–₹{r.budgetMaxPerKg}/kg</span>
-              ) : null}
-              {r.priceCeilingPerKg ? <span>Max ₹{r.priceCeilingPerKg}/kg</span> : null}
-              {r.canSupply ? (
-                <span className="flex items-center gap-1 font-medium text-emerald-600"><CheckCircle className="h-3.5 w-3.5" /> You can supply {r.availableKg} kg</span>
-              ) : null}
-            </div>
           </div>
 
           {r.notes ? <p className="text-xs text-gray-500">{r.notes}</p> : null}
@@ -561,21 +634,13 @@ export default function FarmerB2bRfqsPage() {
               {r.businessInfo?.city ? <span className="flex items-center gap-1"><MapPin className="h-3 w-3" /> {r.businessInfo.city}</span> : null}
               {r.rfqNumber ? <span className="flex items-center gap-1"><Clock className="h-3 w-3" /> {r.rfqNumber}</span> : null}
             </div>
-            <div className="flex items-center gap-2">
-              {r.myOfferStatus ? (
-                <Badge variant="success" className="gap-1"><CheckCircle className="h-3.5 w-3.5" /> Offered · {r.myOfferStatus}</Badge>
-              ) : (
-                <Button variant={openFor === r.id ? "outline" : "default"} onClick={() => setOpenFor(openFor === r.id ? null : r.id)}>
-                  {openFor === r.id ? "Close" : "Submit Quote"}
-                </Button>
-              )}
-            </div>
+            <span className="text-xs text-slate-500">{products.length} product line{products.length === 1 ? "" : "s"} · quote products individually</span>
           </div>
         </CardContent>
       </Card>
-      {openFor === r.id && <QuoteForm rfq={r} onDone={() => setOpenFor(null)} />}
     </div>
-  );
+    );
+  };
 
   const section = (title: string, description: string, icon: any, list: any[]) => (
     <div className="space-y-3">
