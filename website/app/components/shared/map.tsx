@@ -36,6 +36,7 @@ interface MapProps {
     hoverInfo?: string;
     address?: string;
     routeKey?: string;
+    markerType?: string;
   }>;
   route?: Array<{ lat: number; lng: number }>;
   routeSegments?: Array<{ id: string; points: Array<{ lat: number; lng: number }>; color?: string; title?: string; info?: string }>;
@@ -364,6 +365,16 @@ export function Map({
             // Fit the complete ordered itinerary, including every requested stop.
             path.forEach((point:any) => bounds.extend(point));
             points.forEach((point:any) => bounds.extend({lat:Number(point.lat),lng:Number(point.lng)}));
+            // Include the partner marker in the viewport as well as the route.
+            // Coarse GPS may be some distance from the warehouse route; without
+            // this bound the marker exists but can be outside the visible map.
+            markers
+              .filter((marker:any) => marker.markerType === "partner" &&
+                Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
+              .forEach((marker:any) => bounds.extend({
+                lat: Number(marker.lat),
+                lng: Number(marker.lng),
+              }));
             inst.fitBounds(bounds, 88);
             return;
           } catch (error) {
@@ -474,6 +485,15 @@ export function Map({
     if (explicitRoutePoints.length > 1) {
       const bounds = new core.LatLngBounds();
       explicitRoutePoints.forEach((point) => bounds.extend(point));
+      // Keep the partner's approximate/verified location in view even when
+      // the explicit route itself contains only warehouse stops.
+      markers
+        .filter((marker:any) => marker.markerType === "partner" &&
+          Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
+        .forEach((marker:any) => bounds.extend({
+          lat: Number(marker.lat),
+          lng: Number(marker.lng),
+        }));
       mapInstance.fitBounds(bounds, 56);
       drawRouteNow();
     }
