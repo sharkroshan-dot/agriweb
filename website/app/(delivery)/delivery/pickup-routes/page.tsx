@@ -414,7 +414,15 @@ export default function DeliveryPickupRoutesPage() {
   const allWarehouseTransfers = Array.from(new Map((warehouseTransfersQ.data?.data?.transfers || []).filter((item: any) =>
     !isLocalHubDestination(item) && !isSameDistrictWarehouseTransfer(item)
   ).map((item: any) => {
-    const key = String(item?.orderId || item?.eventRequestId || item?.orderNumber || item?.id || item?._id || "");
+    // Deduplicate the same source→destination transfer leg, not the parent
+    // order. One customer order can have several sequential warehouse legs.
+    const orderId = String(item?.orderId || item?.eventRequestId || item?.orderNumber || "");
+    const sourceId = String(item?.sourceWarehouseId || item?.warehouseId || "");
+    const destinationId = String(item?.destinationWarehouseId || item?.targetWarehouseId || item?.toWarehouseId || "");
+    const transferId = String(item?.id || item?._id || "");
+    const key = orderId && sourceId && destinationId
+      ? [orderId, sourceId, destinationId].join("::")
+      : transferId || [orderId, sourceId, destinationId].join("::");
     return [key, item] as const;
   })).values()).map((item: any) => {
     const rawStatus = String(item?.status || item?.transferStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
