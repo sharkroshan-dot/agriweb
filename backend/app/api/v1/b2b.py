@@ -2870,12 +2870,26 @@ async def accept_offer_batch(
             order["offerId"] = str(order.get("offerId"))
         # Notifications are deliberately outside the transaction; notification failure
         # must not undo a committed procurement batch.
+        orders_by_offer_id = {
+            str(order.get("offerId")): order
+            for order in order_docs
+            if order.get("offerId")
+        }
         for offer, qty, _, product_index, product_line, _ in order_specs:
             try:
+                created_order = orders_by_offer_id.get(str(offer.get("_id")))
+                notification_data = {
+                    "rfqId": str(rfq_id),
+                    "type": "b2b",
+                    "batchKey": data.idempotencyKey,
+                }
+                if created_order:
+                    notification_data["orderId"] = str(created_order.get("_id"))
+                    notification_data["orderNumber"] = created_order.get("orderNumber")
                 await NotificationService.create_in_app_notification(
                     str(offer.get("farmerId")), NotificationType.ORDER, "Offer accepted! 🎉",
                     f"Your quote for {offer.get('productName')} @ ₹{offer.get('pricePerKg')}/kg was accepted.",
-                    {"rfqId": str(rfq_id), "type": "b2b", "batchKey": data.idempotencyKey},
+                    notification_data,
                     NotificationPriority.HIGH,
                 )
             except Exception:
@@ -3115,12 +3129,23 @@ async def _farmer_b2b_order_owner_ids(current_user: Dict[str, Any]) -> List[Any]
     return list(values.values())
 
 
-def _b2b_order_belongs_to_farmer(order: Dict[str, Any], owner_ids: List[Any]) -> bool:
+async def _b2b_order_belongs_to_farmer(order: Dict[str, Any], owner_ids: List[Any]) -> bool:
     allowed = {str(value) for value in owner_ids if value not in (None, "")}
-    return any(
+    if any(
         str(order.get(field) or "") in allowed
         for field in ("farmerId", "farmerUserId", "farmerProfileId", "farmerSourceId")
-    )
+    ):
+        return True
+
+    # A few early B2B order records have an incomplete/legacy farmerId. The
+    # accepted offer is the authoritative supplier relationship for that order.
+    offer_id = order.get("offerId")
+    try:
+        offer_oid = offer_id if isinstance(offer_id, ObjectId) else ObjectId(str(offer_id))
+    except Exception:
+        return False
+    offer = await offer_repo.find_one({"_id": offer_oid, "deletedAt": None})
+    return bool(offer and str(offer.get("farmerId") or "") in allowed)
 
 
 async def _enrich_order(o: Dict[str, Any]) -> None:
@@ -3250,6 +3275,33 @@ async def list_b2b_orders(current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Only business buyers and farmers can view B2B orders")
 
     orders = await order_repo.find_many(match, sort=[("startedAt", -1)], limit=200)
+    if role == "farmer":
+        # Recover orders linked to this farmer's accepted offers even when a
+        # legacy order document has a profile ID in a different owner field.
+        accepted_offers = await offer_repo.find_many(
+            {
+                "farmerId": {"$in": owner_ids},
+                "status": OFFER_ACCEPTED,
+                "deletedAt": None,
+            },
+            sort=[("updatedAt", -1)],
+            limit=200,
+        ) or []
+        accepted_offer_ids = [offer["_id"] for offer in accepted_offers if offer.get("_id")]
+        if accepted_offer_ids:
+            linked_orders = await order_repo.find_many(
+                {"offerId": {"$in": accepted_offer_ids}, "deletedAt": None},
+                sort=[("startedAt", -1)],
+                limit=200,
+            ) or []
+            orders_by_id = {str(order.get("_id")): order for order in orders}
+            for linked_order in linked_orders:
+                orders_by_id[str(linked_order.get("_id"))] = linked_order
+            orders = sorted(
+                orders_by_id.values(),
+                key=lambda order: order.get("startedAt") or datetime.min,
+                reverse=True,
+            )[:200]
     for o in orders:
         await _enrich_order(o)
     return {"success": True, "data": {"orders": orders, "count": len(orders)}}
@@ -3374,7 +3426,7 @@ async def update_order_status(
     role = current_user.get("role")
     if role == "farmer":
         owner_ids = await _farmer_b2b_order_owner_ids(current_user)
-        if not _b2b_order_belongs_to_farmer(order, owner_ids):
+        if not await _b2b_order_belongs_to_farmer(order, owner_ids):
             raise HTTPException(status_code=403, detail="Not your order")
     if role == "business" and str(order.get("businessUserId")) != str(current_user["_id"]):
         raise HTTPException(status_code=403, detail="Not your order")
