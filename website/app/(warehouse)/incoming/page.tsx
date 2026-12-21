@@ -1905,6 +1905,7 @@ export default function WarehouseIncomingPage() {
                   </div>
                   <div>
                     <p className="mb-2 text-xs font-semibold">Selected Orders Summary</p>
+                    <p className="mb-2 rounded-md border border-blue-200 bg-blue-50 p-2 text-[10px] leading-4 text-blue-900">Clicking Process opens only that fulfillment type's workflow. Your complete checked-order selection is preserved, and the other fulfillment cards remain available until their orders are processed separately.</p>
                     <div className="grid grid-cols-3 gap-1.5">
                       <div className="rounded-md border border-blue-200 bg-blue-50 p-2"><p className="text-[10px] font-semibold text-blue-900">Warehouse</p><p className="text-sm font-bold text-blue-950">{selectedBatchWarehouseGroupItems.length} selected</p><p className="text-[10px] text-blue-800">{selectedBatchWarehouseGroupItems.reduce((n:number,x:any)=>n+Number(x.quantity??x.declaredQuantity??0),0).toLocaleString()} kg</p></div>
                       <div className="rounded-md border border-emerald-200 bg-emerald-50 p-2"><p className="text-[10px] font-semibold text-emerald-900">Farmer</p><p className="text-sm font-bold text-emerald-950">{selectedBatchFarmerGroupItems.length} selected</p><p className="text-[10px] text-emerald-800">{selectedBatchFarmerGroupItems.reduce((n:number,x:any)=>n+Number(x.quantity??x.declaredQuantity??0),0).toLocaleString()} kg</p></div>
