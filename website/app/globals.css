@@ -487,20 +487,20 @@ button { -webkit-tap-highlight-color: transparent; }
     border-radius: 18px;
     box-shadow: 0 6px 20px rgba(5,100,71,.045);
   }
-  .warehouse-nav { gap: 1.35rem; }
+  .warehouse-nav { gap: .35rem; }
   .warehouse-nav section > div:first-child h2 {
     color: #82928a;
     font-size: 10px;
     letter-spacing: .11em;
   }
   .warehouse-nav-link {
-    min-height: 42px;
-    border-radius: 11px;
+    min-height: 22px;
+    border-radius: 7px;
     color: #52645b;
     font-weight: 560;
-    transition: background .16s ease, color .16s ease, transform .16s ease;
+    transition: background .16s ease, color .16s ease;
   }
-  .warehouse-nav-link:hover { background: #f0f7f2; color: #075c42; transform: translateX(2px); }
+  .warehouse-nav-link:hover { background: #f0f7f2; color: #075c42; }
   .warehouse-nav-link[aria-current="page"] {
     background: linear-gradient(105deg,#087f5b,#09976a);
     color: white;
