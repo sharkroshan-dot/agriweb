@@ -15666,10 +15666,15 @@ async def resolve_same_district_local_hub_selection(
         "deletedAt": {"$in": [None, False, ""]},
     }).sort("updatedAt", -1).to_list(length=5000)
     latest_reservation_by_order: Dict[str, Dict[str, Any]] = {}
+    selected_order_id_set = set(order_ids)
     for transfer in active_transfer_rows:
         destination_id = str(transfer.get("destinationWarehouseId") or transfer.get("localHubId") or "")
         order_ref = str(transfer.get("orderId") or transfer.get("orderNumber") or "")
         reservation_key = destination_id + ":" + order_ref
+        # Recalculating an already-selected order must not count its own
+        # existing transfer against capacity a second time.
+        if order_ref in selected_order_id_set:
+            continue
         if destination_id in hub_ids and order_ref and reservation_key not in latest_reservation_by_order:
             latest_reservation_by_order[reservation_key] = transfer
     reserved_capacity_by_hub: Dict[str, float] = {}
