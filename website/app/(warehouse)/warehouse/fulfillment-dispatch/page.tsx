@@ -354,16 +354,19 @@ export default function FulfillmentDispatchPage() {
   const [destinationCapacityAcknowledged,setDestinationCapacityAcknowledged]=useState<Record<string,boolean>>({});
   const [transferPreparationOpen,setTransferPreparationOpen]=useState(false);
   const [transferTeamByGroup,setTransferTeamByGroup]=useState<Record<string,string>>({});
+  const [b2bDeliveryPartnerByGroup,setB2bDeliveryPartnerByGroup]=useState<Record<string,string>>({});
+  const [b2bDeliveryNotesByGroup,setB2bDeliveryNotesByGroup]=useState<Record<string,string>>({});
   const [busy,setBusy]=useState("");
   const [routeCorrection,setRouteCorrection]=useState<Record<string,{address:string;locality:string;district:string;state:string;pincode:string;sourceDistrict:string}>>({});
   const farmerQuery=useQuery({queryKey:["unifiedFarmerFulfillmentTransfers"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-transfers"),refetchInterval:15000});
+  const b2bFulfillmentQuery=useQuery({queryKey:["b2b","warehouse-fulfillment"],queryFn:()=>api.get("/b2b/warehouse/fulfillment"),refetchInterval:15000,retry:1});
   const outgoingQuery=useQuery({queryKey:["unifiedWarehouseOutgoing"],queryFn:async()=>{const first=await api.get("/warehouse/me/outgoing",{params:{page:1,limit:100}});const payload=first?.data||first;const pagination=payload?.pagination||{};const pages=Math.min(Number(pagination.totalPages||1),10);const rest=await Promise.all(Array.from({length:Math.max(0,pages-1)},(_,i)=>api.get("/warehouse/me/outgoing",{params:{page:i+2,limit:100}})));return {data:{outgoing:[...(payload?.outgoing||[]),...rest.flatMap((r:any)=>(r?.data||r)?.outgoing||[])],pagination}};},refetchInterval:20000});
   const teamsQuery=useQuery({queryKey:["unifiedFulfillmentPickupTeams"],queryFn:()=>api.get("/warehouse/me/pickup-team/members"),refetchInterval:30000});
   const hubsQuery=useQuery({queryKey:["unifiedFulfillmentLocalHubs"],queryFn:()=>api.get("/warehouse/me/local-hubs"),refetchInterval:30000});
   const destinationWarehousesQuery=useQuery({queryKey:["activeDestinationWarehouses"],queryFn:()=>api.get("/warehouse/me/destination-warehouses"),refetchInterval:30000});
   const destinationWarehouses=(destinationWarehousesQuery.data?.data?.warehouses||destinationWarehousesQuery.data?.warehouses||[]).filter((w:any)=>w.isActive&&w.district);
   const consolidationQuery=useQuery({queryKey:["unifiedFarmerConsolidations"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-consolidations"),refetchInterval:20000});
-  const teams=(teamsQuery.data?.data?.members||[]).map((m:any)=>({id:String(m.deliveryPartnerId||m.id||m._id),name:m.name||m.partnerName||m.firstName||"Delivery partner",vehicle:m.vehicleType||m.vehicle||"Vehicle",vehicleNumber:m.vehicleNumber||m.vehicleRegistrationNumber||m.registrationNumber||"",capacity:Number(m.capacity||m.vehicleCapacity||0)}));
+  const teams=(teamsQuery.data?.data?.members||[]).map((m:any)=>({id:String(m.deliveryPartnerId||m.id||m._id),name:m.name||m.partnerName||m.firstName||"Delivery partner",vehicle:m.vehicleType||m.vehicle||"Vehicle",vehicleNumber:m.vehicleNumber||m.vehicleRegistrationNumber||m.registrationNumber||"",capacity:Number(m.capacityKg||m.vehicleCapacityKg||m.capacity||m.vehicleCapacity||m.maxCapacityKg||0)}));
   const hubs=hubsQuery.data?.data?.hubs||hubsQuery.data?.hubs||[];
   const getRecommendedHub=(order:any)=>recommendedLocalHub(order,hubs);
   const getSelectedHubId=(order:any)=>hubByOrder[order.id]||String(getRecommendedHub(order)?.id||getRecommendedHub(order)?._id||"");
@@ -372,6 +375,60 @@ export default function FulfillmentDispatchPage() {
   const consolidationRows=consolidationQuery.data?.data?.consolidations||consolidationQuery.data?.consolidations||[];
   const farmerRows=farmerQuery.data?.data?.transfers||farmerQuery.data?.transfers||[];
   const outgoingRows=outgoingQuery.data?.data?.outgoing||[];
+  const b2bFulfillmentOrders=(b2bFulfillmentQuery.data?.data?.orders||b2bFulfillmentQuery.data?.orders||[])
+    .map((order:any)=>({...order,id:String(order.id||order._id||"")}));
+  const b2bBusinessDeliveryGroups=useMemo(()=>{
+    const grouped=new Map<string,any[]>();
+    for(const order of b2bFulfillmentOrders){
+      const status=norm(order.status);
+      const route=norm(order.fulfillmentRoute||order.deliveryType);
+      const isFinalDeliveryInTransit=status==="in_transit"&&Boolean(order.finalDeliveryPartner||order.finalDeliveryAssignedAt);
+      const destinationReceived=status==="destination_warehouse_received";
+      const directWarehouseReady=status==="warehouse_received"
+        && ["nearby_single_farmer","nearby_multi_farmer"].includes(route)
+        && norm(order.warehouseQualityCheck||order.qualityCheck)==="passed";
+      const destinationQualityPassed=norm(order.destinationQualityCheck)==="passed";
+      const consolidationCompleted=Boolean(order.consolidationCompletedAt)
+        || ["consolidated","completed"].includes(norm(order.consolidationStatus));
+      const requiresConsolidation=(route==="long_distance"||route==="nearby_multi_farmer")
+        && Number(order.b2bFarmerCount||1)>1;
+      const readyForFinalDelivery=(
+        (destinationReceived&&destinationQualityPassed)||directWarehouseReady
+      )&&(!requiresConsolidation||consolidationCompleted);
+      if(!readyForFinalDelivery&&!isFinalDeliveryInTransit)continue;
+      const buyerId=String(order.businessUserId||order.businessInfo?.id||order.businessId||"");
+      const rfqId=String(order.rfqId||order.rfqNumber||order.orderNumber||order.id);
+      const destinationId=String(order.destinationWarehouseId||order.sourceWarehouseId||order.warehouseId||"");
+      const deliveryDate=String(order.scheduledDeliveryDate||order.deliveryDeadline||order.requiredDate||"").slice(0,10);
+      const key=[buyerId,rfqId,destinationId,deliveryDate].join("|");
+      grouped.set(key,[...(grouped.get(key)||[]),{...order,readyForFinalDelivery:readyForFinalDelivery&&!isFinalDeliveryInTransit,isFinalDeliveryInTransit}]);
+    }
+    return [...grouped.entries()].map(([key,rows])=>{
+      const sorted=rows.slice().sort((a:any,b:any)=>String(a.orderNumber||a.id).localeCompare(String(b.orderNumber||b.id)));
+      const first=sorted[0];
+      const readyOrders=sorted.filter((row:any)=>row.readyForFinalDelivery);
+      const inTransitOrders=sorted.filter((row:any)=>row.isFinalDeliveryInTransit);
+      const totalQuantity=sorted.reduce((sum:number,row:any)=>sum+Number(row.packedQuantityKg||row.destinationReceivedQuantityKg||row.quantityKg||row.quantity||0),0);
+      const pendingQuantity=readyOrders.reduce((sum:number,row:any)=>sum+Number(row.packedQuantityKg||row.destinationReceivedQuantityKg||row.quantityKg||row.quantity||0),0);
+      const products=[...new Set(sorted.map((row:any)=>row.productName||row.items?.[0]?.productName).filter(Boolean))];
+      return {
+        key,
+        buyerName:first.businessInfo?.businessName||first.businessName||first.buyerName||"Business buyer",
+        rfqReference:first.rfqNumber||first.rfqId||"RFQ reference unavailable",
+        destinationWarehouseName:first.destinationWarehouseName||first.sourceWarehouseName||first.currentWarehouseName||"Current warehouse",
+        deliveryAddress:getDeliveryAddress(first)||"Delivery address not recorded",
+        deliveryDeadline:first.deliveryDeadline||first.requiredDate||first.scheduledDeliveryDate||null,
+        deliveryTimeSlot:first.deliveryTimeSlot||first.timeSlot||"",
+        orders:sorted,
+        readyOrders,
+        inTransitOrders,
+        totalQuantity,
+        pendingQuantity,
+        products,
+        alreadyAssignedPartner:inTransitOrders[0]?.finalDeliveryPartnerName||inTransitOrders[0]?.finalDeliveryPartner||"",
+      };
+    }).sort((a:any,b:any)=>String(a.deliveryDeadline||"").localeCompare(String(b.deliveryDeadline||"")));
+  },[b2bFulfillmentOrders]);
   const orders=useMemo(()=>{const farmer=farmerRows.filter((row:any)=>!isBusinessFulfillmentOrder(row)).map((row:any)=>{const detail=consolidationRows.find((x:any)=>String(x.orderId||x.requestId||"")===String(row.orderId||row.id||""));return normalizeFarmer({...row,...(detail?{consolidationLegs:detail.consolidationLegs||[],consolidationStatus:detail.consolidationStatus||row.consolidationStatus,allConsolidationLegsReceived:detail.allConsolidationLegsReceived,canDispatchToConsolidation:detail.canDispatchToConsolidation,isConsolidationWarehouse:detail.isConsolidationWarehouse,productPortions:detail.productPortions||row.productPortions,consolidation:detail.consolidation||row.consolidation}: {})});});const grouped=new Map<string,any>();for(const line of outgoingRows){if(isBusinessFulfillmentOrder(line)||isFarmerFulfillmentOrder(line))continue;// Farmer-packed rows are owned by the dedicated transfer feed; outgoing copies are not dispatch orders.
 // Prefer the human order number because legacy outgoing rows can carry
 // different row/order references for the same customer order.
@@ -452,7 +509,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   // Source tabs follow route, status and search filters, but exclude sourceFilter itself.
   const sourceSectionBase=useMemo(()=>{const q=search.trim().toLowerCase();return orders.filter((o:any)=>(activeRoute==="all"||o.route===activeRoute)&&(activeStage==="All"||o.dispatchStatus===activeStage)&&(!q||[o.orderNumber,o.customerName,o.district,o.destinationGroup,o.itemSummary,o.currentStatus].some(v=>String(v||"").toLowerCase().includes(q))));},[orders,activeRoute,activeStage,search]);
   const groups=useMemo(()=>{const m=new Map<string,any[]>();filtered.forEach((o:any)=>m.set(o.destinationGroup,[...(m.get(o.destinationGroup)||[]),o]));return [...m.entries()].sort((a,b)=>a[0].localeCompare(b[0]));},[filtered]);
-  const refresh=()=>Promise.all([farmerQuery.refetch(),outgoingQuery.refetch(),teamsQuery.refetch(),hubsQuery.refetch(),consolidationQuery.refetch(),destinationWarehousesQuery.refetch()]);
+  const refresh=()=>Promise.all([farmerQuery.refetch(),outgoingQuery.refetch(),teamsQuery.refetch(),hubsQuery.refetch(),consolidationQuery.refetch(),destinationWarehousesQuery.refetch(),b2bFulfillmentQuery.refetch()]);
   const toggleGroup=(name:string)=>setExpanded(v=>v.includes(name)?v.filter(x=>x!==name):[...v,name]);
   const setWorking=(key:string)=>setBusy(key);
   const act=async(order:any,action:string)=>{
@@ -888,12 +945,42 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     // the next stage (pickup-team assignment) immediately after refresh.
     setWorking("");await refresh();
   };
-  const loading=farmerQuery.isLoading||outgoingQuery.isLoading||consolidationQuery.isLoading||destinationWarehousesQuery.isLoading;
+  const dispatchB2BBusinessDelivery=async(group:any)=>{
+    const partnerId=String(b2bDeliveryPartnerByGroup[group.key]||"");
+    const team=teams.find((entry:any)=>entry.id===partnerId);
+    if(!group.readyOrders.length){toast.error("There are no unassigned B2B portions ready for final delivery.");return;}
+    if(!team){toast.error("Select an approved final-delivery partner for this destination warehouse.");return;}
+    if(!(Number(team.capacity||0)>0)||Number(team.capacity)<Number(group.pendingQuantity||0)){
+      toast.error("The selected delivery partner's registered vehicle capacity is insufficient for the remaining B2B quantity.");
+      return;
+    }
+    setWorking("b2b-delivery:"+group.key);
+    let dispatched=0;
+    const failures:string[]=[];
+    for(const order of group.readyOrders){
+      try{
+        await api.put("/b2b/warehouse/fulfillment/"+encodeURIComponent(order.id),{
+          action:"dispatch_to_buyer",
+          deliveryPartner:partnerId,
+          notes:b2bDeliveryNotesByGroup[group.key]||"Final business delivery assigned from Fulfillment & Dispatch.",
+        });
+        dispatched++;
+      }catch(error:any){
+        const detail=error?.response?.data?.detail||error?.message||"Final delivery assignment failed";
+        failures.push((order.orderNumber||order.id)+": "+String(detail));
+      }
+    }
+    if(dispatched)toast.success("Assigned final delivery partner "+team.name+" and dispatched "+dispatched+" B2B portion(s) for "+group.rfqReference+".");
+    if(failures.length)toast.error("Some B2B portions were not dispatched: "+failures.slice(0,3).join("; "));
+    setWorking("");
+    await b2bFulfillmentQuery.refetch();
+  };
+  const loading=farmerQuery.isLoading||outgoingQuery.isLoading||consolidationQuery.isLoading||destinationWarehousesQuery.isLoading||b2bFulfillmentQuery.isLoading;
   return <div className="fulfillment-dispatch-page mx-auto w-full max-w-[1700px] space-y-3 pb-8">
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-700"><Truck className="h-7 w-7"/></div><div className="min-w-0"><h1 className="text-2xl font-bold tracking-tight text-slate-950">Fulfillment &amp; Dispatch</h1><p className="text-sm text-slate-600">Manage farmer fulfillment, warehouse transfers and customer deliveries.</p></div></div>
-        <div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={()=>refresh()} disabled={farmerQuery.isFetching||outgoingQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button><Button variant="outline" onClick={()=>toast("Select an order to view its route-specific steps and available actions.")}><CheckCircle2 className="mr-2 h-4 w-4"/>Workflow Guide</Button></div>
+        <div className="flex flex-wrap items-center gap-2"><Button variant="outline" onClick={()=>refresh()} disabled={farmerQuery.isFetching||outgoingQuery.isFetching||b2bFulfillmentQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button><Button variant="outline" onClick={()=>toast("Select an order to view its route-specific steps and available actions.")}><CheckCircle2 className="mr-2 h-4 w-4"/>Workflow Guide</Button></div>
       </div>
     </div>
 
@@ -908,6 +995,51 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       <Card className="fulfillment-summary-card border-green-200 bg-green-50/50"><CardContent className="flex h-full min-h-[104px] items-center gap-2 p-3"><div className="rounded-full bg-green-100 p-2.5 text-green-700"><CheckCircle2 className="h-5 w-5"/></div><div><p className="text-xs text-slate-600">Delivered</p><p className="mt-1 text-2xl font-bold">{stageCounts["Delivered"]||0}</p></div></CardContent></Card>
       <Card className="fulfillment-summary-card border-red-200 bg-red-50/50"><CardContent className="flex h-full min-h-[104px] items-center gap-2 p-3"><div className="rounded-full bg-red-100 p-2.5 text-red-700"><AlertTriangle className="h-5 w-5"/></div><div><p className="text-xs text-red-800">Needs Attention</p><p className="mt-1 text-2xl font-bold">{routeCounts.route_review}</p></div></CardContent></Card>
     </div>
+
+    <Card className="overflow-hidden border-violet-200">
+      <CardContent className="space-y-4 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <span className="rounded-xl bg-violet-50 p-2.5 text-violet-700"><Warehouse className="h-5 w-5"/></span>
+            <div><h2 className="text-lg font-bold text-slate-950">B2B Business Deliveries</h2><p className="text-xs text-slate-600">Final delivery only · orders appear after destination receipt, destination quality and required consolidation are complete.</p></div>
+          </div>
+          <div className="flex items-center gap-2"><Badge variant="outline">{b2bBusinessDeliveryGroups.length} RFQ group(s)</Badge><Button size="sm" variant="outline" onClick={()=>b2bFulfillmentQuery.refetch()} disabled={b2bFulfillmentQuery.isFetching}><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Refresh B2B</Button></div>
+        </div>
+        {b2bFulfillmentQuery.isLoading?<p className="rounded-lg border border-dashed p-5 text-center text-sm text-slate-500">Loading B2B business deliveries…</p>
+          :b2bFulfillmentQuery.isError?<p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Could not load B2B deliveries. Check warehouse access to the B2B fulfillment queue, then refresh.</p>
+          :b2bBusinessDeliveryGroups.length===0?<p className="rounded-lg border border-dashed border-slate-200 p-5 text-center text-sm text-slate-500">No B2B orders are ready for final delivery. Orders still awaiting transfer, destination quality or consolidation remain in their respective workflows.</p>
+          :<div className="space-y-3">
+            {b2bBusinessDeliveryGroups.map((group:any)=>(
+              <div key={group.key} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.85fr)]">
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-slate-950">{group.buyerName}</p><p className="text-xs text-slate-500">{group.rfqReference} · {group.orders.length} B2B portion(s)</p></div><Badge variant={group.readyOrders.length?"success":"outline"}>{group.readyOrders.length?group.readyOrders.length+" ready for delivery":"Delivery in transit"}</Badge></div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="rounded-lg bg-slate-50 p-2"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Destination warehouse</p><p className="mt-1 text-sm font-semibold text-slate-900">{group.destinationWarehouseName}</p></div>
+                    <div className="rounded-lg bg-slate-50 p-2"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Business delivery</p><p className="mt-1 text-sm font-semibold text-slate-900">{group.deliveryDeadline?new Date(group.deliveryDeadline).toLocaleDateString("en-IN"):"Date not recorded"} {group.deliveryTimeSlot?"· "+group.deliveryTimeSlot:""}</p></div>
+                  </div>
+                  <div className="rounded-lg border border-slate-100 p-2"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Orders & products</p>{group.orders.map((order:any)=><div key={order.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-1.5 text-xs"><span className="font-semibold text-slate-800">{order.orderNumber||"B2B order"} · {order.productName||order.items?.[0]?.productName||"Produce"}</span><span className="text-slate-600">{Number(order.packedQuantityKg||order.destinationReceivedQuantityKg||order.quantityKg||order.quantity||0)} kg · {order.isFinalDeliveryInTransit?"In transit": "Ready"}</span></div>)}</div>
+                  <p className="text-xs text-slate-600">Delivery address: {group.deliveryAddress}</p>
+                  {group.inTransitOrders.length>0&&<p className="rounded-md border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">{group.inTransitOrders.length} portion(s) already assigned to {group.alreadyAssignedPartner||"a delivery partner"} and in final delivery transit.</p>}
+                </div>
+                <div className="space-y-2 rounded-lg border border-violet-100 bg-violet-50/40 p-3">
+                  <p className="text-xs font-bold uppercase tracking-wide text-violet-950">Final delivery operation</p>
+                  {group.readyOrders.length>0?<>
+                    <label className="block text-xs font-semibold text-slate-800">Approved delivery partner</label>
+                    <select className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm" value={b2bDeliveryPartnerByGroup[group.key]||""} onChange={e=>setB2bDeliveryPartnerByGroup(old=>({...old,[group.key]:e.target.value}))}>
+                      <option value="">{teams.length?"Select registered delivery team":"No approved team with vehicle capacity is available"}</option>
+                      {teams.map((team:any)=><option key={team.id} value={team.id}>{team.name} · {team.vehicleNumber||team.vehicle} · {team.capacity} kg</option>)}
+                    </select>
+                    <label className="block text-xs font-semibold text-slate-800">Delivery notes (optional)</label>
+                    <Input className="h-10 bg-white" value={b2bDeliveryNotesByGroup[group.key]||""} onChange={e=>setB2bDeliveryNotesByGroup(old=>({...old,[group.key]:e.target.value}))} placeholder="Instructions for the final delivery partner"/>
+                    <p className="text-xs text-slate-600">Remaining quantity: <strong>{group.pendingQuantity} kg</strong>. The same selected partner is assigned to all remaining portions in this RFQ group.</p>
+                    <Button className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy||!b2bDeliveryPartnerByGroup[group.key]||!teams.some((team:any)=>team.id===b2bDeliveryPartnerByGroup[group.key])} onClick={()=>dispatchB2BBusinessDelivery(group)}><Truck className="mr-2 h-4 w-4"/>Assign Final Delivery Team &amp; Dispatch</Button>
+                  </>:<p className="rounded-md border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">All visible portions have already been assigned. Track final delivery progress here; do not create another assignment.</p>}
+                </div>
+              </div>
+            ))}
+          </div>}
+      </CardContent>
+    </Card>
 
     <div className="grid min-w-0 items-stretch gap-3 xl:grid-cols-[minmax(250px,0.88fr)_minmax(0,1.85fr)_minmax(330px,1.12fr)] 2xl:grid-cols-[minmax(270px,0.88fr)_minmax(0,1.85fr)_minmax(360px,1.12fr)]">
       <Card className="min-w-0 overflow-hidden xl:min-h-[680px]"><CardContent className="space-y-3 p-4 xl:max-h-[760px] xl:overflow-y-auto">
