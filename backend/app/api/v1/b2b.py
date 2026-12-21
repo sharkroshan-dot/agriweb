@@ -7147,17 +7147,70 @@ async def _build_grouped_b2b_invoice_snapshot(
     if len(identities) != 1 or not (identity[1] and identity[2] and identity[3]):
         raise HTTPException(status_code=409, detail="These orders do not belong to the same consolidated buyer RFQ and delivery")
 
-    buyer_profile = await profile_repo.find_one({"_id": orders[0].get("businessProfileId")}) if orders[0].get("businessProfileId") else None
+    # Resolve the original RFQ and profile using the same ObjectId types used
+    # by RFQ/profile creation. Legacy records may still store string IDs, so
+    # support both shapes without losing the authoritative RFQ delivery data.
+    raw_rfq_id = orders[0].get("rfqId")
+    try:
+        rfq_oid = raw_rfq_id if isinstance(raw_rfq_id, ObjectId) else ObjectId(str(raw_rfq_id))
+    except Exception:
+        rfq_oid = None
+    rfq = await rfq_repo.find_one({
+        "_id": rfq_oid,
+        "businessUserId": buyer_oid,
+        "deletedAt": None,
+    }) if rfq_oid else None
+    if not rfq and raw_rfq_id:
+        rfq = await rfq_repo.find_one({"_id": raw_rfq_id, "businessUserId": buyer_oid, "deletedAt": None})
+
+    profile_id = orders[0].get("businessProfileId") or (rfq or {}).get("businessProfileId")
+    if isinstance(profile_id, str) and ObjectId.is_valid(profile_id):
+        profile_id = ObjectId(profile_id)
+    buyer_profile = await profile_repo.find_one({"_id": profile_id, "deletedAt": None}) if profile_id else None
     if not buyer_profile:
-        buyer_profile = await profile_repo.find_one({"userId": str(current_user.get("_id") or "")})
+        buyer_profile = await profile_repo.find_one({
+            "userId": {"$in": [buyer_oid, str(buyer_oid)]},
+            "deletedAt": None,
+        })
     if not buyer_profile:
         buyer_profile = {}
+
+    try:
+        buyer_user = await user_repository.get_by_id(str(buyer_oid)) or {}
+    except Exception:
+        buyer_user = {}
 
     snapshots: List[Dict[str, Any]] = []
     for order in orders:
         farmer = await farmer_repository.find_one({"userId": str(order.get("farmerId") or "")}) or {}
         farmer_user = await user_repository.get_by_id(str(order.get("farmerId") or ""))
         snapshot = _build_b2b_invoice_snapshot(order, buyer_profile, farmer)
+        # Older B2B order rows may contain only part of the RFQ destination
+        # snapshot. The original RFQ is authoritative for the delivery details.
+        address_value = (
+            order.get("deliveryAddress")
+            or order.get("shippingAddress")
+            or (rfq or {}).get("deliveryAddress")
+            or {}
+        )
+        if isinstance(address_value, dict):
+            snapshot["deliveryAddress"] = address_value
+        elif str(address_value or "").strip():
+            snapshot["deliveryAddress"] = {"address": str(address_value).strip()}
+        else:
+            snapshot["deliveryAddress"] = {}
+        snapshot["deliveryCity"] = order.get("deliveryCity") or (rfq or {}).get("deliveryCity")
+        snapshot["deliveryState"] = order.get("deliveryState") or (rfq or {}).get("deliveryState")
+        snapshot["deliveryDistrict"] = order.get("deliveryDistrict") or (rfq or {}).get("deliveryDistrict")
+        snapshot["deliveryLocation"] = order.get("deliveryLocation") or (rfq or {}).get("deliveryLocation")
+        snapshot["deliveryDate"] = (
+            order.get("scheduledDeliveryDate")
+            or order.get("requiredDate")
+            or order.get("deliveryDeadline")
+            or (rfq or {}).get("requiredDate")
+            or (rfq or {}).get("scheduleStartDate")
+        )
+        snapshot["deliveryTimeSlot"] = order.get("deliveryTimeSlot") or (rfq or {}).get("deliveryTimeSlot")
         snapshot["farmerContact"] = (farmer_user or {}).get("phone") or farmer.get("contactNumber") or ""
         snapshot["farmerLocation"] = " · ".join(filter(None, [
             farmer.get("village") or farmer.get("addressLine1"),
@@ -7188,32 +7241,82 @@ async def _build_grouped_b2b_invoice_snapshot(
     delivery_methods = sorted({str(snapshot.get("deliveryMethod") or "—").replace("_", " ") for snapshot in snapshots})
     supplier_names = list(dict.fromkeys(item["supplierName"] for item in items))
     order_numbers = [snapshot.get("orderNumber") for snapshot in snapshots]
-    rfq_number = str(orders[0].get("rfqNumber") or orders[0].get("rfqReference") or orders[0].get("rfqId") or "")
-    rfq_suffix = re.sub(r"[^A-Za-z0-9]", "", rfq_number or str(orders[0].get("rfqId") or ""))[-10:].upper()
+    raw_rfq_number = (
+        (rfq or {}).get("rfqNumber")
+        or orders[0].get("rfqNumber")
+        or orders[0].get("rfqReference")
+    )
+    raw_rfq_number = str(raw_rfq_number or "").strip()
+    if not raw_rfq_number:
+        raw_rfq_number = "RFQ-" + str(raw_rfq_id or "")[-6:].upper()
+    rfq_suffix = re.sub(r"[^A-Za-z0-9]", "", raw_rfq_number)[-16:].upper()
     issued_values = [snapshot.get("issuedAt") for snapshot in snapshots if snapshot.get("issuedAt")]
     issued_at = max(
         issued_values,
         key=lambda value: value.isoformat() if isinstance(value, datetime) else str(value),
     ) if issued_values else datetime.utcnow()
 
+    buyer_name = (
+        buyer_profile.get("businessName")
+        or buyer_profile.get("companyName")
+        or (rfq or {}).get("businessName")
+        or buyer_user.get("businessName")
+        or buyer_user.get("name")
+        or "Business"
+    )
+    buyer_city = buyer_profile.get("city") or buyer_profile.get("town") or ""
+    buyer_district = buyer_profile.get("district") or ""
+    buyer_state = buyer_profile.get("state") or ""
+    buyer_address = buyer_profile.get("address") or buyer_profile.get("businessAddress") or ""
+    buyer_phone = buyer_profile.get("phone") or buyer_profile.get("contactNumber") or buyer_user.get("phone") or ""
+    buyer_email = buyer_user.get("email") or buyer_profile.get("email") or ""
+    buyer_contact_person = buyer_profile.get("contactPerson") or buyer_user.get("name") or ""
+    buyer_info = {
+        "name": buyer_name,
+        "type": buyer_profile.get("businessType"),
+        "gstin": buyer_profile.get("gstin") or buyer_profile.get("GSTIN"),
+        "contactPerson": buyer_contact_person,
+        "phone": buyer_phone,
+        "email": buyer_email,
+        "address": buyer_address,
+        "city": buyer_city,
+        "district": buyer_district,
+        "state": buyer_state,
+    }
+    first_delivery = first.get("deliveryAddress") or {}
+    if not isinstance(first_delivery, dict):
+        first_delivery = {"address": str(first_delivery)}
+    location = first.get("deliveryLocation") or {}
+    delivery_date = first.get("deliveryDate")
+    delivery_slot = first.get("deliveryTimeSlot") or ""
+
     return {
         "isConsolidated": True,
         "invoiceType": "Consolidated B2B procurement statement",
         "invoiceNumber": f"INV-GROUP-{rfq_suffix or 'B2B'}",
-        "orderNumber": f"RFQ {rfq_suffix or 'B2B'} · {', '.join(order_numbers)}",
+        "rfqNumber": raw_rfq_number,
+        "orderNumber": f"{raw_rfq_number} · {', '.join(order_numbers)}",
         "orderNumbers": order_numbers,
         "originalInvoices": [snapshot.get("invoiceNumber") for snapshot in snapshots],
         "issuedAt": issued_at,
         "invoiceIssuedAtEstimated": any(bool(snapshot.get("invoiceIssuedAtEstimated")) for snapshot in snapshots),
-        "buyer": first.get("buyer") or {},
+        "buyer": buyer_info,
         "seller": {"name": "Multiple suppliers", "gstin": ""},
         "supplierNames": supplier_names,
         "farmName": "Multiple suppliers",
         "farmerContact": "",
         "farmerLocation": "",
-        "buyerName": first.get("buyerName") or first.get("buyer", {}).get("name") or "Business",
-        "buyerContact": (current_user or {}).get("phone") or (current_user or {}).get("email") or "",
-        "buyerLocation": first.get("buyerLocation") or "",
+        "buyerName": buyer_name,
+        "buyerContact": " · ".join(filter(None, [
+            buyer_contact_person,
+            buyer_phone,
+            buyer_email,
+        ])),
+        "buyerLocation": " · ".join(filter(None, [buyer_address, buyer_city, buyer_district, buyer_state])),
+        "buyerAddress": buyer_address,
+        "buyerPhone": buyer_phone,
+        "buyerEmail": buyer_email,
+        "buyerContactPerson": buyer_contact_person,
         "items": items,
         "productName": "Multiple products",
         "quantityKg": round(quantities, 2),
@@ -7231,9 +7334,19 @@ async def _build_grouped_b2b_invoice_snapshot(
         "paymentTerms": first.get("paymentTerms"),
         "advanceAmount": sum_field("advanceAmount"),
         "paymentTransactionId": ", ".join(filter(None, [snapshot.get("paymentTransactionId") for snapshot in snapshots])),
-        "deliveryAddress": first.get("deliveryAddress") or {},
+        "deliveryAddress": first_delivery,
+        "deliveryAddressText": first_delivery.get("address") or ", ".join(filter(None, [
+            first_delivery.get("addressLine1"),
+            first_delivery.get("addressLine2"),
+            first_delivery.get("locality"),
+            first_delivery.get("landmark"),
+        ])),
         "deliveryCity": first.get("deliveryCity"),
+        "deliveryDistrict": first.get("deliveryDistrict"),
         "deliveryState": first.get("deliveryState"),
+        "deliveryLocation": location,
+        "deliveryDate": delivery_date,
+        "deliveryTimeSlot": delivery_slot,
         "deliveryMethod": delivery_methods[0] if len(delivery_methods) == 1 else "multiple",
         "status": ORDER_COMPLETED,
         "notes": "Consolidated buyer-facing procurement statement for original B2B orders: " + ", ".join(order_numbers)
