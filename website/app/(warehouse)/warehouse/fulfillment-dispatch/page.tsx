@@ -370,11 +370,13 @@ export default function FulfillmentDispatchPage() {
   const b2bFulfillmentQuery=useQuery({queryKey:["b2b","warehouse-fulfillment"],queryFn:()=>api.get("/b2b/warehouse/fulfillment"),refetchInterval:15000,retry:1});
   const outgoingQuery=useQuery({queryKey:["unifiedWarehouseOutgoing"],queryFn:async()=>{const first=await api.get("/warehouse/me/outgoing",{params:{page:1,limit:100}});const payload=first?.data||first;const pagination=payload?.pagination||{};const pages=Math.min(Number(pagination.totalPages||1),10);const rest=await Promise.all(Array.from({length:Math.max(0,pages-1)},(_,i)=>api.get("/warehouse/me/outgoing",{params:{page:i+2,limit:100}})));return {data:{outgoing:[...(payload?.outgoing||[]),...rest.flatMap((r:any)=>(r?.data||r)?.outgoing||[])],pagination}};},refetchInterval:20000});
   const teamsQuery=useQuery({queryKey:["unifiedFulfillmentPickupTeams"],queryFn:()=>api.get("/warehouse/me/pickup-team/members"),refetchInterval:30000});
+  const localHubPartnersQuery=useQuery({queryKey:["verifiedAvailableLocalHubTransferPartners"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-warehouse-transfers/available-partners"),refetchInterval:30000});
   const hubsQuery=useQuery({queryKey:["unifiedFulfillmentLocalHubs"],queryFn:()=>api.get("/warehouse/me/local-hubs"),refetchInterval:30000});
   const destinationWarehousesQuery=useQuery({queryKey:["activeDestinationWarehouses"],queryFn:()=>api.get("/warehouse/me/destination-warehouses"),refetchInterval:30000});
   const destinationWarehouses=(destinationWarehousesQuery.data?.data?.warehouses||destinationWarehousesQuery.data?.warehouses||[]).filter((w:any)=>w.isActive&&w.district);
   const consolidationQuery=useQuery({queryKey:["unifiedFarmerConsolidations"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-consolidations"),refetchInterval:20000});
   const teams=(teamsQuery.data?.data?.members||[]).map((m:any)=>({id:String(m.deliveryPartnerId||m.id||m._id),name:m.name||m.partnerName||m.firstName||"Delivery partner",vehicle:m.vehicleType||m.vehicle||"Vehicle",vehicleNumber:m.vehicleNumber||m.vehicleRegistrationNumber||m.registrationNumber||"",capacity:Number(m.capacityKg||m.vehicleCapacityKg||m.capacity||m.vehicleCapacity||m.maxCapacityKg||0)}));
+  const localHubTeams=(localHubPartnersQuery.data?.data?.data||localHubPartnersQuery.data?.data||[]).filter((partner:any)=>partner.isAvailable!==false).map((partner:any)=>({id:String(partner.id||""),name:partner.name||"Delivery partner",vehicle:partner.vehicleType||"Vehicle",vehicleNumber:partner.vehicleNumber||"",capacity:Number(partner.vehicleCapacity||0)}));
   const hubs=hubsQuery.data?.data?.hubs||hubsQuery.data?.hubs||[];
   const getRecommendedHub=(order:any)=>recommendedLocalHub(order,hubs);
   const getSelectedHubId=(order:any)=>hubByOrder[order.id]||String(getRecommendedHub(order)?.id||getRecommendedHub(order)?._id||"");
@@ -910,7 +912,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     }
     const partnerId=partnerByOrder[localHubOrders[0].id];
     if(!partnerId){toast.error("Select an approved Local Hub pickup partner first");return;}
-    const team=teams.find((item:any)=>item.id===partnerId);
+    const team=localHubTeams.find((item:any)=>item.id===partnerId);
     const totalQuantity=localHubOrders.reduce((sum:number,o:any)=>sum+orderQuantity(o),0);
     if(!team||Number(team.capacity||0)<totalQuantity){toast.error("The selected pickup partner does not have enough vehicle capacity for the selected orders");return;}
     setWorking("assign-local-hub-partner");
@@ -992,7 +994,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       const hubId=String(group.hubId||"");
       const orderIds=(group.orders||[]).map((order:any)=>String(order.orderId||"")).filter(Boolean);
       const partnerId=String(localHubBatchPartnerByGroup[hubId]||"");
-      const team=teams.find((item:any)=>item.id===partnerId);
+      const team=localHubTeams.find((item:any)=>item.id===partnerId);
       if(!hubId||!orderIds.length||!team){
         failures.push({hubName:group.hubName||"Local Hub",reason:"A valid hub, order list or pickup partner is missing."});
         continue;
@@ -1279,7 +1281,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                 {localHubBatchGroups.map((group:any,index:number)=>{
                   const hubId=String(group.hubId||"");
                   const selectedPartnerId=localHubBatchPartnerByGroup[hubId]||"";
-                  const eligibleTeams=teams.filter((team:any)=>Number(team.capacity||0)>=Number(group.totalQuantity||0));
+                  const eligibleTeams=localHubTeams.filter((team:any)=>Number(team.capacity||0)>=Number(group.totalQuantity||0));
                   const team=eligibleTeams.find((entry:any)=>entry.id===selectedPartnerId);
                   const distances=(group.orders||[]).map((order:any)=>Number(order.distanceKm)).filter((distance:number)=>Number.isFinite(distance)&&distance>=0);
                   const averageDistance=distances.length?distances.reduce((sum:number,d:number)=>sum+d,0)/distances.length:null;
