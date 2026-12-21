@@ -449,6 +449,7 @@ export default function DeliveryPickupRoutesPage() {
   const [partnerApproximateLocation, setPartnerApproximateLocation] = useState<{lat:number;lng:number;accuracy:number;timestamp:number} | null>(null);
   const [sourceNavigationOpened, setSourceNavigationOpened] = useState(false);
   const [sourceGpsCheckBusy, setSourceGpsCheckBusy] = useState(false);
+  const [partnerLocationRequestBusy, setPartnerLocationRequestBusy] = useState(false);
   const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
   const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
   const lastWarehouseLocationSentAt = useRef(0);
@@ -1225,17 +1226,17 @@ export default function DeliveryPickupRoutesPage() {
         params: { latitude: freshPoint.lat, longitude: freshPoint.lng, accuracy: freshPoint.accuracy },
       }).catch((error: any) => console.warn("Unable to sync live transfer location", error));
     }, error => {
-      setPartnerLiveLocation(null);
-      setPartnerApproximateLocation(null);
+      // A failed background watch must not erase a location obtained by the
+      // explicit user action. The freshness timer below removes stale markers.
       const message = error.code === 1
-        ? "Location permission denied — allow location access in the browser"
+        ? "Location permission denied — allow location access in Edge site permissions"
         : error.code === 2
-          ? "Device location unavailable"
+          ? "Device location unavailable — try Get Current Location or check Windows Location Services"
           : error.code === 3
-            ? "GPS request timed out"
-            : "GPS unavailable";
+            ? "Background GPS timed out — use Get Current Location to retry"
+            : "Background GPS update failed — use Get Current Location to retry";
       setPartnerLocationStatus(message);
-      console.warn("Live location unavailable", error.message);
+      console.warn("Live location unavailable", {code:error.code,message:error.message});
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
     return () => navigator.geolocation.clearWatch(watch);
   }, [routeView, warehouseTransfers.length]);
@@ -1250,9 +1251,9 @@ export default function DeliveryPickupRoutesPage() {
         setPartnerLiveLocation(null);
         setPartnerLocationStatus("Live GPS fix expired. Waiting for a fresh position…");
       }
-      if (partnerApproximateLocation && now - partnerApproximateLocation.timestamp > 30000) {
+      if (partnerApproximateLocation && now - partnerApproximateLocation.timestamp > 120000) {
         setPartnerApproximateLocation(null);
-        setPartnerLocationStatus("Device location expired. Waiting for a fresh position…");
+        setPartnerLocationStatus("Approximate device location expired. Use Get Current Location to refresh.");
       }
     }, 5000);
     return () => window.clearInterval(expiryCheck);
@@ -1371,6 +1372,100 @@ export default function DeliveryPickupRoutesPage() {
         : status === "started"
           ? `Started transfer for all ${succeeded} eligible order(s) from this warehouse.`
           : `Recorded destination arrival for all ${succeeded} eligible order(s) from this warehouse.`);
+    }
+  };
+
+  const requestPartnerLocation = async () => {
+    if (partnerLocationRequestBusy || !navigator.geolocation) {
+      if (!navigator.geolocation) {
+        const message = "This browser does not expose device location. Enable location services in Windows and allow location access for localhost in Edge.";
+        setPartnerLocationStatus(message);
+        toast.error(message);
+      }
+      return;
+    }
+
+    setPartnerLocationRequestBusy(true);
+    setPartnerLocationStatus("Requesting your current device location…");
+    const getPosition = (options: PositionOptions) =>
+      new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, options);
+      });
+
+    try {
+      let position: GeolocationPosition;
+      try {
+        // First request a fresh precise location. This is the best result for
+        // collection verification when the computer has GPS/location hardware.
+        position = await getPosition({
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 18000,
+        });
+      } catch (preciseError: any) {
+        if (preciseError?.code === 1) throw preciseError;
+        // Some Windows desktops expose only a network/coarse location. Ask
+        // once without the high-accuracy requirement so the map can still
+        // show an explicitly approximate YOU marker.
+        position = await getPosition({
+          enableHighAccuracy: false,
+          maximumAge: 0,
+          timeout: 20000,
+        });
+      }
+
+      const timestamp = Number(position.timestamp);
+      const ageMs = Date.now() - timestamp;
+      const accuracy = Number(position.coords.accuracy);
+      const point = {
+        lat: Number(position.coords.latitude),
+        lng: Number(position.coords.longitude),
+        accuracy,
+        timestamp,
+      };
+      if (!isPlausibleWarehousePoint(point) || !Number.isFinite(timestamp) ||
+          ageMs < -5000 || ageMs > 120000 || !Number.isFinite(accuracy) ||
+          accuracy <= 0 || accuracy > 50000) {
+        throw new Error("The device returned an invalid or stale location. Check Windows Location Services and try again.");
+      }
+
+      setPartnerApproximateLocation(point);
+      if (accuracy <= 150) {
+        setPartnerLiveLocation(point);
+        setPartnerLocationStatus(`Live GPS active · ±${Math.round(accuracy)} m`);
+      } else {
+        setPartnerLiveLocation(null);
+        setPartnerLocationStatus(`Approximate current location shown on map · ±${Math.round(accuracy)} m. Precise GPS is still required to confirm collection.`);
+      }
+
+      // Keep the authenticated partner's last location available to the
+      // backend. Coarse readings are tagged with their accuracy and can never
+      // pass the backend's 150 m source-collection requirement.
+      await api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
+        params: {
+          latitude: point.lat,
+          longitude: point.lng,
+          accuracy: point.accuracy,
+        },
+      });
+
+      toast.success(
+        accuracy <= 150
+          ? "Your current GPS location is shown on the map."
+          : `Approximate location shown on the map (±${Math.round(accuracy)} m). Collection needs accuracy within 150 m.`
+      );
+    } catch (error: any) {
+      const message = error?.code === 1
+        ? "Location permission is blocked. In Edge, allow Location for localhost and enable Windows Location Services."
+        : error?.code === 2
+          ? "Windows or the device could not determine your location. Turn on Windows Location Services, then retry."
+          : error?.code === 3
+            ? "Location request timed out. Keep the browser open and retry from an area with better GPS reception."
+            : error?.response?.data?.detail || error?.message || "Could not get your current location.";
+      setPartnerLocationStatus(message);
+      toast.error(message);
+    } finally {
+      setPartnerLocationRequestBusy(false);
     }
   };
 
@@ -1929,6 +2024,17 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="space-y-2 rounded-xl border p-3">
                   <div className="flex items-start gap-2 text-sm"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto max-w-[65%] text-right">{displayedPartnerLocation?"Live GPS ±"+Math.round(displayedPartnerLocation.accuracy)+" m · "+displayedPartnerLocation.lat.toFixed(5)+", "+displayedPartnerLocation.lng.toFixed(5):partnerApproximateLocation?"Approximate ±"+Math.round(partnerApproximateLocation.accuracy)+" m · "+partnerApproximateLocation.lat.toFixed(5)+", "+partnerApproximateLocation.lng.toFixed(5):partnerLocationStatus}</strong></div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                    disabled={partnerLocationRequestBusy}
+                    onClick={() => void requestPartnerLocation()}
+                  >
+                    <MapPin className="mr-2 h-4 w-4"/>
+                    {partnerLocationRequestBusy ? "Getting current location…" : "Get Current Location & Show on Map"}
+                  </Button>
                   <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationRouteComplete?(operationReceiptPendingCount>0?"Transport complete · "+operationReceiptPendingCount+" receipt(s) pending":"All destination receipts confirmed"):activeOperationInTransit.length?"In Transit · "+(activeOperationStop?.stop?.destinationWarehouseName||"Current destination"):activeOperationCollected.length?"Source collected · Ready to depart":activeOperationAssigned.length?"Awaiting source collection":operationArrivedCount?"Arrival recorded":"Awaiting transfer"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Car route distance</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key&&warehouseRouteMetrics.distanceKm!=null?warehouseRouteMetrics.distanceKm.toFixed(1)+" km"+(warehouseRouteMetrics.source==="straight_line"?" (approx.)":warehouseRouteMetrics.source==="driving"?" (car route)":""):"Calculating route…"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">4-wheeler driving ETA</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key?formatTravelMinutes(warehouseRouteMetrics.durationMinutes):"Calculating…"}</strong></div>
