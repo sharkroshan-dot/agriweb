@@ -1025,8 +1025,77 @@ function GroupRateFarmerModal({ orders, groupLabel, onClose }: { orders:any[]; g
   return <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3" onClick={saving?undefined:onClose}><Card className="max-h-[90vh] w-full max-w-xl overflow-y-auto" onClick={e=>e.stopPropagation()}><CardContent className="space-y-4 p-5"><div><h2 className="text-lg font-bold">Rate all suppliers</h2><p className="text-xs text-slate-500">{groupLabel} · Feedback is saved against each original supplier order.</p></div>{orders.map((order:any)=><div key={order.id} className="rounded-lg border p-2"><p className="text-sm font-semibold">{order.farmerInfo?.farmName||"Supplier"}</p><p className="text-xs text-slate-500">{order.productName} · {order.orderNumber}</p></div>)}{fields.map(field=><div key={field.key} className="flex items-center justify-between gap-3"><span className="text-sm font-medium">{field.label}</span><div className="flex gap-1">{[1,2,3,4,5].map(value=><button type="button" key={value} onClick={()=>setRatings(old=>({...old,[field.key]:value}))}><StarIcon className={"h-5 w-5 "+(value<=ratings[field.key]?"fill-yellow-400 text-yellow-400":"text-slate-300")}/></button>)}</div></div>)}<textarea rows={3} maxLength={2000} className="w-full rounded-lg border p-2 text-sm" value={comment} onChange={e=>setComment(e.target.value)} placeholder="Shared supplier feedback (optional)"/><div className="flex justify-end gap-2"><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving} onClick={submit}>{saving?"Submitting…":"Submit all ratings"}</Button></div></CardContent></Card></div>;
 }
 
-function GroupInvoiceModal({ orders, onClose, onOpenInvoice }: { orders:any[]; onClose:()=>void; onOpenInvoice:(order:any)=>void }) {
-  return <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3 sm:p-5" onClick={onClose}><Card className="max-h-[90vh] w-full max-w-xl overflow-y-auto" onClick={e=>e.stopPropagation()}><CardContent className="space-y-4 p-5"><div><h2 className="text-lg font-bold">Invoices for this business order</h2><p className="text-xs text-slate-500">One business order group; original supplier invoices remain separately attributable.</p></div>{orders.map((order:any)=><div key={order.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-semibold">{order.orderNumber}</p><p className="text-xs text-slate-500">{order.productName} · {order.quantityKg} kg · {order.farmerInfo?.farmName||"Supplier"}</p></div><Button size="sm" variant="outline" onClick={()=>onOpenInvoice(order)}><FileText className="h-4 w-4"/> View invoice</Button></div>)}<div className="flex justify-end"><Button variant="outline" onClick={onClose}>Close</Button></div></CardContent></Card></div>;
+function GroupInvoiceModal({ orders, onClose }: { orders:any[]; onClose:()=>void }) {
+  const orderIds=orders.map((order:any)=>String(order.id||order._id||"")).filter(Boolean);
+  const {data,isLoading,error}=useQuery({
+    queryKey:["b2b","group-invoice",...orderIds],
+    enabled:orderIds.length>1,
+    queryFn:()=>api.get("/b2b/orders/group-invoice?"+orderIds.map(id=>"order_ids="+encodeURIComponent(id)).join("&")),
+    retry:false,
+  });
+  const invoice=data?.data?.invoice;
+  const [downloading,setDownloading]=useState(false);
+  const money=(value:any)=>formatPrice(Number(value||0));
+  const downloadPdf=async()=>{
+    setDownloading(true);
+    try{
+      const query=orderIds.map(id=>"order_ids="+encodeURIComponent(id)).join("&");
+      const response=await fetch("/api/invoice-pdf/group?"+query,{credentials:"include"});
+      if(!response.ok){const message=await response.text().catch(()=>"");throw new Error(message||"Could not download consolidated invoice ("+response.status+")");}
+      const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement("a");
+      link.href=url;link.download=(invoice?.invoiceNumber||"consolidated-b2b-invoice")+".pdf";
+      document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(err:any){toast.error(err?.message||"Could not download consolidated invoice");}
+    finally{setDownloading(false);}
+  };
+  return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-3 sm:p-5" onClick={onClose}>
+    <Card className="max-h-[92vh] w-full max-w-4xl overflow-y-auto" onClick={e=>e.stopPropagation()}>
+      <CardContent className="space-y-5 p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-4">
+          <div><div className="flex items-center gap-2"><FileText className="h-5 w-5 text-emerald-700"/><h2 className="text-xl font-bold text-slate-950">Consolidated B2B procurement invoice</h2></div>
+            <p className="mt-1 text-xs text-slate-500">One buyer invoice for all product portions in this RFQ. Supplier order and invoice references remain traceable.</p>
+            {invoice&&<p className="mt-2 text-xs font-semibold text-slate-700">{invoice.invoiceNumber} · {invoice.orderNumber}</p>}
+          </div><Badge variant="success">{orders.length} product portions</Badge>
+        </div>
+        {isLoading?<div className="flex justify-center p-10"><Loader2 className="h-8 w-8 animate-spin text-emerald-600"/></div>
+        :error||!invoice?<div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{(error as any)?.message||"Could not load consolidated invoice. Confirm all product orders are completed and belong to the same RFQ delivery."}</div>
+        :<>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-lg border p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Bill to</p><p className="mt-1 text-sm font-bold text-slate-900">{invoice.buyer?.name||invoice.buyerName||"Business"}</p><p className="text-xs text-slate-500">{invoice.buyer?.city||invoice.buyerLocation||"—"} {invoice.buyer?.gstin?"· GSTIN "+invoice.buyer.gstin:""}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery address</p><p className="mt-1 text-sm font-semibold text-slate-800">{typeof invoice.deliveryAddress==="string"?invoice.deliveryAddress:[invoice.deliveryAddress?.addressLine1,invoice.deliveryAddress?.addressLine2,invoice.deliveryAddress?.locality,invoice.deliveryAddress?.city,invoice.deliveryAddress?.district,invoice.deliveryAddress?.state,invoice.deliveryAddress?.pincode].filter(Boolean).join(", ")||"—"}</p><p className="text-xs text-slate-500">{invoice.scheduledDeliveryDate?String(invoice.scheduledDeliveryDate).slice(0,10):""}</p></div>
+          </div>
+          <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[700px] text-left text-sm">
+            <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="p-3">Product / order</th><th className="p-3">Supplier</th><th className="p-3">Quantity</th><th className="p-3">Rate/kg</th><th className="p-3 text-right">Amount</th></tr></thead>
+            <tbody className="divide-y">{(invoice.items||[]).map((item:any,index:number)=><tr key={item.orderNumber+"-"+index}>
+              <td className="p-3"><p className="font-semibold text-slate-900">{item.product||"Product"}</p><p className="text-xs text-slate-500">{item.orderNumber} · {item.quality||"Quality not recorded"}</p></td>
+              <td className="p-3"><p className="font-medium">{item.supplierName||"Supplier"}</p>{item.supplierGstin&&<p className="text-xs text-slate-500">GSTIN {item.supplierGstin}</p>}</td>
+              <td className="p-3">{Number(item.quantityKg||0).toLocaleString("en-IN")} kg</td><td className="p-3">{money(item.ratePerKg)}</td><td className="p-3 text-right font-semibold">{money(item.amount)}</td>
+            </tr>)}</tbody>
+          </table></div>
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(260px,0.8fr)]">
+            <div className="space-y-2 rounded-lg border p-3"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Original supplier invoices</p>
+              {(invoice.originalInvoices||[]).map((number:string,index:number)=><div key={number+"-"+index} className="flex justify-between gap-2 text-xs"><span className="text-slate-500">{invoice.orderNumbers?.[index]||"Order"}</span><span className="font-semibold text-slate-800">{number}</span></div>)}
+              <p className="pt-2 text-[11px] leading-5 text-slate-500">This is one consolidated buyer-facing procurement statement. Each registered supplier's statutory tax invoice remains separately attributable.</p>
+            </div>
+            <div className="space-y-2 rounded-lg border bg-slate-50 p-3 text-sm">
+              <div className="flex justify-between"><span className="text-slate-500">Total quantity</span><strong>{Number(invoice.quantityKg||0).toLocaleString("en-IN")} kg</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><strong>{money(invoice.subtotal)}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Delivery charges</span><strong>{money(invoice.deliveryCharge)}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Other charges</span><strong>{money(invoice.otherCharges)}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Taxes (saved order totals)</span><strong>{money(invoice.taxes)}</strong></div>
+              <div className="flex justify-between border-t pt-2 text-base"><span className="font-bold">Invoice total</span><strong className="text-emerald-800">{money(invoice.total)}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Amount paid</span><strong>{money(invoice.paidAmount)}</strong></div>
+              <div className="flex justify-between font-semibold text-amber-800"><span>Balance due</span><strong>{money(invoice.amountDue)}</strong></div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"><p className="text-xs text-slate-500">Payment mode: {String(invoice.paymentMode||"—").replace(/_/g," ")} · Status: {String(invoice.paymentStatus||"—").replace(/_/g," ")}</p>
+            <Button disabled={downloading} onClick={downloadPdf}><Download className="mr-2 h-4 w-4"/>{downloading?"Preparing PDF…":"Download consolidated PDF"}</Button>
+          </div>
+        </>}
+        <div className="flex justify-end"><Button variant="outline" onClick={onClose}>Close</Button></div>
+      </CardContent>
+    </Card>
+  </div>;
 }
 
 export default function BusinessOrdersPage() {
@@ -1918,7 +1987,7 @@ export default function BusinessOrdersPage() {
       {goodsReceiptGroupFor ? <GroupGoodsReceiptModal orders={goodsReceiptGroupFor.orders} groupLabel={goodsReceiptGroupFor.label} onClose={() => setGoodsReceiptGroupFor(null)} /> : null}
       {groupDisputeFor ? <GroupGoodsReceiptDisputeModal orders={groupDisputeFor.orders} groupLabel={groupDisputeFor.label} onClose={()=>setGroupDisputeFor(null)} /> : null}
       {groupRateFor ? <GroupRateFarmerModal orders={groupRateFor.orders} groupLabel={groupRateFor.label} onClose={()=>setGroupRateFor(null)} /> : null}
-      {groupInvoiceFor ? <GroupInvoiceModal orders={groupInvoiceFor.orders} onClose={()=>setGroupInvoiceFor(null)} onOpenInvoice={(order)=>{setGroupInvoiceFor(null);setInvoiceFor(order);}} /> : null}
+      {groupInvoiceFor ? <GroupInvoiceModal orders={groupInvoiceFor.orders} onClose={()=>setGroupInvoiceFor(null)} /> : null}
       {goodsReceiptDisputeFor ? <GoodsReceiptDisputeModal order={goodsReceiptDisputeFor} onClose={() => setGoodsReceiptDisputeFor(null)} /> : null}
     </div>
   );
