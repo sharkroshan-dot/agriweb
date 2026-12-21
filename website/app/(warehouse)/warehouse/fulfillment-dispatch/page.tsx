@@ -93,23 +93,31 @@ const orderDestinationDistrict=(o:any)=>{
   );
 };
 const recommendedLocalHub=(order:any,hubs:any[])=>{
-  const active=(hubs||[]).filter((h:any)=>norm(h.status)==="active"&&h.deletedAt==null);
-  if(!active.length)return null;
-  const destination=orderDestinationPoint(order);
-  if(destination){
-    const ranked=active.map((hub:any)=>({hub,distance:geoDistanceKm(destination,hub.location||hub.coordinates)})).filter((x:any)=>x.distance!==null).sort((a:any,b:any)=>a.distance-b.distance);
-    if(ranked.length)return {...ranked[0].hub,_recommendedDistanceKm:ranked[0].distance,_recommendationSource:"distance"};
-  }
-  const district=orderDestinationDistrict(order), locality=orderDestinationLocality(order);
+  const district=orderDestinationDistrict(order);
   if(!district)return null;
+  const destination=orderDestinationPoint(order);
+  const taluk=normDistrict(order.deliveryTaluk||order.taluk||order.subDistrict||order.deliveryAddress?.taluk||order.deliveryAddress?.subDistrict||"");
+  const locality=orderDestinationLocality(order);
+  const active=(hubs||[]).filter((hub:any)=>
+    norm(hub.status)==="active"&&hub.deletedAt==null&&hub.isActive!==false
+    &&normDistrict(hub.district||hub.address?.district||hub.address?.districtName)===district
+  );
   const ranked=active.map((hub:any)=>{
-    const hubDistrict=normDistrict(hub.district||hub.address?.district||hub.address?.city);
-    const areas=(hub.serviceAreas||[]).map((x:any)=>normDistrict(x));
+    const areas=(hub.serviceAreas||hub.serviceAreaTaluks||hub.coveredTaluks||hub.taluks||[])
+      .map((area:any)=>normDistrict(typeof area==="object"?(area.name||area.taluk||area.talukName||area.label||""):area));
+    const talukMatch=Boolean(taluk&&areas.includes(taluk));
     const localityMatch=Boolean(locality&&areas.includes(locality));
-    return {hub,localityMatch,districtMatch:hubDistrict===district};
-  }).filter((x:any)=>x.districtMatch).sort((a:any,b:any)=>Number(b.localityMatch)-Number(a.localityMatch));
+    const distance=destination?geoDistanceKm(destination,hub.location||hub.coordinates):null;
+    const radius=Number(hub.serviceRadiusKm||hub.pickupRadiusKm||hub.deliveryRadiusKm||15);
+    const capacity=Number(hub.availableCapacity??hub.capacityLeft??hub.capacityRemaining??hub.capacity??0);
+    const hasCapacity=capacity>0;
+    const withinRadius=distance!==null&&Number.isFinite(distance)&&distance<=(Number.isFinite(radius)&&radius>0?radius:15);
+    return {hub,talukMatch,localityMatch,distance,withinRadius,hasCapacity};
+  }).filter((item:any)=>item.withinRadius&&item.hasCapacity)
+    .sort((a:any,b:any)=>Number(b.talukMatch)-Number(a.talukMatch)||a.distance-b.distance);
   if(!ranked.length)return null;
-  return {...ranked[0].hub,_recommendedDistanceKm:null,_recommendationSource:ranked[0].localityMatch?"service-area":"district"};
+  const chosen=ranked[0];
+  return {...chosen.hub,_recommendedDistanceKm:chosen.distance,_recommendationSource:chosen.talukMatch?"taluk-service-area":chosen.localityMatch?"service-area":"nearest-same-district"};
 };
 const orderCurrentWarehouseDistrict=(row:any)=>{
   const destinationRole=norm(row.currentWarehouseRole)==="destination";
