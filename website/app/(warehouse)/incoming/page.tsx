@@ -625,20 +625,6 @@ export default function WarehouseIncomingPage() {
   const selectedBatchTotalQuantity = selectedBatchItems.reduce((sum: number, item: any) =>
     sum + Number(item.quantity ?? item.declaredQuantity ?? 0), 0
   );
-  // All Incoming dashboard totals are based on the currently filtered shipment
-  // list; Process buttons select only eligible rows from their own fulfillment group.
-  const allIncomingOtherWarehouseItems = incomingList.filter((item: any) =>
-    isIncomingFromOtherWarehouse(item) || receivedWarehouseOrders.some((transfer: any) => sameIncomingOrder(item, transfer))
-  );
-  const allIncomingFarmerItems = incomingList.filter((item: any) =>
-    !allIncomingOtherWarehouseItems.includes(item) && isFarmerPackedIncoming(item)
-  );
-  const allIncomingWarehouseItems = incomingList.filter((item: any) =>
-    !allIncomingOtherWarehouseItems.includes(item) && !isFarmerPackedIncoming(item)
-  );
-  const allIncomingQuantity = incomingList.reduce((sum: number, item: any) =>
-    sum + Number(item.quantity ?? item.declaredQuantity ?? 0), 0
-  );
   const canSelectForBatchReceipt = (item: any) => {
     const status = String(item.displayStatus || getCanonicalIncomingStatus(item, receivedWarehouseOrders.find((transfer: any) => sameIncomingOrder(item, transfer))) || item.status || "").toLowerCase();
     // The delivery partner's Arrived at Destination confirmation is the
@@ -678,9 +664,6 @@ export default function WarehouseIncomingPage() {
   const canSelectForBatchAction = (item: any) =>
     canSelectForBatchReceipt(item) || canSelectForBatchQuality(item) || canSelectForFarmerLabelVerification(item) || canSelectForNextProcess(item) ||
     String(item.status || "").toLowerCase() === "rejected";
-  const allIncomingWarehouseEligible = allIncomingWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
-  const allIncomingFarmerEligible = allIncomingFarmerItems.filter((item: any) => canSelectForBatchAction(item));
-  const allIncomingOtherEligible = allIncomingOtherWarehouseItems.filter((item: any) => canSelectForBatchAction(item));
   // Every action in the Operations panel is scoped to the rows explicitly
   // selected in the table. Never fall back to the complete incoming dataset.
   const selectedBatchWarehouseEligible = selectedBatchWarehouseGroupItems.filter((item: any) => canSelectForBatchAction(item));
