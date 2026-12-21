@@ -341,7 +341,32 @@ export default function WarehouseIncomingPage() {
   const [labelPrintedIds, setLabelPrintedIds] = useState<string[]>([]);
   const [farmerLabelPrintReadyIds, setFarmerLabelPrintReadyIds] = useState<string[]>([]);
   const [farmerLabelVerificationChecked, setFarmerLabelVerificationChecked] = useState(false);
+  const [nextStepNotice, setNextStepNotice] = useState<{ title: string; description: string; buttonLabel?: string; href?: string } | null>(null);
   const farmLabelPrintWindowRef = useRef<Window | null>(null);
+
+  const getNextStepOrderReferences = (items: any[]): string[] => {
+    const collect = (item: any): string[] => {
+      if (!item || typeof item !== "object") return [];
+      const direct = [
+        item.orderId, item.order_id, item.customerOrderId, item.customer_order_id,
+        item.order?.id, item.order?._id, item.customerOrder?.id, item.customerOrder?._id,
+        item.orderNumber, item.order_number, item.order?.orderNumber, item.orderNo,
+        item.displayOrderNumber,
+      ].map((value: any) => String(value || "").trim()).filter((value: string) =>
+        Boolean(value) && !["—", "unknown order", "order reference unavailable"].includes(value.toLowerCase())
+      );
+      const nested = Array.isArray(item.incomingItems) ? item.incomingItems.flatMap(collect) : [];
+      return [...direct, ...nested];
+    };
+    return Array.from(new Set((items || []).flatMap(collect)));
+  };
+
+  const createNextStepHref = (path: string, items: any[]) => {
+    const orderReferences = getNextStepOrderReferences(items);
+    return orderReferences.length
+      ? path + "?orderIds=" + encodeURIComponent(orderReferences.join(","))
+      : path;
+  };
 
   const { data: incomingData, isLoading, refetch } = useQuery({
     // All Incoming Stock filters are applied client-side to the already loaded rows.
@@ -1608,6 +1633,19 @@ export default function WarehouseIncomingPage() {
           </>
         }
       />
+
+      {nextStepNotice && <Card className="border-emerald-200 bg-emerald-50/70 shadow-sm">
+        <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-emerald-950">Next step: {nextStepNotice.title}</p>
+            <p className="mt-1 text-xs leading-5 text-emerald-900">{nextStepNotice.description}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {nextStepNotice.href && <Button type="button" onClick={() => window.location.assign(nextStepNotice.href!)}>{nextStepNotice.buttonLabel || "Continue to next page"} <ArrowRight className="ml-2 h-4 w-4" /></Button>}
+            <Button type="button" variant="ghost" size="sm" onClick={() => setNextStepNotice(null)}>Dismiss</Button>
+          </div>
+        </CardContent>
+      </Card>}
 
       <Card className="border-slate-200 shadow-sm">
         <CardContent className="grid gap-3 p-3 sm:grid-cols-2 xl:grid-cols-4">
