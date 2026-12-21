@@ -31,7 +31,16 @@ const ROUTE_OPERATION_STEPS: Record<RouteKey,string[]> = {
   route_review:["Verify Current Warehouse","Review Customer Address and District","Resolve Missing Route Data","Recalculate Delivery Distance"],
 };
 const norm=(v:any)=>String(v??"").trim().toLowerCase().replace(/[\s-]+/g,"_");
-const normDistrict=(v:any)=>String(v??"").trim().toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+const normDistrict=(v:any)=>{
+  let key=String(v??"").trim().toLowerCase().replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim();
+  key=key.replace(/ district$/,"").replace(/ dist$/,"");
+  const aliases:Record<string,string>={
+    trichy:"tiruchirappalli",trichirapalli:"tiruchirappalli",tiruchirapalli:"tiruchirappalli",
+    manachanallur:"tiruchirappalli","manachanallur taluk":"tiruchirappalli",
+    chettikulam:"perambalur",tirupur:"tiruppur",tanjore:"thanjavur",
+  };
+  return aliases[key]||key;
+};
 const hubPoint=(value:any):{lat:number;lng:number}|null=>{
   if(!value||typeof value!=="object")return null;
   const nested=value.location||value.deliveryLocation||value.geo||value.coordinates||value;
@@ -1324,7 +1333,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                     </div>
                   </section>;
                 })}
-                {localHubBatchUnresolved.length>0&&<section className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold text-amber-950">Orders requiring attention ({localHubBatchUnresolved.length})</p><div className="mt-2 space-y-2">{localHubBatchUnresolved.map((order:any,index:number)=><div key={String(order.orderId||index)} className="rounded-lg border border-amber-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-900">{order.orderNumber||order.orderId||"Selected order"} · {order.taluk||"Taluk unavailable"} · {order.district||"District unavailable"}</p><p className="mt-0.5 text-[10px] leading-4 text-amber-900">{order.reason||"No eligible Local Hub was found."}</p></div>)}</div></section>}
+                {localHubBatchUnresolved.length>0&&<section className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold text-amber-950">Orders requiring attention ({localHubBatchUnresolved.length})</p><div className="mt-2 space-y-2">{localHubBatchUnresolved.map((order:any,index:number)=><div key={String(order.orderId||index)} className="rounded-lg border border-amber-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-900">{order.orderNumber||order.orderId||"Selected order"}</p><p className="mt-0.5 text-[10px] text-slate-600">Taluk: {order.taluk||"Not available"} · Locality: {order.locality||"Not available"} · District: {order.district||"Not available"} · PIN: {order.pincode||"Not available"}</p>{order.warehouseDistrict&&<p className="mt-0.5 text-[10px] text-slate-600">Current warehouse district: {order.warehouseDistrict}</p>}<p className="mt-1 text-[10px] leading-4 text-amber-900">{order.reason||"No eligible Local Hub was found."}</p></div>)}</div></section>}
                 {localHubBatchFullyResolved&&<div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2"><p className="text-[11px] font-bold text-emerald-950">All {localHubBatchMatchedCount} orders are grouped. Assign a partner and vehicle to every group.</p><Badge className="border-0 bg-emerald-700 text-white">{localHubBatchGroups.length} groups</Badge></div>}
                 {!localHubBatchFullyResolved&&<p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[10px] leading-4 text-amber-900">Dispatch is locked until every selected order has a valid Local Hub destination. Resolve the unmatched orders, then recalculate the batch.</p>}
                 {localHubBatchResult&&<section className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3"><div className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-emerald-700"/><p className="text-xs font-bold text-emerald-950">Transfer assignment result</p></div>{(localHubBatchResult.successfulGroups||[]).map((group:any)=><div key={group.hubId} className="rounded-lg border border-emerald-100 bg-white p-2.5"><p className="text-[11px] font-bold text-emerald-950">{group.hubName} · {group.orderCount} orders</p><p className="mt-1 text-[10px] text-slate-700">Partner: {group.partnerName} · Vehicle: {group.vehicle}</p><p className="mt-0.5 text-[10px] text-slate-600">Dispatch authorized: {group.authorizedOrderCount}/{group.orderCount}</p></div>)}{(localHubBatchResult.failures||[]).map((failure:any,index:number)=><p key={index} className="rounded-lg border border-rose-100 bg-white px-2.5 py-2 text-[10px] text-rose-800">{failure.hubName}: {failure.reason}</p>)}<Button type="button" size="sm" variant="outline" className="w-full" onClick={()=>void refresh()}><RefreshCw className="mr-1.5 h-3 w-3"/>Refresh transfer status</Button></section>}
