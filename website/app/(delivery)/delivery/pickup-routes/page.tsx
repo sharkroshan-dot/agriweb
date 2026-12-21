@@ -429,6 +429,10 @@ export default function DeliveryPickupRoutesPage() {
   const [b2bRecipientName, setB2bRecipientName] = useState<Record<string, string>>({});
   const [b2bGoodsCondition, setB2bGoodsCondition] = useState<Record<string, "good" | "issue_reported">>({});
   const [b2bHandoverConfirmed, setB2bHandoverConfirmed] = useState<Record<string, boolean>>({});
+  const [b2bGroupRecipientName, setB2bGroupRecipientName] = useState<Record<string, string>>({});
+  const [b2bGroupGoodsCondition, setB2bGroupGoodsCondition] = useState<Record<string, "good" | "issue_reported">>({});
+  const [b2bGroupHandoverConfirmed, setB2bGroupHandoverConfirmed] = useState<Record<string, boolean>>({});
+  const [b2bGroupHandoverBusy, setB2bGroupHandoverBusy] = useState<string>("");
   const [b2bCashAmount, setB2bCashAmount] = useState<Record<string, string>>({});
   const [b2bCashReference, setB2bCashReference] = useState<Record<string, string>>({});
   const [b2bCashBusy, setB2bCashBusy] = useState<string>("");
@@ -570,6 +574,13 @@ export default function DeliveryPickupRoutesPage() {
       );
       const completed = orders.filter((order:any)=>["delivered","completed","delivered_to_business"].includes(String(order.status||"").toLowerCase()));
       const inProgress = orders.filter((order:any)=>Boolean(order.finalDeliveryStartedAt) && !["delivered","completed","delivered_to_business"].includes(String(order.status||"").toLowerCase()));
+      const terminalDeliveryStatuses = ["delivered","completed","delivered_to_business","cancelled"];
+      const handoverPendingOrders = orders.filter((order:any)=>!terminalDeliveryStatuses.includes(String(order.status||"").toLowerCase()));
+      const handoverReadyOrders = handoverPendingOrders.filter((order:any)=>
+        String(order.status||"").toLowerCase()==="in_transit"
+        && ["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase())
+      );
+      const handoverWaitingOrders = handoverPendingOrders.filter((order:any)=>!handoverReadyOrders.includes(order));
       const quantity = orders.reduce((sum:number,order:any)=>sum+Number(order.quantityKg||0),0);
       const paymentLines = orders.map((order:any) => {
         const total = Math.max(0, Number(order.totalAmount || 0));
@@ -621,6 +632,11 @@ export default function DeliveryPickupRoutesPage() {
         pendingStart,
         completed,
         inProgress,
+        handoverPendingOrders,
+        handoverReadyOrders,
+        handoverWaitingOrders,
+        handoverDue: paymentLines.reduce((sum:number,line:any)=>sum+line.due,0),
+        canCompleteGroupHandover: handoverPendingOrders.length>0 && handoverWaitingOrders.length===0 && handoverReadyOrders.length===handoverPendingOrders.length,
         quantity,
         totalAmount: totalOrderValue,
         paymentLines,
@@ -1624,6 +1640,72 @@ export default function DeliveryPickupRoutesPage() {
     }
   };
 
+  const completeB2BDeliveryGroupHandover = async (group:any) => {
+    const pending = group.handoverReadyOrders || [];
+    const remaining = group.handoverPendingOrders || [];
+    const recipientName = String(b2bGroupRecipientName[group.key] || "").trim();
+    const goodsCondition = b2bGroupGoodsCondition[group.key] || "good";
+
+    if (!pending.length || remaining.length !== pending.length) {
+      toast.error("The buyer must accept every remaining product portion before the consolidated handover can be completed.");
+      return;
+    }
+    if (!recipientName) {
+      toast.error("Enter the name of the person who received the consolidated business order.");
+      return;
+    }
+    if (goodsCondition !== "good") {
+      toast.error("A goods issue or damage was reported. Resolve it with the warehouse before completing handover.");
+      return;
+    }
+    if (!b2bGroupHandoverConfirmed[group.key]) {
+      toast.error("Confirm that all products were handed over to the named recipient.");
+      return;
+    }
+    if (Number(group.handoverDue || 0) > 0.009) {
+      toast.error("Collect the outstanding COD cash or settle online balances before completing handover. Outstanding balance: ₹" + Number(group.handoverDue).toFixed(2) + ".");
+      return;
+    }
+
+    setB2bGroupHandoverBusy(group.key);
+    let completed = 0;
+    const failures:string[] = [];
+    for (const order of pending) {
+      const orderId = String(order.id || order.orderId || order._id || "").trim();
+      if (!orderId) {
+        failures.push("A product portion is missing its original B2B order ID.");
+        break;
+      }
+      try {
+        await api.put(
+          "/delivery/me/b2b-delivery-orders/" + encodeURIComponent(orderId) + "/status",
+          undefined,
+          {
+            params: {
+              status: "delivered",
+              recipient_name: recipientName,
+              goods_condition: goodsCondition,
+              handover_confirmed: true,
+            },
+          },
+        );
+        completed++;
+      } catch (error:any) {
+        failures.push((order.orderNumber || orderId) + ": " + (error?.response?.data?.detail || error?.message || "Handover confirmation failed"));
+        break;
+      }
+    }
+
+    await b2bDeliveriesQ.refetch();
+    setB2bGroupHandoverBusy("");
+    if (failures.length) {
+      toast.error(completed + " of " + pending.length + " product portion(s) completed. " + failures.join("; ") + " Refresh before retrying; successful portions are already recorded.");
+    } else {
+      toast.success("Consolidated handover completed for all " + completed + " product portion(s). Recipient: " + recipientName + ".");
+      setB2bGroupHandoverConfirmed(old=>({...old,[group.key]:false}));
+    }
+  };
+
   const startB2BDeliveryGroup = async (group:any) => {
     const pending = group.pendingStart || [];
     if (!pending.length) {
@@ -1916,39 +1998,74 @@ export default function DeliveryPickupRoutesPage() {
                             {order.status==="in_transit" && order.goodsReceipt?.status!=="accepted" && <Badge variant="warning">Waiting for buyer confirmation</Badge>}
                           </div>
                         </div>
-                        {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
-                    <div className="mt-4 space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                      <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods.</p>
-                      <div className="grid grid-cols-1 gap-3 rounded-lg border border-emerald-200 bg-white p-3 md:grid-cols-2 md:items-start">
-                        <div className="min-w-0">
-                          <label className="mb-1 block text-sm font-semibold text-slate-900">Recipient name <span className="text-red-600">*</span></label>
-                          <Input required value={b2bRecipientName[order.id] || ""} onChange={e => setB2bRecipientName(previous => ({...previous,[order.id]:e.target.value}))} placeholder="Enter recipient name"/>
-                          <p className="mt-1 text-xs text-slate-500">Enter the actual person who accepted this order.</p>
-                        </div>
-                        <div className="min-w-0 space-y-2">
-                          <p className="text-sm font-semibold text-slate-900">Goods condition</p>
-                          <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                            <Button className="h-auto min-h-10 w-full whitespace-normal px-3 py-2 text-center" type="button" size="sm" variant={(b2bGoodsCondition[order.id] || "good") === "good" ? "default" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"good"}))}>Received in good condition</Button>
-                            <Button className="h-auto min-h-10 w-full whitespace-normal px-3 py-2 text-center" type="button" size="sm" variant={b2bGoodsCondition[order.id] === "issue_reported" ? "destructive" : "outline"} onClick={() => setB2bGoodsCondition(previous => ({...previous,[order.id]:"issue_reported"}))}>Issue / damage reported</Button>
-                          </div>
-                          {b2bGoodsCondition[order.id] === "issue_reported" && <p className="text-xs text-amber-800">Delivery completion is paused. Contact the warehouse to resolve the issue before confirming handover.</p>}
-                        </div>
-                        <div className="space-y-3 md:col-span-2">
-                          <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-700">
-                            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-700" checked={Boolean(b2bHandoverConfirmed[order.id])} onChange={e => setB2bHandoverConfirmed(previous => ({...previous,[order.id]:e.target.checked}))}/>
-                            <span>I confirm that the goods were handed over to the named recipient.</span>
-                          </label>
-                          <Button disabled={Number(order.amountDue ?? (Number(order.totalAmount || 0) - Number(order.paidAmount || 0))) > 0.009 || !String(b2bRecipientName[order.id] || "").trim() || !b2bHandoverConfirmed[order.id] || b2bGoodsCondition[order.id] === "issue_reported"} onClick={() => actOnB2BDelivery(order,"delivered")}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Handover & Complete Delivery</Button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+
                         {order.status === "in_transit" && order.goodsReceipt?.status === "dispute_open" && (
                           <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">The business reported a quantity or quality issue for this product portion. Delivery completion is blocked until the issue is resolved.</p>
                         )}
                       </div>
                     ))}
                   </div>
+                  {group.handoverPendingOrders.length>0 && (
+                    <section className="space-y-3 border-t border-emerald-200 bg-emerald-50/40 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-emerald-950">Consolidated business handover</p>
+                          <p className="text-xs text-emerald-800">One recipient confirmation applies to all product portions in this delivery group.</p>
+                        </div>
+                        <Badge variant={group.canCompleteGroupHandover ? "success" : "warning"}>
+                          {group.handoverReadyOrders.length} of {group.handoverPendingOrders.length} products accepted
+                        </Badge>
+                      </div>
+                      {group.handoverWaitingOrders.length>0 ? (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                          Waiting for the business buyer to accept all remaining products before one common handover can be confirmed:
+                          <ul className="mt-1 list-disc pl-5">
+                            {group.handoverWaitingOrders.map((order:any)=>(
+                              <li key={order.id}>{order.orderNumber} · {order.productName || "Product"} — {order.status==="in_transit" ? String(order.goodsReceipt?.status||"goods receipt pending").replace(/_/g," ") : String(order.status||"not in transit").replace(/_/g," ")}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="rounded-lg border border-emerald-100 bg-white p-3">
+                            <p className="mb-2 text-xs font-semibold text-slate-700">Products included in this handover</p>
+                            <div className="flex flex-wrap gap-2">
+                              {group.handoverReadyOrders.map((order:any)=>(
+                                <span key={order.id} className="rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-900">
+                                  {order.orderNumber} · {order.productName || "Product"} · {order.quantityKg ?? "—"} kg
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="grid gap-3 rounded-lg border border-emerald-100 bg-white p-3 md:grid-cols-2">
+                            <div className="min-w-0">
+                              <label className="mb-1 block text-sm font-semibold text-slate-900">Recipient name <span className="text-red-600">*</span></label>
+                              <Input required value={b2bGroupRecipientName[group.key] || ""} onChange={e=>setB2bGroupRecipientName(old=>({...old,[group.key]:e.target.value}))} placeholder="Enter the person receiving the complete order"/>
+                              <p className="mt-1 text-xs text-slate-500">Use one recipient for all products in this consolidated delivery.</p>
+                            </div>
+                            <div className="min-w-0 space-y-2">
+                              <p className="text-sm font-semibold text-slate-900">Overall goods condition</p>
+                              <div className="grid gap-2 sm:grid-cols-2">
+                                <Button className="h-auto min-h-10 whitespace-normal px-3 py-2" type="button" size="sm" variant={(b2bGroupGoodsCondition[group.key] || "good")==="good"?"default":"outline"} onClick={()=>setB2bGroupGoodsCondition(old=>({...old,[group.key]:"good"}))}>All products received in good condition</Button>
+                                <Button className="h-auto min-h-10 whitespace-normal px-3 py-2" type="button" size="sm" variant={b2bGroupGoodsCondition[group.key]==="issue_reported"?"destructive":"outline"} onClick={()=>setB2bGroupGoodsCondition(old=>({...old,[group.key]:"issue_reported"}))}>Issue / damage reported</Button>
+                              </div>
+                              {b2bGroupGoodsCondition[group.key]==="issue_reported" && <p className="text-xs text-amber-800">Handover completion is blocked. Resolve the affected goods issue with the warehouse first.</p>}
+                            </div>
+                            <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-700 md:col-span-2">
+                              <input type="checkbox" className="mt-0.5 h-4 w-4 accent-emerald-700" checked={Boolean(b2bGroupHandoverConfirmed[group.key])} onChange={e=>setB2bGroupHandoverConfirmed(old=>({...old,[group.key]:e.target.checked}))}/>
+                              <span>I confirm that all products in this consolidated order were handed over to {b2bGroupRecipientName[group.key]?.trim() || "the named recipient"}.</span>
+                            </label>
+                            {group.handoverDue>0.009 && <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 md:col-span-2">Outstanding payment: ₹{group.handoverDue.toFixed(2)}. Collect COD cash using the consolidated payment section below, or settle the online balance before confirming handover.</p>}
+                            <div className="md:col-span-2">
+                              <Button className="w-full sm:w-auto" disabled={!!b2bGroupHandoverBusy || !String(b2bGroupRecipientName[group.key]||"").trim() || !b2bGroupHandoverConfirmed[group.key] || b2bGroupGoodsCondition[group.key]==="issue_reported" || group.handoverDue>0.009} onClick={()=>completeB2BDeliveryGroupHandover(group)}>
+                                <CheckCircle2 className="mr-2 h-4 w-4"/>{b2bGroupHandoverBusy===group.key?"Confirming consolidated handover…":"Confirm Handover & Complete Delivery"}
+                              </Button>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </section>
+                  )}
                   <div className="space-y-3 border-t border-blue-100 bg-blue-50/50 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
