@@ -16120,14 +16120,19 @@ async def resolve_same_district_local_hub_selection(
             return ""
 
         delivery_district = normalize_collection_district(_first_value(
+            # Explicit administrative district values always outrank city/town
+            # and locality. A Taluk/city must never be mistaken for a district.
             route_correction.get("destinationDistrict") if correction_applies else None,
             delivery_location.get("district"), delivery_address.get("district"),
             delivery_address.get("districtName"), delivery_address.get("district_name"),
             nested_address.get("district"), nested_address.get("districtName"),
-            order.get("deliveryDistrict"), order.get("customerDistrict"),
-            order.get("destinationDistrict"), delivery_address.get("city"),
-            delivery_address.get("town"), nested_address.get("city"),
-            nested_address.get("town"),
+            order.get("deliveryDistrict"), order.get("deliveryDistrictName"),
+            order.get("customerDistrict"), order.get("destinationDistrict"),
+            order.get("destinationDistrictName"),
+            # City/town is only a last-resort district hint when no explicit
+            # district field exists in the checkout snapshot.
+            delivery_address.get("city"), delivery_address.get("town"),
+            nested_address.get("city"), nested_address.get("town"),
         ))
         delivery_taluk = _first_value(
             delivery_address.get("taluk"), delivery_address.get("talukName"),
@@ -16245,6 +16250,10 @@ async def resolve_same_district_local_hub_selection(
             continue
 
         normalized_district = normalize_collection_district(delivery_district) or _normalize_local_hub_area(delivery_district)
+        district_hub_records = [
+            hub for hub in hub_docs
+            if _local_hub_district(hub) == normalized_district
+        ]
         district_hubs = [
             hub for hub in hubs
             if _local_hub_district(hub) == normalized_district
@@ -16320,11 +16329,17 @@ async def resolve_same_district_local_hub_selection(
             )
         else:
             area_label = delivery_taluk or locality or "this area"
-            if not district_hubs:
+            if not district_hub_records:
                 reason = (
                     f"No Local Hub is configured in {delivery_district} district "
                     f"for {area_label}. No same-district distance fallback is available. "
-                    "Configure an approved active Local Hub or send this order for manual review."
+                    "Configure a Local Hub with this district, Taluk coverage, GPS and service radius, "
+                    "or send this order for manual review."
+                )
+            elif not district_hubs:
+                reason = (
+                    f"Local Hub records exist in {delivery_district}, but none is currently approved "
+                    "and active under this warehouse. Approve/reactivate a hub before assignment."
                 )
             elif candidate_diagnostics["missingCoordinates"] and not (
                 candidate_diagnostics["outsideServiceRadius"] or candidate_diagnostics["insufficientCapacity"]
