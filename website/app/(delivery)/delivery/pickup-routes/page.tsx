@@ -531,27 +531,34 @@ export default function DeliveryPickupRoutesPage() {
   const b2bDeliveryGroups = useMemo(() => {
     const grouped = new Map<string, any[]>();
     const normalizeAddress = (value: any) => {
-      if (typeof value === "string") return value.trim().toLowerCase().replace(/\\s+/g, " ");
+      if (typeof value === "string") return value.toLowerCase().split(/\\s+/).filter(Boolean).join(" ");
       if (!value || typeof value !== "object") return "";
+      // Keep this normalization identical to warehouse.py's
+      // _order_consolidation_address_key helper.
       const fields = [
-        value.formattedAddress, value.addressLine1, value.address_line1, value.street,
-        value.line1, value.addressLine2, value.address_line2, value.locality,
-        value.area, value.city, value.district, value.state, value.pincode,
-        value.pinCode, value.postalCode,
+        value.addressLine1 || value.address_line1 || value.line1 || value.street,
+        value.addressLine2 || value.address_line2 || value.line2,
+        value.locality || value.town || value.city,
+        value.district || value.districtName,
+        value.state,
+        value.postalCode || value.pincode || value.zipCode,
       ];
-      return fields.filter(Boolean).map((part:any)=>String(part).trim().toLowerCase()).join("|");
+      return fields.filter(Boolean).map((part:any)=>String(part).toLowerCase().split(/\\s+/).filter(Boolean).join(" ")).join(" ");
     };
     for (const order of b2bDeliveries) {
       const rfqId = String(order.rfqId || "").trim();
-      const buyerId = String(order.businessUserId || order.businessProfileId || "").trim();
+      const buyerId = String(order.businessUserId || "").trim();
       const destinationId = String(order.destinationWarehouseId || "").trim();
+      const recurring = Boolean(order.contractId || order.scheduledDeliveryDate || order.isRecurring);
+      const orderType = recurring ? "b2b_recurring" : "b2b_one_off";
       const deliveryDate = String(order.scheduledDeliveryDate || order.deliveryDeadline || order.requiredDate || "").slice(0,10);
       const addressKey = normalizeAddress(order.deliveryAddress);
       const timeSlot = String(order.deliveryTimeSlot || "").trim().toLowerCase();
-      // RFQ is mandatory for grouping. Older records without it must remain
-      // independent instead of being merged solely because their addresses match.
+      // Match the warehouse consolidation identity exactly. RFQ, buyer,
+      // destination, recurring type, date, address and time slot must all match.
+      // Legacy rows missing identity fields remain separate rather than guessed.
       const key = rfqId && buyerId && destinationId
-        ? [buyerId, rfqId, destinationId, deliveryDate, addressKey, timeSlot].join("|")
+        ? [orderType, buyerId, rfqId, destinationId, deliveryDate, addressKey, timeSlot].join("|")
         : "single:" + String(order.id || order.orderNumber);
       grouped.set(key, [...(grouped.get(key) || []), order]);
     }
