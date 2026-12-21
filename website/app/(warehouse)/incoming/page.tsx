@@ -698,8 +698,8 @@ export default function WarehouseIncomingPage() {
     const linkedOrder = item.order || item.customerOrder || {};
     const status = String(item.status || item.displayStatus || linkedOrder.status || "").toLowerCase();
     const packingStatus = String(item.packingStatus || item.fulfillmentStatus || linkedOrder.packingStatus || linkedOrder.fulfillmentStatus || "").toLowerCase();
-    return ["packed", "ready_for_dispatch"].includes(status) ||
-      ["packed", "ready_for_dispatch"].includes(packingStatus) ||
+    return ["packed", "completed", "ready_for_dispatch", "dispatched"].includes(status) ||
+      ["packed", "completed", "ready_for_dispatch", "dispatched"].includes(packingStatus) ||
       Boolean(item.packedAt || item.packingCompletedAt || item.isPacked === true ||
         linkedOrder.packedAt || linkedOrder.packingCompletedAt || linkedOrder.isPacked === true);
   };
