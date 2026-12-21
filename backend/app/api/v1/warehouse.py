@@ -15730,7 +15730,7 @@ async def dispatch_ordinary_inter_district_order(
 def _normalize_local_hub_area(value: Any) -> str:
     """Normalize Taluk/service-area labels and harmless administrative suffixes."""
     raw = str(value or "").strip().casefold()
-    raw = re.sub(r"\\b(taluk|taluka|tehsil|sub[ -]?district)\\b", " ", raw)
+    raw = re.sub(r"\b(taluk|taluka|tehsil|sub[ -]?district)\b", " ", raw)
     return re.sub(r"[^a-z0-9]+", "", raw)
 
 
@@ -16019,16 +16019,52 @@ async def resolve_same_district_local_hub_selection(
         has_pending_receipt_or_pickup = bool(
             normalized_order_statuses.intersection(pending_receipt_or_pickup_statuses)
         )
-        readiness_block_reason = None if (
-            farmer_receipt_ready
-            or (
+        destination_role = str(order.get("currentWarehouseRole") or "").strip().lower() == "destination"
+        current_warehouse_is_destination = (
+            str(order.get("currentWarehouseId") or "") == parent_id
+            and (
+                destination_role
+                or str(order.get("destinationWarehouseId") or "") == parent_id
+            )
+        )
+        destination_leg = await MongoDB.get_collection("farmer_fulfillment_transfer_legs").find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "legType": "warehouse_to_destination_warehouse",
+            "destinationWarehouseId": {"$in": [ObjectId(parent_id), parent_id]},
+            "status": {"$in": ["received_at_destination", "destination_warehouse_received"]},
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+        destination_receipt_complete = bool(
+            current_warehouse_is_destination
+            and (
+                destination_leg
+                or (
+                    order.get("destinationWarehouseReceivedAt")
+                    and str(order.get("transferStatus") or "").strip().lower()
+                    in {"destination_warehouse_received", "received_at_destination"}
+                )
+            )
+        )
+        if is_farmer_order:
+            # Source-side farmer-packed orders must have every line physically
+            # received and quality-approved. A parent status such as
+            # ready_for_dispatch cannot replace receipt evidence. A separately
+            # verified destination receipt is accepted without repeating source QC.
+            readiness_block_reason = None if (
+                farmer_receipt_ready or destination_receipt_complete
+            ) else (
+                f"Farmer Fulfillment receipt is not complete and quality-approved "
+                f"(current status: {order_status or 'unknown'}). Confirm the full quantity "
+                "for every packed line and approve its quality in Incoming Stock."
+            )
+        else:
+            readiness_block_reason = None if (
                 normalized_order_statuses.intersection(allowed_statuses)
                 and not has_pending_receipt_or_pickup
+            ) else (
+                f"Order is not ready for Local Hub transfer (current status: {order_status or 'unknown'}). "
+                "Complete physical receipt and the required quality checks in Incoming Stock first."
             )
-        ) else (
-            f"Order is not ready for Local Hub transfer (current status: {order_status or 'unknown'}). "
-            "Complete physical receipt and the required quality checks in Incoming Stock first."
-        )
 
         customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
         delivery_address: Dict[str, Any] = {}
