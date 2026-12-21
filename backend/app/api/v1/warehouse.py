@@ -15728,8 +15728,10 @@ async def dispatch_ordinary_inter_district_order(
 
 
 def _normalize_local_hub_area(value: Any) -> str:
-    """Normalize Taluk/service-area labels for exact administrative matching."""
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().casefold())
+    """Normalize Taluk/service-area labels and harmless administrative suffixes."""
+    raw = str(value or "").strip().casefold()
+    raw = re.sub(r"\\b(taluk|taluka|tehsil|sub[ -]?district)\\b", " ", raw)
+    return re.sub(r"[^a-z0-9]+", "", raw)
 
 
 def _local_hub_order_quantity(order: Dict[str, Any]) -> float:
@@ -16009,8 +16011,20 @@ async def resolve_same_district_local_hub_selection(
         order_status = next((
             status for status in normalized_order_statuses if status in allowed_statuses
         ), next(iter(normalized_order_statuses), "unknown"))
+        pending_receipt_or_pickup_statuses = {
+            "pickup_requested", "pickup_pending", "requested", "pending",
+            "scheduled", "awaiting_pickup", "awaiting_warehouse_receipt",
+            "warehouse_arrival_pending", "pending_receipt", "receipt_pending",
+        }
+        has_pending_receipt_or_pickup = bool(
+            normalized_order_statuses.intersection(pending_receipt_or_pickup_statuses)
+        )
         readiness_block_reason = None if (
-            normalized_order_statuses.intersection(allowed_statuses) or farmer_receipt_ready
+            farmer_receipt_ready
+            or (
+                normalized_order_statuses.intersection(allowed_statuses)
+                and not has_pending_receipt_or_pickup
+            )
         ) else (
             f"Order is not ready for Local Hub transfer (current status: {order_status or 'unknown'}). "
             "Complete physical receipt and the required quality checks in Incoming Stock first."
