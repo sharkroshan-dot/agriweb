@@ -15657,8 +15657,30 @@ async def resolve_same_district_local_hub_selection(
     }).to_list(length=500)
     hubs = [hub for hub in hub_docs if _local_hub_is_eligible(hub)]
 
-    # Capacity reservations are held in memory while building this preview, so
-    # one group cannot be overfilled by several orders in the same selection.
+    # Subtract capacity already reserved by active hub transfers. Sorting first
+    # lets us retain only the latest active transfer per order/hub combination.
+    hub_ids = {str(hub["_id"]) for hub in hubs}
+    active_transfer_rows = await MongoDB.get_collection("warehouse_order_transfers").find({
+        "destinationFacilityType": "local_hub",
+        "status": {"$in": ["assigned", "dispatched", "in_transit", "arrived_at_destination"]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("updatedAt", -1).to_list(length=5000)
+    latest_reservation_by_order: Dict[str, Dict[str, Any]] = {}
+    for transfer in active_transfer_rows:
+        destination_id = str(transfer.get("destinationWarehouseId") or transfer.get("localHubId") or "")
+        order_ref = str(transfer.get("orderId") or transfer.get("orderNumber") or "")
+        reservation_key = destination_id + ":" + order_ref
+        if destination_id in hub_ids and order_ref and reservation_key not in latest_reservation_by_order:
+            latest_reservation_by_order[reservation_key] = transfer
+    reserved_capacity_by_hub: Dict[str, float] = {}
+    for key, transfer in latest_reservation_by_order.items():
+        destination_id = key.split(":", 1)[0]
+        try:
+            reserved_capacity_by_hub[destination_id] = reserved_capacity_by_hub.get(destination_id, 0.0) + max(0.0, float(transfer.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+
+    # Hold additional capacity in memory while processing the selected batch.
     reserved_by_hub: Dict[str, float] = {}
     groups_by_hub: Dict[str, Dict[str, Any]] = {}
     unresolved: List[Dict[str, Any]] = []
@@ -15730,6 +15752,8 @@ async def resolve_same_district_local_hub_selection(
         ):
             if isinstance(candidate, dict) and candidate:
                 delivery_address = {**delivery_address, **candidate}
+            elif isinstance(candidate, str) and candidate.strip():
+                delivery_address.setdefault("addressLine1", candidate.strip())
         nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
         for key, value in nested_address.items():
             delivery_address.setdefault(key, value)
@@ -15833,7 +15857,8 @@ async def resolve_same_district_local_hub_selection(
             if distance > service_radius:
                 continue
             capacity = _local_hub_available_capacity(hub)
-            already_reserved = reserved_by_hub.get(str(hub["_id"]), 0.0)
+            hub_id = str(hub["_id"])
+            already_reserved = reserved_capacity_by_hub.get(hub_id, 0.0) + reserved_by_hub.get(hub_id, 0.0)
             if capacity - already_reserved + 1e-9 < quantity:
                 continue
             service_areas = hub.get("serviceAreas") or hub.get("coveredTaluks") or hub.get("taluks") or []
@@ -15850,7 +15875,7 @@ async def resolve_same_district_local_hub_selection(
                 "hub": hub,
                 "distanceKm": distance,
                 "serviceRadiusKm": service_radius,
-                "availableCapacity": capacity - already_reserved,
+                "availableCapacity": max(0.0, capacity - already_reserved),
                 "talukMatch": taluk_match,
                 "localityMatch": locality_match,
             })
@@ -15889,7 +15914,7 @@ async def resolve_same_district_local_hub_selection(
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or [],
             "serviceRadiusKm": chosen["serviceRadiusKm"],
-            "availableCapacityBeforeSelection": _local_hub_available_capacity(hub),
+            "availableCapacityBeforeSelection": max(0.0, _local_hub_available_capacity(hub) - reserved_capacity_by_hub.get(hub_id, 0.0)),
             "matchMethod": match_method,
             "matchLabel": match_label,
             "orders": [],
@@ -16025,8 +16050,28 @@ async def assign_same_district_local_hub_partner(
         total_requested_quantity += order_quantity
 
     hub_available_capacity = _local_hub_available_capacity(hub)
-    if hub_available_capacity + 1e-9 < total_requested_quantity:
-        raise HTTPException(status_code=409, detail=f"The selected Local Hub has insufficient available capacity. Required {total_requested_quantity:g}; available {hub_available_capacity:g}.")
+    active_hub_transfers = await MongoDB.get_collection("warehouse_order_transfers").find({
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "destinationFacilityType": "local_hub",
+        "status": {"$in": ["assigned", "dispatched", "in_transit", "arrived_at_destination"]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("updatedAt", -1).to_list(length=5000)
+    selected_order_ids = set(order_ids)
+    reservations_by_order: Dict[str, Dict[str, Any]] = {}
+    for transfer in active_hub_transfers:
+        reserved_order_id = str(transfer.get("orderId") or "")
+        if not reserved_order_id or reserved_order_id in selected_order_ids or reserved_order_id in reservations_by_order:
+            continue
+        reservations_by_order[reserved_order_id] = transfer
+    already_reserved_capacity = 0.0
+    for transfer in reservations_by_order.values():
+        try:
+            already_reserved_capacity += max(0.0, float(transfer.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+    hub_capacity_available_for_batch = max(0.0, hub_available_capacity - already_reserved_capacity)
+    if hub_capacity_available_for_batch + 1e-9 < total_requested_quantity:
+        raise HTTPException(status_code=409, detail=f"The selected Local Hub has insufficient remaining capacity after existing transfer reservations. Required {total_requested_quantity:g}; available {hub_capacity_available_for_batch:g}.")
     vehicle_data = {**partner_profile, **member}
     if not passes_vehicle_type(vehicle_data, total_requested_quantity):
         raise HTTPException(status_code=409, detail=f"The selected vehicle is not suitable for the selected batch ({total_requested_quantity:g} units).")
