@@ -4809,9 +4809,21 @@ async def get_farmer_fulfillment_transfers(
             str(order.get("fulfillmentMethod") or order.get("fulfillment_route") or "").strip().lower()
             in {"farmer", "farm_direct"}
         )
+        # Reuse the exact per-product receipt reconciliation enforced by
+        # dispatch_single_farmer_fulfillment_to_local_hub. The older aggregate
+        # row count could report Ready for Dispatch even when one ordered product
+        # line was missing or only partially received.
+        farmer_receipt_summary = (
+            _farmer_fulfillment_receipt_summary(order, receipt_rows)
+            if is_prepacked_farmer_fulfillment else None
+        )
         physical_receipt_confirmed = (
             (is_destination_warehouse and destination_receipt_complete)
-            or (bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows))
+            or (
+                bool(farmer_receipt_summary)
+                if is_prepacked_farmer_fulfillment
+                else (bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows))
+            )
         ) or (
             not is_prepacked_farmer_fulfillment
             and not receipt_rows
@@ -4823,14 +4835,51 @@ async def get_farmer_fulfillment_transfers(
                 "consolidated", "consolidation_portions_received"
             )
         ) or (
-            # A consolidation warehouse counts as physically received only after
-            # every inbound leg has arrived and any local source portion is also
-            # fully received. In-transit legs are actionable, but are not receipts.
             is_consolidation_warehouse
             and int(consolidation.get("totalLegs") or 0) > 0
             and int(consolidation.get("receivedLegs") or 0) >= int(consolidation.get("totalLegs") or 0)
             and (not receipt_rows or len(fully_received_lines) == len(receipt_rows))
         )
+        quality_receipts = (
+            farmer_receipt_summary.get("receipts") or []
+            if farmer_receipt_summary else receipt_rows
+        )
+        if destination_receipt_complete and not farmer_receipts_quality_approved(quality_receipts):
+            quality_receipts = await incoming_stock_repository.find_many({
+                "orderId": {"$in": [order["_id"], str(order["_id"])]},
+                "sourceMode": "farmer_fulfillment_transfer",
+                "deletedAt": None,
+            }, skip=0, limit=1000)
+        quality_approved = farmer_receipts_quality_approved(quality_receipts)
+        destination_quality_not_required = bool(
+            is_destination_warehouse and destination_receipt_complete
+        )
+        farmer_receipt_ready = bool(
+            is_prepacked_farmer_fulfillment
+            and farmer_receipt_summary
+            and quality_approved
+        )
+        farmer_receipt_block_reason = None
+        if is_prepacked_farmer_fulfillment:
+            if not receipt_rows:
+                farmer_receipt_block_reason = "receipt_missing"
+            elif not farmer_receipt_summary:
+                farmer_receipt_block_reason = "receipt_incomplete"
+            elif not quality_approved:
+                farmer_receipt_block_reason = "quality_pending"
+
+        if (
+            (is_destination_warehouse and destination_receipt_complete)
+            or (
+                is_prepacked_farmer_fulfillment
+                and physical_receipt_confirmed
+                and quality_approved
+            )
+        ):
+            # The packed order is ready only after its complete Incoming Stock
+            # receipt and required quality approval are both persisted.
+            order_stage = "ready_for_dispatch"
+
         saved_label_verification = order.get("farmerFulfillmentLabelVerification") or {}
         labels_verified = bool(
             (isinstance(saved_label_verification, dict) and saved_label_verification.get("verified") is True)
@@ -4863,7 +4912,9 @@ async def get_farmer_fulfillment_transfers(
         if is_prepacked_farmer_fulfillment and labels_verified and physical_receipt_confirmed:
             order_stage = "ready_for_route_classification"
 
-        farmer_quality_not_required = bool(is_prepacked_farmer_fulfillment)
+        # Source-side Farmer Fulfillment transfers still require Incoming Stock QC.
+        # Destination receipts do not repeat source QC (handled by destination_quality_not_required).
+        farmer_quality_not_required = False
         # Always hydrate the persisted destination leg when this order is
         # inter-district or has a destination warehouse. Legacy orders may have
         # an incomplete/older logisticsMode value even though their transfer
@@ -5050,13 +5101,18 @@ async def get_farmer_fulfillment_transfers(
             "directDeliveryConfigured": direct_delivery_configured,
             "distanceCalculationStatus": "calculated" if calculated_distance_km is not None else "missing_coordinates",
             "physicalReceiptConfirmed": physical_receipt_confirmed,
-            "qualityApproved": quality_approved or destination_quality_not_required or farmer_quality_not_required,
-            "qualityCheckRequired": not (destination_quality_not_required or farmer_quality_not_required),
+            "qualityApproved": quality_approved or destination_quality_not_required,
+            "qualityCheckRequired": not destination_quality_not_required,
             "qualityCheckStatus": (
-                "not_required" if destination_quality_not_required or farmer_quality_not_required
+                "not_required" if destination_quality_not_required
                 else "passed" if quality_approved else "pending"
             ),
-            "receivedLineCount": len(fully_received_lines),
+            "farmerReceiptReadyForTransfer": farmer_receipt_ready or destination_quality_not_required,
+            "farmerReceiptBlockReason": farmer_receipt_block_reason,
+            "receivedLineCount": (
+                len(farmer_receipt_summary.get("receipts") or [])
+                if farmer_receipt_summary else len(fully_received_lines)
+            ),
             "incomingLineCount": len(receipt_rows),
             "routeDataComplete": route_category != "needs_location" or is_multi_warehouse_order,
             "farmerFulfillmentRouteType": route_type,
