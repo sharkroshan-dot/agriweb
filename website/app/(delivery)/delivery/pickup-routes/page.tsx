@@ -1386,12 +1386,9 @@ export default function DeliveryPickupRoutesPage() {
   const transferPendingCount = Math.max(0, summaryTransfers.length - transferInProgressCount - transferCompletedCount);
   // B2B deliveries have their own lifecycle and are counted separately from
   // farm pickups and warehouse transfers.
-  const b2bCompletedCount = b2bDeliveries.filter((order: any) =>
-    ["delivered", "completed", "delivered_to_business"].includes(String(order.status || "").toLowerCase())
-  ).length;
-  const b2bInProgressCount = b2bDeliveries.filter((order: any) =>
-    ["in_transit", "out_for_delivery", "delivery_started"].includes(String(order.status || "").toLowerCase()) ||
-    Boolean(order.finalDeliveryStartedAt)
+  const b2bCompletedCount = b2bDeliveryGroups.filter((group:any) => group.allDelivered).length;
+  const b2bInProgressCount = b2bDeliveryGroups.filter((group:any) =>
+    group.inProgress.length > 0 && !group.allDelivered
   ).length;
   const b2bPendingCount = Math.max(0, b2bDeliveryGroups.length - b2bCompletedCount - b2bInProgressCount);
   const overduePickupCount = datePeriod === "today"
@@ -1803,7 +1800,15 @@ export default function DeliveryPickupRoutesPage() {
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <Badge variant={group.allDelivered ? "success" : group.pendingStart.length ? "secondary" : "outline"}>
-                        {group.allDelivered ? "Delivered" : group.pendingStart.length ? group.pendingStart.length + " ready to start" : group.inProgress.length ? "In delivery" : "Delivery updated"}
+                        {group.allDelivered
+                          ? "Delivered"
+                          : group.pendingStart.length && group.inProgress.length
+                            ? group.inProgress.length + " in delivery · " + group.pendingStart.length + " ready"
+                            : group.pendingStart.length
+                              ? group.pendingStart.length + " ready to start"
+                              : group.inProgress.length
+                                ? "In delivery"
+                                : "Delivery updated"}
                       </Badge>
                       {group.pendingStart.length>0 && <Button disabled={b2bGroupStartBusy===group.key} onClick={()=>startB2BDeliveryGroup(group)}><Truck className="mr-2 h-4 w-4"/>{b2bGroupStartBusy===group.key ? "Starting delivery..." : "Start Delivery"}</Button>}
                       <Button type="button" variant="outline" onClick={()=>void b2bDeliveriesQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
