@@ -314,8 +314,8 @@ const dispatchStatusOf=(x:any):DispatchStatus=>{
   if(isCurrentDestinationReceipt(x))return "Ready for Dispatch";
   // Source-side farmer transfers use the exact per-product receipt and QC result
   // validated by the dispatch endpoint, not a broad parent-order flag.
-  if(x.source==="farmer"&&x.currentWarehouseRole==="source"&&x.farmerReceiptReadyForTransfer!==true)return "Not Dispatch Ready";
-  if(x.source==="farmer"&&x.physicalReceiptConfirmed!==true)return "Not Dispatch Ready";
+  if(x.source==="farmer"&&norm(x.route)==="same_district"&&!isCurrentDestinationReceipt(x)&&x.farmerReceiptReadyForTransfer!==true)return "Not Dispatch Ready";
+  if(x.source==="farmer"&&norm(x.route)!=="same_district"&&x.currentWarehouseRole==="source"&&x.physicalReceiptConfirmed!==true)return "Not Dispatch Ready";
   if(isLocalHubTransfer){
     const transferStatus=norm(x.transferStatus||x.localHubTransferStatus||x.warehouseFulfillmentStage);
     if(destinationLegStatus==="received_at_destination" || ["received_at_local_hub","local_hub_received","received"].includes(transferStatus))return "Received at Destination";
@@ -658,7 +658,8 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         || (!destinationReceipt&&["destination_warehouse_received","received_at_destination"].includes(state))
       );
     if(o.source==="farmer"&&o.qualityApproved!==true)return false;
-    if(o.source==="farmer"&&!destinationReceipt&&o.farmerReceiptReadyForTransfer!==true)return false;
+    if(o.source==="farmer"&&o.route==="same_district"&&!destinationReceipt&&o.farmerReceiptReadyForTransfer!==true)return false;
+    if(o.source==="farmer"&&o.route!=="same_district"&&!destinationReceipt&&o.currentWarehouseRole==="source"&&o.physicalReceiptConfirmed!==true)return false;
     if(o.source==="farmer"&&o.route==="inter_district")return o.physicalReceiptConfirmed===true&&!destinationReceipt&&!alreadyProgressed&&o.dispatchStatus!=="Delivered"&&!["delivered","completed"].includes(norm(o.orderStatus))&&o.dispatchStatus==="Ready for Dispatch";
     return isBulkEligible(o)&&!alreadyProgressed;
   };
@@ -672,7 +673,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         ["assigned","partner_assigned","team_assigned","destination_warehouse_transfer_assigned","in_transit","destination_warehouse_transfer_in_transit","arrived_at_destination","destination_warehouse_arrived_pending_receipt"].includes(state)
         || (!destinationReceipt&&["received_at_destination","destination_warehouse_received"].includes(state))
       );
-    return !(o.source==="farmer"&&o.route==="inter_district")&&o.dispatchStatus==="Ready for Dispatch"&&!alreadyProgressed&&(o.source!=="farmer"||o.qualityApproved===true)&&!["assigned","in_transit","arrived_at_hub","received"].includes(norm(o.localHubTransferStatus))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.farmerReceiptReadyForTransfer||destinationReceipt)&&(Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received"||legStatus==="received_at_destination"))&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
+    return !(o.source==="farmer"&&o.route==="inter_district")&&o.dispatchStatus==="Ready for Dispatch"&&!alreadyProgressed&&(o.source!=="farmer"||o.qualityApproved===true)&&(o.source!=="farmer"||o.route!=="same_district"||destinationReceipt||o.farmerReceiptReadyForTransfer===true)&&!["assigned","in_transit","arrived_at_hub","received"].includes(norm(o.localHubTransferStatus))&&hasExactlyOneDestinationWarehouse(o)&&((o.source==="farmer"&&Boolean(o.farmerReceiptReadyForTransfer||destinationReceipt)&&(Boolean(o.physicalReceiptConfirmed||o.destinationWarehouseReceivedAt||norm(o.transferStatus)==="destination_warehouse_received"||legStatus==="received_at_destination"))&&(["nearby","same_district","inter_district"].includes(o.route)||(o.route==="multi_warehouse"&&Boolean(o.canDispatchToConsolidation))))||(o.source==="warehouse"&&["nearby","same_district","inter_district"].includes(o.route)));
   };
   const allEligibleDispatchOrders=orders.filter(isBulkEligible);
   const selectedDispatchOrders=orders.filter((o:any)=>selectedOrders[o.source+":"+o.id]);
