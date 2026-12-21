@@ -7072,6 +7072,188 @@ async def get_order_invoice(
 
 
 
+def _b2b_group_invoice_identity(order: Dict[str, Any]) -> Tuple[str, ...]:
+    def normalize_address(value: Any) -> str:
+        if isinstance(value, str):
+            return " ".join(value.lower().split())
+        if not isinstance(value, dict):
+            return ""
+        parts = [
+            value.get("addressLine1") or value.get("address_line1") or value.get("line1") or value.get("street"),
+            value.get("addressLine2") or value.get("address_line2") or value.get("line2"),
+            value.get("locality") or value.get("town") or value.get("city"),
+            value.get("district") or value.get("districtName"),
+            value.get("state"),
+            value.get("postalCode") or value.get("pincode") or value.get("zipCode"),
+        ]
+        return " ".join(" ".join(str(part).lower().split()) for part in parts if part)
+
+    buyer_id = str(order.get("businessUserId") or "")
+    rfq_id = str(order.get("rfqId") or "")
+    destination_id = str(
+        order.get("destinationWarehouseId")
+        or order.get("consolidationWarehouseId")
+        or (
+            order.get("currentWarehouseId")
+            if str(order.get("currentWarehouseRole") or "").lower() == "destination"
+            else ""
+        )
+        or order.get("warehouseId")
+        or ""
+    )
+    recurring = bool(order.get("contractId") or order.get("scheduledDeliveryDate") or order.get("isRecurring"))
+    order_type = "b2b_recurring" if recurring else "b2b_one_off"
+    delivery_date = str(
+        order.get("scheduledDeliveryDate") or order.get("deliveryDeadline")
+        or order.get("requiredDate") or order.get("nextDeliveryAt")
+        or order.get("createdAt") or ""
+    )[:10]
+    address = normalize_address(
+        order.get("deliveryAddress") or order.get("shippingAddress")
+        or order.get("businessAddress") or {}
+    )
+    time_slot = str(order.get("deliveryTimeSlot") or order.get("timeSlot") or "").strip().lower()
+    return (order_type, buyer_id, rfq_id, destination_id, delivery_date, address, time_slot)
+
+
+async def _build_grouped_b2b_invoice_snapshot(
+    order_ids: List[str],
+    current_user: dict,
+) -> Dict[str, Any]:
+    if current_user.get("role") != "business":
+        raise HTTPException(status_code=403, detail="Only the purchasing business can view this consolidated invoice")
+    normalized_ids = list(dict.fromkeys(str(value).strip() for value in order_ids if str(value).strip()))
+    if len(normalized_ids) < 2 or len(normalized_ids) > 25:
+        raise HTTPException(status_code=400, detail="A consolidated invoice must contain 2 to 25 original B2B order portions")
+    if any(not ObjectId.is_valid(value) for value in normalized_ids):
+        raise HTTPException(status_code=404, detail="One or more B2B orders were not found")
+
+    buyer_oid = ObjectId(str(current_user["_id"]))
+    orders: List[Dict[str, Any]] = []
+    for order_id in normalized_ids:
+        order = await order_repo.find_one({
+            "_id": ObjectId(order_id),
+            "businessUserId": buyer_oid,
+            "deletedAt": None,
+        })
+        if not order:
+            raise HTTPException(status_code=404, detail="One or more B2B orders do not belong to this business account")
+        if str(order.get("status") or "").lower() != ORDER_COMPLETED:
+            raise HTTPException(status_code=409, detail="The consolidated invoice is available only after every product order is completed")
+        orders.append(order)
+
+    identities = {_b2b_group_invoice_identity(order) for order in orders}
+    identity = _b2b_group_invoice_identity(orders[0])
+    if len(identities) != 1 or not (identity[1] and identity[2] and identity[3]):
+        raise HTTPException(status_code=409, detail="These orders do not belong to the same consolidated buyer RFQ and delivery")
+
+    buyer_profile = await profile_repo.find_one({"_id": orders[0].get("businessProfileId")}) if orders[0].get("businessProfileId") else None
+    if not buyer_profile:
+        buyer_profile = await profile_repo.find_one({"userId": str(current_user.get("_id") or "")})
+    if not buyer_profile:
+        buyer_profile = {}
+
+    snapshots: List[Dict[str, Any]] = []
+    for order in orders:
+        farmer = await farmer_repository.find_one({"userId": str(order.get("farmerId") or "")}) or {}
+        farmer_user = await user_repository.get_by_id(str(order.get("farmerId") or ""))
+        snapshot = _build_b2b_invoice_snapshot(order, buyer_profile, farmer)
+        snapshot["farmerContact"] = (farmer_user or {}).get("phone") or farmer.get("contactNumber") or ""
+        snapshot["farmerLocation"] = " · ".join(filter(None, [
+            farmer.get("village") or farmer.get("addressLine1"),
+            farmer.get("city") or farmer.get("district"),
+        ]))
+        snapshots.append(snapshot)
+
+    first = snapshots[0]
+    items: List[Dict[str, Any]] = []
+    for snapshot in snapshots:
+        for line in snapshot.get("items") or []:
+            items.append({
+                **line,
+                "orderNumber": snapshot.get("orderNumber"),
+                "invoiceNumber": snapshot.get("invoiceNumber"),
+                "supplierName": snapshot.get("seller", {}).get("name") or snapshot.get("farmName") or "Farm",
+                "supplierGstin": snapshot.get("seller", {}).get("gstin") or "",
+            })
+
+    sum_field = lambda key: round(sum(float(snapshot.get(key) or 0) for snapshot in snapshots), 2)
+    total = sum_field("total")
+    paid = sum_field("paidAmount")
+    amount_due = round(max(0.0, total - paid), 2)
+    quantities = sum(float(snapshot.get("quantityKg") or 0) for snapshot in snapshots)
+    subtotal = sum_field("subtotal")
+    payment_modes = sorted({str(snapshot.get("paymentMode") or "—").replace("_", " ") for snapshot in snapshots})
+    payment_status = "paid" if amount_due <= 0.009 else ("advance" if paid > 0.009 else PAYMENT_PENDING)
+    delivery_methods = sorted({str(snapshot.get("deliveryMethod") or "—").replace("_", " ") for snapshot in snapshots})
+    supplier_names = list(dict.fromkeys(item["supplierName"] for item in items))
+    order_numbers = [snapshot.get("orderNumber") for snapshot in snapshots]
+    rfq_number = str(orders[0].get("rfqNumber") or orders[0].get("rfqReference") or orders[0].get("rfqId") or "")
+    rfq_suffix = re.sub(r"[^A-Za-z0-9]", "", rfq_number or str(orders[0].get("rfqId") or ""))[-10:].upper()
+    issued_values = [snapshot.get("issuedAt") for snapshot in snapshots if snapshot.get("issuedAt")]
+    issued_at = max(issued_values, key=lambda value: value if isinstance(value, datetime) else str(value)) if issued_values else datetime.utcnow()
+
+    return {
+        "isConsolidated": True,
+        "invoiceType": "Consolidated B2B procurement statement",
+        "invoiceNumber": f"INV-GROUP-{rfq_suffix or 'B2B'}",
+        "orderNumber": f"RFQ {rfq_suffix or 'B2B'} · {', '.join(order_numbers)}",
+        "orderNumbers": order_numbers,
+        "originalInvoices": [snapshot.get("invoiceNumber") for snapshot in snapshots],
+        "issuedAt": issued_at,
+        "invoiceIssuedAtEstimated": any(bool(snapshot.get("invoiceIssuedAtEstimated")) for snapshot in snapshots),
+        "buyer": first.get("buyer") or {},
+        "seller": {"name": "Multiple suppliers", "gstin": ""},
+        "supplierNames": supplier_names,
+        "farmName": "Multiple suppliers",
+        "farmerContact": "",
+        "farmerLocation": "",
+        "buyerName": first.get("buyerName") or first.get("buyer", {}).get("name") or "Business",
+        "buyerContact": (current_user or {}).get("phone") or (current_user or {}).get("email") or "",
+        "buyerLocation": first.get("buyerLocation") or "",
+        "items": items,
+        "productName": "Multiple products",
+        "quantityKg": round(quantities, 2),
+        "qualityGrade": "See product lines",
+        "subtotal": subtotal,
+        "deliveryCharge": sum_field("deliveryCharge"),
+        "otherCharges": sum_field("otherCharges"),
+        "taxes": sum_field("taxes"),
+        "taxRate": 0,
+        "total": total,
+        "paidAmount": paid,
+        "amountDue": amount_due,
+        "paymentStatus": payment_status,
+        "paymentMode": payment_modes[0] if len(payment_modes) == 1 else "mixed",
+        "paymentTerms": first.get("paymentTerms"),
+        "advanceAmount": sum_field("advanceAmount"),
+        "paymentTransactionId": ", ".join(filter(None, [snapshot.get("paymentTransactionId") for snapshot in snapshots])),
+        "deliveryAddress": first.get("deliveryAddress") or {},
+        "deliveryCity": first.get("deliveryCity"),
+        "deliveryState": first.get("deliveryState"),
+        "deliveryMethod": delivery_methods[0] if len(delivery_methods) == 1 else "multiple",
+        "status": ORDER_COMPLETED,
+        "notes": "Consolidated buyer-facing procurement statement for original B2B orders: " + ", ".join(order_numbers)
+            + ". Supplier invoices: " + ", ".join(str(value) for value in [snapshot.get("invoiceNumber") for snapshot in snapshots] if value),
+        "recurring": bool(first.get("recurring")),
+        "contractNumber": first.get("contractNumber"),
+        "scheduledDeliveryDate": first.get("scheduledDeliveryDate"),
+        "buyerProfile": buyer_profile,
+    }
+
+
+@router.get("/orders/group-invoice")
+async def get_grouped_b2b_invoice(
+    order_ids: List[str] = Query(...),
+    current_user: dict = Depends(get_current_user),
+):
+    invoice = await _build_grouped_b2b_invoice_snapshot(order_ids, current_user)
+    return {"success": True, "data": {"invoice": invoice}}
+
+
+
+
+
 
 # ================== TWO-WAY RATINGS ==================
 
@@ -7782,6 +7964,21 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     doc.build(flow)
     buf.seek(0)
     return buf
+
+
+@router.get("/invoices/group-pdf")
+async def download_grouped_b2b_invoice_pdf(
+    order_ids: List[str] = Query(...),
+    current_user: dict = Depends(get_current_user),
+):
+    invoice = await _build_grouped_b2b_invoice_snapshot(order_ids, current_user)
+    pdf = _build_invoice_pdf(invoice)
+    filename = f"{invoice['invoiceNumber']}.pdf"
+    return StreamingResponse(
+        pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/invoices/{order_id}/pdf")
