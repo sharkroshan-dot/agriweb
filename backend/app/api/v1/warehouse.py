@@ -9351,17 +9351,140 @@ async def handoff_farmer_fulfillment_to_local_hub(
                 detail="Destination receipt is not recorded for this warehouse. Confirm receipt in Incoming Stock before assigning the Local Hub pickup partner.",
             )
 
-        delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
-        if not isinstance(delivery_address, dict):
-            delivery_address = {}
-        warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        # Resolve the customer district from the same canonical address sources
+        # used by the Fulfillment & Dispatch queue. Older farmer orders can have
+        # a partial deliveryAddress snapshot while the district is present in
+        # shippingAddress, customerAddress, or the customer's saved address.
+        delivery_address: Dict[str, Any] = {}
+        for address_source in (
+            order.get("customerAddress"),
+            order.get("shippingAddress"),
+            order.get("deliveryAddress"),
+        ):
+            if isinstance(address_source, dict):
+                delivery_address.update({
+                    key: value for key, value in address_source.items()
+                    if value is not None and value != "" and value != [] and value != {}
+                })
+
+        address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId")
+        address_owner = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        if (
+            address_ref and address_owner
+            and ObjectId.is_valid(str(address_ref))
+            and ObjectId.is_valid(str(address_owner))
+        ):
+            try:
+                saved_address = await address_repository.get_address_by_id(
+                    str(address_ref), str(address_owner)
+                )
+                if isinstance(saved_address, dict):
+                    merged_address = dict(saved_address)
+                    merged_address.update(delivery_address)
+                    if not merged_address.get("address") and isinstance(saved_address.get("address"), dict):
+                        merged_address["address"] = saved_address["address"]
+                    if not merged_address.get("location") and saved_address.get("location"):
+                        merged_address["location"] = saved_address["location"]
+                    delivery_address = merged_address
+            except Exception:
+                logger.exception(
+                    "Could not hydrate saved delivery address before Local Hub handoff for order %s",
+                    order_id,
+                )
+
+        nested_delivery_address = (
+            delivery_address.get("address")
+            if isinstance(delivery_address.get("address"), dict) else {}
+        )
+        delivery_location = (
+            delivery_address.get("location")
+            if isinstance(delivery_address.get("location"), dict) else {}
+        )
+        route_correction = (
+            order.get("routeCorrection")
+            if isinstance(order.get("routeCorrection"), dict) else {}
+        )
+        correction_applies_to_current_warehouse = (
+            bool(route_correction.get("confirmed"))
+            and str(route_correction.get("warehouseId") or "") == warehouse_id
+        )
+
+        # Warehouse Settings is authoritative for the physical receiving
+        # warehouse. Support the field aliases already accepted by route
+        # classification, including city/town and nested location metadata.
+        warehouse_address = (
+            warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        )
+        nested_warehouse_address = (
+            warehouse_address.get("address")
+            if isinstance(warehouse_address.get("address"), dict) else {}
+        )
+        warehouse_location = (
+            warehouse.get("location")
+            if isinstance(warehouse.get("location"), dict) else {}
+        )
+        received_district_candidates = (
+            warehouse.get("district"),
+            warehouse.get("districtName"),
+            warehouse.get("district_name"),
+            warehouse_address.get("district"),
+            warehouse_address.get("districtName"),
+            warehouse_address.get("district_name"),
+            nested_warehouse_address.get("district"),
+            nested_warehouse_address.get("districtName"),
+            warehouse_address.get("city"),
+            warehouse_address.get("town"),
+            warehouse_location.get("district"),
+            warehouse_location.get("districtName"),
+            warehouse_location.get("city"),
+            (
+                order.get("currentWarehouseDistrict")
+                if str(order.get("currentWarehouseId") or "") == warehouse_id else None
+            ),
+            (
+                route_correction.get("operationalSourceDistrict")
+                or route_correction.get("currentWarehouseDistrict")
+                if correction_applies_to_current_warehouse else None
+            ),
+        )
         received_warehouse_district = normalize_collection_district(
-            warehouse.get("district") or warehouse.get("districtName") or warehouse_address.get("district") or ""
+            next((value for value in received_district_candidates if str(value or "").strip()), "")
+        )
+
+        # A confirmed warehouse correction is newer and more authoritative than
+        # an old checkout snapshot. Otherwise follow the same district/city
+        # precedence used by the queue's route classifier.
+        customer_district_candidates = (
+            (
+                route_correction.get("destinationDistrict")
+                if correction_applies_to_current_warehouse else None
+            ),
+            delivery_location.get("district"),
+            delivery_address.get("district"),
+            delivery_address.get("districtName"),
+            delivery_address.get("district_name"),
+            nested_delivery_address.get("district"),
+            nested_delivery_address.get("districtName"),
+            nested_delivery_address.get("district_name"),
+            order.get("deliveryDistrict"),
+            order.get("customerDistrict"),
+            order.get("destinationDistrict"),
+            delivery_address.get("city"),
+            delivery_address.get("town"),
+            delivery_address.get("municipality"),
+            nested_delivery_address.get("city"),
+            nested_delivery_address.get("town"),
+            (
+                order.get("shippingAddress", {}).get("district")
+                if isinstance(order.get("shippingAddress"), dict) else None
+            ),
+            (
+                order.get("shippingAddress", {}).get("city")
+                if isinstance(order.get("shippingAddress"), dict) else None
+            ),
         )
         customer_delivery_district = normalize_collection_district(
-            delivery_address.get("district") or delivery_address.get("districtName")
-            or order.get("deliveryDistrict") or order.get("destinationDistrict")
-            or order.get("customerDistrict") or ""
+            next((value for value in customer_district_candidates if str(value or "").strip()), "")
         )
         if not received_warehouse_district or not customer_delivery_district:
             raise HTTPException(
