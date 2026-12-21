@@ -388,16 +388,15 @@ export default function B2BFulfillmentPage() {
   const selectedOrder = filteredOrders.find((o: any) => o.id === selectedOrderId) || filteredOrders[0] || null;
   const uniqueValues = (field: (o: any) => string) => Array.from(new Set(displayedOrders.map(field).filter((v: string) => v && v !== "Area not recorded"))).sort();
 
-  return <div className="warehouse-b2b-page space-y-6">
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-sm"><span className="font-medium text-emerald-900">New B2B workspace · Separate from your existing page</span><a href="/warehouse/b2b-fulfillment" className="font-semibold text-emerald-800 underline underline-offset-4">Open original B2B page</a></div>
+  return <div className="warehouse-b2b-page space-y-4">
     <WarehousePageHeader
       title="B2B Pickup & Fulfillment Workspace"
-      description="A separate operational workspace for district-based B2B pickup, warehouse receipt, quality, routing, transfers and business delivery. Existing workflow rules are preserved."
+      description="Manage B2B pickup, warehouse receipt, quality, consolidation and final delivery from one operational workspace."
       eyebrow="B2B operations · New workspace"
       meta={<Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-800">District routing enforced</Badge>}
       actions={<div className="flex flex-wrap gap-2"><a href="/warehouse/b2b-fulfillment" className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50">Original page</a><Button variant="outline" onClick={() => { query.refetch(); teamsQuery.refetch(); orderConsolidationQuery.refetch(); }}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>}
     />
-    <Card>
+    {cashCollections.length > 0 && <Card>
       <CardContent className="space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><h2 className="flex items-center gap-2 font-semibold text-slate-900"><CheckCircle2 className="h-4 w-4 text-emerald-700"/>COD cash awaiting warehouse settlement</h2><p className="text-xs text-slate-500">Cash already collected by delivery partners. Confirm only after physically receiving the cash.</p></div>
@@ -410,53 +409,33 @@ export default function B2BFulfillmentPage() {
           </div>)}
         </div>}
       </CardContent>
-    </Card>
-    <PageToolbar variant="bare" aria-label="B2B fulfillment views">
+    </Card>}    <PageToolbar variant="bare" aria-label="B2B fulfillment views">
       <div className="flex flex-wrap gap-2">
         <Button variant={view === "active" ? "default" : "outline"} onClick={() => setView("active")}>Active fulfillment ({orders.length})</Button>
         <Button variant={view === "completed" ? "default" : "outline"} onClick={() => setView("completed")}>Completed orders ({completedOrders.length})</Button>
       </div>
     </PageToolbar>
     {view === "completed" && <p className="text-sm text-slate-600">Read-only archive of completed B2B orders. Archived orders have no pickup, receipt, routing, transfer, or dispatch actions.</p>}
-    <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-6">
-      {[{n:"01",t:"Farm Pickup",d:"Assign & collect",icon:Truck},{n:"02",t:"Warehouse Receipt",d:"Receive stock",icon:Warehouse},{n:"03",t:"Quality Check",d:"Pass or fail",icon:ClipboardCheck},{n:"04",t:"Consolidation",d:"Combine portions",icon:Package},{n:"05",t:"Transfer (Inter-WH)",d:"District transfer",icon:Route},{n:"06",t:"Final Delivery",d:"Deliver to buyer",icon:Store}].map((s:any,i:number)=><div key={s.n} className="flex min-w-0 items-center gap-2 rounded-xl border border-emerald-100 bg-gradient-to-r from-emerald-50 to-white px-3 py-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-emerald-200 bg-white text-emerald-700"><s.icon className="h-4 w-4"/></span><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-900">{s.t}</p><p className="truncate text-[11px] text-slate-500">{s.d}</p></div>{i<5&&<ChevronRight className="ml-auto hidden h-4 w-4 shrink-0 text-emerald-600 2xl:block"/>}</div>)}
-    </div>
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9">
-      {[
-        {label:"Ready for Farm Pickup",key:"readyForFarmPickup",fallback:stageCounts.ready_pickup,color:"emerald"},
-        {label:"Pickup Assigned",key:"pickupAssigned",fallback:stageCounts.pickup_assigned,color:"sky"},
-        {label:"Collected from Farm",key:"collectedFromFarm",fallback:stageCounts.collected,color:"violet"},
-        {label:"Warehouse Received",key:"warehouseReceived",fallback:stageCounts.warehouse_received,color:"blue"},
-        {label:"Routing Required",key:"routingRequired",fallback:stageCounts.routing,color:"orange"},
-        {label:"In Transit (WH Transfer)",key:"warehouseTransferInTransit",fallback:stageCounts.transfer_transit,color:"violet"},
-        {label:"Ready for Direct Delivery",key:"readyForDirectDelivery",fallback:stageCounts.ready_delivery,color:"emerald"},
-        {label:"In Transit (Delivery)",key:"directDeliveryInTransit",fallback:stageCounts.delivery_transit,color:"sky"},
-        {label:"Delivered to Business",key:"deliveredToBusiness",fallback:stageCounts.delivered,color:"green"},
-      ].map((s:any)=><button key={s.key} type="button" onClick={()=>{setView("active");setSearchText("");setFarmFilter("all");setProductFilter("all");setDeliveryFilter("all");setSelectedOrderId("");setStageFilter(({readyForFarmPickup:"ready_pickup",pickupAssigned:"pickup_assigned",collectedFromFarm:"collected",warehouseReceived:"warehouse_received",routingRequired:"routing",warehouseTransferInTransit:"transfer_transit",readyForDirectDelivery:"ready_delivery",directDeliveryInTransit:"delivery_transit",deliveredToBusiness:"delivered"} as any)[s.key]);}} className="min-h-[104px] rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"><p className="min-h-8 text-[11px] font-semibold leading-tight text-slate-600">{s.label}</p><p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{Number(query.data?.data?.summary?.[s.key] ?? s.fallback)}</p><p className="mt-1 text-[10px] text-slate-500">View orders <ArrowRight className="ml-1 inline h-3 w-3"/></p></button>)}
-    </div>
-    <div className="border-b border-slate-200 pb-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9">
-      {[
-        {key:"ready_pickup",label:"Ready for Pickup",count:stageCounts.ready_pickup+stageCounts.pickup_assigned},
-        {key:"pickup_assigned",label:"Assigned",count:stageCounts.pickup_assigned},
-        {key:"collected",label:"Collected",count:stageCounts.collected},
-        {key:"warehouse_received",label:"Received",count:stageCounts.warehouse_received},
-        {key:"routing",label:"Routing",count:stageCounts.routing},
-        {key:"transfer_transit",label:"In Transit",count:stageCounts.transfer_transit},
-        {key:"destination_quality",label:"Destination Quality",count:stageCounts.destination_quality},
-        {key:"consolidation",label:"Consolidation",count:stageCounts.consolidation},
-        {key:"ready_delivery",label:"Ready for Delivery",count:stageCounts.ready_delivery},
-        {key:"delivery_transit",label:"Delivery In Transit",count:stageCounts.delivery_transit},
-        {key:"delivered",label:"Delivered",count:stageCounts.delivered},
-       ].map((tab:any)=><button type="button" key={tab.key} onClick={()=>setStageFilter(stageFilter===tab.key?"all":tab.key)} className={`flex min-h-11 w-full items-center justify-center gap-1 rounded-lg border px-2 py-2 text-center text-sm font-semibold leading-tight transition ${stageFilter===tab.key?"border-emerald-700 bg-emerald-700 text-white shadow-sm":"border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"}`}><span>{tab.label}</span><span className={stageFilter===tab.key?"text-emerald-100":"text-slate-400"}>({tab.count})</span></button>)}
-      </div><div className="flex justify-end pt-2"><button type="button" onClick={()=>setStageFilter("all")} className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100">All stages</button></div>
-    </div>
-    {(view === "active" ? query.isLoading : completedQuery.isLoading) ? <Card><CardContent className="p-8 text-center text-sm text-slate-500">Loading B2B orders…</CardContent></Card> : (view === "active" ? query.isError : completedQuery.isError) ? <Card><CardContent className="p-6 text-sm text-red-700">Could not load {view === "completed" ? "completed" : "active"} B2B orders. Check API response and warehouse permissions, then refresh.</CardContent></Card> : !displayedOrders.length ? <Card><CardContent className="p-10 text-center text-slate-500">{view === "completed" ? "No completed B2B orders are archived for this warehouse yet." : "No B2B orders are currently in the pickup or fulfillment workflow."}</CardContent></Card> : null}
-    {!((view === "active" ? query.isLoading : completedQuery.isLoading) || (view === "active" ? query.isError : completedQuery.isError)) && displayedOrders.length > 0 && <div className="grid min-w-0 items-start gap-3 2xl:grid-cols-[180px_minmax(0,1fr)_600px] xl:grid-cols-[160px_minmax(0,1fr)_540px]">
-      <aside className="h-fit min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-        <div className="mb-3 flex items-center gap-2"><Filter className="h-4 w-4 text-emerald-700"/><h2 className="font-semibold text-slate-900">Filter Orders</h2></div>
-        <label className="mb-1 block text-xs font-semibold text-slate-700">RFQ / Order No.</label>
-        <div className="relative mb-3"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400"/><Input value={searchText} onChange={e=>setSearchText(e.target.value)} placeholder="Search order, RFQ..." className="pl-9"/></div>
+    <Card className="border-slate-200 shadow-sm">
+      <CardContent className="grid gap-3 p-3 sm:grid-cols-2 xl:grid-cols-5">
+        {[
+          {number:"1",title:"Farm Pickup",detail:"Assign partner and collect",icon:Truck,tone:"emerald"},
+          {number:"2",title:"Warehouse Receipt",detail:"Confirm received quantity",icon:Warehouse,tone:"blue"},
+          {number:"3",title:"Quality & Transfer",detail:"Inspect and route by district",icon:ClipboardCheck,tone:"violet"},
+          {number:"4",title:"Order Consolidation",detail:"Combine all required portions",icon:Package,tone:"amber"},
+          {number:"5",title:"Final Delivery",detail:"Assign partner and deliver",icon:Store,tone:"emerald"},
+        ].map((step:any)=><div key={step.number} className={"flex min-w-0 items-center gap-3 rounded-xl border p-3 "+(step.tone==="emerald"?"border-emerald-200 bg-emerald-50/70":step.tone==="blue"?"border-blue-200 bg-blue-50/70":step.tone==="violet"?"border-violet-200 bg-violet-50/70":"border-amber-200 bg-amber-50/70")}>
+          <span className={"flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-sm font-bold shadow-sm "+(step.tone==="emerald"?"text-emerald-700":step.tone==="blue"?"text-blue-700":step.tone==="violet"?"text-violet-700":"text-amber-700")}>{step.number}</span>
+          <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{step.title}</p><p className="text-xs leading-5 text-slate-600">{step.detail}</p></div>
+        </div>)}
+      </CardContent>
+    </Card>
+        {(view === "active" ? query.isLoading : completedQuery.isLoading) ? <Card><CardContent className="p-8 text-center text-sm text-slate-500">Loading B2B orders…</CardContent></Card> : (view === "active" ? query.isError : completedQuery.isError) ? <Card><CardContent className="p-6 text-sm text-red-700">Could not load {view === "completed" ? "completed" : "active"} B2B orders. Check API response and warehouse permissions, then refresh.</CardContent></Card> : !displayedOrders.length ? <Card><CardContent className="p-10 text-center text-slate-500">{view === "completed" ? "No completed B2B orders are archived for this warehouse yet." : "No B2B orders are currently in the pickup or fulfillment workflow."}</CardContent></Card> : null}
+    {!((view === "active" ? query.isLoading : completedQuery.isLoading) || (view === "active" ? query.isError : completedQuery.isError)) && displayedOrders.length > 0 && <div className="grid min-w-0 items-start gap-3 2xl:grid-cols-[270px_minmax(620px,1fr)_410px] xl:grid-cols-[245px_minmax(0,1fr)_350px]">
+      <aside className="h-fit min-w-0 xl:sticky xl:top-4">
+        <Card className="border-slate-200 shadow-sm">
+          <CardContent className="space-y-4 p-4">
+            <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><Filter className="h-4 w-4 text-emerald-700"/><h2 className="font-semibold text-slate-900">Filter Orders</h2></div><Button type="button" variant="outline" size="sm" className="h-8 shrink-0 border-emerald-300 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100" onClick={()=>{setSearchText("");setFarmFilter("all");setProductFilter("all");setDeliveryFilter("all");setStageFilter("all");setDateFilter("all");setSelectedOrderId("");}}><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Reset</Button></div>
         <label className="mb-1 block text-xs font-semibold text-slate-700">Farm</label><select value={farmFilter} onChange={e=>setFarmFilter(e.target.value)} className="mb-3 h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="all">All Farms</option>{uniqueValues(farmNameOf).map(v=><option key={v} value={v}>{v}</option>)}</select>
         <label className="mb-1 block text-xs font-semibold text-slate-700">Product</label><select value={productFilter} onChange={e=>setProductFilter(e.target.value)} className="mb-3 h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="all">All Products</option>{uniqueValues(productNameOf).map(v=><option key={v} value={v}>{v}</option>)}</select>
         <label className="mb-1 block text-xs font-semibold text-slate-700">Initial Route Type</label><select value={deliveryFilter} onChange={e=>setDeliveryFilter(e.target.value)} className="mb-4 h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="all">All Types</option><option value="direct">Direct Delivery</option><option value="consolidation">Multi-source / Warehouse Transfer</option></select>
@@ -491,24 +470,36 @@ export default function B2BFulfillmentPage() {
           </select>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <Button variant="outline" className="w-full" onClick={()=>{setSearchText("");setFarmFilter("all");setProductFilter("all");setDeliveryFilter("all");setStageFilter("all");setDateFilter("all");}}>Reset</Button>
-          <Button className="w-full" onClick={()=>{setSelectedOrderId(filteredOrders[0]?.id || "");}}>Apply</Button>
-        </div>
+          </CardContent>
+        </Card>
       </aside>
-      <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-3"><div><h2 className="text-base font-bold text-slate-900">{stageFilter==="all"?"B2B Orders":label(stageFilter)+" Orders"}</h2><p className="text-xs text-slate-500">Select an order to view details and available workflow actions</p></div><p className="text-xs font-semibold text-slate-600">{filteredOrders.length} orders · {new Set(filteredOrders.map((o:any)=>farmNameOf(o))).size} farms</p></div>
+      <main className="min-w-0">
+        <Card className="overflow-hidden border-slate-200 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50/70 px-4 py-3">
+            <div><h2 className="font-semibold text-slate-900">{stageFilter==="all"?"B2B Orders":label(stageFilter)+" Orders"} ({filteredOrders.length})</h2><p className="text-xs text-slate-500">Select an order to inspect its details and next available operation.</p></div>
+            <div className="relative w-full sm:max-w-[290px]"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><Input value={searchText} onChange={e=>setSearchText(e.target.value)} placeholder="Search by order, RFQ, farm or product..." className="pl-9"/></div>
+          </div>
         <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-3">Order / RFQ</th><th className="px-3 py-3">Farm</th><th className="px-3 py-3">Products & Qty</th><th className="px-3 py-3">Current Process</th><th className="px-3 py-3">Expected Pickup</th><th className="px-3 py-3">Status</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredOrders.map((o:any)=>{const orderName=o.orderNumber||`B2B-${o.id.slice(-6)}`;const isSelected=selectedOrder?.id===o.id;return <tr key={o.id} onClick={()=>setSelectedOrderId(o.id)} className={`cursor-pointer transition hover:bg-emerald-50/60 ${isSelected?"bg-emerald-50/80":""}`}><td className="px-3 py-3"><p className="font-bold text-slate-900">{orderName}</p><p className="mt-0.5 text-xs text-slate-500">{o.rfqNumber||o.rfqId||"RFQ reference unavailable"}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{farmNameOf(o)}</p><p className="text-xs text-slate-500">{areaNameOf(o)}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{productNameOf(o)}</p><p className="text-xs text-slate-500">{o.quantityKg??"—"} kg</p></td><td className="px-3 py-3"><Badge variant="outline" className={["destination_quality","consolidation","ready_delivery","delivery_transit","delivered"].includes(stageOf(o))?"border-emerald-200 bg-emerald-50 text-emerald-800":""}>{currentProcessLabel(o)}</Badge></td><td className="px-3 py-3"><p className="font-medium text-slate-700">{o.pickupDate?new Date(o.pickupDate).toLocaleDateString("en-IN"):(o.deliveryDeadline||o.requiredDate?new Date(o.deliveryDeadline||o.requiredDate).toLocaleDateString("en-IN"):"Not scheduled")}</p><p className="text-xs text-slate-500">{o.pickupWindowStart||o.deliveryTimeSlot||"Time not set"}</p></td><td className="px-3 py-3"><Badge>{shipmentStageLabel(o)}</Badge></td></tr>})}</tbody></table></div>
-        <div className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">Showing {filteredOrders.length} of {displayedOrders.length} orders</div>
-      </section>
-      <aside className="sticky top-3 min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">Showing {filteredOrders.length} of {displayedOrders.length} orders</div>
+        </Card>
+      </main>
+      <aside className="min-w-0 xl:sticky xl:top-4">
+        <Card className="max-h-[calc(100vh-170px)] overflow-y-auto border-slate-200 shadow-sm">
+        <div className="border-b bg-slate-50/70 px-4 py-3"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-900">Operations</h2><Badge variant="outline">{view==="completed"?"Read only":selectedOrder?"Single order":"No selection"}</Badge></div><p className="mt-1 text-xs text-slate-500">Selected order details and its next available process.</p></div>
         {selectedOrder ? <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-emerald-50/60 p-3"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Selected B2B order</p><h2 className="mt-0.5 break-all text-lg font-bold text-slate-900">{selectedOrder.orderNumber||`B2B-${selectedOrder.id.slice(-6)}`}</h2><p className="truncate text-xs text-slate-500">RFQ: {selectedOrder.rfqNumber||selectedOrder.rfqId||"Not available"}</p></div><Badge>{shipmentStageLabel(selectedOrder)}</Badge></div> : <p className="py-8 text-center text-sm text-slate-500">Select an order to view its details.</p>}
         {selectedOrder && <section className="border-b border-slate-200 bg-white p-3">
+          <div className="mb-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">Current stage</p>
+            <div className="mt-1 flex flex-wrap items-center gap-2"><Badge variant="outline" className="border-emerald-200 bg-white text-emerald-800">{currentProcessLabel(selectedOrder)}</Badge><Badge variant="outline">{shipmentStageLabel(selectedOrder)}</Badge></div>
+            <p className="mt-2 text-xs leading-5 text-slate-600">{stageOf(selectedOrder)==="consolidation"?"All required portions must be received and approved before consolidation can be completed from Order Consolidation.":stageOf(selectedOrder)==="ready_delivery"?"This order is ready for final delivery. Assign the delivery partner in Fulfillment & Dispatch.":stageOf(selectedOrder)==="destination_quality"?"Record destination quality approval before consolidation or final delivery.":"The available next process is shown below."}</p>
+          </div>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-slate-900">Business buyer & order audit</h3>
+            <h3 className="text-sm font-bold text-slate-900">Order audit</h3>
             <Button size="sm" variant="outline" onClick={() => void orderDetailsQuery.refetch()}><RefreshCw className="mr-1 h-3.5 w-3.5"/>Refresh</Button>
           </div>
-          {orderDetailsQuery.isLoading ? <p className="text-xs text-slate-500">Loading complete order history…</p> : orderDetailsQuery.isError ? <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-800">Could not load order audit details. Refresh or check warehouse access.</p> : orderAudit ? <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1 text-xs">
+          <details className="group">
+            <summary className="cursor-pointer rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">View buyer, payment, delivery and issue history</summary>
+          {orderDetailsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading complete order history…</p> : orderDetailsQuery.isError ? <p className="mt-2 rounded-md bg-amber-50 p-2 text-xs text-amber-800">Could not load order audit details. Refresh or check warehouse access.</p> : orderAudit ? <div className="mt-2 space-y-3 text-xs">
             <div className="rounded-lg border border-slate-200 p-3">
               <p className="mb-2 font-semibold text-slate-800">Business buyer contact</p>
               <p className="font-semibold text-slate-900">{orderAudit.businessName || orderAudit.buyerName || buyerDetails.businessName || buyerDetails.name || "Business buyer"}</p>
@@ -577,9 +568,10 @@ export default function B2BFulfillmentPage() {
               <p>Destination received: {auditDate(orderAudit.destinationReceivedAt)}</p>
               <p>Completed: {auditDate(orderAudit.completedAt)}</p>
             </div>
-          </div> : <p className="text-xs text-slate-500">Select an order to inspect its buyer, payment, handover and issue records.</p>}
+          </div> : <p className="mt-2 text-xs text-slate-500">Select an order to inspect its buyer, payment, handover and issue records.</p>}
+          </details>
         </section>}
-        <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
+        <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="mb-3"><h3 className="text-sm font-bold text-slate-900">Available Operations</h3><p className="mt-0.5 text-xs text-slate-500">Actions for the selected B2B order.</p></div><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
       const f = form(o.id);
       const teamId = String(f.pickupTeam || o.pickupTeam || "");
       const team = teams.find((t: any) => String(t.deliveryPartnerId || t.userId || t.id || t._id) === teamId);
@@ -759,6 +751,7 @@ export default function B2BFulfillmentPage() {
         </>}
       </CardContent></Card>;
     })}</div></div>
+        </Card>
       </aside>
     </div>}
 
