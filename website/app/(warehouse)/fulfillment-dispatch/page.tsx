@@ -488,11 +488,13 @@ export default function FulfillmentDispatchPage() {
   const [transferAssignmentSubmitting, setTransferAssignmentSubmitting] = useState(false);
   const [transferAssignmentError, setTransferAssignmentError] = useState("");
   const [sameDistrictWorkflowOpen, setSameDistrictWorkflowOpen] = useState(false);
-  const [sameDistrictHubId, setSameDistrictHubId] = useState("");
-  const [sameDistrictStep, setSameDistrictStep] = useState(1);
-  const [sameDistrictRouteConfirmed, setSameDistrictRouteConfirmed] = useState(false);
-  const [sameDistrictPartnerId, setSameDistrictPartnerId] = useState("");
-  const [sameDistrictSubmitting, setSameDistrictSubmitting] = useState(false);
+  const [sameDistrictResolving, setSameDistrictResolving] = useState(false);
+  const [sameDistrictGroups, setSameDistrictGroups] = useState<any[]>([]);
+  const [sameDistrictUnresolved, setSameDistrictUnresolved] = useState<any[]>([]);
+  const [sameDistrictPartnerByHubId, setSameDistrictPartnerByHubId] = useState<Record<string, string>>({});
+  const [sameDistrictSubmittingHubId, setSameDistrictSubmittingHubId] = useState<string | null>(null);
+  const [sameDistrictAssignedHubIds, setSameDistrictAssignedHubIds] = useState<string[]>([]);
+  const [sameDistrictAssignmentResults, setSameDistrictAssignmentResults] = useState<Record<string, string>>({});
   const [sameDistrictError, setSameDistrictError] = useState("");
   const [sameDistrictSuccess, setSameDistrictSuccess] = useState("");
   const [activeSource, setActiveSource] = useState<Source | "all">("all");
@@ -735,24 +737,52 @@ export default function FulfillmentDispatchPage() {
   // after receipt, so mixed source types are valid in a same-district batch.
   const sourceCompatible = selectedSources.length === 1 || selectedRouteKey === "same_district" || selectedRouteKey === "inter_district";
   const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && sourceCompatible && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
-  const openSameDistrictTransfer = (row: any) => {
-    const key = String(row.source) + ":" + String(row.id);
-    setSelectedIds([key]);
-    setSelectedOrderSnapshots({ [key]: row });
-    setSameDistrictHubId("");
-    setSameDistrictPartnerId("");
-    setSameDistrictStep(1);
-    setSameDistrictRouteConfirmed(false);
+  const openSameDistrictTransfer = async (selection: any | any[]) => {
+    const rows = (Array.isArray(selection) ? selection : [selection]).filter(Boolean);
+    const uniqueRows = Array.from(new Map(rows.map((row: any) => [String(row.source) + ":" + String(row.id), row])).values());
+    const orderIds = uniqueRows.map((row: any) => String(row.orderId || "").trim());
+    if (!uniqueRows.length || orderIds.some((id: string) => !/^[a-f0-9]{24}$/i.test(id))) {
+      setSameDistrictError("One or more selected orders is missing its customer order reference. Refresh and select the orders again.");
+      setSameDistrictWorkflowOpen(true);
+      return;
+    }
+    const snapshots = Object.fromEntries(uniqueRows.map((row: any) => [String(row.source) + ":" + String(row.id), row]));
+    setSelectedIds(Object.keys(snapshots));
+    setSelectedOrderSnapshots(snapshots);
+    setSameDistrictWorkflowOpen(true);
+    setSameDistrictResolving(true);
+    setSameDistrictGroups([]);
+    setSameDistrictUnresolved([]);
+    setSameDistrictPartnerByHubId({});
+    setSameDistrictAssignedHubIds([]);
+    setSameDistrictAssignmentResults({});
     setSameDistrictError("");
     setSameDistrictSuccess("");
-    setSameDistrictWorkflowOpen(true);
+    try {
+      const response = await api.post("/warehouse/me/local-hubs/resolve-selection", { orderIds });
+      if (response?.data?.success === false) throw new Error(response?.data?.message || "Automatic Local Hub matching failed.");
+      const payload = response?.data?.data || response?.data || {};
+      setSameDistrictGroups(Array.isArray(payload.groups) ? payload.groups : []);
+      setSameDistrictUnresolved(Array.isArray(payload.unresolvedOrders) ? payload.unresolvedOrders : []);
+      if (!Array.isArray(payload.groups) || payload.groups.length === 0) {
+        setSameDistrictError("No eligible Local Hub could be matched. Review the unresolved orders below.");
+      } else {
+        const count = Number(payload.matchedOrderCount || 0);
+        const groupCount = payload.groups.length;
+        setSameDistrictSuccess(count + " order(s) automatically matched to " + groupCount + " Local Hub group(s). Choose an approved pickup partner for each group.");
+      }
+    } catch (error: any) {
+      const body = error?.response?.data || {};
+      const detail = body.detail;
+      setSameDistrictError(typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Could not automatically match selected orders to Local Hubs.");
+    } finally {
+      setSameDistrictResolving(false);
+    }
   };
   const processSelectedOrders = () => {
     if (!canProcessSelection || !selectedRouteKey || !selectedRouteConfig) return;
     if (selectedRouteKey === "same_district") {
-      setSameDistrictWorkflowOpen(true);
-      setSameDistrictError("");
-      setSameDistrictSuccess("");
+      void openSameDistrictTransfer(selectedRows);
       return;
     }
     if (selectedRouteKey === "inter_district") {
@@ -826,93 +856,48 @@ export default function FulfillmentDispatchPage() {
   const refresh = async () => {
     await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
   };
-  // Local hubs are stored in fulfillment_hubs and exposed by the shared
-  // fulfillment API. The previous /warehouse/me/local-hubs URL is not a
-  // registered endpoint, and fulfillment hubs use isActive/approvalStatus
-  // rather than a generic status="active" field.
-  const sameDistrictHubsQuery = useQuery({
-    queryKey: ["sameDistrictLocalHubsForDispatch"],
-    queryFn: () => api.get("/fulfillment/hubs"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer"),
-    staleTime: 15000,
-  });
-  const sameDistrictHubs = (sameDistrictHubsQuery.data?.data?.hubs || sameDistrictHubsQuery.data?.hubs || [])
-    .filter((hub: any) =>
-      hub.deletedAt == null &&
-      hub.isLocalFulfillmentHub === true &&
-      hub.isActive === true &&
-      String(hub.approvalStatus || "").toLowerCase() === "approved"
-    );
+  // Partner options are loaded after automatic Local Hub resolution.
+  // The same approved source-warehouse team serves Farmer and Warehouse orders.
   const sameDistrictPartnersQuery = useQuery({
     queryKey: ["sameDistrictTransferPartners"],
     queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer"),
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
     staleTime: 15000,
   });
   const sameDistrictPartners = sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [];
-  const assignSameDistrictPartner = async () => {
-    if (!sameDistrictHubId || !sameDistrictPartnerId || !selectedRows.length) {
-      setSameDistrictError("Select an active Local Hub and an approved pickup partner before assigning.");
+
+  const assignSameDistrictPartner = async (group: any) => {
+    const hubId = String(group?.hubId || "");
+    const partnerId = String(sameDistrictPartnerByHubId[hubId] || "");
+    const orderIds = (group?.orders || []).map((row: any) => String(row.orderId || "")).filter(Boolean);
+    if (!hubId || !partnerId || !orderIds.length) {
+      setSameDistrictError("Select an approved pickup partner for this Local Hub group.");
       return;
     }
-    setSameDistrictSubmitting(true);
+    setSameDistrictSubmittingHubId(hubId);
     setSameDistrictError("");
     setSameDistrictSuccess("");
     try {
-      const response = await api.post(`/warehouse/me/local-hubs/${encodeURIComponent(sameDistrictHubId)}/assign-partner`, {
-        orderIds: selectedRows.map((row: any) => String(row.orderId)),
-        deliveryPartnerId: sameDistrictPartnerId,
+      const response = await api.post("/warehouse/me/local-hubs/" + encodeURIComponent(hubId) + "/assign-partner", {
+        orderIds,
+        deliveryPartnerId: partnerId,
       });
       if (response?.data?.success === false) throw new Error(response?.data?.message || "Partner assignment failed.");
-      setSameDistrictStep(5);
-      setSameDistrictSuccess(response?.data?.message || response?.data?.data?.message || "Pickup partner assigned. The transfer is now visible in the partner's Warehouse Transfer page.");
-      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
+      const payload = response?.data?.data || response?.data || {};
+      const assignedCount = Array.isArray(payload.assignments) ? payload.assignments.length : orderIds.length;
+      setSameDistrictAssignedHubIds((current) => [...new Set([...current, hubId])]);
+      setSameDistrictAssignmentResults((current) => ({
+        ...current,
+        [hubId]: assignedCount + " of " + orderIds.length + " order(s) assigned. The partner can now see them in Delivery Partner → Warehouse Transfer Routes.",
+      }));
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
     } catch (error: any) {
       const body = error?.response?.data || {};
       const detail = body.detail;
-      setSameDistrictError(typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Could not assign the pickup partner.");
+      setSameDistrictError(typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Could not assign the selected Local Hub group.");
     } finally {
-      setSameDistrictSubmitting(false);
+      setSameDistrictSubmittingHubId(null);
     }
-  };
-  const dispatchSameDistrictOrders = async () => {
-    if (!sameDistrictHubId || !sameDistrictPartnerId) {
-      setSameDistrictError("Confirm the Local Hub and assign a pickup partner before dispatch.");
-      return;
-    }
-    if (!sameDistrictRouteConfirmed) {
-      setSameDistrictError("Calculate and confirm the transfer route before dispatch.");
-      return;
-    }
-    if (!selectedRows.length || selectedRows.some((row: any) => !/^[a-f0-9]{24}$/i.test(String(row.orderId || "")))) {
-      setSameDistrictError("One or more selected rows do not contain a valid customer order reference. Refresh the orders and try again.");
-      return;
-    }
-    setSameDistrictSubmitting(true);
-    setSameDistrictError("");
-    setSameDistrictSuccess("");
-    let succeeded = 0;
-    const failures: string[] = [];
-    for (const row of selectedRows) {
-      try {
-        await api.post(
-          `/warehouse/me/local-hubs/${encodeURIComponent(sameDistrictHubId)}/orders/${encodeURIComponent(row.orderId)}/dispatch`,
-          {}
-        );
-        succeeded += 1;
-      } catch (error: any) {
-        const body = error?.response?.data || {};
-        const detail = body.detail;
-        const message = typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Dispatch failed";
-        failures.push(`${row.orderNumber}: ${message}`);
-      }
-    }
-    await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch()]);
-    if (succeeded) {
-      setSameDistrictSuccess(`${succeeded} order(s) have dispatch authorization recorded. Their status remains Partner Assigned until the pickup partner presses Start Transfer. The Local Hub manager must confirm physical receipt after arrival.`);
-    }
-    if (failures.length) setSameDistrictError(failures.slice(0, 3).join(" "));
-    setSameDistrictSubmitting(false);
   };
   const isLoading = farmerQuery.isLoading || outgoingQuery.isLoading;
   const hasError = farmerQuery.isError && outgoingQuery.isError;
@@ -1005,7 +990,7 @@ export default function FulfillmentDispatchPage() {
                           </td>
                           <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
                             {(row.source === "warehouse" || row.source === "farmer") && row.route === "same_district" && row.stage === "to_route" ? (
-                              <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => openSameDistrictTransfer(row)}>
+                              <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => void openSameDistrictTransfer(row)}>
                                 Transfer to Local Hub
                               </Button>
                             ) : row.stage === "to_receive" ? (
@@ -1104,64 +1089,53 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
                   {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
-                  {sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSource === "warehouse" && <>
+                  {sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSources.length > 0 && selectedSources.every((source: Source) => source === "warehouse" || source === "farmer") && <>
                     <section className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
                       <div className="border-b border-emerald-100 bg-emerald-50 px-3.5 py-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-sm font-bold text-emerald-950">Same-District Warehouse Route</h3>
-                          <Badge className="border-emerald-200 bg-white text-emerald-800">Step {sameDistrictStep} of 7</Badge>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div><h3 className="text-sm font-bold text-emerald-950">Automatic Local Hub Matching</h3><p className="mt-1 text-xs leading-5 text-slate-600">Taluk service-area match first, then nearest eligible hub within the same delivery district and configured service radius.</p></div>
+                          <Badge className="border-emerald-200 bg-white text-emerald-800">{selectedRows.length} selected</Badge>
                         </div>
-                        <p className="mt-1 text-xs leading-5 text-slate-600">Complete each step in order. Dispatch stays blocked until order verification, hub selection, route confirmation and partner assignment succeed.</p>
                       </div>
                       <div className="space-y-3 p-3.5">
-                        <div className="rounded-lg border border-slate-200 p-3">
-                          <p className="text-xs font-semibold text-slate-500">Selected orders</p>
-                          <p className="mt-1 text-sm font-bold text-slate-900">{selectedRows.length} order(s) · {totalQuantity}</p>
-                          {selectedRows.map((row: any) => <div key={row.id} className="mt-2 border-t border-slate-100 pt-2 text-xs text-slate-700"><b>{row.orderNumber}</b> · {row.customerName} · {row.itemSummary} · {row.quantitySummary}<p className="mt-1">Deliver to: {row.deliveryAddress?.address || row.deliveryAddress || row.shippingAddress?.address || row.customerAddress || "Address must be verified in the order details"}</p><p>Locality / District: {row.deliveryLocality || row.locality || "—"} / {row.deliveryDistrict || row.destinationDistrict || row.district || "—"}</p><p>Source warehouse: {row.sourceWarehouseName || row.warehouseName || "Assigned source warehouse"}</p><p>Packing: {row.packingComplete === true || row.packingVerified === true ? "Verified" : row.currentStatus || "Backend verification required"}</p></div>)}
-                        </div>
-
-                        <div className={`rounded-lg border p-3 ${sameDistrictStep >= 1 ? "border-emerald-200" : "border-slate-200"}`}>
-                          <p className="text-xs font-bold text-slate-900">1. Verify Order Details</p>
-                          <p className="mt-1 text-xs leading-5 text-slate-600">Review customer address, locality, district, source warehouse, products, quantities, packing and quality status. Backend checks are repeated when the transfer is assigned and dispatched.</p>
-                          <Button type="button" className="mt-2 w-full" variant="outline" disabled={!selectedRows.length || selectedRows.some((row: any) => !row.orderId)} onClick={() => { setSameDistrictStep(2); setSameDistrictError(""); }}>Verify Order Details & Continue</Button>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 p-3">
-                          <p className="text-xs font-bold text-slate-900">2. Select Destination Local Hub</p>
-                          {sameDistrictHubsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading approved Local Hubs…</p> : sameDistrictHubsQuery.isError ? <p className="mt-2 rounded-lg bg-rose-50 p-2 text-xs text-rose-800">Could not load Local Hubs. Check the fulfillment API and refresh.</p> : sameDistrictHubs.length === 0 ? <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">No approved and active Local Hub is configured. Approve a Local Hub in the Fulfillment Hub settings before transferring orders.</p> : <select value={sameDistrictHubId} onChange={(event) => { setSameDistrictHubId(event.target.value); setSameDistrictRouteConfirmed(false); setSameDistrictStep(2); }} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select destination Local Hub</option>{sameDistrictHubs.map((hub: any) => <option key={String(hub._id || hub.id)} value={String(hub._id || hub.id)}>{hub.name || hub.warehouseName || "Local Hub"}{hub.district ? ` · ${hub.district}` : ""}</option>)}</select>}
-                          {sameDistrictHubId && (() => { const hub = sameDistrictHubs.find((item: any) => String(item._id || item.id) === sameDistrictHubId); const address = typeof hub?.address === "string" ? hub.address : [hub?.address?.address, hub?.address?.addressLine1, hub?.address?.locality, hub?.address?.city, hub?.district, hub?.state].filter(Boolean).join(", "); return <div className="mt-2 rounded-lg bg-sky-50 p-2 text-xs"><b>{hub?.name || "Local Hub"}</b><p className="mt-1 text-slate-600">{address || "Hub address not configured"}</p><p className="mt-1 text-slate-600">Status: {hub?.status || "Unknown"} · District: {hub?.district || "Not configured"}</p></div>; })()}
-                          <Button type="button" className="mt-2 w-full" disabled={!sameDistrictHubId || sameDistrictHubsQuery.isLoading} onClick={() => { setSameDistrictStep(3); setSameDistrictError(""); }}>Confirm Destination Hub</Button>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 p-3">
-                          <p className="text-xs font-bold text-slate-900">3. Plan Transfer Route</p>
-                          <p className="mt-1 text-xs leading-5 text-slate-600">Confirm the source warehouse and selected Local Hub locations. Road-route geometry and travel-time estimates are not currently returned by the connected backend, so this step must not display invented distance or ETA.</p>
-                          <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-700"><p>From: {selectedRows[0]?.sourceWarehouseName || selectedRows[0]?.warehouseName || "Assigned source warehouse"}</p><p className="mt-1">To: {sameDistrictHubs.find((hub: any) => String(hub._id || hub.id) === sameDistrictHubId)?.name || "Select a Local Hub"}</p></div>
-                          <Button type="button" variant="outline" className="mt-2 w-full" disabled={!sameDistrictHubId} onClick={() => { setSameDistrictRouteConfirmed(true); setSameDistrictStep(4); setSameDistrictError(""); }}>Confirm Transfer Route</Button>
-                          {sameDistrictRouteConfirmed && <p className="mt-2 text-xs font-medium text-emerald-700">Route endpoints confirmed. Road directions / optimized route are not available from the current backend.</p>}
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 p-3">
-                          <p className="text-xs font-bold text-slate-900">4. Assign Pickup Partner</p>
-                          {sameDistrictPartnersQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading approved pickup partners…</p> : <select value={sameDistrictPartnerId} onChange={(event) => setSameDistrictPartnerId(event.target.value)} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select approved partner</option>{sameDistrictPartners.map((partner: any) => <option key={String(partner.id || partner._id || partner.deliveryPartnerId)} value={String(partner.id || partner._id || partner.deliveryPartnerId)}>{partner.name || "Delivery Partner"}{partner.vehicleNumber ? ` · ${partner.vehicleNumber}` : ""}</option>)}</select>}
-                          {sameDistrictPartnerId && (() => { const partner = sameDistrictPartners.find((item: any) => String(item.id || item._id || item.deliveryPartnerId) === sameDistrictPartnerId); return <div className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-700"><p>Vehicle: {[partner?.vehicleNumber, partner?.vehicleType].filter(Boolean).join(" · ") || "Not provided"}</p><p>Capacity: {partner?.vehicleCapacity || partner?.capacity || "Validated by backend during assignment"}</p></div>; })()}
-                          <Button type="button" className="mt-2 w-full" disabled={!sameDistrictRouteConfirmed || !sameDistrictPartnerId || sameDistrictSubmitting || sameDistrictPartnersQuery.isLoading} onClick={assignSameDistrictPartner}>{sameDistrictSubmitting ? "Assigning partner…" : "Confirm Assignment"}</Button>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 p-3">
-                          <p className="text-xs font-bold text-slate-900">5–6. Confirm & Dispatch Orders</p>
-                          <p className="mt-1 text-xs leading-5 text-slate-600">The partner assignment is saved first. Confirming dispatch authorizes the transfer; the order remains Partner Assigned until the partner starts the trip in Delivery Partner → Warehouse Transfers.</p>
-                          <Button type="button" className="mt-2 w-full bg-emerald-700 hover:bg-emerald-800" disabled={sameDistrictStep < 5 || !sameDistrictPartnerId || sameDistrictSubmitting} onClick={dispatchSameDistrictOrders}>{sameDistrictSubmitting ? "Confirming dispatch…" : "Confirm & Dispatch Selected Orders"}</Button>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 p-3">
-                          <p className="text-xs font-bold text-slate-900">7. Track Transfer</p>
-                          <p className="mt-1 text-xs leading-5 text-slate-600">Track partner assignment and trip status here. The Delivery Partner starts the transfer and records arrival. The Local Hub manager alone confirms physical receipt.</p>
-                          <p className="mt-1 text-xs text-slate-700">Current order stage: <b>{selectedStatus}</b></p>
-                        </div>
-                        {sameDistrictError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs leading-5 text-rose-800">{sameDistrictError}</p>}
-                        {sameDistrictSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs leading-5 text-emerald-800">{sameDistrictSuccess}</p>}
-                        <p className="text-[11px] leading-4 text-slate-500">The backend validates warehouse ownership, active Local Hub, approved partner, packing records and vehicle capacity. A successful assignment does not mark the transfer in transit.</p>
+                        {sameDistrictResolving && <div className="flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900"><RefreshCw className="h-4 w-4 animate-spin"/>Checking customer Taluks, approved Local Hubs, coordinates, service radius and available capacity…</div>}
+                        {!sameDistrictResolving && sameDistrictGroups.length > 0 && <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3"><p className="text-sm font-bold text-emerald-950">{sameDistrictGroups.reduce((sum:number,group:any)=>sum+Number(group.orderCount||0),0)} orders matched to {sameDistrictGroups.length} Local Hub group(s)</p><p className="mt-1 text-xs text-emerald-900">Choose a pickup partner separately for each destination group. Orders within the same group will be assigned together.</p></div>}
+                        {sameDistrictGroups.map((group:any,index:number)=>{
+                          const hubId=String(group.hubId||"");
+                          const isAssigned=sameDistrictAssignedHubIds.includes(hubId);
+                          const assignedPartner=sameDistrictPartners.find((partner:any)=>String(partner.id||partner._id||partner.deliveryPartnerId)===String(sameDistrictPartnerByHubId[hubId]||""));
+                          const hubAddress=typeof group.hubAddress==="string"?group.hubAddress:[group.hubAddress?.address,group.hubAddress?.addressLine1,group.hubAddress?.locality,group.hubAddress?.city,group.hubDistrict].filter(Boolean).join(", ");
+                          return <div key={hubId} className="space-y-3 rounded-xl border border-emerald-200 p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div><p className="text-sm font-bold text-slate-900">{index+1}. {group.hubName}</p><p className="text-xs text-slate-500">{group.hubDistrict} · {group.orderCount} order(s) · {group.totalQuantity} total units</p></div>
+                              <Badge className={isAssigned?"border-emerald-300 bg-emerald-100 text-emerald-900":"border-blue-200 bg-blue-50 text-blue-800"}>{isAssigned?"Partner Assigned":"Ready for Partner Assignment"}</Badge>
+                            </div>
+                            <div className="grid gap-2 rounded-lg bg-slate-50 p-2.5 sm:grid-cols-2">
+                              <div><p className="text-[10px] font-semibold uppercase text-slate-500">Automatic match</p><p className="mt-1 text-xs font-semibold text-slate-800">{group.matchLabel}</p></div>
+                              <div><p className="text-[10px] font-semibold uppercase text-slate-500">Service radius</p><p className="mt-1 text-xs font-semibold text-slate-800">{group.serviceRadiusKm} km</p></div>
+                              <div className="sm:col-span-2"><p className="text-[10px] font-semibold uppercase text-slate-500">Local Hub address</p><p className="mt-1 text-xs text-slate-700">{hubAddress||"Address not provided"}</p></div>
+                              <div><p className="text-[10px] font-semibold uppercase text-slate-500">Available capacity before selection</p><p className="mt-1 text-xs text-slate-700">{group.availableCapacityBeforeSelection??"Not configured"}</p></div>
+                              <div><p className="text-[10px] font-semibold uppercase text-slate-500">Capacity remaining after this group</p><p className="mt-1 text-xs text-slate-700">{group.remainingCapacityAfterSelection??"Not calculated"}</p></div>
+                            </div>
+                            <div className="overflow-x-auto rounded-lg border border-slate-200">
+                              <table className="w-full min-w-[520px] text-left text-xs">
+                                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-2.5 py-2">Order</th><th className="px-2.5 py-2">Customer Taluk</th><th className="px-2.5 py-2">Locality / District</th><th className="px-2.5 py-2">Customer → Hub</th><th className="px-2.5 py-2">Match</th></tr></thead>
+                                <tbody className="divide-y">{(group.orders||[]).map((order:any)=><tr key={order.orderId}><td className="px-2.5 py-2"><p className="font-semibold text-slate-800">{order.orderNumber}</p><p className="text-[10px] text-slate-500">{order.productSummary} · {order.quantity}</p></td><td className="px-2.5 py-2">{order.taluk}</td><td className="px-2.5 py-2">{order.locality} / {order.district}</td><td className="px-2.5 py-2 font-semibold">{Number(order.distanceKm).toFixed(2)} km</td><td className="px-2.5 py-2">{order.matchLabel}</td></tr>)}</tbody>
+                              </table>
+                            </div>
+                            {sameDistrictPartnersQuery.isLoading ? <p className="text-xs text-slate-500">Loading approved pickup partners…</p> : sameDistrictPartnersQuery.isError ? <p className="rounded-lg bg-rose-50 p-2 text-xs text-rose-800">Could not load approved pickup partners. Refresh and retry.</p> : sameDistrictPartners.length === 0 ? <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">No approved pickup partner is available for this source warehouse.</p> : <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                              <div><label className="text-xs font-semibold text-slate-700">Assign pickup / transfer partner for {group.orderCount} order(s)</label><select disabled={isAssigned} value={sameDistrictPartnerByHubId[hubId]||""} onChange={(event)=>setSameDistrictPartnerByHubId((current)=>({...current,[hubId]:event.target.value}))} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="">Select approved partner</option>{sameDistrictPartners.map((partner:any)=><option key={String(partner.id||partner._id||partner.deliveryPartnerId)} value={String(partner.id||partner._id||partner.deliveryPartnerId)}>{partner.name||"Delivery Partner"}{partner.vehicleNumber?" · "+partner.vehicleNumber:""}</option>)}</select>{assignedPartner&&<p className="mt-1 text-[10px] text-slate-500">Vehicle: {[assignedPartner.vehicleNumber,assignedPartner.vehicleType].filter(Boolean).join(" · ")||"Validated by backend"} · Capacity validated against the whole group.</p>}</div>
+                              <Button type="button" className="w-full sm:w-auto" disabled={isAssigned||!sameDistrictPartnerByHubId[hubId]||sameDistrictSubmittingHubId!==null||sameDistrictPartnersQuery.isLoading} onClick={()=>void assignSameDistrictPartner(group)}>{sameDistrictSubmittingHubId===hubId?"Assigning…":isAssigned?"Assigned":"Assign Partner ("+group.orderCount+")"}</Button>
+                            </div>}
+                            {sameDistrictAssignmentResults[hubId]&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900"><CheckCircle2 className="mr-1 inline h-4 w-4"/>{sameDistrictAssignmentResults[hubId]}</p>}
+                          </div>;
+                        })}
+                        {!sameDistrictResolving && sameDistrictUnresolved.length > 0 && <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3"><p className="text-sm font-bold text-amber-950">Orders requiring address or hub review ({sameDistrictUnresolved.length})</p><p className="text-xs text-amber-900">These orders were not assigned to a Local Hub. Correct the Taluk, district, delivery coordinates, service coverage or hub capacity, then refresh the matching preview.</p>{sameDistrictUnresolved.map((order:any)=><div key={String(order.orderId)} className="rounded-lg border border-amber-200 bg-white p-2 text-xs"><p className="font-semibold text-slate-900">{order.orderNumber}</p><p className="mt-1 text-amber-900">{order.reason}</p>{order.taluk&&<p className="mt-1 text-slate-600">Taluk: {order.taluk} · District: {order.district||"Not available"}</p>}</div>)}</div>}
+                        {!sameDistrictResolving && sameDistrictGroups.length===0 && sameDistrictUnresolved.length===0 && <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">Select an eligible Same-District order to begin automatic Local Hub matching.</p>}
+                        {sameDistrictError&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">{sameDistrictError}</p>}
+                        {sameDistrictSuccess&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">{sameDistrictSuccess}</p>}
+                        <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={sameDistrictResolving} onClick={()=>void openSameDistrictTransfer(selectedRows)}>Recalculate Local Hubs</Button><Button type="button" variant="outline" onClick={()=>setSameDistrictWorkflowOpen(false)}>Close</Button></div>
+                        <p className="text-[11px] leading-4 text-slate-500">The destination is selected automatically from the delivery Taluk and eligible hub distance. Partner capacity is checked again by the backend before any transfer records are saved. Each order keeps its own transfer record and status.</p>
                       </div>
                     </section>
                   </>}
