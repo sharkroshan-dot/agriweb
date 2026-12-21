@@ -864,7 +864,8 @@ export default function FulfillmentDispatchPage() {
     enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
     staleTime: 15000,
   });
-  const sameDistrictPartners = sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [];
+  const sameDistrictPartners = (sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [])
+    .filter((partner: any) => partner.isAvailable !== false);
 
   const assignSameDistrictPartner = async (group: any) => {
     const hubId = String(group?.hubId || "");
@@ -991,7 +992,7 @@ export default function FulfillmentDispatchPage() {
                           <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
                             {(row.source === "warehouse" || row.source === "farmer") && row.route === "same_district" && row.stage === "to_route" ? (
                               <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => void openSameDistrictTransfer(row)}>
-                                Transfer to Local Hub
+                                Auto-Match Local Hub
                               </Button>
                             ) : row.stage === "to_receive" ? (
                               <span className="text-xs text-amber-700">Confirm receipt in Incoming Stock first</span>
@@ -1119,7 +1120,7 @@ export default function FulfillmentDispatchPage() {
                             </div>
                             <div className="overflow-x-auto rounded-lg border border-slate-200">
                               <table className="w-full min-w-[520px] text-left text-xs">
-                                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-2.5 py-2">Order</th><th className="px-2.5 py-2">Customer Taluk</th><th className="px-2.5 py-2">Locality / District</th><th className="px-2.5 py-2">Customer → Hub</th><th className="px-2.5 py-2">Match</th></tr></thead>
+                                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-2.5 py-2">Order</th><th className="px-2.5 py-2">Customer Taluk</th><th className="px-2.5 py-2">Locality / District</th><th className="px-2.5 py-2">Customer → Hub (straight-line)</th><th className="px-2.5 py-2">Match</th></tr></thead>
                                 <tbody className="divide-y">{(group.orders||[]).map((order:any)=><tr key={order.orderId}><td className="px-2.5 py-2"><p className="font-semibold text-slate-800">{order.orderNumber}</p><p className="text-[10px] text-slate-500">{order.productSummary} · {order.quantity}</p></td><td className="px-2.5 py-2">{order.taluk}</td><td className="px-2.5 py-2">{order.locality} / {order.district}</td><td className="px-2.5 py-2 font-semibold">{Number(order.distanceKm).toFixed(2)} km</td><td className="px-2.5 py-2">{order.matchLabel}</td></tr>)}</tbody>
                               </table>
                             </div>
@@ -1135,7 +1136,7 @@ export default function FulfillmentDispatchPage() {
                         {sameDistrictError&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">{sameDistrictError}</p>}
                         {sameDistrictSuccess&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">{sameDistrictSuccess}</p>}
                         <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={sameDistrictResolving} onClick={()=>void openSameDistrictTransfer(selectedRows)}>Recalculate Local Hubs</Button><Button type="button" variant="outline" onClick={()=>setSameDistrictWorkflowOpen(false)}>Close</Button></div>
-                        <p className="text-[11px] leading-4 text-slate-500">The destination is selected automatically from the delivery Taluk and eligible hub distance. Partner capacity is checked again by the backend before any transfer records are saved. Each order keeps its own transfer record and status.</p>
+                        <p className="text-[11px] leading-4 text-slate-500">The destination is selected automatically using Taluk service-area matching, then same-district distance fallback. Distances shown are straight-line estimates, not road-route distance or ETA. Partner vehicle capacity and Local Hub capacity are rechecked by the backend before transfer records are saved. Each order keeps its own transfer record and status.</p>
                       </div>
                     </section>
                   </>}
@@ -1217,8 +1218,8 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   </>}
                   {completedSelection && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">Delivered orders cannot be processed again. Remove completed orders to continue.</div>}
-                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>{selectedRouteKey === "same_district" && (selectedSource === "warehouse" || selectedSource === "farmer") && selectedStages[0] === "to_route" ? "Transfer Selected Orders to Local Hub" : "Process Selected Orders"} ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
-                  <p className="text-center text-[11px] leading-4 text-slate-500">Opens the existing route-specific workflow with its backend validations.</p>
+                  <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>{selectedRouteKey === "same_district" && selectedSources.length > 0 && selectedSources.every((source: Source) => source === "warehouse" || source === "farmer") && selectedStages[0] === "to_route" ? "Auto-Match Local Hubs & Assign Partners" : "Process Selected Orders"} ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
+                  <p className="text-center text-[11px] leading-4 text-slate-500">{selectedRouteKey === "same_district" && selectedStages[0] === "to_route" ? "Automatically groups orders by delivery Taluk and nearest eligible Local Hub, then opens pickup-partner assignment for each hub group." : "Opens the existing route-specific workflow with its backend validations."}</p>
                 </>
               )}
             </CardContent>
