@@ -241,11 +241,87 @@ async def nearest_warehouse(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return candidates[0][1] if candidates else None
 
 
+def _routing_local_hub_district(hub: Dict[str, Any]) -> str:
+    address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+    nested = address.get("address") if isinstance(address.get("address"), dict) else {}
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    raw = next((value for value in (
+        hub.get("district"), hub.get("districtName"), hub.get("district_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        nested.get("district"), nested.get("districtName"),
+        location.get("district"), location.get("districtName"),
+    ) if value is not None and str(value).strip()), "")
+    return normalize_collection_district(raw)
+
+
+def _routing_local_hub_available_capacity(hub: Dict[str, Any]) -> float:
+    for key in ("availableCapacity", "available_capacity", "remainingCapacity", "capacityAvailable"):
+        if hub.get(key) is not None:
+            try:
+                return max(0.0, float(hub.get(key)))
+            except (TypeError, ValueError):
+                return 0.0
+    total = next((hub.get(key) for key in (
+        "storageCapacity", "capacity", "totalCapacity", "capacityKg",
+        "maxCapacity", "maxCapacityKg",
+    ) if hub.get(key) is not None), None)
+    try:
+        used = float(
+            hub.get("usedCapacity") or hub.get("occupiedCapacity")
+            or hub.get("reservedCapacity") or 0
+        )
+        return max(0.0, float(total) - used) if total is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def local_hub_is_eligible_for_destination(
+    destination: Dict[str, Any],
+    hub: Optional[Dict[str, Any]],
+    quantity: float = 0,
+    destination_district: Optional[str] = None,
+) -> bool:
+    """Validate a selected Local Hub against the same rules as automatic matching."""
+    if not isinstance(hub, dict) or hub.get("deletedAt") not in (None, False, ""):
+        return False
+    if hub.get("isLocalFulfillmentHub") is not True:
+        return False
+    if hub.get("isActive") is not True or str(hub.get("approvalStatus") or "").strip().lower() != "approved":
+        return False
+
+    expected_district = normalize_collection_district(destination_district)
+    hub_district = _routing_local_hub_district(hub)
+    if not expected_district or not hub_district or hub_district != expected_district:
+        return False
+
+    distance = distance_km(destination, hub.get("location") or hub.get("coordinates"))
+    if distance is None:
+        return False
+    try:
+        service_radius = float(next((hub.get(key) for key in (
+            "serviceRadiusKm", "service_radius_km", "pickupRadiusKm",
+            "deliveryRadiusKm", "coverageRadiusKm", "serviceRadius",
+            "pickupRadius", "deliveryRadius", "radiusKm",
+        ) if hub.get(key) not in (None, "")), 15))
+    except (TypeError, ValueError):
+        return False
+    if not isfinite(service_radius) or service_radius <= 0 or distance > service_radius:
+        return False
+
+    try:
+        requested_quantity = max(0.0, float(quantity or 0))
+    except (TypeError, ValueError):
+        return False
+    return _routing_local_hub_available_capacity(hub) + 1e-9 >= requested_quantity
+
+
 async def nearest_local_hub(
     destination: Dict[str, Any],
     quantity: float = 0,
     require_capacity: bool = True,
+    destination_district: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
+    """Return the nearest active, approved hub in the customer's district/service radius."""
     docs = await MongoDB.get_collection("fulfillment_hubs").find({
         "deletedAt": None,
         "isLocalFulfillmentHub": True,
@@ -254,9 +330,15 @@ async def nearest_local_hub(
     }).to_list(length=100)
     candidates = []
     for doc in docs:
-        capacity = float(doc.get("availableCapacity", doc.get("storageCapacity", 0)) or 0)
-        if require_capacity and capacity < quantity:
-            continue
+        if destination_district:
+            if not local_hub_is_eligible_for_destination(destination, doc, quantity, destination_district):
+                continue
+        else:
+            # Legacy callers without a district retain the previous contract.
+            # All warehouse Local Hub handoff paths pass the customer district.
+            distance = distance_km(destination, doc.get("location") or doc.get("coordinates"))
+            if distance is None or (require_capacity and _routing_local_hub_available_capacity(doc) < quantity):
+                continue
         d = distance_km(destination, doc.get("location") or doc.get("coordinates"))
         if d is not None:
             candidates.append((d, doc))

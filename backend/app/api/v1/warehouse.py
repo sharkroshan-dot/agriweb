@@ -28,7 +28,7 @@ from app.schemas.warehouse import (
 )
 from app.services.warehouse_service import WarehouseService, _pickup_route_incoming_status
 from app.services.user_service import UserService
-from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, geocode_address_location, nearest_local_hub, warehouse_district, warehouse_for_district
+from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, geocode_address_location, nearest_local_hub, local_hub_is_eligible_for_destination, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
 from app.repositories.delivery_job_repository import delivery_job_repository, JOB_OPEN, JOB_ACCEPTED
 from app.repositories.delivery_assignment_repository import delivery_assignment_repository
@@ -4564,15 +4564,10 @@ async def get_farmer_fulfillment_transfers(
             dlat, dlon = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
             a = math.sin(dlat / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlon / 2) ** 2
             calculated_distance_km = 6371.0088 * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
-        else:
-            # Without both points, use only a plausible cached warehouse-to-customer
-            # distance; invalid legacy values require location review instead.
-            try:
-                saved_distance = float(order.get("warehouseToCustomerDistanceKm"))
-                if math.isfinite(saved_distance) and 0 <= saved_distance <= 1000:
-                    calculated_distance_km = saved_distance
-            except (TypeError, ValueError):
-                calculated_distance_km = None
+        # Never reuse a cached distance here. After an inter-warehouse receipt,
+        # the authenticated destination warehouse is the new origin; without both
+        # current warehouse and customer coordinates, same-district routing must
+        # remain in Location Review.
         # A domestic warehouse-to-customer route over 1,000 km is not trusted
         # for this dispatch workflow. It commonly indicates swapped or stale
         # coordinates; district classification can still route inter-district
@@ -4744,8 +4739,10 @@ async def get_farmer_fulfillment_transfers(
             if normalized_source_district and normalized_destination_district:
                 if normalized_source_district == normalized_destination_district:
                     route_category = (
-                        "nearby"
-                        if calculated_distance_km is not None and calculated_distance_km <= threshold_km
+                        "needs_location"
+                        if calculated_distance_km is None or not math.isfinite(calculated_distance_km)
+                        else "nearby"
+                        if calculated_distance_km <= threshold_km
                         else "same_district"
                     )
                 else:
@@ -6343,17 +6340,35 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
         "approvalStatus": "approved",
         "deletedAt": None,
     }) if hub_id and ObjectId.is_valid(str(hub_id)) else None
+    address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+    if not isinstance(address, dict):
+        address = {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    customer_location = address.get("location") or address.get("deliveryLocation") or order.get("customerLocation") or address
+    route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
+    customer_district = normalize_collection_district(
+        route_correction.get("destinationDistrict")
+        or address.get("district") or address.get("districtName") or address.get("district_name")
+        or nested_address.get("district") or nested_address.get("districtName")
+        or order.get("deliveryDistrict") or order.get("customerDistrict") or order.get("destinationDistrict")
+    )
+    quantity_required = float(receipt_summary.get("quantity") or sum(
+        float(item.get("quantity") or 0) for item in (order.get("items") or [])
+    ))
+    if not customer_district:
+        raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
+    if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
+        raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
+    if hub and not local_hub_is_eligible_for_destination(
+        customer_location, hub, quantity_required, customer_district
+    ):
+        hub = None
     if not hub:
-        address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
-        if not isinstance(address, dict):
-            address = {}
-        customer_location = address.get("location") or address.get("deliveryLocation") or order.get("customerLocation") or address
-        if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
-            raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
-        quantity_required = sum(float(item.get("quantity") or 0) for item in (order.get("items") or []))
-        hub = await nearest_local_hub(customer_location, quantity_required)
+        hub = await nearest_local_hub(
+            customer_location, quantity_required, destination_district=customer_district
+        )
         if not hub:
-            raise HTTPException(status_code=409, detail="No active approved local hub with sufficient available capacity could be found near the customer")
+            raise HTTPException(status_code=409, detail="No active approved Local Hub in the customer's district is within its service radius and has sufficient remaining capacity")
         hub_id = hub["_id"]
     existing = await hub_transfers.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
     if existing:
@@ -9586,17 +9601,37 @@ async def handoff_farmer_fulfillment_to_local_hub(
             "_id": ObjectId(str(hub_id)), "deletedAt": None,
             "isActive": True, "approvalStatus": "approved",
         })
+    delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+    if not isinstance(delivery_address, dict):
+        delivery_address = {}
+    customer_location = (
+        delivery_address.get("location") or delivery_address.get("coordinates")
+        or order.get("customerLocation") or order.get("deliveryLocation") or delivery_address
+    )
+    nested_hub_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
+    route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
+    hub_delivery_district = normalize_collection_district(
+        route_correction.get("destinationDistrict")
+        or delivery_address.get("district") or delivery_address.get("districtName")
+        or delivery_address.get("district_name") or nested_hub_address.get("district")
+        or nested_hub_address.get("districtName") or order.get("deliveryDistrict")
+        or order.get("customerDistrict") or order.get("destinationDistrict")
+    )
+    total_quantity = sum(float(item.get("quantity") or 0) for item in (order.get("items") or []))
+    if not hub_delivery_district:
+        raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
+    if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
+        raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
+    if hub_doc and not local_hub_is_eligible_for_destination(
+        customer_location, hub_doc, total_quantity, hub_delivery_district
+    ):
+        hub_doc = None
     if not hub_doc:
-        delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
-        if not isinstance(delivery_address, dict):
-            delivery_address = {}
-        customer_location = delivery_address.get("location") or order.get("customerLocation") or delivery_address
-        if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
-            raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
-        total_quantity = sum(float(item.get("quantity") or 0) for item in (order.get("items") or []))
-        hub_doc = await nearest_local_hub(customer_location, total_quantity)
+        hub_doc = await nearest_local_hub(
+            customer_location, total_quantity, destination_district=hub_delivery_district
+        )
         if not hub_doc:
-            raise HTTPException(status_code=409, detail="No active approved local hub with sufficient available capacity could be found near the customer")
+            raise HTTPException(status_code=409, detail="No active approved Local Hub in the customer's district is within its service radius and has sufficient remaining capacity")
         hub_id = hub_doc["_id"]
         hub = {
             "id": str(hub_doc["_id"]),
@@ -14758,14 +14793,6 @@ async def get_my_outgoing_stock(
         # sourceWarehouseDistrict/sourceDistrict fields describe the original
         # fulfillment source and may be stale after a warehouse transfer.
         classification_origin_district = source_district or order_source_district
-        category = (
-            classify_farmer_fulfillment_route(
-                calculated_distance, threshold, classification_origin_district, destination_district,
-                direct_configured, len(source_ids) > 1,
-            )
-            if has_complete_delivery_address
-            else "needs_location"
-        )
         # A confirmed destination receipt ends the inter-district warehouse
         # leg. The logged-in warehouse is now the physical source for final-mile
         # routing, so never look for another destination warehouse. Its own
@@ -14776,21 +14803,9 @@ async def get_my_outgoing_stock(
                 source_district
                 or str(item.get("destinationWarehouseDistrict") or order_for_route.get("destinationWarehouseDistrict") or "").strip()
             )
-            if has_complete_delivery_address and received_warehouse_district and destination_district:
+            if received_warehouse_district:
+                classification_origin_district = received_warehouse_district
                 order_source_district = received_warehouse_district
-                normalized_received_district = normalize_collection_district(received_warehouse_district)
-                normalized_customer_district = normalize_collection_district(destination_district)
-                if normalized_received_district and normalized_customer_district:
-                    # A complete address in another district is a valid
-                    # inter-district route, not missing location data. If the
-                    # previous receipt landed at the wrong district warehouse,
-                    # route it onward to the registered warehouse for the
-                    # customer's actual delivery district.
-                    category = (
-                        "same_district"
-                        if normalized_received_district == normalized_customer_district
-                        else "inter_district"
-                    )
                 item.update({
                     "currentWarehouseRole": "destination",
                     "currentWarehouseDistrict": received_warehouse_district,
@@ -14798,22 +14813,16 @@ async def get_my_outgoing_stock(
                     "destinationWarehouseDistrict": received_warehouse_district,
                     "physicalReceiptConfirmed": True,
                 })
-        # For a complete address in the same verified district, missing or
-        # unusable coordinates must not force Route Review. The safe route is
-        # the district's Local Hub; only a verified distance <= threshold is
-        # eligible for Nearby Direct Delivery.
-        if (
-            has_complete_delivery_address
-            and not destination_receipt_confirmed
-            and category == "needs_location"
-            and order_source_district
-            and destination_district
-            and order_source_district.strip().casefold() == destination_district.strip().casefold()
-        ):
-            category = "same_district"
+        # Run the shared classifier only after the current destination warehouse
+        # has been applied as the operational source. District mismatch takes
+        # precedence; same-district routing requires measured current GPS distance.
+        category = classify_farmer_fulfillment_route(
+            calculated_distance, threshold, classification_origin_district,
+            destination_district, direct_configured, len(source_ids) > 1,
+        )
         route_data_complete = (
-            has_complete_delivery_address
-            and category in ("nearby", "same_district", "inter_district", "multi_warehouse")
+            category in ("inter_district", "multi_warehouse")
+            or (has_complete_delivery_address and category in ("nearby", "same_district"))
         )
         reason = (
             "Customer delivery address is incomplete. Verify the street address, locality and delivery district."
@@ -14834,6 +14843,7 @@ async def get_my_outgoing_stock(
             "deliveryPartnerRoute": category,
             "routeDataComplete": route_data_complete,
             "routeDistanceKm": calculated_distance,
+            "routeDistanceWarehouseId": str(warehouse.get("_id") or ""),
             "nearbyThresholdKm": threshold,
             # Publish the authenticated warehouse as the current operational
             # warehouse for every row in this queue. The browser must not fall

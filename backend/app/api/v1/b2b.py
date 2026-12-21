@@ -75,6 +75,33 @@ farmer_profile_repo = BaseRepository("farmer_profiles")
 warehouse_repo = BaseRepository("warehouses")
 cooperative_contribution_repo = BaseRepository("cooperative_order_contributions")
 
+
+async def _valid_b2b_business_order_owner(
+    order: Dict[str, Any],
+    cache: Optional[Dict[str, bool]] = None,
+) -> bool:
+    """Require a valid business buyer and an RFQ owned by that same buyer."""
+    if not isinstance(order, dict):
+        return False
+    buyer_id = str(order.get("businessUserId") or "").strip()
+    rfq_id = str(order.get("rfqId") or "").strip()
+    if not ObjectId.is_valid(buyer_id) or not ObjectId.is_valid(rfq_id):
+        return False
+    cache_key = f"{rfq_id}:{buyer_id}"
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    rfq = await rfq_repo.find_one({"_id": ObjectId(rfq_id)})
+    valid = bool(rfq and str(rfq.get("businessUserId") or "") == buyer_id)
+    if valid:
+        order_profile_id = str(order.get("businessProfileId") or "").strip()
+        rfq_profile_id = str(rfq.get("businessProfileId") or "").strip()
+        if order_profile_id and rfq_profile_id and order_profile_id != rfq_profile_id:
+            valid = False
+    if cache is not None:
+        cache[cache_key] = valid
+    return valid
+
 RFQ_OPEN = "open"
 RFQ_AWARDED = "awarded"
 RFQ_CLOSED = "closed"
@@ -4497,6 +4524,12 @@ async def list_b2b_completed_warehouse_fulfillment(current_user: dict = Depends(
         limit=2000,
     )
     archived = [order for order in candidates if _b2b_warehouse_workflow_is_complete(order)]
+    business_link_cache: Dict[str, bool] = {}
+    verified_archived = []
+    for order in archived:
+        if await _valid_b2b_business_order_owner(order, business_link_cache):
+            verified_archived.append(order)
+    archived = verified_archived
 
     warehouse_id = await _resolve_b2b_current_warehouse_id(current_user) if role not in ("admin", "super_admin") else ""
     if role not in ("admin", "super_admin"):
@@ -4561,6 +4594,12 @@ async def list_b2b_warehouse_fulfillment(current_user: dict = Depends(get_curren
         else ""
     )
 
+    business_link_cache: Dict[str, bool] = {}
+    verified_orders = []
+    for order in orders:
+        if await _valid_b2b_business_order_owner(order, business_link_cache):
+            verified_orders.append(order)
+    orders = verified_orders
 
     # Reconcile legacy B2B orders from their authoritative farm-collection and
     # pickup-route records. Older jobs may not have written status to b2b_orders,
@@ -4694,6 +4733,8 @@ async def list_b2b_warehouse_fulfillment(current_user: dict = Depends(get_curren
     for pickup_order in ready_pickup_orders:
         pickup_id = str(pickup_order.get("_id") or pickup_order.get("id") or "")
         if not pickup_id or pickup_id in existing_order_ids:
+            continue
+        if not await _valid_b2b_business_order_owner(pickup_order, business_link_cache):
             continue
         await _enrich_order(pickup_order)
         if pickup_order.get("status") != ORDER_READY_FOR_PICKUP:
