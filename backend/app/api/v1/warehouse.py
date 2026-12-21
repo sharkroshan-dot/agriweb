@@ -16196,7 +16196,7 @@ async def resolve_same_district_local_hub_selection(
 
         normalized_district = normalize_collection_district(delivery_district) or _normalize_local_hub_area(delivery_district)
         district_hubs = [
-            hub for hub in hub_docs
+            hub for hub in hubs
             if _local_hub_district(hub) == normalized_district
         ]
         candidates = []
@@ -16219,7 +16219,8 @@ async def resolve_same_district_local_hub_selection(
                 service_radius = float(next((
                     hub.get(key) for key in (
                         "serviceRadiusKm", "service_radius_km", "pickupRadiusKm",
-                        "deliveryRadiusKm", "coverageRadiusKm", "radiusKm",
+                        "deliveryRadiusKm", "coverageRadiusKm", "serviceRadius",
+                        "pickupRadius", "deliveryRadius", "radiusKm",
                     ) if hub.get(key) not in (None, "")
                 ), 15))
             except (TypeError, ValueError):
