@@ -916,10 +916,33 @@ export default function CheckoutPage() {
 
             <Card className="rounded-2xl border-slate-200 shadow-sm">
               <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-lg"><MapPin className="h-5 w-5 text-emerald-700" /> Delivery details</CardTitle></CardHeader>
-              <CardContent className="grid gap-4 border-t border-slate-100 p-4 md:grid-cols-[1.2fr_1fr_0.9fr]">
-                <div className="flex gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700"><Home className="h-5 w-5" /></div><div className="min-w-0"><p className="text-sm font-bold text-slate-900">Delivery address</p><p className="mt-1 text-sm leading-5 text-slate-600">{addressLines.length ? addressLines.join(", ") : "Delivery address will be shown in your order details."}</p></div></div>
-                <div className="flex gap-3 border-slate-200 md:border-l md:pl-4"><Phone className="mt-1 h-5 w-5 shrink-0 text-emerald-700" /><div><p className="text-sm font-bold text-slate-900">Contact numbers</p><p className="mt-1 text-sm text-slate-600">Primary: {primaryPhone || "Not provided"}</p><p className="text-sm text-slate-600">Alternative: {alternatePhone || "Not provided"}</p></div></div>
-                <div className="flex gap-3 border-slate-200 md:border-l md:pl-4"><CalendarDays className="mt-1 h-5 w-5 shrink-0 text-emerald-700" /><div><p className="text-sm font-bold text-slate-900">Delivery window</p><div className="mt-1 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{order.deliveryDate || order.estimatedDeliveryDate ? formatDate(order.deliveryDate || order.estimatedDeliveryDate) : deliveryDate}<br />{order.deliveryTimeSlot || deliveryTimeSlot}</div></div></div>
+              <CardContent className="grid min-w-0 gap-4 border-t border-slate-100 p-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,0.9fr)]">
+                <div className="flex min-w-0 gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700"><Home className="h-5 w-5" /></div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-slate-900">Delivery address</p>
+                    <p className="mt-1 break-words text-sm leading-5 text-slate-600 [overflow-wrap:anywhere]">{addressLines.length ? addressLines.join(", ") : "Delivery address will be shown in your order details."}</p>
+                  </div>
+                </div>
+                <div className="flex min-w-0 gap-3 border-slate-200 md:border-l md:pl-4">
+                  <Phone className="mt-1 h-5 w-5 shrink-0 text-emerald-700" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-slate-900">Contact numbers</p>
+                    <p className="mt-1 break-words text-sm text-slate-600 [overflow-wrap:anywhere]">Primary: {primaryPhone || "Not provided"}</p>
+                    <p className="break-words text-sm text-slate-600 [overflow-wrap:anywhere]">Alternative: {alternatePhone || "Not provided"}</p>
+                  </div>
+                </div>
+                <div className="flex min-w-0 gap-3 border-slate-200 md:border-l md:pl-4">
+                  <CalendarDays className="mt-1 h-5 w-5 shrink-0 text-emerald-700" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-slate-900">Delivery window</p>
+                    <div className="mt-1 w-full min-w-0 break-words rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 [overflow-wrap:anywhere]">
+                      {order.deliveryDate || order.estimatedDeliveryDate ? formatDate(order.deliveryDate || order.estimatedDeliveryDate) : deliveryDate}
+                      <br />
+                      <span className="break-words [overflow-wrap:anywhere]">{order.deliveryTimeSlot || deliveryTimeSlot}</span>
+                    </div>
+                  </div>
+                </div>
               </CardContent>
             </Card>
 
