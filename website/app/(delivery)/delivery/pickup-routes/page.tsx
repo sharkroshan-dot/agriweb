@@ -669,6 +669,9 @@ export default function DeliveryPickupRoutesPage() {
   const liveDistanceToSourceKm = partnerLiveLocation && sourceWarehousePoint
     ? distanceBetweenWarehousePointsKm(partnerLiveLocation, sourceWarehousePoint)
     : null;
+  const approximateDistanceToSourceKm = !partnerLiveLocation && partnerApproximateLocation && sourceWarehousePoint
+    ? distanceBetweenWarehousePointsKm(partnerApproximateLocation, sourceWarehousePoint)
+    : null;
   // Collection confirmation is a physical handover action. Require a fresh
   // browser GPS fix within 2 km of the source warehouse before enabling it.
   const canConfirmSourceCollection = Boolean(
@@ -943,8 +946,9 @@ export default function DeliveryPickupRoutesPage() {
   // Before collection, route from the partner's live GPS position to the
   // source warehouse and then through each ordered destination. Once a leg is
   // in transit, route from the current GPS position to only that active stop.
-  const livePartnerRoutePoint = partnerLiveLocation && isPlausibleWarehousePoint(partnerLiveLocation)
-    ? {lat:Number(partnerLiveLocation.lat),lng:Number(partnerLiveLocation.lng)}
+  const mapPartnerPosition = partnerLiveLocation || partnerApproximateLocation;
+  const livePartnerRoutePoint = mapPartnerPosition && isPlausibleWarehousePoint(mapPartnerPosition)
+    ? {lat:Number(mapPartnerPosition.lat),lng:Number(mapPartnerPosition.lng)}
     : null;
   const sourceWarehouseRoutePoint = fullWarehouseRouteDisplayPoints[0] || null;
   const firstDestinationRoutePoint = fullWarehouseRouteDisplayPoints[1] || null;
@@ -1968,7 +1972,9 @@ export default function DeliveryPickupRoutesPage() {
         <section className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-xl font-bold"><Truck className="h-6 w-6 text-emerald-700"/>Warehouse Transfer Routes</h2><p className="text-sm text-slate-600">Collect at the source warehouse, then visit the assigned destination warehouses.</p></div><div className="flex gap-2"><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live GPS active":partnerApproximateLocation?"Approximate GPS":"GPS unavailable"}</Badge><Button variant="outline" size="sm" onClick={()=>void warehouseTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
-            <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><div className="flex items-center justify-between gap-3"><div><CardTitle className="text-base">Live 4-wheeler driving route</CardTitle><p className="mt-1 text-xs text-slate-500">{activeLegInTransit ? "Car route · current GPS to active destination warehouse" : "Car route · current GPS → source warehouse → ordered destination warehouses"}</p></div>{selectedWarehouseRouteOpenUrl && <a href={selectedWarehouseRouteOpenUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-semibold text-emerald-700 hover:underline">Open in Maps</a>}</div></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
+            <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><div className="flex items-center justify-between gap-3"><div><CardTitle className="text-base">Live 4-wheeler driving route</CardTitle><p className="mt-1 text-xs text-slate-500">{activeLegInTransit
+                ? (partnerLiveLocation ? "Car route · verified current GPS to active destination warehouse" : partnerApproximateLocation ? "Car route · approximate device location to active destination warehouse" : "Car route · active destination warehouse")
+                : (partnerLiveLocation ? "Car route · live GPS → source warehouse → ordered destination warehouses" : partnerApproximateLocation ? "Car route · approximate device location → source warehouse → ordered destination warehouses" : "Car route · source warehouse → ordered destination warehouses")}</p></div>{selectedWarehouseRouteOpenUrl && <a href={selectedWarehouseRouteOpenUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-semibold text-emerald-700 hover:underline">Open in Maps</a>}</div></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap
                 center={partnerLiveLocation
                   ? { lat: partnerLiveLocation.lat, lng: partnerLiveLocation.lng }
@@ -1982,7 +1988,7 @@ export default function DeliveryPickupRoutesPage() {
                 className="h-full min-h-[420px] w-full"
                 drawRoute={selectedWarehouseRouteDisplayPoints.length > 1}
               />
-              <div className="pointer-events-none absolute left-3 top-3 flex max-w-[min(95%,420px)] flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-bold text-emerald-800 shadow">{activeLegInTransit && previousCompletedStop ? "FROM · " + getWarehouseDisplayName(previousCompletedStop.stop,"destination") : "S · SOURCE · " + (selectedSourceWarehouse ? getWarehouseDisplayName(selectedSourceWarehouse,"source") : "Warehouse")}</span>{(activeLegInTransit && activeOperationStop ? [activeOperationStop.stop] : mapOrderedDestinationStops).map((stop:any,index:number)=><span key={String(stop.destinationWarehouseId||stop.id)} className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-bold text-red-700 shadow">{activeLegInTransit ? "TO · " : (index+1)+" · "}{getWarehouseDisplayName(stop,"destination")}</span>)}{displayedPartnerLocation&&<span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">P · PARTNER GPS</span>}</div>
+              <div className="pointer-events-none absolute left-3 top-3 flex max-w-[min(95%,420px)] flex-wrap gap-2"><span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-bold text-emerald-800 shadow">{activeLegInTransit && previousCompletedStop ? "FROM · " + getWarehouseDisplayName(previousCompletedStop.stop,"destination") : "S · SOURCE · " + (selectedSourceWarehouse ? getWarehouseDisplayName(selectedSourceWarehouse,"source") : "Warehouse")}</span>{(activeLegInTransit && activeOperationStop ? [activeOperationStop.stop] : mapOrderedDestinationStops).map((stop:any,index:number)=><span key={String(stop.destinationWarehouseId||stop.id)} className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-bold text-red-700 shadow">{activeLegInTransit ? "TO · " : (index+1)+" · "}{getWarehouseDisplayName(stop,"destination")}</span>)}{displayedPartnerLocation&&<span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-blue-700 shadow">P · LIVE PARTNER GPS</span>}{!displayedPartnerLocation&&partnerApproximateLocation&&<span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-amber-700 shadow">YOU ~ · APPROXIMATE LOCATION</span>}</div>
             </div></CardContent></Card>
             <Card className="flex h-full min-h-[520px] flex-col overflow-hidden border-emerald-200 shadow-sm">
             <CardHeader className="border-b bg-gradient-to-r from-emerald-50 to-white py-4">
@@ -2046,7 +2052,7 @@ export default function DeliveryPickupRoutesPage() {
                   </div>
                   <p className="mt-1 text-sm font-semibold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse not identified"}</p>
                   <p className="mt-1 text-xs text-slate-600">{sourceCollectionOrders.length} order(s) still awaiting collection · {operationCollectedCount} collected · {operationInTransitCount} in transit</p>
-                  <p className="mt-1 text-xs text-slate-600">{liveDistanceToSourceKm!==null?"Your current GPS is "+liveDistanceToSourceKm.toFixed(1)+" km from the source.":"Waiting for current GPS location."}</p>
+                  <p className="mt-1 text-xs text-slate-600">{liveDistanceToSourceKm!==null?"Your verified GPS is "+liveDistanceToSourceKm.toFixed(1)+" km from the source.":approximateDistanceToSourceKm!==null?"Your approximate device location is "+approximateDistanceToSourceKm.toFixed(1)+" km from the source (±"+Math.round(partnerApproximateLocation!.accuracy)+" m accuracy).":"Waiting for current device location. Use Get Current Location to show your position and route to the source."}</p>
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
