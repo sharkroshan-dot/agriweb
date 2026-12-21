@@ -16195,69 +16195,119 @@ async def resolve_same_district_local_hub_selection(
             continue
 
         normalized_district = normalize_collection_district(delivery_district) or _normalize_local_hub_area(delivery_district)
+        district_hubs = [
+            hub for hub in hub_docs
+            if _local_hub_district(hub) == normalized_district
+        ]
         candidates = []
+        candidate_diagnostics = {
+            "missingCoordinates": 0,
+            "outsideServiceRadius": 0,
+            "insufficientCapacity": 0,
+            "notTalukMapped": 0,
+        }
         for hub in hubs:
-            hub_district = str(hub.get("district") or hub.get("districtName") or "").strip()
-            normalized_hub_district = normalize_collection_district(hub_district) or _normalize_local_hub_area(hub_district)
-            if not normalized_hub_district or normalized_hub_district != normalized_district:
+            hub_district = _local_hub_district(hub)
+            if not hub_district or hub_district != normalized_district:
                 continue
-            hub_point = hub.get("location") or hub.get("coordinates")
+            hub_point = _local_hub_location(hub)
             distance = distance_km(customer_point, hub_point)
             if distance is None:
+                candidate_diagnostics["missingCoordinates"] += 1
                 continue
             try:
-                service_radius = float(hub.get("pickupRadiusKm") or hub.get("serviceRadiusKm") or 15)
+                service_radius = float(next((
+                    hub.get(key) for key in (
+                        "serviceRadiusKm", "service_radius_km", "pickupRadiusKm",
+                        "deliveryRadiusKm", "coverageRadiusKm", "radiusKm",
+                    ) if hub.get(key) not in (None, "")
+                ), 15))
             except (TypeError, ValueError):
                 service_radius = 15.0
             if service_radius <= 0:
-                continue
+                service_radius = 15.0
             if distance > service_radius:
+                candidate_diagnostics["outsideServiceRadius"] += 1
                 continue
             capacity = _local_hub_available_capacity(hub)
             hub_id = str(hub["_id"])
             already_reserved = reserved_capacity_by_hub.get(hub_id, 0.0) + reserved_by_hub.get(hub_id, 0.0)
-            if capacity - already_reserved + 1e-9 < quantity:
+            remaining_capacity = max(0.0, capacity - already_reserved)
+            if remaining_capacity + 1e-9 < quantity:
+                candidate_diagnostics["insufficientCapacity"] += 1
                 continue
-            service_areas = hub.get("serviceAreas") or hub.get("coveredTaluks") or hub.get("taluks") or []
-            if not isinstance(service_areas, list):
-                service_areas = [service_areas]
-            normalized_areas = {_normalize_local_hub_area(area) for area in service_areas if area}
-            normalized_areas.update({
-                _normalize_local_hub_area(hub.get("taluk")),
-                _normalize_local_hub_area(hub.get("talukName")),
-            })
-            taluk_match = bool(delivery_taluk and _normalize_local_hub_area(delivery_taluk) in normalized_areas)
-            locality_match = bool(locality and _normalize_local_hub_area(locality) in normalized_areas)
+            normalized_areas = _local_hub_taluk_values(hub)
+            taluk_key = _normalize_local_hub_area(delivery_taluk)
+            locality_key = _normalize_local_hub_area(locality)
+            taluk_match = bool(taluk_key and taluk_key in normalized_areas)
+            locality_match = bool(locality_key and locality_key in normalized_areas)
+            if not taluk_match:
+                candidate_diagnostics["notTalukMapped"] += 1
             candidates.append({
                 "hub": hub,
                 "distanceKm": distance,
                 "serviceRadiusKm": service_radius,
-                "availableCapacity": max(0.0, capacity - already_reserved),
+                "availableCapacity": remaining_capacity,
                 "talukMatch": taluk_match,
                 "localityMatch": locality_match,
             })
 
+        # First preference is an approved, active hub explicitly assigned to
+        # this Taluk. When no such Taluk mapping is eligible, choose the nearest
+        # same-district hub that satisfies its radius and capacity constraints.
         taluk_candidates = [candidate for candidate in candidates if candidate["talukMatch"]]
-        locality_candidates = [candidate for candidate in candidates if candidate["localityMatch"]]
         if taluk_candidates:
-            chosen = sorted(taluk_candidates, key=lambda candidate: candidate["distanceKm"])[0]
+            chosen = min(taluk_candidates, key=lambda candidate: candidate["distanceKm"])
             match_method = "taluk_service_area"
-            match_label = "Taluk service-area match"
-        elif locality_candidates:
-            chosen = sorted(locality_candidates, key=lambda candidate: candidate["distanceKm"])[0]
-            match_method = "locality_service_area"
-            match_label = "Locality service-area fallback"
+            match_label = f"Assigned Taluk hub · {delivery_taluk}"
         elif candidates:
-            chosen = sorted(candidates, key=lambda candidate: candidate["distanceKm"])[0]
+            chosen = min(candidates, key=lambda candidate: candidate["distanceKm"])
             match_method = "nearest_same_district_fallback"
-            match_label = "Nearest eligible hub in the delivery district"
+            match_label = (
+                f"No eligible hub mapped to {delivery_taluk or 'this Taluk'}; "
+                "nearest approved Local Hub within its service radius"
+            )
         else:
+            area_label = delivery_taluk or locality or "this area"
+            if not district_hubs:
+                reason = (
+                    f"No Local Hub is configured in {delivery_district} district "
+                    f"for {area_label}. No same-district distance fallback is available. "
+                    "Configure an approved active Local Hub or send this order for manual review."
+                )
+            elif candidate_diagnostics["missingCoordinates"] and not (
+                candidate_diagnostics["outsideServiceRadius"] or candidate_diagnostics["insufficientCapacity"]
+            ):
+                reason = (
+                    f"Local Hubs exist in {delivery_district}, but their GPS coordinates are missing. "
+                    "Add hub latitude/longitude before distance-based assignment."
+                )
+            elif candidate_diagnostics["insufficientCapacity"] and not candidate_diagnostics["outsideServiceRadius"]:
+                reason = (
+                    f"Local Hubs exist in {delivery_district}, but none has enough available capacity "
+                    f"for {quantity:g} kg after existing reservations."
+                )
+            elif candidate_diagnostics["outsideServiceRadius"]:
+                reason = (
+                    f"No approved active Local Hub in {delivery_district} is within its configured "
+                    f"service radius of {delivery_taluk or locality or 'the customer address'}. "
+                    "Manual review is required; do not assign a hub outside its service area."
+                )
+            else:
+                reason = (
+                    f"No eligible approved active Local Hub could be found in {delivery_district} "
+                    f"for {area_label}. Check Taluk mapping, hub GPS, service radius and capacity."
+                )
             unresolved.append({
                 "orderId": order_id,
                 "orderNumber": order.get("orderNumber") or order_id,
                 "taluk": delivery_taluk or "Not available",
+                "locality": locality or "Not available",
+                "pincode": pincode or "Not available",
                 "district": delivery_district,
-                "reason": "No approved, active Local Hub in this delivery district has matching service coverage, valid coordinates and sufficient capacity within its configured radius.",
+                "warehouseDistrict": parent_district,
+                "candidateDiagnostics": candidate_diagnostics,
+                "reason": reason,
             })
             continue
 
@@ -16267,11 +16317,12 @@ async def resolve_same_district_local_hub_selection(
         group = groups_by_hub.setdefault(hub_id, {
             "hubId": hub_id,
             "hubName": hub.get("name") or hub.get("warehouseName") or hub.get("hubName") or "Local Hub",
-            "hubDistrict": hub.get("district") or hub.get("districtName") or delivery_district,
+            "hubDistrict": _local_hub_district(hub) or delivery_district,
             "hubAddress": hub.get("address") or "",
-            "serviceAreas": hub.get("serviceAreas") or [],
+            "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
             "serviceRadiusKm": chosen["serviceRadiusKm"],
             "availableCapacityBeforeSelection": max(0.0, _local_hub_available_capacity(hub) - reserved_capacity_by_hub.get(hub_id, 0.0)),
+            "matchReason": chosen["matchLabel"],
             "matchMethod": match_method,
             "matchLabel": match_label,
             "orders": [],
