@@ -551,7 +551,7 @@ export default function DeliveryPickupRoutesPage() {
       const destinationId = String(order.destinationWarehouseId || "").trim();
       const recurring = Boolean(order.contractId || order.scheduledDeliveryDate || order.isRecurring);
       const orderType = recurring ? "b2b_recurring" : "b2b_one_off";
-      const deliveryDate = String(order.scheduledDeliveryDate || order.deliveryDeadline || order.requiredDate || "").slice(0,10);
+      const deliveryDate = String(order.scheduledDeliveryDate || order.deliveryDeadline || order.requiredDate || order.nextDeliveryAt || order.createdAt || "").slice(0,10);
       const addressKey = normalizeAddress(order.deliveryAddress);
       const timeSlot = String(order.deliveryTimeSlot || "").trim().toLowerCase();
       // Match the warehouse consolidation identity exactly. RFQ, buyer,
@@ -582,7 +582,7 @@ export default function DeliveryPickupRoutesPage() {
         rfqNumber: first.rfqNumber || first.rfqId || "",
         destinationWarehouseName: first.destinationWarehouseName || "",
         deliveryAddress: addressText,
-        deliveryDate: first.scheduledDeliveryDate || first.deliveryDeadline || first.requiredDate || null,
+        deliveryDate: first.scheduledDeliveryDate || first.deliveryDeadline || first.requiredDate || first.nextDeliveryAt || first.createdAt || null,
         deliveryTimeSlot: first.deliveryTimeSlot || "",
         pendingStart,
         completed,
