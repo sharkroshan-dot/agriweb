@@ -89,9 +89,7 @@ const orderDestinationDistrict=(o:any)=>{
     ||topLevelLocation.district||topLevelLocation.districtName
     ||o.deliveryDistrict||o.deliveryDistrictName||o.customerDistrict
     ||o.destinationDistrict||o.destinationDistrictName
-    ||delivery.city||delivery.town||delivery.municipality
-    ||nested.city||nested.town||location.city||topLevelLocation.city
-    ||o.deliveryCity||o.district
+    ||o.district
   );
 };
 const recommendedLocalHub=(order:any,hubs:any[])=>{
