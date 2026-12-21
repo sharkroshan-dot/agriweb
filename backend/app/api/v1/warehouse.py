@@ -16391,13 +16391,12 @@ async def resolve_same_district_local_hub_selection(
                 candidate_diagnostics["talukMappedHubs"] += 1
                 if not district_match:
                     candidate_diagnostics["talukMappedOutsideWarehouseDistrict"] += 1
-            # Taluk assignment is authoritative even when the hub is located
-            # across an administrative district boundary, provided its approved
-            # service-area mapping covers this Taluk and it passes distance,
-            # capacity and active/approval checks. Distance fallback is stricter:
-            # it may only select a hub physically in the current warehouse's
-            # district (which has already been matched to the customer's district).
-            if not district_match and not taluk_match:
+            # Same-District Warehouse Route is strictly district-bound.
+            # A Taluk mapping is preferred only among hubs in the same district;
+            # never route a same-district order to a hub in another district.
+            # If no mapped Taluk hub qualifies, the nearest eligible hub in this
+            # same district is the distance-based fallback.
+            if not district_match:
                 continue
             hub_point = _local_hub_location(hub)
             distance = distance_km(customer_point, hub_point)
