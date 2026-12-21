@@ -7947,7 +7947,7 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
             Paragraph(num(item.get("ratePerKg")), body_sm),
             Paragraph(num(item.get("amount")), right_sm),
         ])
-    items = Table(item_rows, colWidths=[42 * mm, 38 * mm, 25 * mm, 20 * mm, 24 * mm, 29 * mm], repeatRows=1)
+    items = Table(item_rows, colWidths=[40 * mm, 36 * mm, 24 * mm, 20 * mm, 24 * mm, 28 * mm], repeatRows=1)
     items.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e2e8f0")),
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
