@@ -495,6 +495,9 @@ export default function FulfillmentDispatchPage() {
   const [sameDistrictSubmittingHubId, setSameDistrictSubmittingHubId] = useState<string | null>(null);
   const [sameDistrictAssignedHubIds, setSameDistrictAssignedHubIds] = useState<string[]>([]);
   const [sameDistrictAssignmentResults, setSameDistrictAssignmentResults] = useState<Record<string, string>>({});
+  const [sameDistrictDispatchingHubId, setSameDistrictDispatchingHubId] = useState<string | null>(null);
+  const [sameDistrictDispatchAuthorizedHubIds, setSameDistrictDispatchAuthorizedHubIds] = useState<string[]>([]);
+  const [sameDistrictDispatchResults, setSameDistrictDispatchResults] = useState<Record<string, string>>({});
   const [sameDistrictError, setSameDistrictError] = useState("");
   const [sameDistrictSuccess, setSameDistrictSuccess] = useState("");
   const [activeSource, setActiveSource] = useState<Source | "all">("all");
@@ -756,6 +759,9 @@ export default function FulfillmentDispatchPage() {
     setSameDistrictPartnerByHubId({});
     setSameDistrictAssignedHubIds([]);
     setSameDistrictAssignmentResults({});
+    setSameDistrictDispatchingHubId(null);
+    setSameDistrictDispatchAuthorizedHubIds([]);
+    setSameDistrictDispatchResults({});
     setSameDistrictError("");
     setSameDistrictSuccess("");
     try {
@@ -866,6 +872,61 @@ export default function FulfillmentDispatchPage() {
   });
   const sameDistrictPartners = (sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [])
     .filter((partner: any) => partner.isAvailable !== false);
+  const sameDistrictTransfersQuery = useQuery({
+    queryKey: ["warehouseLocalHubTransfers"],
+    queryFn: () => api.get("/warehouse/me/local-hub-transfers"),
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
+    refetchInterval: sameDistrictWorkflowOpen ? 5000 : false,
+    staleTime: 0,
+  });
+  const sameDistrictTransfers = sameDistrictTransfersQuery.data?.data?.data?.transfers ||
+    sameDistrictTransfersQuery.data?.data?.transfers || [];
+
+  const dispatchSameDistrictGroup = async (group: any) => {
+    const hubId = String(group?.hubId || "");
+    const orderIds = (group?.orders || []).map((row: any) => String(row.orderId || "")).filter(Boolean);
+    if (!hubId || !orderIds.length || !sameDistrictAssignedHubIds.includes(hubId)) {
+      setSameDistrictError("Assign an approved pickup partner to this Local Hub group before confirming dispatch.");
+      return;
+    }
+    setSameDistrictDispatchingHubId(hubId);
+    setSameDistrictError("");
+    setSameDistrictSuccess("");
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (const orderId of orderIds) {
+      try {
+        const response = await api.post(
+          "/warehouse/me/local-hubs/" + encodeURIComponent(hubId) + "/orders/" + encodeURIComponent(orderId) + "/dispatch",
+          {}
+        );
+        if (response?.data?.success === false) throw new Error(response?.data?.message || "Dispatch authorization failed");
+        succeeded += 1;
+      } catch (error: any) {
+        const body = error?.response?.data || {};
+        const detail = body.detail;
+        failures.push(String((group.orders || []).find((row: any) => String(row.orderId) === orderId)?.orderNumber || orderId) +
+          ": " + (typeof detail === "string" ? detail : detail?.message || body.message || error?.message || "Dispatch authorization failed"));
+      }
+    }
+    if (succeeded === orderIds.length) {
+      setSameDistrictDispatchAuthorizedHubIds((current) => [...new Set([...current, hubId])]);
+      setSameDistrictDispatchResults((current) => ({
+        ...current,
+        [hubId]: "Dispatch authorized for all " + succeeded + " order(s). Their status remains Partner Assigned until the pickup partner presses Start Transfer.",
+      }));
+    } else if (succeeded > 0) {
+      setSameDistrictDispatchResults((current) => ({
+        ...current,
+        [hubId]: "Dispatch authorized for " + succeeded + " of " + orderIds.length + " order(s). Retry the remaining orders.",
+      }));
+      setSameDistrictError(failures.slice(0, 3).join(" "));
+    } else {
+      setSameDistrictError(failures.slice(0, 3).join(" ") || "No order dispatch was authorized.");
+    }
+    setSameDistrictDispatchingHubId(null);
+    await sameDistrictTransfersQuery.refetch();
+  };
 
   const assignSameDistrictPartner = async (group: any) => {
     const hubId = String(group?.hubId || "");
@@ -889,9 +950,9 @@ export default function FulfillmentDispatchPage() {
       setSameDistrictAssignedHubIds((current) => [...new Set([...current, hubId])]);
       setSameDistrictAssignmentResults((current) => ({
         ...current,
-        [hubId]: assignedCount + " of " + orderIds.length + " order(s) assigned. The partner can now see them in Delivery Partner → Warehouse Transfer Routes.",
+        [hubId]: assignedCount + " of " + orderIds.length + " order(s) assigned. Review the group and confirm dispatch when ready.",
       }));
-      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
+      await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch(), sameDistrictTransfersQuery.refetch()]);
     } catch (error: any) {
       const body = error?.response?.data || {};
       const detail = body.detail;
@@ -1103,13 +1164,21 @@ export default function FulfillmentDispatchPage() {
                         {!sameDistrictResolving && sameDistrictGroups.length > 0 && <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3"><p className="text-sm font-bold text-emerald-950">{sameDistrictGroups.reduce((sum:number,group:any)=>sum+Number(group.orderCount||0),0)} orders matched to {sameDistrictGroups.length} Local Hub group(s)</p><p className="mt-1 text-xs text-emerald-900">Choose a pickup partner separately for each destination group. Orders within the same group will be assigned together.</p></div>}
                         {sameDistrictGroups.map((group:any,index:number)=>{
                           const hubId=String(group.hubId||"");
-                          const isAssigned=sameDistrictAssignedHubIds.includes(hubId);
+                          const groupOrderIds=(group.orders||[]).map((order:any)=>String(order.orderId||""));
+                          const trackedGroupTransfers=sameDistrictTransfers.filter((transfer:any)=>
+                            String(transfer.localHubId||transfer.destinationWarehouseId||"")===hubId &&
+                            groupOrderIds.includes(String(transfer.orderId||""))
+                          );
+                          const isAssigned=sameDistrictAssignedHubIds.includes(hubId) || (groupOrderIds.length>0 && trackedGroupTransfers.length>=groupOrderIds.length);
+                          const authorizedCount=trackedGroupTransfers.filter((transfer:any)=>Boolean(transfer.dispatchAuthorizedAt)).length;
+                          const isDispatchAuthorized=sameDistrictDispatchAuthorizedHubIds.includes(hubId) || (groupOrderIds.length>0 && authorizedCount>=groupOrderIds.length);
+                          const currentGroupStatus=trackedGroupTransfers.some((transfer:any)=>["in_transit","arrived_at_destination","received"].includes(String(transfer.status||"").toLowerCase())) ? "Transfer In Progress" : isDispatchAuthorized ? "Dispatch Authorized · Awaiting Start" : isAssigned ? "Partner Assigned" : "Ready for Partner Assignment";
                           const assignedPartner=sameDistrictPartners.find((partner:any)=>String(partner.id||partner._id||partner.deliveryPartnerId)===String(sameDistrictPartnerByHubId[hubId]||""));
                           const hubAddress=typeof group.hubAddress==="string"?group.hubAddress:[group.hubAddress?.address,group.hubAddress?.addressLine1,group.hubAddress?.locality,group.hubAddress?.city,group.hubDistrict].filter(Boolean).join(", ");
                           return <div key={hubId} className="space-y-3 rounded-xl border border-emerald-200 p-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div><p className="text-sm font-bold text-slate-900">{index+1}. {group.hubName}</p><p className="text-xs text-slate-500">{group.hubDistrict} · {group.orderCount} order(s) · {group.totalQuantity} total units</p></div>
-                              <Badge className={isAssigned?"border-emerald-300 bg-emerald-100 text-emerald-900":"border-blue-200 bg-blue-50 text-blue-800"}>{isAssigned?"Partner Assigned":"Ready for Partner Assignment"}</Badge>
+                              <Badge className={isDispatchAuthorized?"border-emerald-300 bg-emerald-100 text-emerald-900":isAssigned?"border-blue-200 bg-blue-100 text-blue-900":"border-slate-200 bg-slate-50 text-slate-700"}>{currentGroupStatus}</Badge>
                             </div>
                             <div className="grid gap-2 rounded-lg bg-slate-50 p-2.5 sm:grid-cols-2">
                               <div><p className="text-[10px] font-semibold uppercase text-slate-500">Automatic match</p><p className="mt-1 text-xs font-semibold text-slate-800">{group.matchLabel}</p></div>
@@ -1129,6 +1198,12 @@ export default function FulfillmentDispatchPage() {
                               <Button type="button" className="w-full sm:w-auto" disabled={isAssigned||!sameDistrictPartnerByHubId[hubId]||sameDistrictSubmittingHubId!==null||sameDistrictPartnersQuery.isLoading} onClick={()=>void assignSameDistrictPartner(group)}>{sameDistrictSubmittingHubId===hubId?"Assigning…":isAssigned?"Assigned":"Assign Partner ("+group.orderCount+")"}</Button>
                             </div>}
                             {sameDistrictAssignmentResults[hubId]&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900"><CheckCircle2 className="mr-1 inline h-4 w-4"/>{sameDistrictAssignmentResults[hubId]}</p>}
+                            {isAssigned && <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-50/70 p-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold text-blue-950">Dispatch authorization</p><p className="mt-0.5 text-[11px] text-blue-900">{authorizedCount} of {groupOrderIds.length} order(s) authorized · Orders remain Partner Assigned until the partner starts the trip.</p></div><Badge className={isDispatchAuthorized?"border-emerald-300 bg-emerald-100 text-emerald-900":"border-blue-200 bg-white text-blue-900"}>{isDispatchAuthorized?"Authorized":"Awaiting Confirmation"}</Badge></div>
+                              {!isDispatchAuthorized && <Button type="button" className="w-full bg-emerald-700 hover:bg-emerald-800 sm:w-auto" disabled={sameDistrictDispatchingHubId!==null} onClick={()=>void dispatchSameDistrictGroup(group)}>{sameDistrictDispatchingHubId===hubId?"Confirming Dispatch…":"Confirm & Dispatch ("+groupOrderIds.length+")"}</Button>}
+                              {sameDistrictDispatchResults[hubId]&&<p className="text-xs font-medium text-blue-950">{sameDistrictDispatchResults[hubId]}</p>}
+                            </div>}
+                            {trackedGroupTransfers.length>0 && <div className="space-y-2 rounded-lg border border-slate-200 p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-bold text-slate-800">Transfer Tracking</p><span className="text-[10px] text-slate-500">Refreshes every 5 seconds</span></div><div className="space-y-1.5">{trackedGroupTransfers.map((transfer:any)=><div key={String(transfer.id||transfer._id)} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-2.5 py-2"><div><p className="text-xs font-semibold text-slate-800">{transfer.orderNumber||transfer.orderId}</p><p className="text-[10px] text-slate-500">{transfer.assignedPartnerName||"Pickup partner"}</p></div><Badge variant="outline" className="text-[10px]">{String(transfer.status||"assigned")==="assigned"?(transfer.dispatchAuthorizedAt?"Dispatch Authorized · Ready to Start":"Partner Assigned · Awaiting Dispatch") : String(transfer.status||"").replace(/_/g," ")}</Badge></div>)}</div></div>}
                           </div>;
                         })}
                         {!sameDistrictResolving && sameDistrictUnresolved.length > 0 && <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3"><p className="text-sm font-bold text-amber-950">Orders requiring address or hub review ({sameDistrictUnresolved.length})</p><p className="text-xs text-amber-900">These orders were not assigned to a Local Hub. Correct the Taluk, district, delivery coordinates, service coverage or hub capacity, then refresh the matching preview.</p>{sameDistrictUnresolved.map((order:any)=><div key={String(order.orderId)} className="rounded-lg border border-amber-200 bg-white p-2 text-xs"><p className="font-semibold text-slate-900">{order.orderNumber}</p><p className="mt-1 text-amber-900">{order.reason}</p>{order.taluk&&<p className="mt-1 text-slate-600">Taluk: {order.taluk} · District: {order.district||"Not available"}</p>}</div>)}</div>}
