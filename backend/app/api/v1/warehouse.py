@@ -13422,11 +13422,89 @@ async def get_my_outgoing_stock(
         # the outgoing-stock response. The operation panel and route-review
         # form must show the same saved address that the correction endpoint
         # updates; outgoing_stock rows alone do not always contain this data.
-        order_delivery_address = order.get("deliveryAddress")
-        if isinstance(order_delivery_address, dict):
+        # Merge all checkout address snapshots before route classification.
+        # Legacy orders may retain the complete district/Taluk under
+        # shippingAddress or customerAddress while deliveryAddress is partial.
+        order_delivery_address: Dict[str, Any] = {}
+        for address_source in (
+            order.get("customerAddress"),
+            order.get("shippingAddress"),
+            order.get("deliveryAddress"),
+        ):
+            if isinstance(address_source, dict):
+                order_delivery_address.update({
+                    key: value for key, value in address_source.items()
+                    if value is not None and value != "" and value != [] and value != {}
+                })
+            elif isinstance(address_source, str) and address_source.strip():
+                order_delivery_address.setdefault("addressLine1", address_source.strip())
+        address_owner = order.get("customerId") or order.get("userId") or order.get("buyerUserId")
+        address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId") or order.get("addressId")
+        if (
+            address_owner and address_ref
+            and ObjectId.is_valid(str(address_owner))
+            and ObjectId.is_valid(str(address_ref))
+        ):
+            try:
+                saved_address = await address_repository.get_address_by_id(
+                    str(address_ref), str(address_owner)
+                )
+                if isinstance(saved_address, dict):
+                    merged_address = dict(saved_address)
+                    merged_address.update(order_delivery_address)
+                    if not merged_address.get("location") and saved_address.get("location"):
+                        merged_address["location"] = saved_address.get("location")
+                    order_delivery_address = merged_address
+            except Exception:
+                logger.exception("Could not hydrate customer address for outgoing route display, order=%s", order_id)
+        nested_order_address = (
+            order_delivery_address.get("address")
+            if isinstance(order_delivery_address.get("address"), dict) else {}
+        )
+        if nested_order_address:
+            for key, value in nested_order_address.items():
+                if value is not None and value != "" and value != [] and value != {}:
+                    order_delivery_address.setdefault(key, value)
+        if order_delivery_address:
             item["deliveryAddress"] = order_delivery_address
-        elif isinstance(order_delivery_address, str):
-            item["deliveryAddress"] = {"addressLine1": order_delivery_address}
+        item["deliveryDistrict"] = (
+            order.get("deliveryDistrict")
+            or order.get("destinationDistrict")
+            or order.get("customerDistrict")
+            or order_delivery_address.get("district")
+            or order_delivery_address.get("districtName")
+            or nested_order_address.get("district")
+            or item.get("deliveryDistrict")
+            or ""
+        )
+        item["deliveryTaluk"] = (
+            order.get("deliveryTaluk")
+            or order.get("taluk")
+            or order_delivery_address.get("taluk")
+            or order_delivery_address.get("talukName")
+            or order_delivery_address.get("subDistrict")
+            or item.get("deliveryTaluk")
+            or ""
+        )
+        item["deliveryLocality"] = (
+            order.get("deliveryLocality")
+            or order_delivery_address.get("locality")
+            or order_delivery_address.get("area")
+            or order_delivery_address.get("village")
+            or order_delivery_address.get("town")
+            or order_delivery_address.get("city")
+            or item.get("deliveryLocality")
+            or ""
+        )
+        item["deliveryPincode"] = (
+            order.get("deliveryPincode")
+            or order_delivery_address.get("zipCode")
+            or order_delivery_address.get("postalCode")
+            or order_delivery_address.get("pincode")
+            or order_delivery_address.get("pinCode")
+            or item.get("deliveryPincode")
+            or ""
+        )
         item["deliveryLocality"] = (
             order.get("deliveryLocality")
             or (order_delivery_address.get("locality") if isinstance(order_delivery_address, dict) else "")
@@ -13440,12 +13518,32 @@ async def get_my_outgoing_stock(
             or item.get("deliveryDistrict")
             or ""
         )
-        item["sourceWarehouseDistrict"] = (
-            order.get("sourceWarehouseDistrict")
-            or order.get("sourceDistrict")
-            or item.get("sourceWarehouseDistrict")
+        current_warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+        current_warehouse_location = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
+        current_warehouse_district = normalize_collection_district(
+            warehouse.get("district")
+            or warehouse.get("districtName")
+            or warehouse.get("district_name")
+            or current_warehouse_address.get("district")
+            or current_warehouse_address.get("districtName")
+            or current_warehouse_address.get("district_name")
+            or current_warehouse_location.get("district")
+            or current_warehouse_address.get("city")
+            or current_warehouse_address.get("town")
+            or current_warehouse_location.get("city")
+            or warehouse.get("city")
+            or warehouse.get("town")
             or ""
         )
+        # The warehouse currently handling this outgoing order is the route
+        # origin. Do not let an original farm/source district override it.
+        item["currentWarehouseId"] = str(warehouse["_id"])
+        item["currentWarehouseName"] = warehouse.get("name") or warehouse.get("warehouseName") or ""
+        item["currentWarehouseDistrict"] = current_warehouse_district
+        item["currentWarehouseLocation"] = _make_json_safe(
+            warehouse.get("location") or warehouse.get("coordinates") or current_warehouse_location
+        )
+        item["sourceWarehouseDistrict"] = current_warehouse_district
         item["warehouseRouteCategory"] = (
             order.get("warehouseRouteCategory")
             or order.get("routeCategory")
@@ -15774,7 +15872,19 @@ def _local_hub_is_eligible(hub: Dict[str, Any]) -> bool:
     if not is_active:
         return False
     approval = str(hub.get("approvalStatus") or "").strip().lower()
-    is_approved = approval in ("approved", "active") or hub.get("isApproved") is True
+    # Legacy child hubs were created by the authorized parent warehouse manager
+    # before explicit approval metadata existed. Their managerId is legacy
+    # approval evidence; explicit rejection/deactivation always takes priority.
+    legacy_manager_approved = (
+        bool(hub.get("managerId"))
+        and not approval
+        and hub.get("isApproved") is not False
+    )
+    is_approved = (
+        approval in ("approved", "active")
+        or hub.get("isApproved") is True
+        or legacy_manager_approved
+    )
     if not is_approved:
         return False
     return True
@@ -16487,9 +16597,12 @@ async def assign_same_district_local_hub_partner(
         raise HTTPException(status_code=404, detail="Source warehouse not found")
     hub = await MongoDB.get_collection("warehouses").find_one({
         "_id": ObjectId(hub_id),
-        "parentWarehouseId": warehouse["_id"],
-        "facilityType": "local_hub",
         "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"parentWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}},
+            {"sourceWarehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}},
+            {"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}},
+        ],
     })
     if not _local_hub_is_eligible(hub):
         raise HTTPException(status_code=404, detail="Approved and active Local Hub under your source warehouse was not found")
