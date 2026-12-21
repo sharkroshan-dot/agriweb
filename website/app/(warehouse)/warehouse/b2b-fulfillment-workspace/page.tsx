@@ -494,7 +494,6 @@ export default function B2BFulfillmentPage() {
             <div className="mt-1 flex flex-wrap items-center gap-2"><Badge variant="outline" className="border-emerald-200 bg-white text-emerald-800">{currentProcessLabel(selectedOrder)}</Badge><Badge variant="outline">{shipmentStageLabel(selectedOrder)}</Badge></div>
             <p className="mt-2 text-xs leading-5 text-slate-600">{stageOf(selectedOrder)==="consolidation"?"All required portions must be received and approved before consolidation can be completed from Order Consolidation.":stageOf(selectedOrder)==="ready_delivery"?"This order is ready for final delivery. Assign the delivery partner in Fulfillment & Dispatch.":stageOf(selectedOrder)==="destination_quality"?"Record destination quality approval before consolidation or final delivery.":"The available next process is shown below."}</p>
           </div>
-        </section>
         <div className="grid grid-cols-3 gap-1 border-b border-slate-200 bg-white p-2">
           {([
             {key:"overview",label:"Overview"},
@@ -599,7 +598,6 @@ export default function B2BFulfillmentPage() {
           </div> : <p className="mt-2 text-xs text-slate-500">Select an order to inspect its buyer, payment, handover and issue records.</p>}
           </details>
         </section>}
-        </>}
         {operationsTab === "actions" && <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="mb-3"><h3 className="text-sm font-bold text-slate-900">Available Operations</h3><p className="mt-0.5 text-xs text-slate-500">Actions for the selected B2B order.</p></div><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
       const f = form(o.id);
       const teamId = String(f.pickupTeam || o.pickupTeam || "");
@@ -770,6 +768,7 @@ export default function B2BFulfillmentPage() {
         </>}
       </CardContent></Card>;
     })}</div></div>}
+        </>}
         </Card>
       </aside>
     </div>}
