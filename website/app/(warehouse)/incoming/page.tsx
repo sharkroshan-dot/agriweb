@@ -880,9 +880,9 @@ export default function WarehouseIncomingPage() {
   const selectedBatchFarmerProgress = getIncomingWorkflowProgress(selectedBatchFarmerGroupItems, "farmer");
   const selectedBatchWarehouseProgress = getIncomingWorkflowProgress(selectedBatchWarehouseGroupItems, "warehouse");
   const selectedBatchOtherProgress = getIncomingWorkflowProgress(selectedBatchOtherWarehouseItems, "other");
-  const activeProcessProgress = activeProcessKind === "farmer" ? selectedBatchFarmerProgress :
-    activeProcessKind === "warehouse" ? selectedBatchWarehouseProgress :
-    activeProcessKind === "other" ? selectedBatchOtherProgress : null;
+  const activeProcessProgress = activeProcessIds.length > 0
+    ? getIncomingWorkflowProgress(processBatchItems, activeProcessKind)
+    : null;
   const overallSelectedCompleted = selectedBatchFarmerProgress.completedOrders +
     selectedBatchWarehouseProgress.completedOrders + selectedBatchOtherProgress.completedOrders;
   const overallSelectedProgress = selectedBatchItems.length
