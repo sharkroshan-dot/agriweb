@@ -6359,13 +6359,14 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
         raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
     if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
         raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
-    if hub and not local_hub_is_eligible_for_destination(
-        customer_location, hub, quantity_required, customer_district
+    if hub and not await local_hub_is_eligible_for_destination(
+        customer_location, hub, quantity_required, customer_district, order_id
     ):
         hub = None
     if not hub:
         hub = await nearest_local_hub(
-            customer_location, quantity_required, destination_district=customer_district
+            customer_location, quantity_required,
+            destination_district=customer_district, exclude_order_id=order_id
         )
         if not hub:
             raise HTTPException(status_code=409, detail="No active approved Local Hub in the customer's district is within its service radius and has sufficient remaining capacity")
@@ -9308,6 +9309,7 @@ async def handoff_farmer_fulfillment_to_local_hub(
         raise HTTPException(status_code=404, detail="Warehouse not found")
 
     order = await order_repository.get_by_id(order_id)
+    delivery_address: Dict[str, Any] = {}
     mode = str((order or {}).get("logisticsMode") or "")
     allowed_modes = (
         "farmer_to_delivery_partner",
@@ -9601,14 +9603,19 @@ async def handoff_farmer_fulfillment_to_local_hub(
             "_id": ObjectId(str(hub_id)), "deletedAt": None,
             "isActive": True, "approvalStatus": "approved",
         })
-    delivery_address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
+    if not delivery_address:
+        delivery_address = (
+            order.get("deliveryAddress") or order.get("shippingAddress")
+            or order.get("customerAddress") or {}
+        )
     if not isinstance(delivery_address, dict):
         delivery_address = {}
+    nested_hub_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
     customer_location = (
         delivery_address.get("location") or delivery_address.get("coordinates")
+        or nested_hub_address.get("location") or nested_hub_address.get("coordinates")
         or order.get("customerLocation") or order.get("deliveryLocation") or delivery_address
     )
-    nested_hub_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
     route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
     hub_delivery_district = normalize_collection_district(
         route_correction.get("destinationDistrict")
@@ -9622,13 +9629,14 @@ async def handoff_farmer_fulfillment_to_local_hub(
         raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
     if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
         raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
-    if hub_doc and not local_hub_is_eligible_for_destination(
-        customer_location, hub_doc, total_quantity, hub_delivery_district
+    if hub_doc and not await local_hub_is_eligible_for_destination(
+        customer_location, hub_doc, total_quantity, hub_delivery_district, order_id
     ):
         hub_doc = None
     if not hub_doc:
         hub_doc = await nearest_local_hub(
-            customer_location, total_quantity, destination_district=hub_delivery_district
+            customer_location, total_quantity,
+            destination_district=hub_delivery_district, exclude_order_id=order_id
         )
         if not hub_doc:
             raise HTTPException(status_code=409, detail="No active approved Local Hub in the customer's district is within its service radius and has sufficient remaining capacity")

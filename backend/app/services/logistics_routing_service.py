@@ -275,11 +275,50 @@ def _routing_local_hub_available_capacity(hub: Dict[str, Any]) -> float:
         return 0.0
 
 
-def local_hub_is_eligible_for_destination(
+async def _routing_local_hub_reserved_capacity(
+    hub: Dict[str, Any],
+    exclude_order_id: Optional[str] = None,
+) -> float:
+    """Calculate active transfer reservations for this Local Hub, once per order."""
+    hub_id = str(hub.get("_id") or "")
+    if not ObjectId.is_valid(hub_id):
+        return 0.0
+    hub_ref = ObjectId(hub_id)
+    rows = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find({
+        "$and": [
+            {"$or": [
+                {"localHubId": {"$in": [hub_ref, hub_id]}},
+                {"hubId": {"$in": [hub_ref, hub_id]}},
+            ]},
+            {"status": {"$in": [
+                "awaiting_team_assignment", "assigned", "started",
+                "in_transit", "arrived_at_hub",
+            ]}},
+            {"deletedAt": {"$in": [None, False, ""]}},
+        ]
+    }).sort("updatedAt", -1).to_list(length=2000)
+    seen_orders = set()
+    reserved_quantity = 0.0
+    for row in rows:
+        order_ref = str(row.get("orderId") or row.get("orderNumber") or row.get("_id") or "")
+        if not order_ref or order_ref in seen_orders:
+            continue
+        seen_orders.add(order_ref)
+        if exclude_order_id and order_ref == str(exclude_order_id):
+            continue
+        try:
+            reserved_quantity += max(0.0, float(row.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+    return reserved_quantity
+
+
+async def local_hub_is_eligible_for_destination(
     destination: Dict[str, Any],
     hub: Optional[Dict[str, Any]],
     quantity: float = 0,
     destination_district: Optional[str] = None,
+    exclude_order_id: Optional[str] = None,
 ) -> bool:
     """Validate a selected Local Hub against the same rules as automatic matching."""
     if not isinstance(hub, dict) or hub.get("deletedAt") not in (None, False, ""):
@@ -312,7 +351,9 @@ def local_hub_is_eligible_for_destination(
         requested_quantity = max(0.0, float(quantity or 0))
     except (TypeError, ValueError):
         return False
-    return _routing_local_hub_available_capacity(hub) + 1e-9 >= requested_quantity
+    reserved_capacity = await _routing_local_hub_reserved_capacity(hub, exclude_order_id)
+    remaining_capacity = max(0.0, _routing_local_hub_available_capacity(hub) - reserved_capacity)
+    return remaining_capacity + 1e-9 >= requested_quantity
 
 
 async def nearest_local_hub(
@@ -320,6 +361,7 @@ async def nearest_local_hub(
     quantity: float = 0,
     require_capacity: bool = True,
     destination_district: Optional[str] = None,
+    exclude_order_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Return the nearest active, approved hub in the customer's district/service radius."""
     docs = await MongoDB.get_collection("fulfillment_hubs").find({
@@ -331,7 +373,9 @@ async def nearest_local_hub(
     candidates = []
     for doc in docs:
         if destination_district:
-            if not local_hub_is_eligible_for_destination(destination, doc, quantity, destination_district):
+            if not await local_hub_is_eligible_for_destination(
+                destination, doc, quantity, destination_district, exclude_order_id
+            ):
                 continue
         else:
             # Legacy callers without a district retain the previous contract.
