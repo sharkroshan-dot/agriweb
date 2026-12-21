@@ -969,6 +969,7 @@ export default function WarehouseIncomingPage() {
     if (!farmerLabelVerificationChecked) { toast.error("Confirm that every package label is attached, readable and matches its order."); return; }
     setIsSaving(true);
     let succeeded = 0;
+    const succeededItems: any[] = [];
     const failures: string[] = [];
     try {
       for (const item of eligible) {
@@ -978,13 +979,22 @@ export default function WarehouseIncomingPage() {
           const payload = response?.data?.data || response?.data || {};
           if (response?.data?.success === false || payload?.labelsVerified !== true) throw new Error(response?.data?.message || "The server did not save label verification");
           succeeded += 1;
+          succeededItems.push(item);
         } catch (error: any) { failures.push(String(item.displayOrderNumber || item.orderNumber || id) + ": " + (error?.response?.data?.detail || error?.message || "Verification failed")); }
       }
       setFarmerLabelPrintReadyIds([]);
       setFarmerLabelVerificationChecked(false);
       await refetch();
+      if (succeededItems.length) {
+        setNextStepNotice({
+          title: "Farmer Fulfillment labels verified",
+          description: succeededItems.length + " selected order(s) have completed warehouse receipt and label verification. Next, continue to route classification in Fulfillment & Dispatch.",
+          buttonLabel: "Go to Fulfillment & Dispatch",
+          href: createNextStepHref("/warehouse/fulfillment-dispatch", succeededItems),
+        });
+      }
       if (failures.length) toast.error("Labels verified for " + succeeded + " of " + eligible.length + " orders. " + failures.join(" | "));
-      else toast.success("Labels verified and saved for all " + succeeded + " Farmer Fulfillment order(s). They are ready for route classification.");
+      else toast.success("Labels verified and saved for all " + succeeded + " Farmer Fulfillment order(s). Continue to Fulfillment & Dispatch.");
     } finally { setIsSaving(false); }
   };
 
