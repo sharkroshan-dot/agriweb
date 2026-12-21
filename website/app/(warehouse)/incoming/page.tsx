@@ -1568,6 +1568,7 @@ export default function WarehouseIncomingPage() {
     if (invalid) { toast.error("Check each usable quantity. It must be greater than zero and no more than the received quantity."); return; }
     setIsSaving(true);
     let stored = 0;
+    const storedItems: any[] = [];
     const failures: string[] = [];
     try {
       for (const item of bulkStoreItems) {
@@ -1578,12 +1579,21 @@ export default function WarehouseIncomingPage() {
             storageType: bulkStoreForm.storageType,
           });
           stored++;
+          storedItems.push(item);
         } catch (error: any) {
           const detail = error?.response?.data?.detail || error?.message || "Storage request failed";
           failures.push((item.displayOrderNumber || item.displayProductName || item.id || "Unknown shipment") + ": " + detail);
         }
       }
-      if (stored) toast.success("Approved shipment(s) are ready for Order Packing.");
+      if (stored) {
+        toast.success("Approved shipment(s) are ready for Order Packing.");
+        setNextStepNotice({
+          title: "Warehouse stock approved and stored",
+          description: stored + " selected shipment(s) are ready for customer order packing. Continue to the Packing page.",
+          buttonLabel: "Go to Order Packing",
+          href: createNextStepHref("/packing", storedItems),
+        });
+      }
       if (failures.length) {
         toast.error(failures.length + " shipment(s) could not be stored. Review the errors below and correct the affected orders.");
         setBulkStoreItems((current) => current.filter((item) => failures.some((failure) => failure.startsWith(String(item.displayOrderNumber || item.displayProductName || item.id || "Unknown shipment") + ":"))));
@@ -1660,6 +1670,12 @@ export default function WarehouseIncomingPage() {
         storageType: storeForm.storageType,
       });
       toast.success("Quality-approved stock is ready for Order Packing.");
+      setNextStepNotice({
+        title: "Warehouse stock stored",
+        description: "The next step is customer order packing. Open the Packing page to continue.",
+        buttonLabel: "Go to Order Packing",
+        href: createNextStepHref("/packing", [selectedIncoming]),
+      });
       setShowStoreDialog(false);
       await refetch();
     } catch (error: any) {
