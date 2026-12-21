@@ -173,11 +173,34 @@ export default function B2BFulfillmentPage() {
     const names: Record<string, string> = {
       nearby_single_farmer: "Direct delivery from source warehouse",
       nearby_multi_farmer: "Farmer consolidation",
-      long_distance: "Transfer to destination warehouse",
+      long_distance: "Inter-warehouse transfer",
       to_warehouse: "Warehouse transfer",
       routing_required: "Route classification pending",
     };
     return names[route] || (route ? label(route) : "Route not classified");
+  };
+  const currentProcessLabel = (order: any) => {
+    const status = normalizedStatus(order.status);
+    const route = normalizedStatus(order.fulfillmentRoute || order.deliveryType);
+    if (status === "transfer_in_transit") return "Inter-warehouse Transfer";
+    if (status === "destination_warehouse_received") {
+      if (normalizedStatus(order.destinationQualityCheck || order.qualityCheck) !== "passed") {
+        return "Destination Quality Check";
+      }
+      if (Number(order.b2bFarmerCount || 1) > 1 && !order.consolidationCompletedAt) {
+        return "Destination Consolidation";
+      }
+      return "Ready for Business Delivery";
+    }
+    if (status === "in_transit") return "Final Delivery to Business";
+    if (["delivered", "completed"].includes(status)) return "Delivered to Business";
+    if (status === "warehouse_received" && normalizedStatus(order.warehouseQualityCheck || order.qualityCheck) !== "passed") {
+      return "Warehouse Quality Check";
+    }
+    if (status === "warehouse_received" && route === "long_distance") {
+      return "Prepare Inter-warehouse Transfer";
+    }
+    return fulfillmentRouteLabel(order.fulfillmentRoute || order.deliveryType || "routing_required");
   };
   const normalizedStatus = (value: any) => String(value ?? "").trim().toLowerCase().replace(/[ -]+/g, "_");
   const isRoutingRequired = (o: any) =>
@@ -189,9 +212,13 @@ export default function B2BFulfillmentPage() {
     if (["delivered", "completed"].includes(status)) return "delivered";
     if (status === "in_transit") return "delivery_transit";
     if (status === "transfer_in_transit") return "transfer_transit";
-    if (status === "destination_warehouse_received") return Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt ? "consolidation" : "ready_delivery";
+    if (status === "destination_warehouse_received") {
+      if (normalizedStatus(o.destinationQualityCheck || o.qualityCheck) !== "passed") return "destination_quality";
+      return Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt ? "consolidation" : "ready_delivery";
+    }
     if (status === "warehouse_received") {
       if (normalizedStatus(o.warehouseQualityCheck || o.qualityCheck) !== "passed") return "warehouse_received";
+      if (Number(o.b2bFarmerCount || 1) > 1 && o.fulfillmentRoute === "nearby_multi_farmer" && !o.consolidationCompletedAt) return "consolidation";
       return isRoutingRequired(o) ? "routing_required" : "routing";
     }
     if (["picked_up", "warehouse_arrived", "arrived_warehouse", "departed_farm", "collected"].includes(status) || ["warehouse_arrived", "arrived_warehouse", "departed_farm", "collected"].includes(normalizedStatus(o.warehouseFulfillmentStage || o.warehouseCollectionStatus))) return "collected";
@@ -205,7 +232,9 @@ export default function B2BFulfillmentPage() {
     warehouse_received: orders.filter((o: any) => stageOf(o) === "warehouse_received").length,
     routing: orders.filter((o: any) => ["routing", "routing_required"].includes(stageOf(o))).length,
     transfer_transit: orders.filter((o: any) => stageOf(o) === "transfer_transit").length,
-    ready_delivery: orders.filter((o: any) => ["ready_delivery", "consolidation"].includes(stageOf(o))).length,
+    destination_quality: orders.filter((o: any) => stageOf(o) === "destination_quality").length,
+    consolidation: orders.filter((o: any) => stageOf(o) === "consolidation").length,
+    ready_delivery: orders.filter((o: any) => stageOf(o) === "ready_delivery").length,
     delivery_transit: orders.filter((o: any) => stageOf(o) === "delivery_transit").length,
     delivered: orders.filter((o: any) => stageOf(o) === "delivered").length,
   };
@@ -270,7 +299,9 @@ export default function B2BFulfillmentPage() {
     { key: "warehouse_received", label: "Warehouse Received" },
     { key: "routing", label: "Route Classification" },
     { key: "transfer_transit", label: "In Transit (Warehouse Transfer)" },
-    { key: "ready_delivery", label: "Ready for Delivery / Consolidation" },
+    { key: "destination_quality", label: "Destination Quality Check" },
+    { key: "consolidation", label: "Destination Consolidation" },
+    { key: "ready_delivery", label: "Ready for Business Delivery" },
     { key: "delivery_transit", label: "In Transit (Delivery)" },
     { key: "delivered", label: "Delivered" },
   ].map((option) => ({
@@ -279,9 +310,7 @@ export default function B2BFulfillmentPage() {
       const stage = stageOf(order);
       return option.key === "routing"
         ? ["routing", "routing_required"].includes(stage)
-        : option.key === "ready_delivery"
-          ? ["ready_delivery", "consolidation"].includes(stage)
-          : stage === option.key;
+        : stage === option.key;
     }).length,
   }));
   const filteredOrders = displayedOrders.filter((o: any) => {
@@ -299,7 +328,6 @@ export default function B2BFulfillmentPage() {
     const orderStage = stageOf(o);
     const matchesStage = stageFilter === "all"
       || (stageFilter === "routing" && (["routing", "routing_required"].includes(orderStage) || isRoutingRequired(o)))
-      || (stageFilter === "ready_delivery" && ["ready_delivery", "consolidation"].includes(orderStage))
       || orderStage === stageFilter;
     const matchesDate = matchesB2BDateFilter(o, dateFilter);
     return matchesSearch && matchesFarm && matchesProduct && matchesDelivery && matchesStage && matchesDate;
@@ -362,6 +390,8 @@ export default function B2BFulfillmentPage() {
         {key:"warehouse_received",label:"Received",count:stageCounts.warehouse_received},
         {key:"routing",label:"Routing",count:stageCounts.routing},
         {key:"transfer_transit",label:"In Transit",count:stageCounts.transfer_transit},
+        {key:"destination_quality",label:"Destination Quality",count:stageCounts.destination_quality},
+        {key:"consolidation",label:"Consolidation",count:stageCounts.consolidation},
         {key:"ready_delivery",label:"Ready for Delivery",count:stageCounts.ready_delivery},
         {key:"delivery_transit",label:"Delivery In Transit",count:stageCounts.delivery_transit},
         {key:"delivered",label:"Delivered",count:stageCounts.delivered},
@@ -415,7 +445,7 @@ export default function B2BFulfillmentPage() {
       </aside>
       <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-3"><div><h2 className="text-base font-bold text-slate-900">{stageFilter==="all"?"B2B Orders":label(stageFilter)+" Orders"}</h2><p className="text-xs text-slate-500">Select an order to view details and available workflow actions</p></div><p className="text-xs font-semibold text-slate-600">{filteredOrders.length} orders · {new Set(filteredOrders.map((o:any)=>farmNameOf(o))).size} farms</p></div>
-        <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-3">Order / RFQ</th><th className="px-3 py-3">Farm</th><th className="px-3 py-3">Products & Qty</th><th className="px-3 py-3">Delivery Route</th><th className="px-3 py-3">Expected Pickup</th><th className="px-3 py-3">Status</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredOrders.map((o:any)=>{const orderName=o.orderNumber||`B2B-${o.id.slice(-6)}`;const isSelected=selectedOrder?.id===o.id;return <tr key={o.id} onClick={()=>setSelectedOrderId(o.id)} className={`cursor-pointer transition hover:bg-emerald-50/60 ${isSelected?"bg-emerald-50/80":""}`}><td className="px-3 py-3"><p className="font-bold text-slate-900">{orderName}</p><p className="mt-0.5 text-xs text-slate-500">{o.rfqNumber||o.rfqId||"RFQ reference unavailable"}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{farmNameOf(o)}</p><p className="text-xs text-slate-500">{areaNameOf(o)}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{productNameOf(o)}</p><p className="text-xs text-slate-500">{o.quantityKg??"—"} kg</p></td><td className="px-3 py-3"><Badge variant="outline">{(["nearby_single_farmer"].includes(String(o.fulfillmentRoute||o.deliveryType||"")) ? "Direct Delivery" : ["nearby_multi_farmer"].includes(String(o.fulfillmentRoute||o.deliveryType||"")) ? "Consolidation" : ["long_distance","to_warehouse"].includes(String(o.fulfillmentRoute||o.deliveryType||"")) ? "Inter-warehouse Transfer" : "Awaiting Route Classification")}</Badge></td><td className="px-3 py-3"><p className="font-medium text-slate-700">{o.pickupDate?new Date(o.pickupDate).toLocaleDateString("en-IN"):(o.deliveryDeadline||o.requiredDate?new Date(o.deliveryDeadline||o.requiredDate).toLocaleDateString("en-IN"):"Not scheduled")}</p><p className="text-xs text-slate-500">{o.pickupWindowStart||o.deliveryTimeSlot||"Time not set"}</p></td><td className="px-3 py-3"><Badge>{label(o.status)}</Badge></td></tr>})}</tbody></table></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-3">Order / RFQ</th><th className="px-3 py-3">Farm</th><th className="px-3 py-3">Products & Qty</th><th className="px-3 py-3">Current Process</th><th className="px-3 py-3">Expected Pickup</th><th className="px-3 py-3">Status</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredOrders.map((o:any)=>{const orderName=o.orderNumber||`B2B-${o.id.slice(-6)}`;const isSelected=selectedOrder?.id===o.id;return <tr key={o.id} onClick={()=>setSelectedOrderId(o.id)} className={`cursor-pointer transition hover:bg-emerald-50/60 ${isSelected?"bg-emerald-50/80":""}`}><td className="px-3 py-3"><p className="font-bold text-slate-900">{orderName}</p><p className="mt-0.5 text-xs text-slate-500">{o.rfqNumber||o.rfqId||"RFQ reference unavailable"}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{farmNameOf(o)}</p><p className="text-xs text-slate-500">{areaNameOf(o)}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{productNameOf(o)}</p><p className="text-xs text-slate-500">{o.quantityKg??"—"} kg</p></td><td className="px-3 py-3"><Badge variant="outline" className={["destination_quality","consolidation","ready_delivery","delivery_transit","delivered"].includes(stageOf(o))?"border-emerald-200 bg-emerald-50 text-emerald-800":""}>{currentProcessLabel(o)}</Badge></td><td className="px-3 py-3"><p className="font-medium text-slate-700">{o.pickupDate?new Date(o.pickupDate).toLocaleDateString("en-IN"):(o.deliveryDeadline||o.requiredDate?new Date(o.deliveryDeadline||o.requiredDate).toLocaleDateString("en-IN"):"Not scheduled")}</p><p className="text-xs text-slate-500">{o.pickupWindowStart||o.deliveryTimeSlot||"Time not set"}</p></td><td className="px-3 py-3"><Badge>{label(o.status)}</Badge></td></tr>})}</tbody></table></div>
         <div className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">Showing {filteredOrders.length} of {displayedOrders.length} orders</div>
       </section>
       <aside className="sticky top-3 min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -509,7 +539,8 @@ export default function B2BFulfillmentPage() {
         : recommendedRoute
           ? "Business (direct delivery)"
           : "Route not classified";
-      const routeName = fulfillmentRouteLabel(recommendedRoute || "routing_required");
+      const routeName = fulfillmentRouteLabel(recommendedRoute || o.fulfillmentRoute || "routing_required");
+      const currentProcess = currentProcessLabel(o);
       return <Card key={o.id || orderName} className="overflow-hidden rounded-xl border-slate-200 shadow-none"><CardContent className="space-y-2 p-3">
         <div className="grid grid-cols-2 gap-2 text-sm">
           <div className="rounded-lg bg-white p-2"><p className="text-xs font-medium text-slate-500">Product & quantity</p><p className="mt-0.5 font-semibold text-slate-900">{productNameOf(o)} · {o.quantityKg ?? "—"} kg</p><p className="text-xs text-slate-500">Packed {o.packedQuantityKg ?? "—"} kg · Received {o.receivedQuantityKg ?? o.destinationReceivedQuantityKg ?? "—"} kg</p></div>
@@ -517,7 +548,7 @@ export default function B2BFulfillmentPage() {
           <div className="rounded-lg bg-white p-2"><p className="text-xs font-medium text-slate-500">Farm & pickup</p><p className="mt-0.5 font-semibold text-slate-900">{farmNameOf(o)}</p><p className="text-xs text-slate-600">{o.farmerInfo?.farmLocation || o.farmLocation || o.farmerInfo?.city || o.farmCity || areaNameOf(o) || "Farm location unavailable"}</p><p className="text-xs text-slate-500">Pickup: {o.pickupDate ? new Date(o.pickupDate).toLocaleDateString("en-IN") : "Not scheduled"} · {o.pickupWindowStart || "18:00"}–{o.pickupWindowEnd || "23:59"}</p></div>
           <div className="rounded-lg bg-white p-2"><p className="text-xs font-medium text-slate-500">Business buyer</p><p className="mt-0.5 font-semibold text-slate-900">{businessNameOf(o)}</p><p className="text-xs text-slate-500">Order value: ₹{Number(o.totalAmount || 0).toFixed(2)}</p></div>
           <div className="col-span-2 rounded-lg bg-white p-2"><p className="text-xs font-medium text-slate-500">Delivery address</p><p className="mt-0.5 font-medium text-slate-900"><MapPin className="mr-1 inline h-3.5 w-3.5"/>{o.deliveryAddress || o.deliveryCity || o.deliveryLocation?.formattedAddress || "Address not available"}</p></div>
-          <div className="col-span-2 rounded-lg bg-white p-2"><p className="text-xs font-medium text-slate-500">Warehouse route</p><p className="mt-0.5 font-semibold text-slate-900">{sourceWarehouse} → {destinationWarehouse}</p><p className="text-xs text-slate-600">Delivery method: {routeName}</p><p className="text-xs text-slate-500">B2B order reference: {orderName}</p></div>
+          <div className="col-span-2 rounded-lg bg-white p-2"><p className="text-xs font-medium text-slate-500">Original warehouse route</p><p className="mt-0.5 font-semibold text-slate-900">{sourceWarehouse} → {destinationWarehouse}</p><p className="text-xs text-slate-600">Original routing: {routeName}</p><p className="mt-1 text-xs font-semibold text-emerald-800">Current process: {currentProcess}</p><p className="text-xs text-slate-500">B2B order reference: {orderName}</p></div>
         </div>
         {o.pickupTeam && <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-800">Pickup partner: {o.pickupTeamName || team?.name || "Assigned"} · Vehicle: {vehicle || "Registered vehicle"} · Status: {label(o.warehouseCollectionStatus || "team_assigned")}</p>}
         {o.status === "transfer_in_transit" && <div className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-xs text-blue-950"><p className="font-semibold">{o.warehouseTransferSide === "source_outgoing" ? "Transfer sent from source warehouse" : o.warehouseTransferSide === "destination_incoming" ? "Transfer arriving at destination warehouse" : "Warehouse transfer in progress"}</p><p>From: {sourceWarehouse} · To: {destinationWarehouse}</p><p>Dispatched: {o.transferDispatchedAt ? new Date(o.transferDispatchedAt).toLocaleString("en-IN") : "Time not recorded"} · B2B order: {orderName}</p></div>}
@@ -657,7 +688,7 @@ export default function B2BFulfillmentPage() {
 
         {o.status === "transfer_in_transit" && o.transferPartnerStatus === "arrived_at_destination" && o.warehouseTransferSide === "destination_incoming" && <section className="space-y-3 rounded-xl border bg-slate-50 p-4"><h3 className="font-medium"><Warehouse className="mr-2 inline h-4 w-4"/>Destination warehouse receipt</h3>{String(o.sourceWarehouseId || "") === String(o.destinationWarehouseId || "") || !o.sourceWarehouseId || !o.destinationWarehouseId ? <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800"><p className="font-semibold">Invalid warehouse transfer — receipt blocked</p><p className="mt-1">Source and destination must be different, registered warehouses. This order currently shows source: {o.sourceWarehouseName || o.sourceWarehouseId || "missing"}; destination: {o.destinationWarehouseName || o.destinationWarehouseId || "missing"}. Do not confirm receipt until the actual dispatched destination is verified and the transfer record is corrected.</p></div> : <><div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900"><p className="font-medium">Receiving at: {o.destinationWarehouseName || o.destinationWarehouseId}</p><p>Dispatched from: {o.sourceWarehouseName || o.sourceWarehouseId}</p></div><div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-1 block text-sm font-medium">Actual received quantity (kg)</label><Input type="number" min="0.01" step="0.01" value={f.receivedQuantityKg ?? String(o.receivedQuantityKg || o.quantityKg || "")} onChange={e => setForm(o.id, { receivedQuantityKg: e.target.value })}/></div><div><label className="mb-1 block text-sm font-medium">Quality inspection</label><select className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={f.qualityCheck || "passed"} onChange={e => setForm(o.id, { qualityCheck: e.target.value })}><option value="passed">Passed</option><option value="failed">Failed</option></select></div></div><Input value={f.notes || ""} onChange={e => setForm(o.id, { notes: e.target.value })} placeholder="Destination receipt notes (optional)"/><Button disabled={mutation.isPending || !(Number(f.receivedQuantityKg ?? o.receivedQuantityKg ?? o.quantityKg) > 0)} onClick={() => act(o.id, { action: "receive_at_destination", receivedQuantityKg: Number(f.receivedQuantityKg ?? o.receivedQuantityKg ?? o.quantityKg), qualityCheck: f.qualityCheck || "passed", notes: f.notes })}>Confirm Destination Receipt</Button></>}</section>}
 
-        {o.status === "destination_warehouse_received" && o.warehouseTransferSide !== "source_outgoing" && <section className="space-y-3 rounded-xl border bg-slate-50 p-4"><h3 className="font-medium">Destination warehouse received</h3><p className="text-sm text-slate-600">Destination receipt is recorded. For a multi-farmer B2B order, all portions must arrive at this district warehouse and pass quality inspection before consolidation and final delivery.</p>{o.fulfillmentRoute === "long_distance" && Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-medium">Multi-farmer consolidation check</p><p className="mt-1">Use this action when the B2B RFQ contains multiple farmer portions. The backend verifies every portion has reached the same destination district warehouse and passed quality inspection; single-farmer orders will be rejected by the server if consolidation is not required.</p><Button className="mt-2" variant="outline" disabled={mutation.isPending} onClick={() => act(o.id, { action: "complete_consolidation", notes: "Verify all B2B farmer portions at destination district warehouse." })}>Verify Portions &amp; Complete Consolidation</Button></div>}{o.destinationQualityCheck !== "passed" ? <p className="text-sm text-red-700">Final delivery blocked until destination quality is passed.</p> : <><div><label className="mb-1 block text-sm font-medium">Assign delivery team</label><select className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={String(f.deliveryPartner || o.finalDeliveryPartner || "")} onChange={e => setForm(o.id, { deliveryPartner: e.target.value })}><option value="">Select a registered team</option>{teams.map((t: any) => <option key={String(t.deliveryPartnerId || t.id || t._id)} value={String(t.deliveryPartnerId || t.id || t._id)}>{t.name || t.fullName || "Delivery team"}{t.vehicleType ? ` · ${t.vehicleType}` : ""}{t.vehicleNumber ? ` · ${t.vehicleNumber}` : ""}</option>)}</select></div><Input value={f.notes || ""} onChange={e => setForm(o.id, { notes: e.target.value })} placeholder="Delivery notes (optional)"/><Button disabled={mutation.isPending || !(f.deliveryPartner || o.finalDeliveryPartner) || !teams.some((t: any) => String(t.deliveryPartnerId || t.userId || t.id || t._id) === String(f.deliveryPartner || o.finalDeliveryPartner)) || Boolean(Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt)} onClick={() => act(o.id, { action: "dispatch_to_buyer", deliveryPartner: f.deliveryPartner || o.finalDeliveryPartner, notes: f.notes })}>Assign Final Delivery Team &amp; Dispatch</Button></>}</section>}
+        {o.status === "destination_warehouse_received" && o.warehouseTransferSide !== "source_outgoing" && <section className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4"><h3 className="font-semibold text-emerald-950">Destination Warehouse · Next Process</h3><p className="text-sm text-slate-700">The inter-warehouse transfer is complete. This order is now owned by this destination warehouse. Complete destination quality inspection, consolidate all required farmer portions, then assign the final delivery team to deliver the order to the business.</p>{o.fulfillmentRoute === "long_distance" && Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-medium">Multi-farmer consolidation check</p><p className="mt-1">Use this action when the B2B RFQ contains multiple farmer portions. The backend verifies every portion has reached the same destination district warehouse and passed quality inspection; single-farmer orders will be rejected by the server if consolidation is not required.</p><Button className="mt-2" variant="outline" disabled={mutation.isPending} onClick={() => act(o.id, { action: "complete_consolidation", notes: "Verify all B2B farmer portions at destination district warehouse." })}>Verify Portions &amp; Complete Consolidation</Button></div>}{o.destinationQualityCheck !== "passed" ? <p className="text-sm text-red-700">Final delivery blocked until destination quality is passed.</p> : <><div><label className="mb-1 block text-sm font-medium">Assign delivery team</label><select className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={String(f.deliveryPartner || o.finalDeliveryPartner || "")} onChange={e => setForm(o.id, { deliveryPartner: e.target.value })}><option value="">Select a registered team</option>{teams.map((t: any) => <option key={String(t.deliveryPartnerId || t.id || t._id)} value={String(t.deliveryPartnerId || t.id || t._id)}>{t.name || t.fullName || "Delivery team"}{t.vehicleType ? ` · ${t.vehicleType}` : ""}{t.vehicleNumber ? ` · ${t.vehicleNumber}` : ""}</option>)}</select></div><Input value={f.notes || ""} onChange={e => setForm(o.id, { notes: e.target.value })} placeholder="Delivery notes (optional)"/><Button disabled={mutation.isPending || !(f.deliveryPartner || o.finalDeliveryPartner) || !teams.some((t: any) => String(t.deliveryPartnerId || t.userId || t.id || t._id) === String(f.deliveryPartner || o.finalDeliveryPartner)) || Boolean(Number(o.b2bFarmerCount || 1) > 1 && !o.consolidationCompletedAt)} onClick={() => act(o.id, { action: "dispatch_to_buyer", deliveryPartner: f.deliveryPartner || o.finalDeliveryPartner, notes: f.notes })}>Assign Final Delivery Team &amp; Dispatch</Button></>}</section>}
 
         {o.status === "in_transit" && <section className="space-y-2 rounded-lg border border-blue-200 bg-blue-50 p-4"><h3 className="font-medium text-blue-950"><Truck className="mr-2 inline h-4 w-4"/>Final delivery assigned</h3><p className="text-sm text-blue-900">Assigned delivery partner: {o.finalDeliveryPartnerName || o.finalDeliveryPartner || "Not recorded"}</p><p className="text-sm text-blue-900">This order is now with the delivery partner. The partner must start the delivery and confirm the business handover from Delivery Login → Pickup Routes → B2B Business Deliveries. Warehouse users can monitor the status here but cannot mark the order delivered.</p><Badge variant="outline" className="w-fit border-blue-300 bg-white text-blue-800">Awaiting delivery partner confirmation</Badge></section>}
 
