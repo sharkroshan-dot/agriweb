@@ -5202,6 +5202,33 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
             "orderId": oid,
             "orderNumber": order.get("orderNumber") or ("B2B-" + oid[-6:].upper()),
             "status": order.get("status"),
+            # These identity fields let the delivery-partner UI reconstruct
+            # the same consolidated buyer/RFQ/destination group that the
+            # warehouse Order Consolidation page uses. Never group by buyer
+            # name/address alone because one buyer can have multiple RFQs.
+            "rfqId": str(order.get("rfqId") or order.get("rfq_id") or ""),
+            "rfqNumber": order.get("rfqNumber") or order.get("rfqReference") or "",
+            "businessUserId": str(order.get("businessUserId") or order.get("buyerId") or ""),
+            "businessProfileId": str(order.get("businessProfileId") or ""),
+            "destinationWarehouseId": str(
+                order.get("destinationWarehouseId")
+                or order.get("receivedAtWarehouseId")
+                or (
+                    order.get("currentWarehouseId")
+                    if str(order.get("currentWarehouseRole") or "").lower() == "destination"
+                    else ""
+                )
+                or order.get("warehouseId") or ""
+            ),
+            "destinationWarehouseName": order.get("destinationWarehouseName") or order.get("currentWarehouseName") or "",
+            "deliveryDeadline": order.get("deliveryDeadline") or order.get("requiredDate") or None,
+            "requiredDate": order.get("requiredDate") or None,
+            "scheduledDeliveryDate": order.get("scheduledDeliveryDate") or None,
+            "deliveryTimeSlot": order.get("deliveryTimeSlot") or order.get("timeSlot") or "",
+            "contractId": str(order.get("contractId") or ""),
+            "isRecurring": bool(order.get("isRecurring")),
+            "consolidationStatus": order.get("consolidationStatus") or "",
+            "consolidationCompletedAt": order.get("consolidationCompletedAt"),
             "productName": order.get("productName") or order.get("name") or "B2B order",
             "quantityKg": order.get("receivedQuantityKg") or order.get("packedQuantityKg") or order.get("quantityKg") or order.get("quantity"),
             "businessName": order.get("businessName") or order.get("buyerName") or order.get("organizationName") or "Business buyer",
