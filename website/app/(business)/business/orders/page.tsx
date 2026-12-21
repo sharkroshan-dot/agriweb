@@ -1109,7 +1109,7 @@ export default function BusinessOrdersPage() {
     const blockedOrders=activeOrders.filter((order:any)=>["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
     const payableOrders=activeOrders.filter((order:any)=>Math.max(0,Number(order.totalAmount||0)-getPaidAmount(order))>0.009);
     if(!payableOrders.length){toast.error("There is no eligible outstanding balance in this business order.");return;}
-    if(blockedOrders.length||!activeOrders.length){toast.error("Resolve cancelled or disputed product portions before paying the combined order.");return;}
+    if(activeOrders.length!==group.orders.length||blockedOrders.length||!activeOrders.length){toast.error("Resolve cancelled or disputed product portions before paying the entire combined order.");return;}
     setPayingGroupKey(group.key);
     try{
       const result=await api.post("/b2b/orders/group-payment-intent",{order_ids:activeOrders.map((order:any)=>order.id),payment_method:"razorpay"});
@@ -1515,7 +1515,7 @@ export default function BusinessOrdersPage() {
                       ) : null}
                       {grouped && (()=> {
                         const issueOrders=group.orders.filter((order:any)=>["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
-                        const completable=group.orders.every((order:any)=>order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+                        const completable=group.orders.every((order:any)=>order.status==="completed"||(order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase())));
                         const fullyCompleted=group.orders.every((order:any)=>order.status==="completed");
                         const cancellable=group.orders.every((order:any)=>order.status==="confirmed");
                         const paymentBlocked=group.orders.some((order:any)=>order.status==="cancelled"||["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
