@@ -571,6 +571,40 @@ export default function DeliveryPickupRoutesPage() {
       const completed = orders.filter((order:any)=>["delivered","completed","delivered_to_business"].includes(String(order.status||"").toLowerCase()));
       const inProgress = orders.filter((order:any)=>Boolean(order.finalDeliveryStartedAt) && !["delivered","completed","delivered_to_business"].includes(String(order.status||"").toLowerCase()));
       const quantity = orders.reduce((sum:number,order:any)=>sum+Number(order.quantityKg||0),0);
+      const paymentLines = orders.map((order:any) => {
+        const total = Math.max(0, Number(order.totalAmount || 0));
+        const paid = Math.min(total, Math.max(0, Number(order.paidAmount ?? order.advanceAmount ?? 0)));
+        const due = Math.max(0, Number(order.amountDue ?? (total - paid)));
+        const cashCollected = Math.max(0, Number(order.cashCollectedAmount || 0));
+        const onlinePaid = Math.max(0, Number(order.onlinePaidAmount ?? Math.max(0, paid - cashCollected)));
+        const rawMode = String(order.paymentMode || order.paymentMethod || "").trim().toLowerCase().replace(/[- ]+/g, "_");
+        const isCod = ["cod", "cash_on_delivery"].includes(rawMode);
+        const modeLabel = isCod
+          ? "Cash on Delivery (COD)"
+          : ["online", "prepaid", "upi", "card", "net_banking", "razorpay"].includes(rawMode)
+            ? "Online / Prepaid"
+            : String(order.paymentMode || order.paymentMethod || "Payment mode not recorded").replace(/_/g, " ");
+        return {
+          order,
+          total,
+          due,
+          cashCollected,
+          onlinePaid,
+          isCod,
+          modeLabel,
+          receiptAccepted: ["accepted", "resolved"].includes(String(order.goodsReceipt?.status || "").toLowerCase()),
+        };
+      });
+      const codPaymentLines = paymentLines.filter((line:any) => line.isCod && line.due > 0.009);
+      const onlinePaymentLines = paymentLines.filter((line:any) => !line.isCod && line.due > 0.009);
+      const codDue = codPaymentLines.reduce((sum:number,line:any) => sum + line.due, 0);
+      const onlineBalanceDue = onlinePaymentLines.reduce((sum:number,line:any) => sum + line.due, 0);
+      const cashCollectedTotal = paymentLines.reduce((sum:number,line:any) => sum + line.cashCollected, 0);
+      const codReceiptsAccepted = codPaymentLines.length > 0 && codPaymentLines.every((line:any) => line.receiptAccepted);
+      const paymentModes = [...new Set(paymentLines.map((line:any) => line.modeLabel))];
+      const paymentModeLabel = paymentModes.length === 1 ? paymentModes[0] : "Mixed payment methods";
+      const totalOrderValue = paymentLines.reduce((sum:number,line:any) => sum + line.total, 0);
+      const totalOnlinePaid = paymentLines.reduce((sum:number,line:any) => sum + line.onlinePaid, 0);
       const address = first.deliveryAddress;
       const addressText = typeof address === "string"
         ? address
@@ -588,7 +622,17 @@ export default function DeliveryPickupRoutesPage() {
         completed,
         inProgress,
         quantity,
-        totalAmount: orders.reduce((sum:number,order:any)=>sum+Number(order.totalAmount||0),0),
+        totalAmount: totalOrderValue,
+        paymentLines,
+        paymentModes,
+        paymentModeLabel,
+        totalOrderValue,
+        totalOnlinePaid,
+        codPaymentLines,
+        codDue,
+        onlineBalanceDue,
+        cashCollectedTotal,
+        codReceiptsAccepted,
         allDelivered: orders.length>0 && completed.length===orders.length,
       };
     }).sort((a:any,b:any)=>{
@@ -1479,38 +1523,70 @@ export default function DeliveryPickupRoutesPage() {
     }
   };
 
-  const collectB2BCash = async (order: any) => {
-    const orderId = String(order?.id || order?._id || order?.orderId || "").trim();
-    if (!orderId) { toast.error("Order reference is missing. Refresh B2B deliveries and try again."); return; }
-    // The input displays the outstanding balance as its default value. When the
-    // partner confirms without editing it, use that same displayed default.
-    const total = Math.max(0, Number(order.totalAmount || order.total || 0));
-    const paid = Math.min(total, Math.max(0, Number(order.paidAmount || 0)));
-    const displayedDue = Math.max(0, Number(order.amountDue ?? (total - paid)));
-    const enteredValue = b2bCashAmount[orderId];
-    const amount = Number(enteredValue === undefined ? displayedDue.toFixed(2) : enteredValue);
+  const collectB2BGroupCash = async (group: any) => {
+    const codLines = (group.codPaymentLines || []).slice().sort((a:any,b:any)=>
+      String(a.order.orderNumber || a.order.id).localeCompare(String(b.order.orderNumber || b.order.id))
+    );
+    if (!codLines.length) {
+      toast.error("There is no outstanding COD balance in this consolidated delivery.");
+      return;
+    }
+    if (!group.codReceiptsAccepted) {
+      toast.error("Ask the business buyer to inspect and accept every COD product portion before confirming cash collection.");
+      return;
+    }
+    const inputValue = b2bCashAmount[group.key];
+    const amount = Number(inputValue === undefined || inputValue.trim() === "" ? group.codDue.toFixed(2) : inputValue);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Enter the cash amount actually received from the business buyer.");
       return;
     }
-    if (amount > displayedDue + 0.001) {
-      toast.error(`Cash collected cannot exceed the outstanding balance of ₹${displayedDue.toFixed(2)}.`);
+    if (amount > Number(group.codDue || 0) + 0.001) {
+      toast.error("Cash collected cannot exceed the outstanding COD balance of ₹" + Number(group.codDue).toFixed(2) + ".");
       return;
     }
-    setB2bCashBusy(orderId);
-    try {
-      await api.post("/delivery/me/b2b-delivery-orders/" + encodeURIComponent(orderId) + "/cash-collection", {
-        amountReceived: amount,
-        receiptReference: String(b2bCashReference[orderId] || "").trim(),
-      });
-      toast.success("Cash collection recorded. Hand the cash to the warehouse for settlement.");
-      setB2bCashAmount((old) => ({ ...old, [orderId]: "" }));
-      await b2bDeliveriesQ.refetch();
-    } catch (e: any) {
-      toast.error(e?.response?.data?.detail || e?.message || "Could not record B2B cash collection");
-    } finally {
-      setB2bCashBusy("");
+
+    setB2bCashBusy(group.key);
+    let remaining = Math.round(amount * 100) / 100;
+    let recorded = 0;
+    const failures:string[] = [];
+    const reference = String(b2bCashReference[group.key] || "").trim();
+
+    // Allocate the physical cash received across the original COD order
+    // balances in stable order. Each original B2B order gets its own ledger entry.
+    for (const line of codLines) {
+      if (remaining <= 0.009) break;
+      const portion = Math.round(Math.min(line.due, remaining) * 100) / 100;
+      if (portion <= 0) continue;
+      const orderId = String(line.order.id || line.order.orderId || "").trim();
+      if (!orderId) {
+        failures.push("One B2B order is missing its ID.");
+        break;
+      }
+      try {
+        await api.post(
+          "/delivery/me/b2b-delivery-orders/" + encodeURIComponent(orderId) + "/cash-collection",
+          { amountReceived: portion, receiptReference: reference },
+        );
+        recorded = Math.round((recorded + portion) * 100) / 100;
+        remaining = Math.round((remaining - portion) * 100) / 100;
+      } catch (error:any) {
+        failures.push((line.order.orderNumber || orderId) + ": " + (error?.response?.data?.detail || error?.message || "Cash collection failed"));
+        break;
+      }
     }
+
+    if (recorded > 0) {
+      toast.success("Recorded ₹" + recorded.toFixed(2) + " cash against the original B2B order records. Hand the cash to the warehouse for settlement.");
+      setB2bCashAmount((old) => ({ ...old, [group.key]: "" }));
+      await b2bDeliveriesQ.refetch();
+    }
+    if (failures.length) {
+      toast.error(failures.join("; ") + (recorded > 0 ? " Earlier successful portions remain recorded; refresh before retrying." : ""));
+    } else if (remaining > 0.009) {
+      toast.error("₹" + remaining.toFixed(2) + " of the entered amount could not be allocated. Refresh the delivery before retrying.");
+    }
+    setB2bCashBusy("");
   };
 
   const actOnB2BDelivery = async (order:any,status:"started"|"delivered") => {
@@ -1840,58 +1916,6 @@ export default function DeliveryPickupRoutesPage() {
                             {order.status==="in_transit" && order.goodsReceipt?.status!=="accepted" && <Badge variant="warning">Waiting for buyer confirmation</Badge>}
                           </div>
                         </div>
-                        {order.status === "in_transit" && (() => {
-                          const total = Math.max(0, Number(order.totalAmount || 0));
-                          const paid = Math.min(total, Math.max(0, Number(order.paidAmount ?? order.advanceAmount ?? 0)));
-                          const due = Math.max(0, Number(order.amountDue ?? (total - paid)));
-                          const cashCollected = Math.max(0, Number(order.cashCollectedAmount || 0));
-                          const onlinePaid = Math.max(0, Number(order.onlinePaidAmount ?? Math.max(0, paid - cashCollected)));
-                          const rawMode = String(order.paymentMode || order.paymentMethod || "").trim().toLowerCase().replace(/[- ]+/g, "_");
-                          const isCod = ["cod", "cash_on_delivery"].includes(rawMode);
-                          const modeLabel = isCod
-                            ? "Cash on Delivery (COD)"
-                            : ["online", "prepaid", "upi", "card", "net_banking", "razorpay"].includes(rawMode)
-                              ? "Online / Prepaid"
-                              : String(order.paymentMode || order.paymentMethod || "Payment mode not recorded").replace(/_/g, " ");
-                          const receiptAccepted = ["accepted", "resolved"].includes(String(order.goodsReceipt?.status || "").toLowerCase());
-                          return (
-                            <div className="mt-3 space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-sm font-bold text-slate-900">Payment & cash collection</p>
-                                <Badge variant={due <= 0.009 ? "success" : isCod ? "warning" : "secondary"}>
-                                  {due <= 0.009 ? "Fully paid" : isCod ? "COD collection due" : "Online payment"}
-                                </Badge>
-                              </div>
-                              <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-                                <div><p className="text-xs text-slate-500">Payment method</p><p className="mt-1 font-semibold text-slate-900">{modeLabel}</p></div>
-                                <div><p className="text-xs text-slate-500">Order total</p><p className="mt-1 font-semibold text-slate-900">₹{total.toFixed(2)}</p></div>
-                                <div><p className="text-xs text-slate-500">Paid online / advance</p><p className="mt-1 font-semibold text-emerald-700">₹{onlinePaid.toFixed(2)}</p></div>
-                                <div><p className="text-xs text-slate-500">{isCod ? "COD amount to collect" : "Balance due"}</p><p className={"mt-1 font-bold "+(due > 0.009 ? "text-amber-700" : "text-emerald-700")}>₹{due.toFixed(2)}</p></div>
-                              </div>
-                              {cashCollected > 0 && <p className="rounded-md border border-emerald-200 bg-emerald-50 p-2 text-xs font-medium text-emerald-800">Cash already recorded: ₹{cashCollected.toFixed(2)}. Awaiting warehouse remittance settlement.</p>}
-                              {isCod && due > 0.009 && receiptAccepted && (
-                                <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
-                                  <p className="text-sm font-semibold text-amber-950">Collect ₹{due.toFixed(2)} cash from the business buyer.</p>
-                                  <label className="block text-xs font-medium text-slate-700">Cash actually received (₹)</label>
-                                  <Input type="number" min="0.01" max={due} step="0.01" value={b2bCashAmount[order.id] ?? String(due.toFixed(2))} onChange={e => setB2bCashAmount(old => ({...old,[order.id]:e.target.value}))}/>
-                                  <label className="block text-xs font-medium text-slate-700">Cash receipt reference (optional)</label>
-                                  <Input value={b2bCashReference[order.id] || ""} onChange={e => setB2bCashReference(old => ({...old,[order.id]:e.target.value}))} placeholder="Receipt number or collection reference"/>
-                                  <Button className="w-full sm:w-auto" disabled={b2bCashBusy === order.id} onClick={() => collectB2BCash(order)}>
-                                    <CheckCircle2 className="mr-2 h-4 w-4"/>{b2bCashBusy === order.id ? "Recording cash..." : "Confirm Cash Collected"}
-                                  </Button>
-                                  <p className="text-xs text-slate-600">Click only after you have physically received the cash. Only the amount entered will be recorded against this B2B order.</p>
-                                </div>
-                              )}
-                              {isCod && due > 0.009 && !receiptAccepted && (
-                                <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">COD payment is ₹{due.toFixed(2)}. First ask the business buyer to inspect the product and submit an accepted goods receipt in Business → Orders. The cash confirmation button will be enabled after buyer acceptance.</p>
-                              )}
-                              {!isCod && due > 0.009 && (
-                                <p className="rounded-md border border-blue-200 bg-white p-3 text-xs leading-5 text-blue-900">This is not a COD order. Do not collect cash. The outstanding ₹{due.toFixed(2)} must be paid online by the business buyer.</p>
-                              )}
-                              {due <= 0.009 && <p className="text-xs font-semibold text-emerald-800">No money remains to collect. Do not collect additional payment.</p>}
-                            </div>
-                          );
-                        })()}
                         {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
                     <div className="mt-4 space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                       <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods.</p>
@@ -1924,6 +1948,62 @@ export default function DeliveryPickupRoutesPage() {
                         )}
                       </div>
                     ))}
+                  </div>
+                  <div className="space-y-3 border-t border-blue-100 bg-blue-50/50 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-slate-950">Consolidated payment summary</p>
+                        <p className="text-xs text-slate-600">Payment is tracked against each original B2B order, even though this is one delivery.</p>
+                      </div>
+                      <Badge variant={group.codDue > 0.009 ? "warning" : group.onlineBalanceDue > 0.009 ? "secondary" : "success"}>
+                        {group.codDue > 0.009 ? "COD cash required" : group.onlineBalanceDue > 0.009 ? "Online balance due" : "No payment due"}
+                      </Badge>
+                    </div>
+                    <div className="overflow-x-auto rounded-lg border border-blue-100 bg-white">
+                      <table className="w-full min-w-[560px] text-left text-xs">
+                        <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                          <tr><th className="px-3 py-2">Order / Product</th><th className="px-3 py-2">Payment mode</th><th className="px-3 py-2">Order total</th><th className="px-3 py-2">Paid online</th><th className="px-3 py-2">Balance</th></tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {group.paymentLines.map((line:any)=>(
+                            <tr key={line.order.id}>
+                              <td className="px-3 py-2"><p className="font-semibold text-slate-900">{line.order.orderNumber || line.order.id}</p><p className="text-slate-500">{line.order.productName || "B2B order"} · {line.order.quantityKg ?? "—"} kg</p></td>
+                              <td className="px-3 py-2 font-medium text-slate-700">{line.modeLabel}</td>
+                              <td className="px-3 py-2 font-semibold text-slate-800">₹{line.total.toFixed(2)}</td>
+                              <td className="px-3 py-2 text-emerald-700">₹{line.onlinePaid.toFixed(2)}</td>
+                              <td className="px-3 py-2 font-bold">{line.due > 0.009 ? "₹"+line.due.toFixed(2) : "₹0.00"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <div className="rounded-lg border border-slate-200 bg-white p-3"><p className="text-[11px] text-slate-500">Total order value</p><p className="mt-1 text-lg font-bold text-slate-900">₹{group.totalOrderValue.toFixed(2)}</p></div>
+                      <div className="rounded-lg border border-slate-200 bg-white p-3"><p className="text-[11px] text-slate-500">Online / advance paid</p><p className="mt-1 text-lg font-bold text-emerald-700">₹{group.totalOnlinePaid.toFixed(2)}</p></div>
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3"><p className="text-[11px] text-amber-800">{group.codDue > 0.009 ? "Total COD cash to collect" : "COD cash to collect"}</p><p className="mt-1 text-lg font-extrabold text-amber-900">₹{group.codDue.toFixed(2)}</p></div>
+                    </div>
+                    {group.cashCollectedTotal > 0 && <p className="rounded-md border border-emerald-200 bg-emerald-50 p-2 text-xs font-medium text-emerald-800">Cash already recorded across these orders: ₹{group.cashCollectedTotal.toFixed(2)}. Hand the collected cash to the warehouse for settlement.</p>}
+                    {group.onlineBalanceDue > 0.009 && <p className="rounded-md border border-blue-200 bg-white p-3 text-xs leading-5 text-blue-900">Online / prepaid balance still due: ₹{group.onlineBalanceDue.toFixed(2)}. The business buyer must pay this online. Do not collect it in cash.</p>}
+                    {group.codDue > 0.009 && (
+                      <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                        {group.codReceiptsAccepted ? (
+                          <>
+                            <p className="text-sm font-semibold text-amber-950">Collect ₹{group.codDue.toFixed(2)} COD cash from the business buyer.</p>
+                            <label className="block text-xs font-semibold text-slate-700">Cash actually received (₹)</label>
+                            <Input type="number" min="0.01" max={group.codDue} step="0.01" value={b2bCashAmount[group.key] ?? group.codDue.toFixed(2)} onChange={e=>setB2bCashAmount(old=>({...old,[group.key]:e.target.value}))}/>
+                            <label className="block text-xs font-semibold text-slate-700">Cash receipt reference (optional)</label>
+                            <Input value={b2bCashReference[group.key] || ""} onChange={e=>setB2bCashReference(old=>({...old,[group.key]:e.target.value}))} placeholder="One receipt reference for this consolidated COD collection"/>
+                            <Button className="w-full sm:w-auto" disabled={b2bCashBusy===group.key} onClick={()=>collectB2BGroupCash(group)}>
+                              <CheckCircle2 className="mr-2 h-4 w-4"/>{b2bCashBusy===group.key ? "Recording cash..." : "Confirm Cash Collected"}
+                            </Button>
+                            <p className="text-xs text-slate-600">Click only after physically receiving the cash. The amount is allocated to the original COD orders and recorded separately in each order's payment history. Partial collection leaves the remaining balance due.</p>
+                          </>
+                        ) : (
+                          <p className="text-xs leading-5 text-amber-950">COD amount to collect: ₹{group.codDue.toFixed(2)}. First ask the business buyer to inspect and accept each COD product portion in Business → Orders. Cash confirmation becomes available when all COD receipts are accepted.</p>
+                        )}
+                      </div>
+                    )}
+                    {group.codDue <= 0.009 && group.onlineBalanceDue <= 0.009 && <p className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">All payment balances are settled. Do not collect additional money.</p>}
                   </div>
                 </div>
               ))}
