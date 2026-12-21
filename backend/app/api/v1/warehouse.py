@@ -15678,11 +15678,23 @@ async def resolve_same_district_local_hub_selection(
             "warehouseId": {"$in": [parent["_id"], parent_id]},
             "deletedAt": {"$in": [None, False, ""]},
         }, skip=0, limit=1000)
+        is_farmer_order = _is_farmer_fulfillment_transfer_order(order)
+        farmer_incoming = await _get_farmer_fulfillment_incoming_rows(order, parent_id) if is_farmer_order else []
+        farmer_receipt = _farmer_fulfillment_receipt_summary(order, farmer_incoming) if farmer_incoming else None
+        farmer_receipt_ready = bool(
+            farmer_receipt
+            and farmer_receipts_quality_approved(farmer_receipt.get("receipts") or [])
+        )
+        has_allocation_here = any(
+            str(allocation.get("warehouseId") or allocation.get("currentWarehouseId") or "") == parent_id
+            for allocation in (order.get("warehouseAllocations") or [])
+            if isinstance(allocation, dict)
+        )
         current_warehouse_id = str(
             order.get("currentWarehouseId") or order.get("destinationWarehouseId")
-            or order.get("warehouseId") or ""
+            or order.get("warehouseId") or order.get("sourceWarehouseId") or ""
         )
-        if current_warehouse_id != parent_id and not outgoing_rows:
+        if current_warehouse_id != parent_id and not outgoing_rows and not farmer_receipt_ready and not has_allocation_here:
             unresolved.append({
                 "orderId": order_id,
                 "orderNumber": order.get("orderNumber") or order_id,
@@ -15697,11 +15709,11 @@ async def resolve_same_district_local_hub_selection(
         allowed_statuses = {
             "destination_warehouse_received", "destination_warehouse_transfer_received",
             "received_at_destination", "destination_received", "received",
-            "ready_for_dispatch", "ready_to_dispatch", "packed",
+            "ready_for_dispatch", "ready_to_dispatch", "ready_for_route_classification", "packed",
             "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
             "destination_warehouse_quality_approved",
         }
-        if order_status not in allowed_statuses:
+        if order_status not in allowed_statuses and not farmer_receipt_ready:
             unresolved.append({
                 "orderId": order_id,
                 "orderNumber": order.get("orderNumber") or order_id,
@@ -15786,9 +15798,11 @@ async def resolve_same_district_local_hub_selection(
             continue
 
         try:
-            quantity = _local_hub_order_quantity(order)
+            quantity = float(farmer_receipt.get("quantity") or 0) if farmer_receipt_ready else _local_hub_order_quantity(order)
         except Exception:
             quantity = 0.0
+        if quantity <= 0 and outgoing_rows:
+            quantity = sum(float(row.get("quantity") or row.get("packedQuantity") or 0) for row in outgoing_rows)
         if quantity <= 0:
             unresolved.append({
                 "orderId": order_id,
@@ -15981,8 +15995,17 @@ async def assign_same_district_local_hub_partner(
             "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
             "deletedAt": {"$in": [None, False, ""]},
         }, skip=0, limit=1000)
-        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or "")
-        if current_warehouse_id != warehouse_id and not outgoing_rows:
+        is_farmer_order = _is_farmer_fulfillment_transfer_order(order)
+        farmer_incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id) if is_farmer_order else []
+        farmer_receipt = _farmer_fulfillment_receipt_summary(order, farmer_incoming) if farmer_incoming else None
+        farmer_receipt_ready = bool(farmer_receipt and farmer_receipts_quality_approved(farmer_receipt.get("receipts") or []))
+        has_allocation_here = any(
+            str(allocation.get("warehouseId") or allocation.get("currentWarehouseId") or "") == warehouse_id
+            for allocation in (order.get("warehouseAllocations") or [])
+            if isinstance(allocation, dict)
+        )
+        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or order.get("sourceWarehouseId") or "")
+        if current_warehouse_id != warehouse_id and not outgoing_rows and not farmer_receipt_ready and not has_allocation_here:
             raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not currently assigned to this warehouse")
         order_status = str(order.get("warehouseFulfillmentStage") or order.get("transferStatus") or order.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
         if order_status not in {
@@ -15991,9 +16014,9 @@ async def assign_same_district_local_hub_partner(
             "ready_for_dispatch", "ready_to_dispatch", "ready_for_route_classification",
             "packed", "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
             "destination_warehouse_quality_approved",
-        }:
+        } and not farmer_receipt_ready:
             raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'}).")
-        order_quantity = _local_hub_order_quantity(order)
+        order_quantity = float(farmer_receipt.get("quantity") or 0) if farmer_receipt_ready else _local_hub_order_quantity(order)
         if order_quantity <= 0 and outgoing_rows:
             order_quantity = sum(float(row.get("quantity") or row.get("packedQuantity") or 0) for row in outgoing_rows)
         if order_quantity <= 0:
@@ -16001,6 +16024,9 @@ async def assign_same_district_local_hub_partner(
         prevalidated_quantities[order_id] = order_quantity
         total_requested_quantity += order_quantity
 
+    hub_available_capacity = _local_hub_available_capacity(hub)
+    if hub_available_capacity + 1e-9 < total_requested_quantity:
+        raise HTTPException(status_code=409, detail=f"The selected Local Hub has insufficient available capacity. Required {total_requested_quantity:g}; available {hub_available_capacity:g}.")
     vehicle_data = {**partner_profile, **member}
     if not passes_vehicle_type(vehicle_data, total_requested_quantity):
         raise HTTPException(status_code=409, detail=f"The selected vehicle is not suitable for the selected batch ({total_requested_quantity:g} units).")
@@ -16024,8 +16050,17 @@ async def assign_same_district_local_hub_partner(
             "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
             "deletedAt": {"$in": [None, False, ""]},
         }, skip=0, limit=1000)
-        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or "")
-        if current_warehouse_id != warehouse_id and not outgoing_rows:
+        is_farmer_order = _is_farmer_fulfillment_transfer_order(order)
+        farmer_incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id) if is_farmer_order else []
+        farmer_receipt = _farmer_fulfillment_receipt_summary(order, farmer_incoming) if farmer_incoming else None
+        farmer_receipt_ready = bool(farmer_receipt and farmer_receipts_quality_approved(farmer_receipt.get("receipts") or []))
+        has_allocation_here = any(
+            str(allocation.get("warehouseId") or allocation.get("currentWarehouseId") or "") == warehouse_id
+            for allocation in (order.get("warehouseAllocations") or [])
+            if isinstance(allocation, dict)
+        )
+        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or order.get("sourceWarehouseId") or "")
+        if current_warehouse_id != warehouse_id and not outgoing_rows and not farmer_receipt_ready and not has_allocation_here:
             raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not currently assigned to this warehouse")
         # Destination receipt / packing stage is the authoritative readiness
         # signal here. transferStatus can still describe the previous
