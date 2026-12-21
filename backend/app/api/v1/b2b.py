@@ -4210,7 +4210,8 @@ async def resolve_b2b_goods_receipt_dispute(
     if not order:
         raise HTTPException(status_code=404, detail="B2B order not found")
     receipt = dict(order.get("goodsReceipt") or {})
-    if str(order.get("status") or "").lower() != ORDER_DELIVERED or receipt.get("status") not in ("dispute_open", "response_received"):
+    current_order_status = str(order.get("status") or "").lower()
+    if current_order_status not in (ORDER_IN_TRANSIT, ORDER_DELIVERED) or receipt.get("status") not in ("dispute_open", "response_received"):
         raise HTTPException(status_code=409, detail="There is no unresolved goods-receipt dispute for this order")
     if data.resolution not in {"replacement_received", "accept_as_is", "credit_or_refund_agreed", "withdrawn"}:
         raise HTTPException(status_code=400, detail="Choose a supported goods-receipt resolution")
@@ -4256,7 +4257,7 @@ async def resolve_b2b_goods_receipt_dispute(
     saved = await order_repo.update({
         "_id": order_oid,
         "businessUserId": ObjectId(current_user["_id"]),
-        "status": ORDER_DELIVERED,
+        "status": order.get("status"),
         "goodsReceipt.status": expected_receipt_status,
     }, {
         "goodsReceipt": receipt,
