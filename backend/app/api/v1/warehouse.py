@@ -16074,10 +16074,10 @@ async def assign_same_district_local_hub_partner(
         if order_status not in {
             "destination_warehouse_received", "destination_warehouse_transfer_received",
             "received_at_destination", "destination_received", "received",
-            "ready_for_dispatch", "ready_to_dispatch", "packed",
+            "ready_for_dispatch", "ready_to_dispatch", "ready_for_route_classification", "packed",
             "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
             "destination_warehouse_quality_approved",
-        }:
+        } and not farmer_receipt_ready:
             raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'}). Confirm destination receipt and packing readiness, then refresh.")
 
         existing = await transfers.find_one({
