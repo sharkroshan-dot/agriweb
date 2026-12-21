@@ -16010,19 +16010,51 @@ async def resolve_same_district_local_hub_selection(
             continue
 
         customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
-        delivery_address = {}
+        delivery_address: Dict[str, Any] = {}
+        # The most complete order snapshot wins; legacy addresses are often
+        # spread across customerAddress, shippingAddress and deliveryAddress.
         for candidate in (
-            order.get("deliveryAddress"), order.get("shippingAddress"),
-            order.get("customerAddress"), order.get("delivery_address"),
-            customer.get("deliveryAddress"), customer.get("address"),
+            order.get("customerAddress"), order.get("shippingAddress"),
+            order.get("delivery_address"), customer.get("address"),
+            customer.get("deliveryAddress"), order.get("deliveryAddress"),
         ):
             if isinstance(candidate, dict) and candidate:
-                delivery_address = {**delivery_address, **candidate}
+                delivery_address.update({
+                    key: value for key, value in candidate.items()
+                    if value is not None and value != "" and value != [] and value != {}
+                })
             elif isinstance(candidate, str) and candidate.strip():
                 delivery_address.setdefault("addressLine1", candidate.strip())
+
+        address_owner = (
+            order.get("customerId") or order.get("userId")
+            or order.get("buyerUserId") or order.get("customer")
+        )
+        address_ref = order.get("deliveryAddressId") or order.get("shippingAddressId") or order.get("addressId")
+        if (
+            isinstance(address_owner, (str, ObjectId))
+            and address_ref and ObjectId.is_valid(str(address_owner))
+            and ObjectId.is_valid(str(address_ref))
+        ):
+            try:
+                saved_address = await address_repository.get_address_by_id(
+                    str(address_ref), str(address_owner)
+                )
+                if isinstance(saved_address, dict):
+                    merged = dict(saved_address)
+                    merged.update(delivery_address)
+                    if not merged.get("location") and saved_address.get("location"):
+                        merged["location"] = saved_address.get("location")
+                    if not merged.get("address") and saved_address.get("address"):
+                        merged["address"] = saved_address.get("address")
+                    delivery_address = merged
+            except Exception:
+                logger.exception("Could not hydrate saved customer address for Local Hub matching, order=%s", order_id)
+
         nested_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
-        for key, value in nested_address.items():
-            delivery_address.setdefault(key, value)
+        delivery_location = delivery_address.get("location") if isinstance(delivery_address.get("location"), dict) else {}
+        route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
+        correction_applies = bool(route_correction.get("confirmed")) and str(route_correction.get("warehouseId") or "") == parent_id
 
         def _first_value(*values):
             for value in values:
@@ -16030,60 +16062,102 @@ async def resolve_same_district_local_hub_selection(
                     return str(value).strip()
             return ""
 
-        delivery_district = _first_value(
-            order.get("deliveryDistrict"), order.get("destinationDistrict"),
-            order.get("customerDistrict"), delivery_address.get("district"),
+        delivery_district = normalize_collection_district(_first_value(
+            route_correction.get("destinationDistrict") if correction_applies else None,
+            delivery_location.get("district"), delivery_address.get("district"),
             delivery_address.get("districtName"), delivery_address.get("district_name"),
             nested_address.get("district"), nested_address.get("districtName"),
-        )
+            order.get("deliveryDistrict"), order.get("customerDistrict"),
+            order.get("destinationDistrict"), delivery_address.get("city"),
+            delivery_address.get("town"), nested_address.get("city"),
+            nested_address.get("town"),
+        ))
         delivery_taluk = _first_value(
-            order.get("deliveryTaluk"), order.get("taluk"), order.get("subDistrict"),
-            order.get("sub_district"), order.get("tehsil"), order.get("mandal"),
             delivery_address.get("taluk"), delivery_address.get("talukName"),
             delivery_address.get("taluk_name"), delivery_address.get("subDistrict"),
             delivery_address.get("sub_district"), delivery_address.get("tehsil"),
             delivery_address.get("mandal"), delivery_address.get("block"),
             nested_address.get("taluk"), nested_address.get("talukName"),
             nested_address.get("subDistrict"), nested_address.get("tehsil"),
+            order.get("deliveryTaluk"), order.get("taluk"), order.get("subDistrict"),
+            order.get("sub_district"), order.get("tehsil"), order.get("mandal"),
         )
         locality = _first_value(
-            order.get("deliveryLocality"), delivery_address.get("locality"),
+            delivery_address.get("locality"), delivery_address.get("area"),
             delivery_address.get("town"), delivery_address.get("village"),
-            delivery_address.get("city"), nested_address.get("locality"),
-            nested_address.get("town"), nested_address.get("village"),
+            delivery_address.get("city"), delivery_address.get("municipality"),
+            nested_address.get("locality"), nested_address.get("town"),
+            nested_address.get("village"), order.get("deliveryLocality"),
+        )
+        pincode = _first_value(
+            delivery_address.get("zipCode"), delivery_address.get("zip_code"),
+            delivery_address.get("postalCode"), delivery_address.get("postal_code"),
+            delivery_address.get("pincode"), delivery_address.get("pinCode"),
+            delivery_address.get("zip"), nested_address.get("zipCode"),
+            nested_address.get("postalCode"),
         )
         if not delivery_district:
             unresolved.append({
-                "orderId": order_id,
-                "orderNumber": order.get("orderNumber") or order_id,
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
                 "taluk": delivery_taluk or "Not available",
-                "reason": "Customer delivery district is missing. Correct the delivery address before automatic hub matching.",
+                "locality": locality or "Not available", "pincode": pincode or "Not available",
+                "reason": "Customer delivery district is missing. Correct the delivery address before automatic Local Hub matching.",
+            })
+            continue
+
+        parent_address = parent.get("address") if isinstance(parent.get("address"), dict) else {}
+        parent_location = parent.get("location") if isinstance(parent.get("location"), dict) else {}
+        parent_district = normalize_collection_district(_first_value(
+            parent.get("district"), parent.get("districtName"), parent.get("district_name"),
+            parent_address.get("district"), parent_address.get("districtName"),
+            parent_address.get("district_name"), parent_location.get("district"),
+            parent_address.get("city"), parent_address.get("town"),
+            parent_location.get("city"), parent.get("city"), parent.get("town"),
+        ))
+        if not parent_district:
+            unresolved.append({
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+                "taluk": delivery_taluk or "Not available", "district": delivery_district,
+                "reason": "The current warehouse district is not configured in Warehouse Settings. Update the warehouse district before Local Hub matching.",
+            })
+            continue
+        if parent_district != delivery_district:
+            unresolved.append({
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+                "taluk": delivery_taluk or "Not available", "district": delivery_district,
+                "warehouseDistrict": parent_district,
+                "reason": f"Delivery district {delivery_district} differs from current warehouse district {parent_district}. This order belongs in Inter-District Warehouse Transfer, not Same-District Warehouse Route.",
             })
             continue
 
         customer_point = (
-            delivery_address.get("location") or delivery_address.get("deliveryLocation")
+            delivery_location or delivery_address.get("coordinates")
             or delivery_address.get("geo") or order.get("customerLocation")
             or order.get("deliveryLocation")
         )
-        if not customer_point:
+        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
             lat = delivery_address.get("lat", delivery_address.get("latitude"))
             lng = delivery_address.get("lng", delivery_address.get("lon", delivery_address.get("longitude")))
+            if lat is None:
+                lat = nested_address.get("lat", nested_address.get("latitude"))
+            if lng is None:
+                lng = nested_address.get("lng", nested_address.get("lon", nested_address.get("longitude")))
             if lat is not None and lng is not None:
                 customer_point = {"lat": lat, "lng": lng}
         if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
             geocode_input = dict(delivery_address)
-            geocode_input.setdefault("locality", locality)
-            geocode_input.setdefault("district", delivery_district)
-            geocode_input.setdefault("state", order.get("deliveryState") or delivery_address.get("state") or "Tamil Nadu")
+            geocode_input.update({
+                "locality": locality, "district": delivery_district,
+                "taluk": delivery_taluk, "postalCode": pincode,
+                "state": _first_value(order.get("deliveryState"), delivery_address.get("state"), "Tamil Nadu"),
+            })
             customer_point = await geocode_address_location(geocode_input)
         if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
             unresolved.append({
-                "orderId": order_id,
-                "orderNumber": order.get("orderNumber") or order_id,
-                "taluk": delivery_taluk or "Not available",
-                "district": delivery_district,
-                "reason": "Customer GPS could not be resolved from the delivery address. Correct the address or coordinates before automatic hub selection.",
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+                "taluk": delivery_taluk or "Not available", "district": delivery_district,
+                "locality": locality or "Not available", "pincode": pincode or "Not available",
+                "reason": f"GPS coordinates could not be resolved for {delivery_taluk or locality or delivery_district}, {delivery_district}. Add customer latitude/longitude or correct the locality and PIN code before distance-based Local Hub selection.",
             })
             continue
 
