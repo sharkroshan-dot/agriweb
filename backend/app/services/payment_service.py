@@ -435,7 +435,15 @@ class PaymentService:
                     paid_before = 0.0
                 current_due = round(max(0.0, total_amount - paid_before), 2)
 
-                if not already_allocated:
+                if already_allocated:
+                    allocated_total = round(allocated_total + amount, 2)
+                    allocation_summaries.append({
+                        "orderId": order_id,
+                        "paymentId": child_payment_id,
+                        "amountApplied": amount,
+                        "amountUnapplied": 0.0,
+                    })
+                else:
                     # Guard against a separate payment having settled this
                     # portion after the group checkout was created. Never
                     # over-credit a supplier order.
@@ -515,18 +523,23 @@ class PaymentService:
                         {"groupPaymentId": payment_id, "razorpayPaymentId": gateway_reference},
                     )
                     child_payment = await payment_repository.get_by_id(child_payment_id)
-                try:
-                    await PaymentService.create_payment_splits(child_payment_id)
-                except Exception:
-                    logger.exception("Could not create supplier payment split for B2B order %s", order_id)
+                from app.repositories.payment_split_repository import payment_split_repository
+                existing_split = await payment_split_repository.get_by_payment_id(child_payment_id)
+                if not existing_split:
+                    try:
+                        await PaymentService.create_payment_splits(child_payment_id)
+                    except Exception:
+                        logger.exception("Could not create supplier payment split for B2B order %s", order_id)
 
-                allocated_total = round(allocated_total + min(amount, current_due), 2)
-                allocation_summaries.append({
-                    "orderId": order_id,
-                    "paymentId": child_payment_id,
-                    "amountApplied": min(amount, current_due),
-                    "amountUnapplied": round(max(0.0, amount - current_due), 2),
-                })
+                if not already_allocated:
+                    applied_amount = min(amount, current_due)
+                    allocated_total = round(allocated_total + applied_amount, 2)
+                    allocation_summaries.append({
+                        "orderId": order_id,
+                        "paymentId": child_payment_id,
+                        "amountApplied": applied_amount,
+                        "amountUnapplied": round(max(0.0, amount - current_due), 2),
+                    })
 
             now = datetime.utcnow()
             await payment_repository.update(
