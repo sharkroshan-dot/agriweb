@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 from datetime import datetime
+from math import isfinite
 from bson import ObjectId
 from app.database.mongodb import MongoDB
 from app.services.warehouse_collection_service import (
@@ -143,36 +144,41 @@ def classify_farmer_fulfillment_route(
     direct_delivery_configured: bool,
     is_multi_warehouse: bool = False,
 ) -> str:
-    """Classify a packed farmer order by district first, then the nearby-distance threshold."""
+    """Compare districts first; only same-district orders use verified distance."""
     if is_multi_warehouse:
         return "multi_warehouse"
 
-    # Treat known town/locality aliases as their registered district.
-    # Customer checkout addresses often store the locality (e.g. Manachanallur)
-    # in the city field while warehouse settings store the parent district
-    # (Tiruchirappalli). A literal string comparison incorrectly sent these
-    # complete addresses to Route Review / Inter-District.
+    # Normalize known Taluk/town aliases to their registered parent district.
+    # District ownership decides the route before distance or optional address
+    # completeness is considered.
     source = normalize_collection_district(source_district)
     destination = normalize_collection_district(destination_district)
-    is_nearby = route_distance_km is not None and route_distance_km <= threshold_km
 
     if source and destination and source != destination:
         return "inter_district"
-    # Route classification is determined by verified distance and district.
-    # Whether direct delivery is configured controls the available action, not
-    # the route bucket: a nearby order must remain in Nearby Delivery so staff
-    # can resolve partner/configuration issues there instead of misclassifying it.
-    if source and destination and source == destination:
-        # A verified distance <= threshold is the only condition that permits
-        # Nearby Direct Delivery. If coordinates are unavailable, keep the
-        # order in the safe same-district warehouse workflow rather than
-        # incorrectly blocking a complete street/locality/district address in
-        # Route Review. The API still reports missing_coordinates so the UI
-        # does not display or imply a measured distance.
-        if route_distance_km is None:
-            return "same_district"
-        return "nearby" if is_nearby else "same_district"
-    return "needs_location"
+    if not source or not destination:
+        return "needs_location"
+
+    # Same-district orders require an actual, plausible warehouse-to-customer
+    # distance. Missing, negative, non-finite, or implausible values must not
+    # silently become a Local Hub route.
+    try:
+        distance = float(route_distance_km)
+    except (TypeError, ValueError):
+        return "needs_location"
+    if not isfinite(distance) or distance < 0 or distance > 1000:
+        return "needs_location"
+
+    try:
+        threshold = float(threshold_km)
+    except (TypeError, ValueError):
+        threshold = 15.0
+    if not isfinite(threshold) or threshold <= 0:
+        threshold = 15.0
+
+    # Whether direct delivery is configured controls available actions, not
+    # classification. At exactly 15 km the order remains Nearby.
+    return "nearby" if distance <= threshold else "same_district"
 
 
 def farmer_receipts_quality_approved(receipts: list[Dict[str, Any]]) -> bool:
