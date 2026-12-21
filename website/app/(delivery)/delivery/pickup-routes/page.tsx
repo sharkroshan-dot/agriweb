@@ -591,7 +591,19 @@ export default function DeliveryPickupRoutesPage() {
         totalAmount: orders.reduce((sum:number,order:any)=>sum+Number(order.totalAmount||0),0),
         allDelivered: orders.length>0 && completed.length===orders.length,
       };
-    }).sort((a:any,b:any)=>String(a.deliveryDate||"").localeCompare(String(b.deliveryDate||"")));
+    }).sort((a:any,b:any)=>{
+      // Put groups that still need a delivery partner action at the top.
+      // Mixed groups (some portions started, some not) stay at the top until
+      // every remaining portion has been started. Completed groups go last.
+      const priority = (group:any) =>
+        group.pendingStart.length > 0 ? 0 :
+        group.inProgress.length > 0 ? 1 :
+        group.allDelivered ? 2 : 1;
+      const priorityDifference = priority(a) - priority(b);
+      if (priorityDifference !== 0) return priorityDifference;
+      // Within each workflow priority, process the earliest delivery date first.
+      return String(a.deliveryDate||"").localeCompare(String(b.deliveryDate||""));
+    });
   }, [b2bDeliveries]);
 
   // Keep unfinished routes from earlier days visible while viewing Today so a
