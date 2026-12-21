@@ -5232,7 +5232,7 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
             "productName": order.get("productName") or order.get("name") or "B2B order",
             "quantityKg": order.get("receivedQuantityKg") or order.get("packedQuantityKg") or order.get("quantityKg") or order.get("quantity"),
             "businessName": order.get("businessName") or order.get("buyerName") or order.get("organizationName") or "Business buyer",
-            "deliveryAddress": order.get("deliveryAddress") or order.get("businessAddress") or order.get("shippingAddress") or order.get("deliveryLocation") or {},
+            "deliveryAddress": order.get("deliveryAddress") or order.get("shippingAddress") or order.get("businessAddress") or order.get("deliveryLocation") or {},
             "deliveryNotes": order.get("deliveryNotes") or "",
             "finalDeliveryAssignedAt": order.get("finalDeliveryAssignedAt"),
             "finalDeliveryStartedAt": order.get("finalDeliveryStartedAt"),
