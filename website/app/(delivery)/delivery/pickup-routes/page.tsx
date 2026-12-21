@@ -449,7 +449,6 @@ export default function DeliveryPickupRoutesPage() {
   const [partnerApproximateLocation, setPartnerApproximateLocation] = useState<{lat:number;lng:number;accuracy:number;timestamp:number} | null>(null);
   const [sourceNavigationOpened, setSourceNavigationOpened] = useState(false);
   const [sourceGpsCheckBusy, setSourceGpsCheckBusy] = useState(false);
-  const [partnerLocationRequestBusy, setPartnerLocationRequestBusy] = useState(false);
   const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
   const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
   const lastWarehouseLocationSentAt = useRef(0);
@@ -960,23 +959,27 @@ export default function DeliveryPickupRoutesPage() {
     ? [getMapPointForWarehouse(previousCompletedStop?.stop || selectedSourceWarehouse,"source"),
        getMapPointForWarehouse(activeOperationStop.stop,"destination")].filter(Boolean) as {lat:number;lng:number}[]
     : [];
-  const selectedWarehouseRouteDisplayPoints = sourceCollectionPending
-    ? (livePartnerRoutePoint && sourceWarehouseRoutePoint
-        ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
-        // If the device only has coarse GPS, still draw the actual warehouse
-        // itinerary (source → destination stops) instead of a one-pin map.
-        : fullWarehouseRouteDisplayPoints.length > 1
-          ? fullWarehouseRouteDisplayPoints
+  const selectedWarehouseRouteDisplayPoints = activeLegInTransit
+    ? (livePartnerRoutePoint && activeLegPoints.length === 2
+        ? [livePartnerRoutePoint, activeLegPoints[1]]
+        : activeLegPoints)
+    : sourceCollectionPending
+      ? (livePartnerRoutePoint && sourceWarehouseRoutePoint
+          ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
           : sourceWarehouseRoutePoint ? [sourceWarehouseRoutePoint] : [])
-    : activeLegInTransit
-      ? (livePartnerRoutePoint && activeLegPoints.length===2
-          ? [livePartnerRoutePoint,activeLegPoints[1]]
-          : activeLegPoints)
-      : (plannedNextLegPoints.length===2
-          ? plannedNextLegPoints
-          : fullWarehouseRouteDisplayPoints.length>1
-            ? fullWarehouseRouteDisplayPoints
-            : [sourceWarehouseRoutePoint,firstDestinationRoutePoint].filter(Boolean));
+      : activeOperationCollected.length > 0
+        ? (plannedNextLegPoints.length === 2
+            ? plannedNextLegPoints
+            : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean))
+        : activeOperationStop?.arrived?.length > 0
+          // The partner has already reached this stop. Keep the current live
+          // marker and destination visible without drawing a misleading route.
+          ? [livePartnerRoutePoint, getMapPointForWarehouse(activeOperationStop.stop, "destination")].filter(Boolean) as {lat:number;lng:number}[]
+          : (plannedNextLegPoints.length === 2
+              ? plannedNextLegPoints
+              : fullWarehouseRouteDisplayPoints.length > 1
+                ? fullWarehouseRouteDisplayPoints
+                : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean));
   const locationMarker = partnerLiveLocation
     ? {
         id:"warehouse-partner-live",
@@ -1179,19 +1182,23 @@ export default function DeliveryPickupRoutesPage() {
     if (routeView !== "transfers" || !warehouseTransfers.length) {
       setPartnerLiveLocation(null);
       setPartnerApproximateLocation(null);
-      setPartnerLocationStatus("Open an active warehouse transfer route to start GPS tracking");
+      setPartnerLocationStatus("Live location tracking starts automatically when a warehouse transfer route is open");
       return;
     }
     if (!navigator.geolocation) {
       setPartnerLiveLocation(null);
       setPartnerApproximateLocation(null);
-      setPartnerLocationStatus("This browser does not support GPS location");
+      setPartnerLocationStatus("This browser does not support automatic device location");
       return;
     }
+
+    let cancelled = false;
     setPartnerLiveLocation(null);
     setPartnerApproximateLocation(null);
-    setPartnerLocationStatus("Requesting a fresh device location…");
-    const watch = navigator.geolocation.watchPosition(position => {
+    setPartnerLocationStatus("Automatically locating your device…");
+
+    const acceptDevicePosition = (position: GeolocationPosition) => {
+      if (cancelled) return;
       const timestamp = Number(position.timestamp);
       const ageMs = Date.now() - timestamp;
       const accuracy = Number(position.coords.accuracy);
@@ -1200,49 +1207,90 @@ export default function DeliveryPickupRoutesPage() {
         lng: Number(position.coords.longitude),
         accuracy,
       };
-      if (!isPlausibleWarehousePoint(point)) {
-        setPartnerLiveLocation(null);
-        setPartnerApproximateLocation(null);
-        setPartnerLocationStatus("GPS returned an invalid location. Waiting for a new fix.");
+      if (!isPlausibleWarehousePoint(point) || !Number.isFinite(timestamp) ||
+          ageMs < -5000 || ageMs > 120000 || !Number.isFinite(accuracy) ||
+          accuracy <= 0 || accuracy > 50000) {
+        setPartnerLocationStatus("Waiting for a valid current device location…");
         return;
       }
-      if (!Number.isFinite(timestamp) || ageMs < -5000 || ageMs > 30000 ||
-          !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 50000) {
+
+      const currentPoint = { ...point, timestamp };
+      setPartnerApproximateLocation(currentPoint);
+      if (accuracy <= 150) {
+        setPartnerLiveLocation(currentPoint);
+        setPartnerLocationStatus(`Live GPS active · ±${Math.round(accuracy)} m`);
+      } else {
         setPartnerLiveLocation(null);
-        setPartnerApproximateLocation(null);
-        setPartnerLocationStatus("GPS fix is stale or too imprecise. Waiting for a new position…");
-        return;
+        setPartnerLocationStatus(`Approximate live location · ±${Math.round(accuracy)} m. Collection confirmation requires accuracy within 150 m.`);
       }
-      const freshPoint = { ...point, timestamp };
-      // Show a fresh coarse device position on the map, but label it as
-      // approximate. It must never be used to confirm a warehouse collection.
-      setPartnerApproximateLocation(freshPoint);
-      if (accuracy > 150) {
-        setPartnerLiveLocation(null);
-        setPartnerLocationStatus(`Approximate GPS only · ±${Math.round(accuracy)} m. Need a fix within 150 m to confirm collection.`);
-        return;
+
+      // Persist both precise and coarse readings with their accuracy. The API
+      // stores the accuracy value; source collection still rejects readings
+      // above 150 m on the server.
+      if (Date.now() - lastWarehouseLocationSentAt.current >= 15000) {
+        lastWarehouseLocationSentAt.current = Date.now();
+        void api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
+          params: { latitude: currentPoint.lat, longitude: currentPoint.lng, accuracy: currentPoint.accuracy },
+        }).catch((error: any) => console.warn("Unable to sync live transfer location", error));
       }
-      setPartnerLiveLocation(freshPoint);
-      setPartnerLocationStatus(`Live GPS active · ±${Math.round(accuracy)} m`);
-      if (Date.now() - lastWarehouseLocationSentAt.current < 15000) return;
-      lastWarehouseLocationSentAt.current = Date.now();
-      void api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
-        params: { latitude: freshPoint.lat, longitude: freshPoint.lng, accuracy: freshPoint.accuracy },
-      }).catch((error: any) => console.warn("Unable to sync live transfer location", error));
-    }, error => {
-      // A failed background watch must not erase a location obtained by the
-      // explicit user action. The freshness timer below removes stale markers.
+    };
+
+    const reportLocationError = (error: GeolocationPositionError) => {
+      if (cancelled) return;
       const message = error.code === 1
-        ? "Location permission denied — allow location access in Edge site permissions"
+        ? "Location permission is blocked. Allow location for localhost in Edge to display your live position automatically."
         : error.code === 2
-          ? "Device location unavailable — try Get Current Location or check Windows Location Services"
+          ? "Windows could not determine a device location. Check Windows Location Services."
           : error.code === 3
-            ? "Background GPS timed out — use Get Current Location to retry"
-            : "Background GPS update failed — use Get Current Location to retry";
+            ? "Device location is taking longer than expected. Waiting for the next automatic location update…"
+            : "Device location is unavailable. Waiting for the next automatic update…";
       setPartnerLocationStatus(message);
-      console.warn("Live location unavailable", {code:error.code,message:error.message});
-    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
-    return () => navigator.geolocation.clearWatch(watch);
+      console.warn("Automatic device location update unavailable", { code: error.code, message: error.message });
+    };
+
+    // Request an initial position automatically when this route view opens.
+    // If Windows has no GPS hardware, fall back to its network-based location.
+    navigator.geolocation.getCurrentPosition(
+      acceptDevicePosition,
+      error => {
+        if (cancelled) return;
+        if (error.code === 1) {
+          reportLocationError(error);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          acceptDevicePosition,
+          reportLocationError,
+          { enableHighAccuracy: false, maximumAge: 30000, timeout: 30000 }
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 18000 }
+    );
+
+    // Keep the device position updated automatically as the partner moves.
+    // Use the platform's best available location provider so desktops without
+    // a dedicated GPS chip can still supply a coarse live marker.
+    const watch = navigator.geolocation.watchPosition(
+      acceptDevicePosition,
+      error => {
+        if (cancelled) return;
+        if (error.code === 1) {
+          reportLocationError(error);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          acceptDevicePosition,
+          reportLocationError,
+          { enableHighAccuracy: false, maximumAge: 30000, timeout: 30000 }
+        );
+      },
+      { enableHighAccuracy: false, maximumAge: 5000, timeout: 30000 }
+    );
+
+    return () => {
+      cancelled = true;
+      navigator.geolocation.clearWatch(watch);
+    };
   }, [routeView, warehouseTransfers.length]);
 
   // Precise and approximate device positions both expire after 30 seconds.
@@ -1376,100 +1424,6 @@ export default function DeliveryPickupRoutesPage() {
         : status === "started"
           ? `Started transfer for all ${succeeded} eligible order(s) from this warehouse.`
           : `Recorded destination arrival for all ${succeeded} eligible order(s) from this warehouse.`);
-    }
-  };
-
-  const requestPartnerLocation = async () => {
-    if (partnerLocationRequestBusy || !navigator.geolocation) {
-      if (!navigator.geolocation) {
-        const message = "This browser does not expose device location. Enable location services in Windows and allow location access for localhost in Edge.";
-        setPartnerLocationStatus(message);
-        toast.error(message);
-      }
-      return;
-    }
-
-    setPartnerLocationRequestBusy(true);
-    setPartnerLocationStatus("Requesting your current device location…");
-    const getPosition = (options: PositionOptions) =>
-      new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, options);
-      });
-
-    try {
-      let position: GeolocationPosition;
-      try {
-        // First request a fresh precise location. This is the best result for
-        // collection verification when the computer has GPS/location hardware.
-        position = await getPosition({
-          enableHighAccuracy: true,
-          maximumAge: 0,
-          timeout: 18000,
-        });
-      } catch (preciseError: any) {
-        if (preciseError?.code === 1) throw preciseError;
-        // Some Windows desktops expose only a network/coarse location. Ask
-        // once without the high-accuracy requirement so the map can still
-        // show an explicitly approximate YOU marker.
-        position = await getPosition({
-          enableHighAccuracy: false,
-          maximumAge: 0,
-          timeout: 20000,
-        });
-      }
-
-      const timestamp = Number(position.timestamp);
-      const ageMs = Date.now() - timestamp;
-      const accuracy = Number(position.coords.accuracy);
-      const point = {
-        lat: Number(position.coords.latitude),
-        lng: Number(position.coords.longitude),
-        accuracy,
-        timestamp,
-      };
-      if (!isPlausibleWarehousePoint(point) || !Number.isFinite(timestamp) ||
-          ageMs < -5000 || ageMs > 120000 || !Number.isFinite(accuracy) ||
-          accuracy <= 0 || accuracy > 50000) {
-        throw new Error("The device returned an invalid or stale location. Check Windows Location Services and try again.");
-      }
-
-      setPartnerApproximateLocation(point);
-      if (accuracy <= 150) {
-        setPartnerLiveLocation(point);
-        setPartnerLocationStatus(`Live GPS active · ±${Math.round(accuracy)} m`);
-      } else {
-        setPartnerLiveLocation(null);
-        setPartnerLocationStatus(`Approximate current location shown on map · ±${Math.round(accuracy)} m. Precise GPS is still required to confirm collection.`);
-      }
-
-      // Keep the authenticated partner's last location available to the
-      // backend. Coarse readings are tagged with their accuracy and can never
-      // pass the backend's 150 m source-collection requirement.
-      await api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
-        params: {
-          latitude: point.lat,
-          longitude: point.lng,
-          accuracy: point.accuracy,
-        },
-      });
-
-      toast.success(
-        accuracy <= 150
-          ? "Your current GPS location is shown on the map."
-          : `Approximate location shown on the map (±${Math.round(accuracy)} m). Collection needs accuracy within 150 m.`
-      );
-    } catch (error: any) {
-      const message = error?.code === 1
-        ? "Location permission is blocked. In Edge, allow Location for localhost and enable Windows Location Services."
-        : error?.code === 2
-          ? "Windows or the device could not determine your location. Turn on Windows Location Services, then retry."
-          : error?.code === 3
-            ? "Location request timed out. Keep the browser open and retry from an area with better GPS reception."
-            : error?.response?.data?.detail || error?.message || "Could not get your current location.";
-      setPartnerLocationStatus(message);
-      toast.error(message);
-    } finally {
-      setPartnerLocationRequestBusy(false);
     }
   };
 
@@ -1973,8 +1927,14 @@ export default function DeliveryPickupRoutesPage() {
           <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-xl font-bold"><Truck className="h-6 w-6 text-emerald-700"/>Warehouse Transfer Routes</h2><p className="text-sm text-slate-600">Collect at the source warehouse, then visit the assigned destination warehouses.</p></div><div className="flex gap-2"><Badge className={partnerLiveLocation?"bg-emerald-100 text-emerald-800":"bg-slate-100 text-slate-600"}>{partnerLiveLocation?"Live GPS active":partnerApproximateLocation?"Approximate GPS":"GPS unavailable"}</Badge><Button variant="outline" size="sm" onClick={()=>void warehouseTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,0.8fr)]">
             <Card className="flex h-full min-h-0 flex-col overflow-hidden"><CardHeader className="shrink-0 border-b bg-slate-50 py-3"><div className="flex items-center justify-between gap-3"><div><CardTitle className="text-base">Live 4-wheeler driving route</CardTitle><p className="mt-1 text-xs text-slate-500">{activeLegInTransit
-                ? (partnerLiveLocation ? "Car route · verified current GPS to active destination warehouse" : partnerApproximateLocation ? "Car route · approximate device location to active destination warehouse" : "Car route · active destination warehouse")
-                : (partnerLiveLocation ? "Car route · live GPS → source warehouse → ordered destination warehouses" : partnerApproximateLocation ? "Car route · approximate device location → source warehouse → ordered destination warehouses" : "Car route · source warehouse → ordered destination warehouses")}</p></div>{selectedWarehouseRouteOpenUrl && <a href={selectedWarehouseRouteOpenUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-semibold text-emerald-700 hover:underline">Open in Maps</a>}</div></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
+                ? "Timeline: current device location → active destination warehouse"
+                : sourceCollectionPending
+                  ? "Timeline: current device location → source warehouse"
+                  : activeOperationCollected.length > 0
+                    ? "Timeline: source warehouse → next destination warehouse"
+                    : activeOperationStop?.arrived?.length > 0
+                      ? "Timeline: arrived at destination · waiting for warehouse receipt"
+                      : "Timeline: source warehouse → ordered destination warehouses"}</p></div>{selectedWarehouseRouteOpenUrl && <a href={selectedWarehouseRouteOpenUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-semibold text-emerald-700 hover:underline">Open in Maps</a>}</div></CardHeader><CardContent className="flex min-h-0 flex-1 flex-col p-0"><div className="relative min-h-[420px] flex-1">
               <InteractiveMap
                 center={partnerLiveLocation
                   ? { lat: partnerLiveLocation.lat, lng: partnerLiveLocation.lng }
@@ -2030,17 +1990,6 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="space-y-2 rounded-xl border p-3">
                   <div className="flex items-start gap-2 text-sm"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500"/><span className="text-slate-600">Partner location</span><strong className="ml-auto max-w-[65%] text-right">{displayedPartnerLocation?"Live GPS ±"+Math.round(displayedPartnerLocation.accuracy)+" m · "+displayedPartnerLocation.lat.toFixed(5)+", "+displayedPartnerLocation.lng.toFixed(5):partnerApproximateLocation?"Approximate ±"+Math.round(partnerApproximateLocation.accuracy)+" m · "+partnerApproximateLocation.lat.toFixed(5)+", "+partnerApproximateLocation.lng.toFixed(5):partnerLocationStatus}</strong></div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-full border-emerald-300 text-emerald-800 hover:bg-emerald-50"
-                    disabled={partnerLocationRequestBusy}
-                    onClick={() => void requestPartnerLocation()}
-                  >
-                    <MapPin className="mr-2 h-4 w-4"/>
-                    {partnerLocationRequestBusy ? "Getting current location…" : "Get Current Location & Show on Map"}
-                  </Button>
                   <div className="flex items-center gap-2 text-sm"><Truck className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Current status</span><strong className="ml-auto text-right">{operationRouteComplete?(operationReceiptPendingCount>0?"Transport complete · "+operationReceiptPendingCount+" receipt(s) pending":"All destination receipts confirmed"):activeOperationInTransit.length?"In Transit · "+(activeOperationStop?.stop?.destinationWarehouseName||"Current destination"):activeOperationCollected.length?"Source collected · Ready to depart":activeOperationAssigned.length?"Awaiting source collection":operationArrivedCount?"Arrival recorded":"Awaiting transfer"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4 text-slate-500"/><span className="text-slate-600">Car route distance</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key&&warehouseRouteMetrics.distanceKm!=null?warehouseRouteMetrics.distanceKm.toFixed(1)+" km"+(warehouseRouteMetrics.source==="straight_line"?" (approx.)":warehouseRouteMetrics.source==="driving"?" (car route)":""):"Calculating route…"}</strong></div>
                   <div className="flex items-center gap-2 text-sm"><Clock className="h-4 w-4 text-slate-500"/><span className="text-slate-600">4-wheeler driving ETA</span><strong className="ml-auto text-right">{warehouseRouteMetrics.routeKey===selectedWarehouseRoute?.key?formatTravelMinutes(warehouseRouteMetrics.durationMinutes):"Calculating…"}</strong></div>
@@ -2052,7 +2001,7 @@ export default function DeliveryPickupRoutesPage() {
                   </div>
                   <p className="mt-1 text-sm font-semibold">{selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"Source warehouse not identified"}</p>
                   <p className="mt-1 text-xs text-slate-600">{sourceCollectionOrders.length} order(s) still awaiting collection · {operationCollectedCount} collected · {operationInTransitCount} in transit</p>
-                  <p className="mt-1 text-xs text-slate-600">{liveDistanceToSourceKm!==null?"Your verified GPS is "+liveDistanceToSourceKm.toFixed(1)+" km from the source.":approximateDistanceToSourceKm!==null?"Your approximate device location is "+approximateDistanceToSourceKm.toFixed(1)+" km from the source (±"+Math.round(partnerApproximateLocation!.accuracy)+" m accuracy).":"Waiting for current device location. Use Get Current Location to show your position and route to the source."}</p>
+                  <p className="mt-1 text-xs text-slate-600">{liveDistanceToSourceKm!==null?"Your verified GPS is "+liveDistanceToSourceKm.toFixed(1)+" km from the source.":approximateDistanceToSourceKm!==null?"Your approximate device location is "+approximateDistanceToSourceKm.toFixed(1)+" km from the source (±"+Math.round(partnerApproximateLocation!.accuracy)+" m accuracy).":"Waiting for automatic device location. Your route will update when the device position is available."}</p>
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between"><p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-red-600"/>Destination Stops</p><Badge variant="outline">{operationDestinationStops.length} stops</Badge></div>
