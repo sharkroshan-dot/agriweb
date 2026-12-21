@@ -4397,14 +4397,17 @@ async def list_b2b_warehouse_fulfillment(current_user: dict = Depends(get_curren
     # of every business order.
     if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Warehouse staff access required")
-    statuses = [ORDER_READY_FOR_PICKUP, ORDER_PICKED_UP, ORDER_WAREHOUSE_RECEIVED, ORDER_TRANSFER_IN_TRANSIT, ORDER_DESTINATION_RECEIVED, ORDER_IN_TRANSIT, ORDER_DELIVERED]
+    # Consolidation can be saved as the warehouse fulfillment stage while the
+    # primary B2B status remains destination-received (or is normalized to
+    # "consolidated"). Keep both representations in the final-delivery queue.
+    statuses = [ORDER_READY_FOR_PICKUP, ORDER_PICKED_UP, ORDER_WAREHOUSE_RECEIVED, ORDER_TRANSFER_IN_TRANSIT, ORDER_DESTINATION_RECEIVED, ORDER_IN_TRANSIT, ORDER_DELIVERED, "consolidated", "ready_for_business_delivery"]
     orders = await order_repo.find_many({
         "$and": [
             {"deletedAt": None},
             {"$or": [
                 {"status": {"$in": statuses}},
                 {"warehouseCollectionStatus": {"$in": ["collected", "departed_farm", "arrived_warehouse", "warehouse_arrived"]}},
-                {"warehouseFulfillmentStage": {"$in": ["collected", "collection_departed", "warehouse_arrived"]}},
+                {"warehouseFulfillmentStage": {"$in": ["collected", "collection_departed", "warehouse_arrived", "consolidated", "ready_for_business_delivery"]}},
             ]},
         ]
     }, sort=[("updatedAt", -1)], limit=500)
@@ -4501,7 +4504,7 @@ async def list_b2b_warehouse_fulfillment(current_user: dict = Depends(get_curren
         order for order in orders
         if str(order.get("status") or "") in statuses
         or str(order.get("warehouseCollectionStatus") or "").lower() in ("collected", "departed_farm", "arrived_warehouse", "warehouse_arrived")
-        or str(order.get("warehouseFulfillmentStage") or "").lower() in ("collected", "collection_departed", "warehouse_arrived")
+        or str(order.get("warehouseFulfillmentStage") or "").lower() in ("collected", "collection_departed", "warehouse_arrived", "consolidated", "ready_for_business_delivery")
     ]
 
     # Warehouse queue ownership is stage-based. Farm pickup is district-scoped:
