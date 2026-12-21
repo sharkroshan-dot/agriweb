@@ -362,6 +362,53 @@ function dispatchQuantitySummary(item: any) {
   return "—";
 }
 
+function dispatchOrderAddress(item: any): string {
+  const value =
+    item?.deliveryAddress ||
+    item?.shippingAddress ||
+    item?.customerAddress ||
+    item?.deliveryDetails?.address ||
+    item?.shippingDetails?.address ||
+    item?.customer?.deliveryAddress ||
+    item?.customer?.address ||
+    item?.order?.deliveryAddress ||
+    item?.order?.shippingAddress ||
+    item?.address;
+  if (typeof value === "string") return value.trim() || "Delivery address not provided";
+  if (!value || typeof value !== "object") return "Delivery address not provided";
+
+  const nested = value.address && typeof value.address === "object" ? value.address : {};
+  const location = value.location && typeof value.location === "object" ? value.location : {};
+  const parts = [
+    value.addressLine1, value.addressLine2, value.houseNumber, value.street,
+    typeof value.address === "string" ? value.address : "",
+    value.landmark, value.locality, value.village, value.taluk, value.town,
+    value.city, value.district || value.districtName, value.state,
+    value.postalCode || value.pincode,
+    nested.addressLine1, nested.addressLine2, nested.street, nested.landmark,
+    nested.locality, nested.city, nested.district, nested.state, nested.postalCode,
+    location.locality, location.city, location.district,
+  ].map((part) => String(part || "").trim()).filter(Boolean);
+  return [...new Set(parts)].join(", ") || "Delivery address not provided";
+}
+
+function dispatchOrderContact(item: any): string {
+  const customer = item?.customer || item?.buyer || item?.user || {};
+  const value =
+    item?.customerPhone || item?.buyerPhone || item?.phoneNumber ||
+    item?.mobileNumber || item?.contactNumber || item?.deliveryPhone ||
+    item?.phone || customer.phoneNumber || customer.mobileNumber ||
+    customer.phone || customer.mobile || item?.order?.customerPhone ||
+    item?.order?.phoneNumber;
+  return value ? String(value) : "Not provided";
+}
+
+function dispatchOrderDistance(item: any): string {
+  const raw = item?.routeDistanceKm ?? item?.deliveryDistanceKm ?? item?.distanceKm;
+  const value = raw === null || raw === undefined || raw === "" ? Number.NaN : Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 1000 ? `${value.toFixed(1)} km` : "Not calculated";
+}
+
 function normalizeFarmer(item: any) {
   const stage = farmerStage(item);
   return {
@@ -413,6 +460,10 @@ export default function FulfillmentDispatchPage() {
   const [activeStage, setActiveStage] = useState<Stage | "all">("all");
   const [activeRoute, setActiveRoute] = useState<RouteKey | "all">("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // The inspected row is independent from bulk selection. Keep a snapshot so
+  // the Operation Panel remains stable while polling or filters change rows.
+  const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
+  const [inspectedOrderSnapshot, setInspectedOrderSnapshot] = useState<any | null>(null);
   // Keep selected order records even when route/search filters or polling change the visible rows.
   const [selectedOrderSnapshots, setSelectedOrderSnapshots] = useState<Record<string, any>>({});
   const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
@@ -493,6 +544,17 @@ export default function FulfillmentDispatchPage() {
   }, [orders, search, activeStage, activeRoute, activeSource]);
 
   const selectedRows = selectedIds.map((key) => orders.find((row: any) => row.source + ":" + row.id === key) || selectedOrderSnapshots[key]).filter(Boolean);
+  const inspectedOrder = inspectedOrderId
+    ? orders.find((row: any) => row.source + ":" + row.id === inspectedOrderId) ||
+      (inspectedOrderSnapshot && inspectedOrderSnapshot.source + ":" + inspectedOrderSnapshot.id === inspectedOrderId
+        ? inspectedOrderSnapshot
+        : null)
+    : null;
+  useEffect(() => {
+    if (!inspectedOrderId) return;
+    const refreshedOrder = orders.find((row: any) => row.source + ":" + row.id === inspectedOrderId);
+    if (refreshedOrder) setInspectedOrderSnapshot(refreshedOrder);
+  }, [orders, inspectedOrderId]);
   useEffect(() => {
     if (!orders.length || !selectedIds.length) return;
     setSelectedOrderSnapshots((current) => {
@@ -955,7 +1017,7 @@ export default function FulfillmentDispatchPage() {
           <Card className="min-w-0 overflow-hidden">
             <CardContent className="space-y-3 p-4">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div><div className="flex items-center gap-2"><h2 className="text-lg font-bold text-slate-900">Orders ({filtered.length})</h2>{activeRoute !== "all" && <Badge variant="outline">{ROUTES.find((x) => x.key === activeRoute)?.label}</Badge>}</div><p className="mt-1 text-xs text-slate-500">Select one or more orders to load the matching route operations.</p></div>
+                <div><div className="flex items-center gap-2"><h2 className="text-lg font-bold text-slate-900">Orders ({filtered.length})</h2>{activeRoute !== "all" && <Badge variant="outline">{ROUTES.find((x) => x.key === activeRoute)?.label}</Badge>}</div><p className="mt-1 text-xs text-slate-500">Click an order row to inspect it; use its checkbox for bulk selection.</p></div>
                 <div className="flex min-w-0 items-center gap-2"><div className="relative min-w-0 flex-1 sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order, customer, product..." className="pl-9"/></div><Button variant="outline" size="sm" onClick={() => {setSearch("");setSelectedIds([]);setSelectedOrderSnapshots({});}}>Clear</Button></div>
               </div>
               {filtered.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><Package className="mx-auto h-9 w-9 text-slate-300"/><p className="mt-2 font-semibold text-slate-700">No orders in this route group</p><p className="mt-1 text-xs text-slate-500">Choose another route group or clear the search.</p></div> : (
@@ -969,8 +1031,24 @@ export default function FulfillmentDispatchPage() {
                       {filtered.map((row: any) => {
                         const key = row.source + ":" + row.id;
                         const checked = selectedIds.includes(key);
-                        return <tr key={key} onClick={() => toggleOrder(key, !checked, row)} aria-selected={checked} className={`cursor-pointer ${checked ? "bg-emerald-50/70" : "bg-white hover:bg-slate-50"}`}>
-                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><button type="button" role="checkbox" aria-label={`Select order ${row.orderNumber}`} aria-checked={checked} onClick={() => toggleOrder(key, !checked, row)} className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500 ${checked ? "border-emerald-700 bg-emerald-600 text-white" : "border-slate-400 bg-white text-emerald-700 hover:border-emerald-600"}`}>{checked ? "✓" : ""}</button></td>
+                        const inspected = inspectedOrderId === key;
+                        return <tr
+                          key={key}
+                          tabIndex={0}
+                          aria-selected={checked}
+                          aria-label={`View details for order ${row.orderNumber}`}
+                          data-inspected={inspected ? "true" : undefined}
+                          onClick={() => { setInspectedOrderId(key); setInspectedOrderSnapshot(row); }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              setInspectedOrderId(key);
+                              setInspectedOrderSnapshot(row);
+                            }
+                          }}
+                          className={`cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${checked ? "bg-emerald-50/70" : inspected ? "bg-sky-50/80" : "bg-white hover:bg-slate-50"}`}
+                        >
+                          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><button type="button" role="checkbox" aria-label={`Select order ${row.orderNumber}`} aria-checked={checked} onClick={(event) => { event.stopPropagation(); toggleOrder(key, !checked, row); }} className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500 ${checked ? "border-emerald-700 bg-emerald-600 text-white" : "border-slate-400 bg-white text-emerald-700 hover:border-emerald-600"}`}>{checked ? "✓" : ""}</button></td>
                           <td className="whitespace-nowrap px-3 py-3 font-semibold text-emerald-900">{row.orderNumber}</td>
                           <td className="px-3 py-3"><Badge className={row.source === "farmer" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-blue-200 bg-blue-50 text-blue-800"}>{row.source === "farmer" ? "Farmer" : "Warehouse"}</Badge></td>
                           <td className="px-3 py-3"><div className="min-w-[125px]"><p className="font-semibold text-slate-800">{row.customerName}</p><p className="mt-0.5 text-[11px] capitalize text-slate-500">{row.buyerType}</p></div></td><td className="px-3 py-3"><div className="min-w-[120px] max-w-[220px]"><p className="whitespace-normal font-medium leading-5 text-slate-800">{row.itemSummary}</p>{Array.isArray(row.items) && row.items.length > 1 && <p className="mt-0.5 text-[11px] text-slate-500">{row.items.length} products in this order</p>}</div></td><td className="whitespace-nowrap px-3 py-3">{row.quantitySummary}</td>
@@ -987,9 +1065,9 @@ export default function FulfillmentDispatchPage() {
                               {stageMeta[row.stage as Stage].label}
                             </span>
                           </td>
-                          <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
+                          <td className="px-3 py-3 align-middle">
                             {(row.source === "warehouse" || row.source === "farmer") && row.route === "same_district" && row.stage === "to_route" ? (
-                              <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => void openSameDistrictTransfer(row)}>
+                              <Button type="button" size="sm" variant="outline" className="whitespace-nowrap border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={(event) => { event.stopPropagation(); void openSameDistrictTransfer(row); }}>
                                 Auto-Match Local Hub
                               </Button>
                             ) : row.stage === "to_receive" ? (
@@ -1012,12 +1090,91 @@ export default function FulfillmentDispatchPage() {
 
           <Card className="min-w-0 w-full overflow-hidden self-start border-emerald-200 shadow-sm">
             <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-emerald-800 to-emerald-700 px-4 py-5 text-white">
-              <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-white/15 p-2.5"><Truck className="h-6 w-6"/></div><div className="min-w-0"><h2 className="text-xl font-bold leading-tight">Operations</h2><p className="mt-1 text-xs text-emerald-50">{selectedRows.length ? "Review and process selected orders" : "Process selected orders for dispatch"}</p></div></div>
+              <div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-white/15 p-2.5"><Truck className="h-6 w-6"/></div><div className="min-w-0"><h2 className="text-xl font-bold leading-tight">Operations</h2><p className="mt-1 text-xs text-emerald-50">{selectedRows.length ? "Review and process selected orders" : inspectedOrder ? `Inspecting ${inspectedOrder.orderNumber}` : "Click an order row to inspect its details"}</p></div></div>
               {selectedRows.length ? <div className="flex items-center gap-2"><Badge className="border-white/20 bg-white text-emerald-900">{selectedRows.length} Selected</Badge><Button type="button" size="sm" variant="outline" onClick={() => {setSelectedIds([]);setSelectedOrderSnapshots({});}} className="shrink-0 border-white/50 bg-white text-emerald-900 hover:bg-emerald-50"><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Clear</Button></div> : <Badge className="shrink-0 border-white/20 bg-white px-3 py-1.5 text-sm font-semibold text-emerald-900">0 Selected</Badge>}
             </div>
             <CardContent className="space-y-4 p-4">
+              {inspectedOrder && (
+                <section className="overflow-hidden rounded-xl border border-sky-200 bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50 px-3.5 py-3">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Package className="h-4 w-4 shrink-0 text-sky-700" />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900">Order Details</h3>
+                        <p className="break-all text-xs text-slate-600">{inspectedOrder.orderNumber}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge className="border-sky-200 bg-white text-sky-800">Preview only</Badge>
+                      {selectedIds.includes(inspectedOrder.source + ":" + inspectedOrder.id) && (
+                        <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Selected</Badge>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-3 p-3.5">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Customer / Buyer</p>
+                        <p className="mt-1 break-words text-sm font-semibold text-slate-900">{inspectedOrder.customerName || "Customer details unavailable"}</p>
+                        <p className="mt-0.5 text-xs text-slate-500">{inspectedOrder.buyerType || (inspectedOrder.source === "farmer" ? "Farmer order" : "Customer order")}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Contact</p>
+                        <p className="mt-1 break-words text-sm font-medium text-slate-800">{dispatchOrderContact(inspectedOrder)}</p>
+                      </div>
+                      <div className="min-w-0 sm:col-span-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Delivery Address</p>
+                        <p className="mt-1 break-words text-sm leading-5 text-slate-800">{dispatchOrderAddress(inspectedOrder)}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Locality / City</p>
+                        <p className="mt-1 break-words text-sm text-slate-800">{inspectedOrder.deliveryLocality || inspectedOrder.locality || inspectedOrder.deliveryAddress?.locality || inspectedOrder.deliveryAddress?.city || "Not provided"}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Delivery District</p>
+                        <p className="mt-1 break-words text-sm text-slate-800">{inspectedOrder.deliveryDistrict || inspectedOrder.destinationDistrict || inspectedOrder.customerDistrict || inspectedOrder.district || "Not provided"}</p>
+                      </div>
+                    </div>
+
+                    <div className="overflow-hidden rounded-lg border border-slate-200">
+                      <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-2">
+                        <h4 className="text-xs font-bold text-slate-800">Products in this order</h4>
+                        <span className="text-[10px] text-slate-500">{inspectedOrder.items?.length || 1} item(s)</span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {(Array.isArray(inspectedOrder.items) && inspectedOrder.items.length ? inspectedOrder.items : [{
+                          productName: inspectedOrder.productName || inspectedOrder.itemSummary,
+                          quantity: inspectedOrder.quantity ?? inspectedOrder.totalQuantity,
+                          unit: inspectedOrder.unit || "",
+                        }]).map((item: any, index: number) => (
+                          <div key={item.productId || item.product_id || item.id || index} className="flex items-start justify-between gap-3 px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="break-words text-xs font-semibold text-slate-800">{item.productName || item.name || "Product"}</p>
+                              {item.farmerName || item.sellerName ? <p className="mt-0.5 text-[10px] text-slate-500">{item.farmerName || item.sellerName}</p> : null}
+                            </div>
+                            <p className="shrink-0 text-xs font-medium text-slate-700">{item.quantity ?? item.packedQuantity ?? item.allocatedQuantityKg ?? "—"} {item.unit || ""}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="overflow-hidden rounded-lg border border-slate-200">
+                      <div className="flex items-center gap-2 bg-slate-50 px-3 py-2"><Route className="h-3.5 w-3.5 text-slate-600"/><h4 className="text-xs font-bold text-slate-800">Route &amp; Dispatch</h4></div>
+                      <dl className="grid gap-x-3 sm:grid-cols-2">
+                        <div className="px-3 py-2"><dt className="text-[10px] text-slate-500">Route Type</dt><dd className="mt-0.5 text-xs font-semibold text-slate-800">{routeOperations[inspectedOrder.route as RouteKey]?.title || "Route review required"}</dd></div>
+                        <div className="px-3 py-2"><dt className="text-[10px] text-slate-500">Distance</dt><dd className="mt-0.5 text-xs font-semibold text-slate-800">{dispatchOrderDistance(inspectedOrder)}</dd></div>
+                        <div className="px-3 py-2"><dt className="text-[10px] text-slate-500">Destination Warehouse</dt><dd className="mt-0.5 break-words text-xs font-semibold text-slate-800">{inspectedOrder.destinationGroup || "Not assigned"}</dd></div>
+                        <div className="px-3 py-2"><dt className="text-[10px] text-slate-500">Assigned Partner</dt><dd className="mt-0.5 break-words text-xs font-semibold text-slate-800">{inspectedOrder.assignedPartnerName || "Not assigned"}{inspectedOrder.assignedPartnerVehicle ? ` · ${inspectedOrder.assignedPartnerVehicle}` : ""}</dd></div>
+                        <div className="px-3 py-2"><dt className="text-[10px] text-slate-500">Current Status</dt><dd className="mt-0.5 text-xs font-semibold text-slate-800">{stageMeta[inspectedOrder.stage as Stage]?.label || inspectedOrder.currentStatus || "Unknown"}</dd></div>
+                        <div className="px-3 py-2"><dt className="text-[10px] text-slate-500">Next Step</dt><dd className="mt-0.5 break-words text-xs font-semibold text-slate-800">{routeOperations[inspectedOrder.route as RouteKey]?.steps?.[0] || "Review order details"}</dd></div>
+                      </dl>
+                    </div>
+                    <p className="text-[10px] leading-4 text-slate-500">Viewing this order does not select it. Use the checkbox in the table to include it in bulk processing.</p>
+                  </div>
+                </section>
+              )}
               {selectedRows.length > 0 && <div className="flex items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50/80 p-3.5"><div className="rounded-lg bg-white p-2 text-emerald-700"><Truck className="h-5 w-5"/></div><div><p className="text-sm font-bold text-slate-900">Next Operation</p><p className="mt-1 text-sm leading-5 text-slate-700">{nextOperation}</p>{selectedRouteConfig && <p className="mt-1 text-xs leading-5 text-slate-500">{selectedRouteConfig.intro}</p>}</div></div>}
-              {!selectedRows.length ? (
+              {!selectedRows.length && !inspectedOrder ? (
                 <div className="flex min-h-[590px] flex-col justify-center gap-8 px-1 py-7">
                   <div className="mx-auto w-full max-w-sm text-center">
                     <div className="relative mx-auto mb-5 flex h-40 w-40 items-center justify-center rounded-full bg-emerald-50">
@@ -1036,7 +1193,7 @@ export default function FulfillmentDispatchPage() {
                     </div>
                   </section>
                 </div>
-              ) : (
+              ) : selectedRows.length > 0 ? (
                 <>
                   <section className="space-y-2.5"><div className="flex items-center justify-between"><h3 className="text-sm font-bold text-slate-900">Selected Orders</h3><Badge variant="secondary">{selectedRows.length}</Badge></div>
                     <div className="max-h-[260px] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
@@ -1233,7 +1390,7 @@ export default function FulfillmentDispatchPage() {
                   <Button type="button" className="h-12 w-full bg-emerald-700 text-sm font-semibold shadow-sm hover:bg-emerald-800" disabled={!canProcessSelection} onClick={processSelectedOrders}><Truck className="mr-2 h-4 w-4"/>{selectedRouteKey === "same_district" && selectedSources.length > 0 && selectedSources.every((source: Source) => source === "warehouse" || source === "farmer") && selectedStages[0] === "to_route" ? "Auto-Match Local Hubs & Assign Partners" : "Process Selected Orders"} ({selectedRows.length})<ArrowRight className="ml-2 h-4 w-4"/></Button>
                   <p className="text-center text-[11px] leading-4 text-slate-500">{selectedRouteKey === "same_district" && selectedStages[0] === "to_route" ? "Automatically groups orders by delivery Taluk and nearest eligible Local Hub, then opens pickup-partner assignment for each hub group." : "Opens the existing route-specific workflow with its backend validations."}</p>
                 </>
-              )}
+              ) : null}
             </CardContent>
           </Card>
         </div>
