@@ -683,17 +683,13 @@ class WarehouseFarmerReturnRequest(BaseModel):
 router = APIRouter()
 
 
-def _enforce_warehouse_operating_window(window: str) -> None:
-    """Enforce the daytime dispatch window for downstream warehouse transfers.
+def _allow_downstream_transfer_dispatch_anytime() -> None:
+    """Warehouse-to-warehouse and local-hub dispatches are available 24/7.
 
-    Farm pickup routes may be planned and assigned by warehouse managers at
-    any time. The 20:00-06:00 IST period is the intended farm collection shift,
-    not a restriction on creating or assigning the route in advance.
+    The former 06:00-20:00 IST restriction blocked valid transfers at night.
+    Farm pickup scheduling remains independent and is not changed here.
     """
-    now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    is_farm_pickup_window = now.hour >= 20 or now.hour < 6
-    if window == "downstream_transfer" and is_farm_pickup_window:
-        raise HTTPException(status_code=409, detail="Warehouse-to-warehouse and local-hub transfers can only be dispatched between 06:00 and 20:00 IST.")
+    return None
 
 
 async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) -> List[Dict[str, Any]]:
@@ -5073,7 +5069,7 @@ async def get_farmer_fulfillment_transfers(
             "farmerFulfillmentRouteType": route_type,
             "routeDecisionReason": order.get("routeDecisionReason"),
             "pickupSchedule": order.get("pickupSchedule") or {"timezone": "Asia/Kolkata", "start": "20:00", "end": "06:00"},
-            "downstreamTransferSchedule": order.get("downstreamTransferSchedule") or {"timezone": "Asia/Kolkata", "start": "06:00", "end": "20:00"},
+            "downstreamTransferSchedule": order.get("downstreamTransferSchedule") or {"timezone": "Asia/Kolkata", "start": "00:00", "end": "23:59", "availableAllDay": True},
             "currentWarehouseLocation": source_location,
             "sourceWarehouseLocation": order.get("sourceWarehouseLocation") or source_location,
             "destinationWarehouseLocation": order.get("destinationWarehouseLocation"),
@@ -6221,7 +6217,7 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
     """
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can dispatch farmer fulfillment")
-    _enforce_warehouse_operating_window("downstream_transfer")
+    _allow_downstream_transfer_dispatch_anytime()
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
@@ -8575,7 +8571,7 @@ async def dispatch_farmer_fulfillment_to_consolidation(
     """Dispatch one received/stored farmer-packed portion from its source warehouse to the consolidation warehouse."""
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can dispatch farmer fulfillment transfers")
-    _enforce_warehouse_operating_window("downstream_transfer")
+    _allow_downstream_transfer_dispatch_anytime()
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
