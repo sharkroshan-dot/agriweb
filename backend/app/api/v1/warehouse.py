@@ -15936,6 +15936,7 @@ async def resolve_same_district_local_hub_selection(
             "locality": locality or "Not provided",
             "district": delivery_district,
             "distanceKm": chosen["distanceKm"],
+            "distanceMethod": "straight_line_estimate",
             "matchMethod": match_method,
             "matchLabel": match_label,
         })
@@ -15989,6 +15990,30 @@ async def assign_same_district_local_hub_partner(
     partner_id = str(data.get("deliveryPartnerId") or "").strip()
     if not order_ids or not ObjectId.is_valid(partner_id):
         raise HTTPException(status_code=400, detail="Select at least one order and an approved transfer partner")
+    order_ids = list(dict.fromkeys(str(value or "").strip() for value in order_ids if str(value or "").strip()))
+    if len(order_ids) > 100 or any(not ObjectId.is_valid(value) for value in order_ids):
+        raise HTTPException(status_code=400, detail="Select between 1 and 100 valid customer orders")
+
+    # Re-run the automatic resolver at assignment time. The hub shown in the
+    # UI is only a preview; it must still be the selected order's valid
+    # Taluk/distance/capacity destination when the partner is assigned.
+    resolution = await resolve_same_district_local_hub_selection({"orderIds": order_ids}, current_user)
+    resolution_data = resolution.get("data") or {}
+    unresolved_rows = resolution_data.get("unresolvedOrders") or []
+    resolved_groups = resolution_data.get("groups") or []
+    resolved_order_ids = {
+        str(order.get("orderId") or "")
+        for group in resolved_groups
+        for order in (group.get("orders") or [])
+    }
+    if unresolved_rows or resolved_order_ids != set(order_ids):
+        reasons = "; ".join(
+            str(row.get("orderNumber") or row.get("orderId") or "Order") + ": " + str(row.get("reason") or "Local Hub matching failed")
+            for row in unresolved_rows[:3]
+        )
+        raise HTTPException(status_code=409, detail=reasons or "One or more selected orders no longer has an eligible Local Hub destination. Recalculate the Local Hub groups.")
+    if len(resolved_groups) != 1 or str(resolved_groups[0].get("hubId") or "") != hub_id:
+        raise HTTPException(status_code=409, detail="The selected orders no longer resolve to this same Local Hub. Recalculate the automatic Local Hub groups before assigning a partner.")
 
     warehouse_id = str(warehouse["_id"])
     members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
