@@ -8187,9 +8187,15 @@ async def _sync_b2b_orders_after_destination_transfer_receipt(
 
     incoming_collection = MongoDB.get_collection("incoming_stock")
     incoming_rows = await incoming_collection.find({
-        "orderId": {"$in": order_refs},
-        "warehouseId": {"$in": warehouse_refs},
-        "deletedAt": {"$in": [None, False, ""]},
+        "$and": [
+            {"warehouseId": {"$in": warehouse_refs}},
+            {"deletedAt": {"$in": [None, False, ""]}},
+            {"$or": [
+                {"orderId": {"$in": order_refs}},
+                {"b2bOrderId": {"$in": order_refs}},
+                {"b2b_order_id": {"$in": order_refs}},
+            ]},
+        ],
     }).to_list(length=1000)
 
     b2b_order_ids = set()
