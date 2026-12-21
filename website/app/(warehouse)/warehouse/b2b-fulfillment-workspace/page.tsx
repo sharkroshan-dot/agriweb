@@ -25,6 +25,7 @@ export default function B2BFulfillmentPage() {
   const [productFilter, setProductFilter] = useState("all");
   const [deliveryFilter, setDeliveryFilter] = useState("all");
   const [stageFilter, setStageFilter] = useState("all");
+  const [dateFilter, setDateFilter] = useState("all");
   const query = useQuery({ queryKey: ["b2b", "warehouse-fulfillment"], queryFn: () => api.get("/b2b/warehouse/fulfillment"), refetchInterval: 10000 });
   const cashCollectionsQuery = useQuery({ queryKey: ["b2b", "warehouse-cash-collections"], queryFn: () => api.get("/b2b/warehouse/cash-collections"), refetchInterval: 15000 });
   const cashCollections = cashCollectionsQuery.data?.data?.collections || cashCollectionsQuery.data?.collections || [];
@@ -208,6 +209,82 @@ export default function B2BFulfillmentPage() {
     delivery_transit: orders.filter((o: any) => stageOf(o) === "delivery_transit").length,
     delivered: orders.filter((o: any) => stageOf(o) === "delivered").length,
   };
+  const getB2BActivityDate = (order: any): Date | null => {
+    const status = normalizedStatus(order.status);
+    const stage = stageOf(order);
+    const rawDate =
+      (stage === "delivered" ? order.deliveredAt || order.completedAt : null) ||
+      (stage === "transfer_transit" ? order.transferDispatchedAt || order.transferStartedAt || order.updatedAt : null) ||
+      (stage === "warehouse_received" || stage === "ready_delivery" || stage === "consolidation"
+        ? order.warehouseReceivedAt || order.destinationReceivedAt || order.receivedAt
+        : null) ||
+      (stage === "collected" ? order.pickedUpAt || order.collectedAt || order.warehouseArrivedAt : null) ||
+      (stage === "pickup_assigned" ? order.pickupAssignedAt || order.pickupDate : null) ||
+      order.pickupDate ||
+      order.expectedDate ||
+      order.deliveryDeadline ||
+      order.requiredDate ||
+      order.scheduledDeliveryDate ||
+      order.createdAt ||
+      order.updatedAt;
+    if (!rawDate) return null;
+
+    // Date-only values are interpreted in the browser's local calendar, just
+    // like the Incoming Stock date filter.
+    if (typeof rawDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(rawDate)) {
+      const [year, month, day] = rawDate.split("-").map(Number);
+      const localDate = new Date(year, month - 1, day);
+      return Number.isNaN(localDate.getTime()) ? null : localDate;
+    }
+    const parsed = new Date(rawDate);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  };
+  const matchesB2BDateFilter = (order: any, period: string): boolean => {
+    if (period === "all") return true;
+    const date = getB2BActivityDate(order);
+    if (!date) return false;
+
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const end = new Date(start);
+    if (period === "today") {
+      end.setDate(start.getDate() + 1);
+    } else if (period === "yesterday") {
+      start.setDate(start.getDate() - 1);
+      end.setTime(start.getTime());
+      end.setDate(start.getDate() + 1);
+    } else if (period === "week") {
+      const dayFromMonday = (start.getDay() + 6) % 7;
+      start.setDate(start.getDate() - dayFromMonday);
+      end.setTime(start.getTime());
+      end.setDate(start.getDate() + 7);
+    } else if (period === "month") {
+      start.setDate(1);
+      end.setFullYear(start.getFullYear(), start.getMonth() + 1, 1);
+    }
+    return date >= start && date < end;
+  };
+  const shipmentStatusOptions = [
+    { key: "ready_pickup", label: "Ready for Pickup" },
+    { key: "pickup_assigned", label: "Partner Assigned" },
+    { key: "collected", label: "Collected at Source" },
+    { key: "warehouse_received", label: "Warehouse Received" },
+    { key: "routing", label: "Route Classification" },
+    { key: "transfer_transit", label: "In Transit (Warehouse Transfer)" },
+    { key: "ready_delivery", label: "Ready for Delivery / Consolidation" },
+    { key: "delivery_transit", label: "In Transit (Delivery)" },
+    { key: "delivered", label: "Delivered" },
+  ].map((option) => ({
+    ...option,
+    count: displayedOrders.filter((order: any) => {
+      const stage = stageOf(order);
+      return option.key === "routing"
+        ? ["routing", "routing_required"].includes(stage)
+        : option.key === "ready_delivery"
+          ? ["ready_delivery", "consolidation"].includes(stage)
+          : stage === option.key;
+    }).length,
+  }));
   const filteredOrders = displayedOrders.filter((o: any) => {
     const q = searchText.trim().toLowerCase();
     const matchesSearch = !q || [o.orderNumber, o.id, o.rfqNumber, farmNameOf(o), productNameOf(o), businessNameOf(o)].some((v: any) => String(v || "").toLowerCase().includes(q));
@@ -223,8 +300,10 @@ export default function B2BFulfillmentPage() {
     const orderStage = stageOf(o);
     const matchesStage = stageFilter === "all"
       || (stageFilter === "routing" && (["routing", "routing_required"].includes(orderStage) || isRoutingRequired(o)))
+      || (stageFilter === "ready_delivery" && ["ready_delivery", "consolidation"].includes(orderStage))
       || orderStage === stageFilter;
-    return matchesSearch && matchesFarm && matchesProduct && matchesDelivery && matchesStage;
+    const matchesDate = matchesB2BDateFilter(o, dateFilter);
+    return matchesSearch && matchesFarm && matchesProduct && matchesDelivery && matchesStage && matchesDate;
   });
   const selectedOrder = filteredOrders.find((o: any) => o.id === selectedOrderId) || filteredOrders[0] || null;
   const uniqueValues = (field: (o: any) => string) => Array.from(new Set(displayedOrders.map(field).filter((v: string) => v && v !== "Area not recorded"))).sort();
@@ -299,7 +378,41 @@ export default function B2BFulfillmentPage() {
         <label className="mb-1 block text-xs font-semibold text-slate-700">Farm</label><select value={farmFilter} onChange={e=>setFarmFilter(e.target.value)} className="mb-3 h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="all">All Farms</option>{uniqueValues(farmNameOf).map(v=><option key={v} value={v}>{v}</option>)}</select>
         <label className="mb-1 block text-xs font-semibold text-slate-700">Product</label><select value={productFilter} onChange={e=>setProductFilter(e.target.value)} className="mb-3 h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="all">All Products</option>{uniqueValues(productNameOf).map(v=><option key={v} value={v}>{v}</option>)}</select>
         <label className="mb-1 block text-xs font-semibold text-slate-700">Delivery Type</label><select value={deliveryFilter} onChange={e=>setDeliveryFilter(e.target.value)} className="mb-4 h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="all">All Types</option><option value="direct">Direct Delivery</option><option value="consolidation">Consolidation / Warehouse Transfer</option></select>
-        <div className="grid grid-cols-2 gap-2"><Button variant="outline" className="w-full" onClick={()=>{setSearchText("");setFarmFilter("all");setProductFilter("all");setDeliveryFilter("all");setStageFilter("all");}}>Reset</Button><Button className="w-full" onClick={()=>{setSelectedOrderId(filteredOrders[0]?.id || "");}}>Apply</Button></div>
+
+        <div className="mb-4 space-y-2">
+          <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">Shipment Status</label>
+          {shipmentStatusOptions.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              onClick={() => setStageFilter(stageFilter === option.key ? "all" : option.key)}
+              className="flex w-full items-center gap-3 rounded-md px-1.5 py-1.5 text-left text-sm transition hover:bg-slate-50"
+            >
+              <span className={"flex h-4 w-4 shrink-0 items-center justify-center rounded border " + (stageFilter === option.key ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-400 bg-white")}>
+                {stageFilter === option.key ? "✓" : ""}
+              </span>
+              <span className="min-w-0 flex-1">{option.label}</span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{option.count}</span>
+            </button>
+          ))}
+          <button type="button" onClick={() => setStageFilter("all")} className="text-xs font-medium text-slate-500 underline underline-offset-2 hover:text-emerald-700">All shipment statuses</button>
+        </div>
+
+        <div className="mb-4 space-y-2">
+          <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">Date Range</label>
+          <select value={dateFilter} onChange={e=>setDateFilter(e.target.value)} className="h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm">
+            <option value="all">All time</option>
+            <option value="today">Today</option>
+            <option value="yesterday">Yesterday</option>
+            <option value="week">This week</option>
+            <option value="month">This month</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="outline" className="w-full" onClick={()=>{setSearchText("");setFarmFilter("all");setProductFilter("all");setDeliveryFilter("all");setStageFilter("all");setDateFilter("all");}}>Reset</Button>
+          <Button className="w-full" onClick={()=>{setSelectedOrderId(filteredOrders[0]?.id || "");}}>Apply</Button>
+        </div>
       </aside>
       <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-3"><div><h2 className="text-base font-bold text-slate-900">{stageFilter==="all"?"B2B Orders":label(stageFilter)+" Orders"}</h2><p className="text-xs text-slate-500">Select an order to view details and available workflow actions</p></div><p className="text-xs font-semibold text-slate-600">{filteredOrders.length} orders · {new Set(filteredOrders.map((o:any)=>farmNameOf(o))).size} farms</p></div>
