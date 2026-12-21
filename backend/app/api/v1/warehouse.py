@@ -4801,11 +4801,21 @@ async def get_farmer_fulfillment_transfers(
                 )
             )
         ]
+        # Farmer Fulfillment is already packed at source, but its destination
+        # warehouse must still have a real Incoming Stock receipt for every
+        # packed line. Legacy parent statuses such as ready_for_dispatch are
+        # workflow labels, not proof that the sealed packages physically arrived.
+        is_prepacked_farmer_fulfillment = bool(linked_packed_rows or transfer_receipt_rows) or (
+            str(order.get("fulfillmentMethod") or order.get("fulfillment_route") or "").strip().lower()
+            in {"farmer", "farm_direct"}
+        )
         physical_receipt_confirmed = (
             (is_destination_warehouse and destination_receipt_complete)
             or (bool(receipt_rows) and len(fully_received_lines) == len(receipt_rows))
         ) or (
-            not receipt_rows and order_stage in (
+            not is_prepacked_farmer_fulfillment
+            and not receipt_rows
+            and order_stage in (
                 "received_transfer", "quality_approved", "stored", "ready_for_dispatch",
                 "destination_warehouse_transfer_pending", "destination_warehouse_in_transit",
                 "destination_warehouse_arrived_pending_receipt", "destination_warehouse_received",
@@ -4820,13 +4830,6 @@ async def get_farmer_fulfillment_transfers(
             and int(consolidation.get("totalLegs") or 0) > 0
             and int(consolidation.get("receivedLegs") or 0) >= int(consolidation.get("totalLegs") or 0)
             and (not receipt_rows or len(fully_received_lines) == len(receipt_rows))
-        )
-        # Farmer Fulfillment receipts are already packed and checked upstream.
-        # A complete physical receipt is the only destination-side gate; never
-        # make the dispatch queue wait for a second warehouse QC approval.
-        is_prepacked_farmer_fulfillment = bool(linked_packed_rows or transfer_receipt_rows) or (
-            str(order.get("fulfillmentMethod") or order.get("fulfillment_route") or "").strip().lower()
-            in {"farmer", "farm_direct"}
         )
         saved_label_verification = order.get("farmerFulfillmentLabelVerification") or {}
         labels_verified = bool(
@@ -4857,8 +4860,7 @@ async def get_farmer_fulfillment_transfers(
         # which only accepts a physically received Farmer Fulfillment receipt.
         # It is therefore authoritative even when legacy duplicate incoming rows
         # leave an older "arrived_at_destination" row beside the received row.
-        if is_prepacked_farmer_fulfillment and labels_verified:
-            physical_receipt_confirmed = True
+        if is_prepacked_farmer_fulfillment and labels_verified and physical_receipt_confirmed:
             order_stage = "ready_for_route_classification"
 
         farmer_quality_not_required = bool(is_prepacked_farmer_fulfillment)
@@ -6255,27 +6257,23 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
                 detail="This order does not qualify for same-district hub fulfillment. Verify delivery details and use the route shown on the transfers page.",
             )
     incoming = await _get_farmer_fulfillment_incoming_rows(order, str(warehouse["_id"]))
-    # Farmer Fulfillment shipments arrive already packed and sealed. Physical
-    # receipt is required, but bulk-inventory storage is intentionally optional
-    # and the storage endpoint rejects these sealed transfers. Support legacy
-    # quantity/status field names, but never allow a partial receipt to dispatch.
-    def _complete_sealed_receipt(row: dict) -> bool:
-        receipt_status = str(row.get("status") or "").strip().lower()
-        received = next(
-            (row.get(key) for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty") if row.get(key) is not None),
-            None,
+    # Use the same line-level receipt reconciliation as the warehouse dispatch
+    # queue. A parent order status or legacy physicalReceiptConfirmed flag alone
+    # must never authorize dispatch of an unreceived or partially received seal.
+    receipt_summary = _farmer_fulfillment_receipt_summary(order, incoming)
+    if not incoming:
+        raise HTTPException(
+            status_code=409,
+            detail="No packed Incoming Stock receipt is linked to this order at the current warehouse. Open Incoming Stock, confirm physical arrival and receive the full quantity for every packed line, then retry.",
         )
-        expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
-        if received is None:
-            received = expected if receipt_status in ("received", "stored") else 0
-        try:
-            return receipt_status in ("received", "stored") and float(received or 0) + 1e-9 >= expected
-        except (TypeError, ValueError):
-            return False
-    if not incoming or any(not _complete_sealed_receipt(x) for x in incoming):
-        raise HTTPException(status_code=400, detail="Confirm physical arrival and complete quantity receipt before dispatching the sealed farmer-packed order")
-    if not farmer_receipts_quality_approved(incoming):
-        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before dispatching to the local hub.")
+    if not receipt_summary:
+        raise HTTPException(
+            status_code=409,
+            detail="Physical receipt is incomplete for this order. In Incoming Stock, confirm arrival and record the full received quantity for every packed product line before dispatching to the Local Hub.",
+        )
+    verified_receipt_rows = receipt_summary.get("receipts") or []
+    if not farmer_receipts_quality_approved(verified_receipt_rows):
+        raise HTTPException(status_code=409, detail="The sealed package receipt is complete, but its source quality approval is missing. Resolve the quality status in Incoming Stock before dispatching to the Local Hub.")
     hub_id = order.get("nearbyFulfillmentLocationId")
     hubs = MongoDB.get_collection("fulfillment_hubs")
     # Use the same transfer manifest collection consumed by partner assignment,
@@ -6304,21 +6302,7 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
     existing = await hub_transfers.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
     if existing:
         return {"success": True, "data": {"status": "already_transferred", "transferId": str(existing["_id"])}, "message": "This order is already in the local-hub transfer flow."}
-    quantity = sum(float(
-        x.get("usableQuantity")
-        or x.get("quantityReceived")
-        or x.get("receivedQuantity")
-        or x.get("actualQuantityReceived")
-        or x.get("receivedQty")
-        or (
-            x.get("quantity")
-            or x.get("expectedQuantity")
-            or x.get("plannedQuantity")
-            if str(x.get("status") or "").strip().lower() in ("received", "stored")
-            else 0
-        )
-        or 0
-    ) for x in incoming)
+    quantity = float(receipt_summary.get("quantity") or 0)
     if quantity <= 0:
         raise HTTPException(status_code=400, detail="No usable received quantity is available for hub transfer")
     available_hub_capacity = float(
