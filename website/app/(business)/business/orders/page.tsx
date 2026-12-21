@@ -1014,6 +1014,7 @@ export default function BusinessOrdersPage() {
   const [filter, setFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null);
   const [detailTabs, setDetailTabs] = useState<Record<string, string>>({});
   const [invoiceFor, setInvoiceFor] = useState<any>(null);
   const [rateFor, setRateFor] = useState<any>(null);
@@ -1265,7 +1266,12 @@ export default function BusinessOrdersPage() {
     const id = String(target.id || target._id || "");
     setFilter("all");
     setSearchTerm(String(target.orderNumber || requestedOrderId));
-    setExpandedOrderId(id);
+    const matchedGroup = allBusinessOrderGroups.find((group:any)=>group.orders.some((order:any)=>String(order.id||order._id||"")===id));
+    if(matchedGroup?.orders.length>1){
+      setExpandedGroupKey(matchedGroup.key);
+    }else{
+      setExpandedOrderId(id);
+    }
     setDetailTabs((current) => ({ ...current, [id]: current[id] || "activity" }));
     const timer = window.setTimeout(() => {
       orderCardRefs.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1524,6 +1530,10 @@ export default function BusinessOrdersPage() {
                         return <div className="mt-3 space-y-2 rounded-xl border border-emerald-200 bg-white p-3">
                           <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-700">Business order actions</p><span className="text-[11px] text-slate-500">One action applies to this grouped order</span></div>
                           <div className="flex flex-wrap gap-2">
+                            <Button size="sm" variant="outline" onClick={()=>setExpandedGroupKey(current=>current===group.key?null:group.key)}>
+                              {expandedGroupKey===group.key?<ChevronUp className="h-4 w-4"/>:<ChevronDown className="h-4 w-4"/>}
+                              {expandedGroupKey===group.key?"Hide details":"View details"}
+                            </Button>
                             {group.balanceDue>0.009&&!paymentBlocked&&<Button size="sm" disabled={!!payingGroupKey||!!payingId} onClick={()=>payB2BGroup(group)}><CreditCard className="h-4 w-4"/>{payingGroupKey===group.key?"Processing combined payment…":"Pay combined balance"}</Button>}
                             {canInspectWholeGroup&&<Button size="sm" variant="outline" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}><ClipboardCheck className="h-4 w-4"/> Inspect & confirm all products</Button>}
                             {issueOrders.length>0&&<Button size="sm" variant="outline" onClick={()=>setGroupDisputeFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:issueOrders})}><AlertTriangle className="h-4 w-4"/> Review all product issues ({issueOrders.length})</Button>}
@@ -1541,7 +1551,7 @@ export default function BusinessOrdersPage() {
               const total = Math.max(0, Number(order.totalAmount || 0));
               const paid = getPaidAmount(order);
               const due = Math.max(0, total - paid);
-              const expanded = expandedOrderId === order.id;
+              const expanded = grouped ? expandedGroupKey === group.key : expandedOrderId === order.id;
               const activeTab = detailTabs[order.id] || "activity";
               const typeLabel = order.recurring ? "Recurring delivery" : "One-off order";
               const deliveryDate = order.scheduledDeliveryDate || order.expectedDeliveryDate || order.requiredDate;
@@ -1646,13 +1656,15 @@ export default function BusinessOrdersPage() {
                             <XCircle className="h-4 w-4" /> Cancel
                           </Button>
                         ) : null}
-                        <Button size="sm" variant="outline" onClick={() => {
-                          setExpandedOrderId(expanded ? null : order.id);
-                          if (!expanded) setDetailTabs((current) => ({ ...current, [order.id]: current[order.id] || "activity" }));
-                        }}>
-                          {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                          {expanded ? "Hide details" : "View details"}
-                        </Button>
+                        {!grouped ? (
+                          <Button size="sm" variant="outline" onClick={() => {
+                            setExpandedOrderId(expanded ? null : order.id);
+                            if (!expanded) setDetailTabs((current) => ({ ...current, [order.id]: current[order.id] || "activity" }));
+                          }}>
+                            {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                            {expanded ? "Hide details" : "View details"}
+                          </Button>
+                        ) : null}
                       </div>
                     </div>
 
