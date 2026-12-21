@@ -5489,6 +5489,24 @@ def _b2b_order_visible_to_warehouse(
     }
     destination_id = str(order.get("destinationWarehouseId") or "")
 
+    # Destination receipt is the warehouse-ownership hand-off. Prefer the
+    # explicit receipt fields / transfer stage over a stale primary status so
+    # the source warehouse cannot keep processing an order already received.
+    transfer_stage = str(
+        order.get("transferStatus") or order.get("warehouseFulfillmentStage") or ""
+    ).strip().lower().replace("-", "_").replace(" ", "_")
+    destination_received = (
+        status == ORDER_DESTINATION_RECEIVED
+        or transfer_stage in {
+            "destination_warehouse_received",
+            "destination_received",
+            "received_at_destination",
+        }
+        or bool(order.get("destinationReceivedAt") or order.get("destinationWarehouseReceivedAt"))
+    )
+    if destination_received:
+        return bool(warehouse_id and destination_id == warehouse_id)
+
     if status == ORDER_READY_FOR_PICKUP:
         if str(order.get("pickupTeam") or "").strip():
             pickup_owner = str(
