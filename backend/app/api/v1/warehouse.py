@@ -5060,7 +5060,7 @@ async def get_farmer_fulfillment_transfers(
             "farmerFulfillmentRouteType": route_type,
             "routeDecisionReason": order.get("routeDecisionReason"),
             "pickupSchedule": order.get("pickupSchedule") or {"timezone": "Asia/Kolkata", "start": "20:00", "end": "06:00"},
-            "downstreamTransferSchedule": order.get("downstreamTransferSchedule") or {"timezone": "Asia/Kolkata", "start": "00:00", "end": "23:59", "availableAllDay": True},
+            "downstreamTransferSchedule": {"timezone": "Asia/Kolkata", "start": "00:00", "end": "23:59", "availableAllDay": True},
             "currentWarehouseLocation": source_location,
             "sourceWarehouseLocation": order.get("sourceWarehouseLocation") or source_location,
             "destinationWarehouseLocation": order.get("destinationWarehouseLocation"),
