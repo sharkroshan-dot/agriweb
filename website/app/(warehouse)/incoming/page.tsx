@@ -898,11 +898,13 @@ export default function WarehouseIncomingPage() {
   const toggleIncomingSelection = (id: string) => {
     const item = incomingList.find((row: any) => String(row.id || row._id) === id);
     if (!item || !canSelectForBatchAction(item)) return;
+    setNextStepNotice(null);
     setSelectedIncomingIds((current) => current.includes(id)
       ? current.filter((value) => value !== id)
       : [...current, id]);
   };
   const toggleAllVisibleIncoming = () => {
+    setNextStepNotice(null);
     const eligibleVisible = incomingList
       .filter((item: any) => canSelectForBatchAction(item))
       .map((item: any) => String(item.id || item._id));
