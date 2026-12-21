@@ -15990,10 +15990,15 @@ async def resolve_same_district_local_hub_selection(
             })
             continue
 
-        order_status = str(
-            order.get("warehouseFulfillmentStage") or order.get("transferStatus")
-            or order.get("status") or ""
-        ).strip().lower().replace("-", "_").replace(" ", "_")
+        order_status_candidates = [
+            order.get("warehouseFulfillmentStage"), order.get("destinationWarehouseStatus"),
+            order.get("incomingStockStatus"), order.get("receiptStatus"),
+            order.get("transferStatus"), order.get("status"), order.get("orderStatus"),
+        ]
+        normalized_order_statuses = {
+            str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+            for value in order_status_candidates if str(value or "").strip()
+        }
         allowed_statuses = {
             "destination_warehouse_received", "destination_warehouse_transfer_received",
             "received_at_destination", "destination_received", "received",
@@ -16001,13 +16006,15 @@ async def resolve_same_district_local_hub_selection(
             "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
             "destination_warehouse_quality_approved",
         }
-        if order_status not in allowed_statuses and not farmer_receipt_ready:
-            unresolved.append({
-                "orderId": order_id,
-                "orderNumber": order.get("orderNumber") or order_id,
-                "reason": f"Order is not ready for Local Hub transfer (current status: {order_status or 'unknown'}). Complete receipt/packing first.",
-            })
-            continue
+        order_status = next((
+            status for status in normalized_order_statuses if status in allowed_statuses
+        ), next(iter(normalized_order_statuses), "unknown"))
+        readiness_block_reason = None if (
+            normalized_order_statuses.intersection(allowed_statuses) or farmer_receipt_ready
+        ) else (
+            f"Order is not ready for Local Hub transfer (current status: {order_status or 'unknown'}). "
+            "Complete physical receipt and the required quality checks in Incoming Stock first."
+        )
 
         customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
         delivery_address: Dict[str, Any] = {}
@@ -16127,6 +16134,16 @@ async def resolve_same_district_local_hub_selection(
                 "taluk": delivery_taluk or "Not available", "district": delivery_district,
                 "warehouseDistrict": parent_district,
                 "reason": f"Delivery district {delivery_district} differs from current warehouse district {parent_district}. This order belongs in Inter-District Warehouse Transfer, not Same-District Warehouse Route.",
+            })
+            continue
+
+        if readiness_block_reason:
+            unresolved.append({
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+                "taluk": delivery_taluk or "Not available", "district": delivery_district,
+                "warehouseDistrict": parent_district,
+                "locality": locality or "Not available", "pincode": pincode or "Not available",
+                "reason": readiness_block_reason,
             })
             continue
 
