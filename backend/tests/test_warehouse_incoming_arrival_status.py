@@ -1,6 +1,42 @@
 import pytest
 
 from app.services.warehouse_service import _pickup_route_incoming_status
+from app.api.v1.delivery import _is_destination_receipt_confirmed_transfer
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "arrived_at_destination",
+        "destination_warehouse_arrived_pending_receipt",
+        "destination_warehouse_arrived",
+        "arrived",
+    ],
+)
+def test_arrived_transfer_remains_in_delivery_partner_active_route(status):
+    assert _is_destination_receipt_confirmed_transfer({"status": status}) is False
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "received_at_destination",
+        "destination_warehouse_received",
+        "warehouse_received",
+        "receipt_confirmed",
+        "received",
+    ],
+)
+def test_transfer_leaves_active_route_only_after_destination_receipt(status):
+    assert _is_destination_receipt_confirmed_transfer({"status": status}) is True
+
+
+def test_previous_leg_receipt_does_not_hide_new_arrived_leg():
+    transfer = {
+        "status": "arrived_at_destination",
+        "transferStatus": "destination_warehouse_received",
+    }
+    assert _is_destination_receipt_confirmed_transfer(transfer) is False
 
 
 def test_returned_pickup_route_promotes_in_transit_to_arrived():
