@@ -662,7 +662,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const blockedSelectedDispatchOrders=selectedDispatchOrders.filter((o:any)=>!isSelectableForOperations(o));
   const visibleEligibleDispatchOrders=filtered.filter(isSelectableForOperations);
   const selectedInterDistrictOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.route==="inter_district");
-  const isMultiSameDistrictSelection=selectedDispatchOrders.length>1&&selectedDispatchOrders.every((o:any)=>!o.isB2BDeliveryGroup&&o.route==="same_district");
+  const isMultiSameDistrictSelection=selectedDispatchOrders.length>1&&eligibleSelectedDispatchOrders.length===selectedDispatchOrders.length&&selectedDispatchOrders.every((o:any)=>!o.isB2BDeliveryGroup&&o.route==="same_district");
   const currentLocalHubBatchOrderIds=selectedDispatchOrders.map((o:any)=>String(o.orderId||o.id||"")).sort();
   const localHubBatchMatchesSelection=Boolean(
     localHubBatchResolution?.requestedOrderIds
