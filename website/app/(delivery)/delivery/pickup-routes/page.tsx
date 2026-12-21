@@ -1917,16 +1917,33 @@ export default function DeliveryPickupRoutesPage() {
                   {activeOperationInTransit.length>0 ? (
                     <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
                   ) : sourceCollectionPending ? (
-                    <Button
-                      className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800"
-                      disabled={!!warehouseBulkBusy || sourceCollectionOrders.length === 0}
-                      onClick={() => void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}
-                    >
-                      <CheckCircle2 className="mr-2 h-5 w-5"/>
-                      {warehouseBulkBusy.endsWith(":collected_at_source")
-                        ? "Confirming collection…"
-                        : `Confirm Source Collection · ${sourceCollectionOrders.length} orders`}
-                    </Button>
+                    <div className="space-y-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full border-emerald-300 bg-white py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50"
+                        onClick={() => {
+                          const point = getMapPointForWarehouse(selectedSourceWarehouse, "source");
+                          const url = point
+                            ? "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(point.lat + "," + point.lng) + "&travelmode=driving"
+                            : "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(getWarehouseDisplayName(selectedSourceWarehouse, "source"));
+                          window.open(url, "_blank", "noopener,noreferrer");
+                        }}
+                      >
+                        <Navigation className="mr-2 h-5 w-5"/>
+                        Navigate to Source Warehouse · {sourceCollectionOrders.length} orders
+                      </Button>
+                      <Button
+                        className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800"
+                        disabled={!!warehouseBulkBusy || sourceCollectionOrders.length === 0}
+                        onClick={() => void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}
+                      >
+                        <CheckCircle2 className="mr-2 h-5 w-5"/>
+                        {warehouseBulkBusy.endsWith(":collected_at_source")
+                          ? "Confirming collection…"
+                          : `Confirm Source Collection · ${sourceCollectionOrders.length} orders`}
+                      </Button>
+                    </div>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
                   ) : null}
