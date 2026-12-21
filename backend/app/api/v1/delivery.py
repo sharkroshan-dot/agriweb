@@ -5206,9 +5206,9 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
             # the same consolidated buyer/RFQ/destination group that the
             # warehouse Order Consolidation page uses. Never group by buyer
             # name/address alone because one buyer can have multiple RFQs.
-            "rfqId": str(order.get("rfqId") or order.get("rfq_id") or ""),
+            "rfqId": str(order.get("rfqId") or ""),
             "rfqNumber": order.get("rfqNumber") or order.get("rfqReference") or "",
-            "businessUserId": str(order.get("businessUserId") or order.get("buyerId") or ""),
+            "businessUserId": str(order.get("businessUserId") or ""),
             "businessProfileId": str(order.get("businessProfileId") or ""),
             "destinationWarehouseId": str(
                 order.get("destinationWarehouseId")
@@ -5224,6 +5224,8 @@ async def get_my_b2b_delivery_orders(current_user: dict = Depends(get_current_us
             "deliveryDeadline": order.get("deliveryDeadline") or order.get("requiredDate") or None,
             "requiredDate": order.get("requiredDate") or None,
             "scheduledDeliveryDate": order.get("scheduledDeliveryDate") or None,
+            "nextDeliveryAt": order.get("nextDeliveryAt") or None,
+            "createdAt": order.get("createdAt") or None,
             "deliveryTimeSlot": order.get("deliveryTimeSlot") or order.get("timeSlot") or "",
             "contractId": str(order.get("contractId") or ""),
             "isRecurring": bool(order.get("isRecurring")),
