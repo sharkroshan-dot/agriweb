@@ -472,6 +472,27 @@ def _normalize_warehouse_transfer_status(value: Any) -> str:
     return raw
 
 
+def _is_destination_receipt_confirmed_transfer(item: Dict[str, Any]) -> bool:
+    """Return true only after the destination warehouse confirms physical receipt.
+
+    Arrival statuses are deliberately not terminal: the delivery partner's
+    Arrived at Destination action must leave the transfer visible until the
+    receiving warehouse calls the explicit receive-at-destination endpoint.
+    Prefer this transfer record's own status over copied parent-order fields so
+    an earlier warehouse leg cannot hide a newly assigned leg.
+    """
+    current_status = _normalize_warehouse_transfer_status(
+        item.get("status") or item.get("transferStatus") or item.get("warehouseFulfillmentStage")
+    )
+    return current_status in {
+        "received_at_destination",
+        "destination_warehouse_received",
+        "warehouse_received",
+        "receipt_confirmed",
+        "received",
+    }
+
+
 def _active_transfer_status_from_legs(existing_leg: Dict[str, Any], fallback_status: str) -> str:
     """Prefer the exact source→destination leg over stale parent/shipment state."""
     existing_status = _normalize_warehouse_transfer_status(
@@ -6244,27 +6265,9 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
         for row in rows
         if row.get("isWarehouseFulfillmentOrder") and _warehouse_transfer_leg_key(row)
     }
-    terminal_transfer_statuses = {
-        "arrived",
-        "arrived_at_destination",
-        "arrived_at_warehouse",
-        "arrived_warehouse",
-        "arrival_recorded",
-        "destination_warehouse_arrived",
-        "destination_warehouse_arrived_pending_receipt",
-        "destination_warehouse_received",
-        "received_at_destination",
-        "warehouse_received",
-        "receipt_confirmed",
-        "received",
-        "quality_check",
-        "quality_passed",
-        "ready_to_store",
-        "stored",
-        "approved",
-        "completed",
-        "transfer_completed",
-    }
+    # Only an explicit destination receipt is terminal for the partner route.
+    # Arrived-at-destination remains visible while warehouse staff still need
+    # to confirm the physical handover.
     for row in rows:
         leg_key = _warehouse_transfer_leg_key(row)
         is_canonical_warehouse = bool(row.get("isWarehouseFulfillmentOrder"))
@@ -6285,10 +6288,10 @@ async def get_my_farmer_fulfillment_warehouse_transfers(current_user: dict = Dep
             item.get("status") or item.get("transferStatus") or item.get("warehouseFulfillmentStage") or ""
         ).strip().lower()
         normalized_status = re.sub(r"[^a-z0-9]+", "_", raw_transfer_status).strip("_")
-        if normalized_status in terminal_transfer_statuses:
-            # Arrival, receipt and later statuses are completed driver work.
-            # Exclude them before deduplication so a completed first leg cannot
-            # hide a newer active leg for the same order.
+        if _is_destination_receipt_confirmed_transfer(item):
+            # Do not remove the row when the partner only records arrival.
+            # The row leaves the active route only after the destination
+            # warehouse explicitly confirms receipt.
             continue
 
         for key in ("_id", "orderId", "sourceWarehouseId", "destinationWarehouseId", "assignedDeliveryPartnerId", "assignedPartnerUserId", "eventRequestId"):
