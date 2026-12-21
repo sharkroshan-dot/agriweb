@@ -121,12 +121,12 @@ const orderCurrentWarehouseDistrict=(row:any)=>{
   const sourceAddress=source.address&&typeof source.address==="object"?source.address:{};
   const candidates=destinationRole?[
     row.currentWarehouseDistrict,row.destinationWarehouseDistrict,row.destinationWarehouse?.district,
-    current.district,current.districtName,currentAddress.district,currentAddress.city,
+    current.district,current.districtName,currentAddress.district,currentAddress.districtName,
     row.currentWarehouseLocation?.district,row.currentWarehouseLocation?.districtName,
   ]:[
-    row.currentWarehouseDistrict,current.district,current.districtName,currentAddress.district,currentAddress.city,
+    row.currentWarehouseDistrict,current.district,current.districtName,currentAddress.district,currentAddress.districtName,
     row.warehouseDistrict,row.sourceWarehouseDistrict,row.sourceDistrict,
-    source.district,source.districtName,sourceAddress.district,sourceAddress.city,
+    source.district,source.districtName,sourceAddress.district,sourceAddress.districtName,
     row.currentWarehouseLocation?.district,row.currentWarehouseLocation?.districtName,
     row.sourceWarehouseLocation?.district,row.sourceWarehouseLocation?.districtName,
     row.warehouse?.district,row.warehouse?.address?.district,
