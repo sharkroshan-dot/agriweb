@@ -1036,6 +1036,38 @@ function GroupInvoiceModal({ orders, onClose }: { orders:any[]; onClose:()=>void
   const invoice=data?.data?.invoice;
   const [downloading,setDownloading]=useState(false);
   const money=(value:any)=>formatPrice(Number(value||0));
+  const toAddressText=(value:any):string=>{
+    if(typeof value==="string")return value.trim();
+    if(!value||typeof value!=="object")return "";
+    return [
+      value.address,
+      value.formattedAddress,
+      value.street,
+      value.addressLine1,
+      value.addressLine2,
+      value.locality,
+      value.landmark,
+      value.village,
+    ].map((part:any)=>typeof part==="string"?part.trim():"").filter(Boolean).join(", ");
+  };
+  const invoiceBuyer=invoice?.buyer||{};
+  const buyerAddressText=toAddressText(invoiceBuyer.address||invoice?.buyerAddress||invoice?.buyerProfile?.address);
+  const buyerRegionText=[invoiceBuyer.city,invoiceBuyer.district,invoiceBuyer.state].filter(Boolean).join(", ");
+  const buyerLocationText=[buyerAddressText,buyerRegionText].filter(Boolean).join(", ")||invoice?.buyerLocation||"";
+  const buyerContactText=[
+    invoiceBuyer.contactPerson||invoice?.buyerContactPerson,
+    invoiceBuyer.phone||invoice?.buyerPhone,
+    invoiceBuyer.email||invoice?.buyerEmail,
+  ].filter(Boolean).join(" · ")||invoice?.buyerContact||"";
+  const deliveryAddressText=invoice?.deliveryAddressText||toAddressText(invoice?.deliveryAddress)||toAddressText(invoice?.deliveryLocation);
+  const deliveryRegionText=[
+    invoice?.deliveryCity,
+    invoice?.deliveryDistrict,
+    invoice?.deliveryState,
+    invoice?.deliveryAddress?.pincode||invoice?.deliveryAddress?.postalCode,
+  ].filter(Boolean).join(", ");
+  const deliveryDateValue=invoice?.deliveryDate||invoice?.scheduledDeliveryDate||invoice?.requiredDate;
+  const deliveryTimeSlot=invoice?.deliveryTimeSlot||invoice?.deliveryAddress?.timeSlot||"";
   const downloadPdf=async()=>{
     setDownloading(true);
     try{
@@ -1061,8 +1093,20 @@ function GroupInvoiceModal({ orders, onClose }: { orders:any[]; onClose:()=>void
         :error||!invoice?<div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{(error as any)?.message||"Could not load consolidated invoice. Confirm all product orders are completed and belong to the same RFQ delivery."}</div>
         :<>
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Bill to</p><p className="mt-1 text-sm font-bold text-slate-900">{invoice.buyer?.name||invoice.buyerName||"Business"}</p><p className="text-xs text-slate-500">{invoice.buyer?.city||invoice.buyerLocation||"—"} {invoice.buyer?.gstin?"· GSTIN "+invoice.buyer.gstin:""}</p></div>
-            <div className="rounded-lg border p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery address</p><p className="mt-1 text-sm font-semibold text-slate-800">{typeof invoice.deliveryAddress==="string"?invoice.deliveryAddress:[invoice.deliveryAddress?.addressLine1,invoice.deliveryAddress?.addressLine2,invoice.deliveryAddress?.locality,invoice.deliveryAddress?.city,invoice.deliveryAddress?.district,invoice.deliveryAddress?.state,invoice.deliveryAddress?.pincode].filter(Boolean).join(", ")||"—"}</p><p className="text-xs text-slate-500">{invoice.scheduledDeliveryDate?String(invoice.scheduledDeliveryDate).slice(0,10):""}</p></div>
+            <div className="space-y-1 rounded-lg border p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Bill to</p>
+              <p className="text-sm font-bold text-slate-900">{invoiceBuyer.name||invoice.buyerName||"Business"}</p>
+              {invoiceBuyer.type&&<p className="text-xs capitalize text-slate-600">Business type: {String(invoiceBuyer.type).replace(/_/g," ")}</p>}
+              {invoiceBuyer.gstin&&<p className="text-xs text-slate-600">GSTIN: {invoiceBuyer.gstin}</p>}
+              {buyerContactText&&<p className="text-xs leading-5 text-slate-600">{buyerContactText}</p>}
+              <p className="text-xs leading-5 text-slate-600">{buyerLocationText||"Billing address is not available in the business profile."}</p>
+            </div>
+            <div className="space-y-1 rounded-lg border p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery address</p>
+              <p className="text-sm font-semibold leading-5 text-slate-800">{deliveryAddressText||"Delivery address is not available in the RFQ."}</p>
+              {deliveryRegionText&&<p className="text-xs leading-5 text-slate-500">{deliveryRegionText}</p>}
+              {(deliveryDateValue||deliveryTimeSlot)&&<p className="text-xs text-slate-500">Delivery: {deliveryDateValue?String(deliveryDateValue).slice(0,10):"Date not scheduled"}{deliveryTimeSlot?" · "+deliveryTimeSlot:""}</p>}
+            </div>
           </div>
           <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[700px] text-left text-sm">
             <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="p-3">Product / order</th><th className="p-3">Supplier</th><th className="p-3">Quantity</th><th className="p-3">Rate/kg</th><th className="p-3 text-right">Amount</th></tr></thead>
