@@ -652,7 +652,6 @@ export default function DeliveryPickupRoutesPage() {
   }) }));
   const selectedWarehouseRoute = warehouseRouteGroups.find((group) => group.key === selectedWarehouseRouteKey) || warehouseRouteGroups[0] || null;
   const selectedWarehouseTransfers = selectedWarehouseRoute?.transfers || [];
-  useEffect(() => { setSourceNavigationOpened(false); }, [selectedWarehouseRouteKey]);
   const selectedSourceWarehouse = selectedWarehouseTransfers[0] || null;
   // Never present a location saved on an old transfer as the partner's current
   // location. Only the fresh browser GPS watcher can populate this value.
