@@ -1030,7 +1030,7 @@ function GroupInvoiceModal({ orders, onClose }: { orders:any[]; onClose:()=>void
   const {data,isLoading,error}=useQuery({
     queryKey:["b2b","group-invoice",...orderIds],
     enabled:orderIds.length>1,
-    queryFn:()=>api.get("/b2b/orders/group-invoice?"+orderIds.map(id=>"order_ids="+encodeURIComponent(id)).join("&")),
+    queryFn:()=>api.get("/b2b/consolidated-orders/invoice?"+orderIds.map(id=>"order_ids="+encodeURIComponent(id)).join("&")),
     retry:false,
   });
   const invoice=data?.data?.invoice;
