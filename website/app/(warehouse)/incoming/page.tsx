@@ -891,6 +891,7 @@ export default function WarehouseIncomingPage() {
   const openUnifiedIncomingProcess = (items: any[]) => {
     const ids = Array.from(new Set((items || []).map((item: any) => String(item?.id || item?._id || "").trim()).filter(Boolean)));
     if (!ids.length) { toast.error("Select at least one eligible incoming shipment."); return; }
+    setNextStepNotice(null);
     setSelectedIncomingIds(ids);
     setSelectedIncomingId(ids[0]);
   };
@@ -1514,7 +1515,14 @@ export default function WarehouseIncomingPage() {
         usableQuantity: Number(selectedIncoming.quantityReceived || selectedIncoming.quantity || 0),
         notes: qualityNotes.trim() || undefined,
       });
-      toast.success(qualityCheck === "passed" ? "Quality approved. Continue to the next fulfillment process." : "Quality rejected. Shipment is on hold and cannot proceed.");
+      toast.success(qualityCheck === "passed" ? "Quality approved. Print the customer order label next." : "Quality rejected. Shipment is on hold and cannot proceed.");
+      setNextStepNotice(qualityCheck === "passed" ? {
+        title: "Warehouse quality approved",
+        description: "The shipment passed quality inspection. Next, print the customer order label from the Operations panel, then continue to Order Packing.",
+      } : {
+        title: "Quality inspection rejected",
+        description: "The shipment is on hold. Resolve the quality rejection before storage, packing or dispatch.",
+      });
       setShowQualityDialog(false); setQualityNotes(""); await refetch();
       // The Operations panel now exposes Print Order Label as the next step after approval.
     } catch (error: any) { toast.error(error?.message || "Failed to update quality result"); }
@@ -1621,6 +1629,7 @@ export default function WarehouseIncomingPage() {
     if (!location?.trim()) return;
     setIsSaving(true);
     let stored = 0;
+    const storedItems: any[] = [];
     const failures: string[] = [];
     try {
       for (const item of items) {
@@ -1637,11 +1646,20 @@ export default function WarehouseIncomingPage() {
             storageType: item.storageType || "ambient",
           });
           stored += 1;
+          storedItems.push(item);
         } catch {
           failures.push(item.displayOrderNumber || item.displayProductName || item.id || "Unknown shipment");
         }
       }
-      if (stored) toast.success(`${stored} approved shipment(s) are ready for Order Packing.`);
+      if (stored) {
+        toast.success(`${stored} approved shipment(s) are ready for Order Packing.`);
+        setNextStepNotice({
+          title: "Approved stock stored",
+          description: stored + " shipment(s) are ready for customer order packing. Continue to the Packing page.",
+          buttonLabel: "Go to Order Packing",
+          href: createNextStepHref("/packing", storedItems),
+        });
+      }
       if (failures.length) toast.error(`${failures.length} shipment(s) could not be stored. Open each shipment to review its location, quantity, or validation errors.`);
       await refetch();
     } finally {
