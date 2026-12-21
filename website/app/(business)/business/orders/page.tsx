@@ -96,6 +96,86 @@ function getPaidAmount(order: any) {
   return Math.min(total, Math.max(0, Number(paid || 0)));
 }
 
+function groupBusinessOrders(orders: any[]) {
+  const groups = new Map<string, any[]>();
+  const normalizeAddress = (value: any) => {
+    if (typeof value === "string") return value.toLowerCase().split(/\\s+/).filter(Boolean).join(" ");
+    if (!value || typeof value !== "object") return "";
+    // Match warehouse.py::_order_consolidation_address_key exactly.
+    const parts = [
+      value.addressLine1 || value.address_line1 || value.line1 || value.street,
+      value.addressLine2 || value.address_line2 || value.line2,
+      value.locality || value.town || value.city,
+      value.district || value.districtName,
+      value.state,
+      value.postalCode || value.pincode || value.zipCode,
+    ];
+    return parts.filter(Boolean)
+      .map((part:any)=>String(part).toLowerCase().split(/\\s+/).filter(Boolean).join(" "))
+      .join(" ");
+  };
+
+  for (const order of orders || []) {
+    const buyerId = String(order.businessUserId || "").trim();
+    const rfqId = String(order.rfqId || "").trim();
+    const destinationId = String(
+      order.destinationWarehouseId
+      || order.consolidationWarehouseId
+      || (String(order.currentWarehouseRole || "").toLowerCase() === "destination" ? order.currentWarehouseId : "")
+      || order.warehouseId
+      || ""
+    ).trim();
+    const recurring = Boolean(order.contractId || order.scheduledDeliveryDate || order.isRecurring);
+    const orderType = recurring ? "b2b_recurring" : "b2b_one_off";
+    const dateValue = order.scheduledDeliveryDate || order.deliveryDeadline
+      || order.requiredDate || order.nextDeliveryAt || order.createdAt || "";
+    const dateKey = dateValue instanceof Date ? dateValue.toISOString().slice(0, 10) : String(dateValue).slice(0, 10);
+    const addressKey = normalizeAddress(order.deliveryAddress || order.shippingAddress || order.businessAddress || {});
+    const timeKey = String(order.deliveryTimeSlot || order.timeSlot || "");
+
+    // Group only orders that share the complete warehouse consolidation identity.
+    // Missing RFQ/buyer/destination IDs intentionally remain individual orders.
+    const canGroup = Boolean(buyerId && rfqId && destinationId);
+    const key = canGroup
+      ? [orderType, buyerId, rfqId, destinationId, dateKey, addressKey, timeKey].join("|")
+      : "single:" + String(order.id || order._id || order.orderNumber);
+
+    groups.set(key, [...(groups.get(key) || []), order]);
+  }
+
+  return [...groups.entries()].map(([key, rows]) => {
+    const groupedOrders = rows.slice().sort((a:any,b:any)=>
+      String(a.orderNumber || a.id).localeCompare(String(b.orderNumber || b.id))
+    );
+    const first = groupedOrders[0] || {};
+    const statuses = [...new Set(groupedOrders.map((order:any)=>String(order.status || "unknown")))];
+    const totalAmount = groupedOrders.reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.totalAmount||0)),0);
+    const paidAmount = groupedOrders.reduce((sum:number,order:any)=>sum+getPaidAmount(order),0);
+    const balanceDue = groupedOrders.reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.totalAmount||0)-getPaidAmount(order)),0);
+    const totalQuantity = groupedOrders.reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.quantityKg||0)),0);
+    return {
+      key,
+      orders: groupedOrders,
+      buyerName: first.businessInfo?.businessName || first.businessName || first.buyerName || "Your business",
+      rfqId: String(first.rfqId || ""),
+      destinationWarehouseName: first.destinationWarehouseName || first.consolidationWarehouseName || "",
+      deliveryDate: first.scheduledDeliveryDate || first.expectedDeliveryDate || first.requiredDate || first.deliveryDeadline || null,
+      deliveryAddress: displayAddress(first.deliveryAddress || first.shippingAddress || first.businessAddress),
+      deliveryCity: [first.deliveryCity, first.deliveryState].filter(Boolean).join(", "),
+      deliveryTimeSlot: first.deliveryTimeSlot || first.timeSlot || "",
+      recurring: Boolean(first.recurring || first.contractId || first.scheduledDeliveryDate || first.isRecurring),
+      statuses,
+      statusLabel: statuses.length === 1
+        ? STATUS_LABELS[statuses[0]] || statuses[0].replace(/_/g, " ")
+        : "Multiple fulfillment stages",
+      totalAmount,
+      paidAmount,
+      balanceDue,
+      totalQuantity,
+    };
+  });
+}
+
 function DetailValue({ label, value, icon: Icon }: { label: string; value: any; icon: any }) {
   const displayValue = value === null || value === undefined || value === "" ? "Not available" : value;
   return (
@@ -899,6 +979,12 @@ export default function BusinessOrdersPage() {
     return haystack.includes(normalizedSearch);
   });
 
+  const visibleOrderIds = new Set(visibleOrders.map((order:any)=>String(order.id || order._id || "")));
+  const allBusinessOrderGroups = groupBusinessOrders(allOrders);
+  const visibleOrderGroups = allBusinessOrderGroups.filter((group:any)=>
+    group.orders.some((order:any)=>visibleOrderIds.has(String(order.id || order._id || "")))
+  );
+
   useEffect(() => {
     if (!requestedOrderId || deepLinkHandled || isLoading) return;
     const target = allOrders.find((order: any) =>
@@ -987,7 +1073,7 @@ export default function BusinessOrdersPage() {
         <Card>
           <CardContent className="flex items-center gap-3 p-4">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-600"><Package className="h-5 w-5" /></div>
-            <div className="min-w-0"><p className="text-2xl font-bold text-slate-950">{allOrders.length}</p><p className="text-xs text-slate-500">Total orders</p></div>
+            <div className="min-w-0"><p className="text-2xl font-bold text-slate-950">{allOrders.length}</p><p className="text-xs text-slate-500">Product order portions</p></div>
           </CardContent>
         </Card>
         <Card>
@@ -1081,7 +1167,7 @@ export default function BusinessOrdersPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold text-slate-950">{ORDER_FILTERS.find((item) => item.key === filter)?.label || "Orders"}</h2>
-            <p className="text-xs text-slate-500">Showing {visibleOrders.length} of {allOrders.length} orders</p>
+            <p className="text-xs text-slate-500">Showing {visibleOrderGroups.length} business order(s) · {visibleOrders.length} matching product portion(s) from {allOrders.length}</p>
           </div>
           <p className="text-xs text-slate-400">Updates automatically every 10 seconds</p>
         </div>
@@ -1097,7 +1183,60 @@ export default function BusinessOrdersPage() {
           </Card>
         ) : (
           <div className="space-y-3">
-            {visibleOrders.map((order: any) => {
+            {visibleOrderGroups.map((group:any) => {
+              const grouped = group.orders.length > 1;
+              const groupStatusVariant = group.statuses.length === 1
+                ? statusVariant[group.orders[0]?.status] || "secondary"
+                : "secondary";
+              return (
+                <div key={group.key} className={grouped ? "overflow-hidden rounded-xl border border-emerald-200 bg-white shadow-sm" : "space-y-0"}>
+                  {grouped ? (
+                    <div className="border-b border-emerald-200 bg-emerald-50/70 p-4 sm:p-5">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-base font-bold text-slate-950">Business Order</span>
+                            <Badge variant="outline">{group.recurring ? "Recurring delivery" : "One-off RFQ"}</Badge>
+                            <Badge variant={groupStatusVariant}>{group.statusLabel}</Badge>
+                            <Badge variant="success">{group.orders.length} product portions</Badge>
+                          </div>
+                          <p className="mt-1 text-sm font-semibold text-emerald-950">{group.buyerName}</p>
+                          <p className="text-xs text-slate-600">RFQ {group.rfqId ? group.rfqId.slice(-8).toUpperCase() : "reference unavailable"} · {group.orders.length} original supplier order(s)</p>
+                        </div>
+                        <div className="text-left sm:text-right">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Combined order total</p>
+                          <p className="text-xl font-bold text-slate-950">{formatPrice(group.totalAmount)}</p>
+                          <p className="text-xs text-slate-600">{group.totalQuantity.toLocaleString("en-IN")} kg · Balance {formatPrice(group.balanceDue)}</p>
+                        </div>
+                      </div>
+                      <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                        <div className="rounded-lg border border-emerald-100 bg-white/90 p-2.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery date</p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">{displayDate(group.deliveryDate)} {group.deliveryTimeSlot ? "· "+group.deliveryTimeSlot : ""}</p>
+                        </div>
+                        <div className="rounded-lg border border-emerald-100 bg-white/90 p-2.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Destination</p>
+                          <p className="mt-1 truncate text-xs font-semibold text-slate-800">{group.deliveryCity || group.deliveryAddress}</p>
+                        </div>
+                        <div className="rounded-lg border border-emerald-100 bg-white/90 p-2.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Payment summary</p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">Paid {formatPrice(group.paidAmount)} · Due {formatPrice(group.balanceDue)}</p>
+                        </div>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {group.orders.map((portion:any)=>(
+                          <span key={portion.id} className="inline-flex items-center gap-1.5 rounded-md border border-emerald-100 bg-white px-2.5 py-1.5 text-xs text-slate-700">
+                            <Package className="h-3.5 w-3.5 text-emerald-700"/>
+                            <strong>{portion.productName || "Produce"}</strong>
+                            <span>{portion.quantityKg || 0} kg</span>
+                            <span className="text-slate-400">· {portion.orderNumber || portion.id}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  <div className={grouped ? "divide-y divide-slate-100" : "space-y-3"}>
+                    {group.orders.map((order: any) => {
               const total = Math.max(0, Number(order.totalAmount || 0));
               const paid = getPaidAmount(order);
               const due = Math.max(0, total - paid);
@@ -1109,9 +1248,9 @@ export default function BusinessOrdersPage() {
               const codOrder = isCashOnDeliveryOrder(order);
               const deliveryMethod = String(order.deliveryMethod || "Not assigned").replace(/_/g, " ");
               return (
-                <div ref={(element) => { orderCardRefs.current[String(order.id || order._id || "")] = element; }} className={requestedOrderId && (String(order.id || order._id || "") === requestedOrderId || String(order.orderNumber || "") === requestedOrderId) ? "rounded-xl ring-2 ring-emerald-500 ring-offset-2" : ""}>
-                <Card key={order.id} className="border-slate-200 shadow-sm transition-shadow hover:shadow-md">
-                  <CardContent className="space-y-4 p-4 sm:p-5">
+                <div ref={(element) => { orderCardRefs.current[String(order.id || order._id || "")] = element; }} className={(grouped ? "px-3 py-2 sm:px-4 " : "")+(requestedOrderId && (String(order.id || order._id || "") === requestedOrderId || String(order.orderNumber || "") === requestedOrderId) ? "rounded-xl ring-2 ring-emerald-500 ring-offset-2" : "")}>
+                <Card key={order.id} className={grouped ? "rounded-none border-0 bg-white shadow-none" : "border-slate-200 shadow-sm transition-shadow hover:shadow-md"}>
+                  <CardContent className={grouped ? "space-y-3 p-2 sm:p-3" : "space-y-4 p-4 sm:p-5"}>
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -1404,6 +1543,10 @@ export default function BusinessOrdersPage() {
                     ) : null}
                   </CardContent>
                 </Card>
+                </div>
+              );
+                    })}
+                  </div>
                 </div>
               );
             })}
