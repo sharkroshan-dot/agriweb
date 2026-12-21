@@ -67,10 +67,18 @@ const geoDistanceKm=(a:any,b:any)=>{
 };
 const orderDestinationPoint=(o:any)=>hubPoint(o.deliveryLocation)||hubPoint(o.deliveryAddress)||hubPoint(o.deliveryAddress?.address)||hubPoint(o.shippingAddress)||hubPoint(o.shippingAddress?.address)||hubPoint(o.customerLocation)||hubPoint(o.location);
 const orderRouteDistance=(o:any)=>{
-  const calculated=geoDistanceKm(o.currentWarehouseLocation||o.sourceWarehouseLocation||o.warehouseLocation||o.warehouse?.location,orderDestinationPoint(o));
-  if(calculated!==null)return calculated;
+  // Once a transfer is received, the current destination warehouse becomes
+  // the origin for the next customer-delivery leg. Do not reuse farm/source GPS.
+  const destinationRole=norm(o.currentWarehouseRole)==="destination";
+  const currentWarehousePoint=o.currentWarehouseLocation||o.currentWarehouse?.location
+    ||(destinationRole?(o.destinationWarehouseLocation||o.destinationWarehouse?.location):(o.sourceWarehouseLocation||o.sourceWarehouse?.location))
+    ||o.warehouseLocation||o.warehouse?.location;
+  const calculated=geoDistanceKm(currentWarehousePoint,orderDestinationPoint(o));
+  if(calculated!==null&&Number.isFinite(calculated)&&calculated>=0&&calculated<=1000)return calculated;
+  // Only trust a plausible server-calculated warehouse-to-customer distance.
+  // Reject stale farm-leg / swapped-coordinate values.
   const saved=Number(o.routeDistanceKm);
-  if(o.routeDistanceKm!==null&&o.routeDistanceKm!==undefined&&o.routeDistanceKm!==""&&Number.isFinite(saved))return saved;
+  if(o.routeDistanceKm!==null&&o.routeDistanceKm!==undefined&&o.routeDistanceKm!==""&&Number.isFinite(saved)&&saved>=0&&saved<=1000)return saved;
   return null;
 };
 const orderDestinationLocality=(o:any)=>{
@@ -92,32 +100,59 @@ const orderDestinationDistrict=(o:any)=>{
     ||o.district
   );
 };
+const localHubAvailableCapacity=(hub:any)=>{
+  const explicit=hub.availableCapacity??hub.available_capacity??hub.availableCapacityKg
+    ??hub.remainingCapacity??hub.capacityAvailable;
+  if(explicit!==undefined&&explicit!==null){
+    const value=Number(explicit);
+    return Number.isFinite(value)?Math.max(0,value):0;
+  }
+  const total=Number(hub.capacity??hub.totalCapacity??hub.storageCapacity??hub.capacityKg??hub.maxCapacity??hub.maxCapacityKg??0);
+  const used=Number(hub.usedCapacity??hub.occupiedCapacity??hub.reservedCapacity??0);
+  return Number.isFinite(total)&&Number.isFinite(used)?Math.max(0,total-used):0;
+};
+const localHubIsEligibleForRecommendation=(hub:any)=>{
+  if(!hub||hub.deletedAt!==null&&hub.deletedAt!==undefined&&hub.deletedAt!==false&&hub.deletedAt!=="")return false;
+  const facility=norm(hub.facilityType||hub.facility_type);
+  if(!["local_hub","localhub"].includes(facility)&&hub.isLocalFulfillmentHub!==true)return false;
+  if(hub.isActive===false)return false;
+  const status=norm(hub.status);
+  if(status&&!["active","approved","operational"].includes(status))return false;
+  if(hub.isActive!==true&&!["active","approved","operational"].includes(status))return false;
+  const approval=norm(hub.approvalStatus||hub.approval_status);
+  const legacyManagerApproved=Boolean(hub.managerId)&&!approval&&hub.isApproved!==false;
+  return ["approved","active"].includes(approval)||hub.isApproved===true||legacyManagerApproved;
+};
 const recommendedLocalHub=(order:any,hubs:any[])=>{
   const district=orderDestinationDistrict(order);
   if(!district)return null;
   const destination=orderDestinationPoint(order);
-  const taluk=normDistrict(order.deliveryTaluk||order.taluk||order.subDistrict||order.deliveryAddress?.taluk||order.deliveryAddress?.subDistrict||"");
+  const taluk=normDistrict(order.deliveryTaluk||order.deliveryTalukName||order.taluk||order.talukName||order.subDistrict
+    ||order.deliveryAddress?.taluk||order.deliveryAddress?.talukName||order.deliveryAddress?.subDistrict||"");
   const locality=orderDestinationLocality(order);
   const active=(hubs||[]).filter((hub:any)=>
-    norm(hub.status)==="active"&&hub.deletedAt==null&&hub.isActive!==false
-    &&normDistrict(hub.district||hub.address?.district||hub.address?.districtName)===district
+    localHubIsEligibleForRecommendation(hub)
+    &&normDistrict(hub.district||hub.districtName||hub.address?.district||hub.address?.districtName)===district
   );
   const ranked=active.map((hub:any)=>{
-    const areas=(hub.serviceAreas||hub.serviceAreaTaluks||hub.coveredTaluks||hub.taluks||[])
-      .map((area:any)=>normDistrict(typeof area==="object"?(area.name||area.taluk||area.talukName||area.label||""):area));
+    const rawAreas=hub.serviceAreas||hub.serviceAreaTaluks||hub.coveredTaluks||hub.taluks
+      ||hub.assignedTaluks||hub.talukMappings||hub.taluk||hub.talukName||[];
+    const areas=(Array.isArray(rawAreas)?rawAreas:[rawAreas]).map((area:any)=>
+      normDistrict(typeof area==="object"?(area.name||area.taluk||area.talukName||area.label||area.value||""):area)
+    ).filter(Boolean);
     const talukMatch=Boolean(taluk&&areas.includes(taluk));
     const localityMatch=Boolean(locality&&areas.includes(locality));
-    const distance=destination?geoDistanceKm(destination,hub.location||hub.coordinates):null;
-    const radius=Number(hub.serviceRadiusKm||hub.pickupRadiusKm||hub.deliveryRadiusKm||15);
-    const capacity=Number(hub.availableCapacity??hub.capacityLeft??hub.capacityRemaining??hub.capacity??0);
-    const hasCapacity=capacity>0;
-    const withinRadius=distance!==null&&Number.isFinite(distance)&&distance<=(Number.isFinite(radius)&&radius>0?radius:15);
-    return {hub,talukMatch,localityMatch,distance,withinRadius,hasCapacity};
+    const hubLocation=hub.location||hub.coordinates||hub.address?.location;
+    const distance=destination&&hubLocation?geoDistanceKm(destination,hubLocation):null;
+    const rawRadius=Number(hub.serviceRadiusKm??hub.service_radius_km??hub.pickupRadiusKm??hub.deliveryRadiusKm??hub.coverageRadiusKm??15);
+    const radius=Number.isFinite(rawRadius)&&rawRadius>0?rawRadius:15;
+    const capacity=localHubAvailableCapacity(hub);
+    return {hub,talukMatch,localityMatch,distance,withinRadius:distance!==null&&Number.isFinite(distance)&&distance<=radius,hasCapacity:capacity>0,capacity,radius};
   }).filter((item:any)=>item.withinRadius&&item.hasCapacity)
     .sort((a:any,b:any)=>Number(b.talukMatch)-Number(a.talukMatch)||a.distance-b.distance);
   if(!ranked.length)return null;
   const chosen=ranked[0];
-  return {...chosen.hub,_recommendedDistanceKm:chosen.distance,_recommendationSource:chosen.talukMatch?"taluk-service-area":chosen.localityMatch?"service-area":"nearest-same-district"};
+  return {...chosen.hub,_recommendedDistanceKm:chosen.distance,_recommendationSource:chosen.talukMatch?"taluk-service-area":chosen.localityMatch?"service-area":"nearest-same-district",_availableCapacity:chosen.capacity,_serviceRadiusKm:chosen.radius};
 };
 const orderCurrentWarehouseDistrict=(row:any)=>{
   const destinationRole=norm(row.currentWarehouseRole)==="destination";
@@ -140,39 +175,29 @@ const orderCurrentWarehouseDistrict=(row:any)=>{
   return normDistrict(firstText(...candidates));
 };
 function classify(row:any,source:Source):RouteKey {
-  // A route card is only valid when its actual customer delivery address is usable.
-  if(!hasCompleteDeliveryAddress(row)) return "route_review";
   const raw=norm(row.routeCategory||row.farmerFulfillmentRouteType||row.warehouseRouteCategory);
   const consolidationComplete=["consolidated","complete","completed"].includes(norm(row.consolidationStatus||row.warehouseFulfillmentStage));
+  // Multi-warehouse portions remain in consolidation until the receiving
+  // warehouse has completed consolidation. After that, normal district routing
+  // is recalculated from the current responsible warehouse.
   if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
 
-  const transferStates=transferStatusCandidates(row);
-  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)
-    ||transferStates.some((state:string)=>["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(state))
-    ||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
-  const to=orderDestinationDistrict(row);
-
-  if(destinationReceived){
-    // The physically receiving warehouse, not the original source, owns the final-mile route.
-    const from=orderCurrentWarehouseDistrict(row);
-    if(!from||!to)return "route_review";
-    // A received order stays at this district warehouse. Conflicts must be corrected, not rerouted.
-    return from===to?"same_district":"route_review";
-  }
-
-  // District equality is the controlling rule for Same-District eligibility.
-  // Never let a stale routeCategory hide a genuine inter-district delivery.
+  // District comparison is always the first route decision. A source/receiving
+  // warehouse in another district must use the inter-district route even when
+  // the customer is nearby or the street/locality snapshot is incomplete.
   const from=orderCurrentWarehouseDistrict(row);
+  const to=orderDestinationDistrict(row);
   if(!from||!to)return "route_review";
   if(from!==to)return "inter_district";
 
-  // Same district: direct delivery is only for orders inside the configured nearby threshold.
-  // All other same-district orders must continue through their Local Hub workflow.
+  // A same-district route requires a verified warehouse-to-customer distance.
+  // Do not infer Local Hub routing just because GPS/distance is missing.
+  if(!hasCompleteDeliveryAddress(row))return "route_review";
   const distance=orderRouteDistance(row);
+  if(distance===null||!Number.isFinite(distance)||distance<0)return "route_review";
   const thresholdRaw=Number(row.nearbyThresholdKm??15);
   const threshold=Number.isFinite(thresholdRaw)&&thresholdRaw>0?thresholdRaw:15;
-  if(distance!==null&&Number.isFinite(distance)&&distance<=threshold)return "nearby";
-  return "same_district";
+  return distance<=threshold?"nearby":"same_district";
 }
 const statusText=(v:any)=>String(v??"Unknown").replace(/_/g," ");
 const firstText=(...values:any[])=>values.find(v=>v!==null&&v!==undefined&&String(v).trim()!==""&&typeof v!=="object");
@@ -424,6 +449,16 @@ export default function FulfillmentDispatchPage() {
   const farmerRows=farmerQuery.data?.data?.transfers||farmerQuery.data?.transfers||[];
   const outgoingRows=outgoingQuery.data?.data?.outgoing||[];
   const b2bFulfillmentOrders=(b2bFulfillmentQuery.data?.data?.orders||b2bFulfillmentQuery.data?.orders||[])
+    .filter((order:any)=>{
+      // This feed is dedicated to b2b_orders, but require an actual business
+      // buyer identity and a stable business/RFQ order reference before display.
+      const buyerId=String(order.businessUserId||"").trim();
+      const businessIdentity=String(
+        order.businessProfileId||order.businessInfo?.businessName||order.businessName||""
+      ).trim();
+      const orderReference=String(order.rfqId||order.rfqNumber||order.orderNumber||order.id||order._id||"").trim();
+      return /^[a-f0-9]{24}$/i.test(buyerId)&&Boolean(businessIdentity)&&Boolean(orderReference);
+    })
     .map((order:any)=>({...order,id:String(order.id||order._id||"")}));
   const b2bBusinessDeliveryGroups=useMemo(()=>{
     const grouped=new Map<string,any[]>();
