@@ -17184,6 +17184,10 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
                     expected_qty > 0
                     and received_qty + 1e-9 >= expected_qty
                     and usable_qty + 1e-9 >= expected_qty
+                    and (
+                        not requires_destination_quality
+                        or (destination_stage and quality_ok)
+                    )
                 )
 
             status_value = str(row.get("status") or "").strip().lower()
@@ -17193,15 +17197,19 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
             } or fulfillment_stage in {
                 "destination_warehouse_received", "received_at_destination", "destination_received"
             }
+            route_value = str(row.get("fulfillmentRoute") or row.get("deliveryType") or "").strip().lower()
+            requires_destination_quality = destination_stage or route_value == "long_distance"
             # A source/farmer quality result must never satisfy destination QC.
-            # For long-distance B2B portions, require the explicit inspection
-            # recorded by the destination warehouse.
+            # Every inter-district B2B portion must carry an explicit passed
+            # result from the designated destination warehouse before this
+            # group can be marked ready, even when an incoming-stock receipt
+            # exists with a transfer-mode quality-check exemption.
             quality_value = str(
-                (row.get("destinationQualityCheck") if destination_stage else None)
-                or (
+                row.get("destinationQualityCheck")
+                if requires_destination_quality
+                else (
                     row.get("warehouseQualityCheck") or row.get("qualityCheck")
                     or row.get("qualityStatus") or ""
-                    if not destination_stage else ""
                 )
             ).strip().lower()
             quality_ok = quality_value in {"passed", "pass", "approved", "accepted", "good", "ok"}
