@@ -1129,9 +1129,11 @@ export default function BusinessOrdersPage() {
   };
 
   const completeB2BGroup = async (group:any) => {
-    if(!group.orders.every((order:any)=>order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase()))){toast.error("Every product must be delivered and accepted or resolved before completing this business order.");return;}
+    const pending=group.orders.filter((order:any)=>order.status!=="completed");
+    if(!pending.length){toast.success("This business order is already completed.");return;}
+    if(!pending.every((order:any)=>order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase()))){toast.error("Every remaining product must be delivered and accepted or resolved before completing this business order.");return;}
     setPayingGroupKey("complete:"+group.key);let completed=0;const failures:string[]=[];
-    for(const order of group.orders){try{await api.put("/b2b/orders/"+encodeURIComponent(order.id)+"/status",{status:"completed"});completed++;}catch(error:any){failures.push((order.orderNumber||order.id)+": "+(error?.response?.data?.detail||error?.message||"Completion failed"));}}
+    for(const order of pending){try{await api.put("/b2b/orders/"+encodeURIComponent(order.id)+"/status",{status:"completed"});completed++;}catch(error:any){failures.push((order.orderNumber||order.id)+": "+(error?.response?.data?.detail||error?.message||"Completion failed"));}}
     await queryClient.invalidateQueries({queryKey:["b2b","orders"]});setPayingGroupKey(null);
     if(failures.length)toast.error(completed+" of "+group.orders.length+" orders completed. "+failures.join("; "));else toast.success("All "+completed+" product portions in the business order are complete.");
   };
