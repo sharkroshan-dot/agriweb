@@ -3096,6 +3096,144 @@ async def verify_b2b_payment(
     return {"success": True, "data": verified}
 
 
+@router.post("/orders/group/payment-intent")
+async def create_b2b_group_payment_intent(
+    order_ids: List[str] = Body(..., embed=True),
+    payment_method: str = Body("razorpay", embed=True),
+    current_user: dict = Depends(get_current_user),
+):
+    """Create one verified payment intent for every outstanding order in a consolidated buyer RFQ."""
+    if current_user.get("role") != "business":
+        raise HTTPException(status_code=403, detail="Only the purchasing business can pay this B2B order group")
+    if payment_method not in ("razorpay", "card", "upi", "netbanking"):
+        raise HTTPException(status_code=400, detail="Choose UPI, card, net banking or Razorpay")
+    normalized_ids = list(dict.fromkeys(str(value).strip() for value in order_ids if str(value).strip()))
+    if len(normalized_ids) < 2 or len(normalized_ids) > 25:
+        raise HTTPException(status_code=400, detail="A consolidated payment must contain 2 to 25 original B2B order portions")
+    if any(not ObjectId.is_valid(value) for value in normalized_ids):
+        raise HTTPException(status_code=400, detail="One or more B2B order identifiers are invalid")
+
+    buyer_id = str(current_user.get("_id") or "")
+    orders = []
+    for order_id in normalized_ids:
+        order = await order_repo.get_by_id(order_id)
+        if not order or str(order.get("businessUserId") or "") != buyer_id:
+            raise HTTPException(status_code=404, detail="One or more B2B orders do not belong to your business account")
+        if str(order.get("status") or "").lower() in (ORDER_CANCELLED,):
+            raise HTTPException(status_code=409, detail=f"Cancelled order {order.get('orderNumber') or order_id} cannot be included in a combined payment")
+        receipt_status = str((order.get("goodsReceipt") or {}).get("status") or "").lower()
+        if receipt_status in ("dispute_open", "response_received"):
+            raise HTTPException(status_code=409, detail=f"Resolve the goods-receipt issue for {order.get('orderNumber') or order_id} before paying the combined order")
+        orders.append(order)
+
+    def normalized_address(value: Any) -> str:
+        if isinstance(value, str):
+            return " ".join(value.lower().split())
+        if not isinstance(value, dict):
+            return ""
+        parts = [
+            value.get("addressLine1") or value.get("address_line1") or value.get("line1") or value.get("street"),
+            value.get("addressLine2") or value.get("address_line2") or value.get("line2"),
+            value.get("locality") or value.get("town") or value.get("city"),
+            value.get("district") or value.get("districtName"),
+            value.get("state"),
+            value.get("postalCode") or value.get("pincode") or value.get("zipCode"),
+        ]
+        return " ".join(" ".join(str(part).lower().split()) for part in parts if part)
+
+    def consolidation_identity(order: Dict[str, Any]) -> Tuple[str, ...]:
+        buyer = str(order.get("businessUserId") or "")
+        rfq = str(order.get("rfqId") or "")
+        destination = str(
+            order.get("destinationWarehouseId")
+            or order.get("consolidationWarehouseId")
+            or (
+                order.get("currentWarehouseId")
+                if str(order.get("currentWarehouseRole") or "").lower() == "destination"
+                else ""
+            )
+            or order.get("warehouseId")
+            or ""
+        )
+        recurring = bool(order.get("contractId") or order.get("scheduledDeliveryDate") or order.get("isRecurring"))
+        order_type = "b2b_recurring" if recurring else "b2b_one_off"
+        delivery_date = str(
+            order.get("scheduledDeliveryDate") or order.get("deliveryDeadline")
+            or order.get("requiredDate") or order.get("nextDeliveryAt")
+            or order.get("createdAt") or ""
+        )[:10]
+        address = normalized_address(
+            order.get("deliveryAddress") or order.get("shippingAddress")
+            or order.get("businessAddress") or {}
+        )
+        slot = str(order.get("deliveryTimeSlot") or order.get("timeSlot") or "").strip().lower()
+        return (order_type, buyer, rfq, destination, delivery_date, address, slot)
+
+    identities = {consolidation_identity(order) for order in orders}
+    if len(identities) != 1 or not all(consolidation_identity(orders[0])):
+        raise HTTPException(
+            status_code=409,
+            detail="These orders do not share the same buyer, RFQ, destination warehouse, delivery type, date, address and time slot. Pay them separately.",
+        )
+
+    allocations = []
+    for order in orders:
+        due = _b2b_amount_due(order)
+        if due > 0.009:
+            allocations.append({"orderId": str(order["_id"]), "amount": due})
+    if not allocations:
+        raise HTTPException(status_code=400, detail="All product portions in this business order are already paid")
+
+    result = await PaymentService.create_b2b_group_payment_intent(
+        buyer_id,
+        allocations,
+        description=f"Consolidated B2B RFQ {orders[0].get('rfqNumber') or orders[0].get('orderNumber') or 'Business order'} ({len(allocations)} balances)",
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {
+        "success": True,
+        "data": result,
+        "message": f"One online payment created for {len(allocations)} original B2B order portions.",
+    }
+
+
+@router.post("/orders/group/verify-payment")
+async def verify_b2b_group_payment(
+    payment_id: str = Body(..., embed=True),
+    razorpay_order_id: str = Body(..., embed=True),
+    razorpay_payment_id: str = Body(..., embed=True),
+    razorpay_signature: str = Body(..., embed=True),
+    current_user: dict = Depends(get_current_user),
+):
+    """Verify one Razorpay transaction and allocate it to each original B2B order."""
+    if current_user.get("role") != "business":
+        raise HTTPException(status_code=403, detail="Only the purchasing business can verify this payment")
+    payment = await payment_repo_for_b2b().get_by_id(payment_id)
+    if (
+        not payment
+        or payment.get("paymentContext") != "b2b_group"
+        or str(payment.get("userId") or "") != str(current_user.get("_id") or "")
+        or str(payment.get("transactionId") or "") != str(razorpay_order_id)
+    ):
+        raise HTTPException(status_code=400, detail="Consolidated B2B payment verification failed")
+    if payment.get("status") == "success" and payment.get("groupAllocationCompletedAt"):
+        return {"success": True, "data": payment, "message": "Combined payment was already verified and allocated."}
+
+    verified = await PaymentService.verify_razorpay_payment(
+        payment_id, razorpay_order_id, razorpay_payment_id, razorpay_signature
+    )
+    if not verified:
+        raise HTTPException(status_code=400, detail="Razorpay signature verification failed or payment allocation is incomplete")
+    if verified.get("paymentContext") == "b2b_group" and verified.get("groupAllocationStatus") != "completed":
+        raise HTTPException(status_code=500, detail="Payment was verified but one or more B2B order allocations need reconciliation. Do not retry payment; contact support.")
+    return {
+        "success": True,
+        "data": verified,
+        "message": "Combined payment verified and allocated to the original B2B orders.",
+    }
+
+
 def payment_repo_for_b2b():
     from app.repositories.payment_repository import payment_repository
     return payment_repository
