@@ -17118,7 +17118,9 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
         address = order.get("deliveryAddress") or order.get("shippingAddress") or order.get("businessAddress") or {}
         address_key = _order_consolidation_address_key(address)
         delivery_time_key = str(order.get("deliveryTimeSlot") or order.get("timeSlot") or "")
-        raw_key = "|".join((order_type, buyer_id, warehouse_id, date_key, address_key, delivery_time_key))
+        # RFQ is part of the identity: two separate buyer requests must
+        # never be merged merely because buyer, address and delivery date match.
+        raw_key = "|".join((order_type, buyer_id, rfq_id, warehouse_id, date_key, address_key, delivery_time_key))
         group_key = order_type + ":" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
         grouped_b2b.setdefault(group_key, []).append(order)
         b2b_meta[group_key] = {
@@ -17186,12 +17188,24 @@ async def _build_order_consolidation_groups(warehouse: Dict[str, Any]) -> List[D
 
             status_value = str(row.get("status") or "").strip().lower()
             fulfillment_stage = str(row.get("warehouseFulfillmentStage") or "").strip().lower()
+            destination_stage = status_value in {
+                "destination_warehouse_received", "received_at_destination", "destination_received"
+            } or fulfillment_stage in {
+                "destination_warehouse_received", "received_at_destination", "destination_received"
+            }
+            # A source/farmer quality result must never satisfy destination QC.
+            # For long-distance B2B portions, require the explicit inspection
+            # recorded by the destination warehouse.
             quality_value = str(
-                row.get("warehouseQualityCheck") or row.get("qualityCheck")
-                or row.get("qualityStatus") or ""
+                (row.get("destinationQualityCheck") if destination_stage else None)
+                or (
+                    row.get("warehouseQualityCheck") or row.get("qualityCheck")
+                    or row.get("qualityStatus") or ""
+                    if not destination_stage else ""
+                )
             ).strip().lower()
             quality_ok = quality_value in {"passed", "pass", "approved", "accepted", "good", "ok"}
-            if not quality_ok:
+            if not quality_ok and not destination_stage:
                 for event in row.get("statusHistory") or []:
                     if not isinstance(event, dict):
                         continue
