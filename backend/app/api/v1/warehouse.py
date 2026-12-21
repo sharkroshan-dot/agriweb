@@ -15937,12 +15937,14 @@ async def assign_same_district_local_hub_partner(
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     if not warehouse:
         raise HTTPException(status_code=404, detail="Source warehouse not found")
-    hub = await MongoDB.get_collection("fulfillment_hubs").find_one({
-        "_id": ObjectId(hub_id), "isLocalFulfillmentHub": True,
-        "isActive": True, "approvalStatus": "approved", "deletedAt": None,
+    hub = await MongoDB.get_collection("warehouses").find_one({
+        "_id": ObjectId(hub_id),
+        "parentWarehouseId": warehouse["_id"],
+        "facilityType": "local_hub",
+        "deletedAt": {"$in": [None, False, ""]},
     })
-    if not hub:
-        raise HTTPException(status_code=404, detail="Approved and active Local Hub not found")
+    if not _local_hub_is_eligible(hub):
+        raise HTTPException(status_code=404, detail="Approved and active Local Hub under your source warehouse was not found")
 
     order_ids = data.get("orderIds") or []
     partner_id = str(data.get("deliveryPartnerId") or "").strip()
@@ -15957,9 +15959,54 @@ async def assign_same_district_local_hub_partner(
     partner_profile = await delivery_repository.get_by_id(partner_id)
     if not partner_profile or partner_profile.get("deletedAt") or not partner_profile.get("isVerified"):
         raise HTTPException(status_code=409, detail="The selected delivery partner is not verified or active")
-    partner_user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or partner_profile.get("userId") or "")
+    if not bool(partner_profile.get("isAvailable", True)) or partner_profile.get("status") not in ("available", None):
+        raise HTTPException(status_code=409, detail="The selected delivery partner is currently unavailable")
+    partner_user_id = str(partner_profile.get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
     if not ObjectId.is_valid(partner_user_id):
         raise HTTPException(status_code=409, detail="The selected delivery partner has no valid login account")
+
+    # Prevalidate the full batch before creating any transfer documents. This
+    # keeps multi-order hub assignment atomic from the operator's perspective.
+    prevalidated_quantities: Dict[str, float] = {}
+    total_requested_quantity = 0.0
+    for raw_id in order_ids:
+        order_id = str(raw_id or "").strip()
+        if not ObjectId.is_valid(order_id):
+            raise HTTPException(status_code=400, detail="One or more selected orders has an invalid ID")
+        order = await order_repository.get_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail=f"Order {order_id} was not found")
+        outgoing_rows = await outgoing_stock_repository.find_many({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, skip=0, limit=1000)
+        current_warehouse_id = str(order.get("currentWarehouseId") or order.get("destinationWarehouseId") or order.get("warehouseId") or "")
+        if current_warehouse_id != warehouse_id and not outgoing_rows:
+            raise HTTPException(status_code=403, detail=f"Order {order.get('orderNumber') or order_id} is not currently assigned to this warehouse")
+        order_status = str(order.get("warehouseFulfillmentStage") or order.get("transferStatus") or order.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if order_status not in {
+            "destination_warehouse_received", "destination_warehouse_transfer_received",
+            "received_at_destination", "destination_received", "received",
+            "ready_for_dispatch", "ready_to_dispatch", "ready_for_route_classification",
+            "packed", "quality_approved", "stored", "local_hub_ready", "hub_handoff_pending",
+            "destination_warehouse_quality_approved",
+        }:
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} must be received and ready before Local Hub transfer (current status: {order_status or 'unknown'}).")
+        order_quantity = _local_hub_order_quantity(order)
+        if order_quantity <= 0 and outgoing_rows:
+            order_quantity = sum(float(row.get("quantity") or row.get("packedQuantity") or 0) for row in outgoing_rows)
+        if order_quantity <= 0:
+            raise HTTPException(status_code=409, detail=f"Order {order.get('orderNumber') or order_id} has no valid transfer quantity.")
+        prevalidated_quantities[order_id] = order_quantity
+        total_requested_quantity += order_quantity
+
+    vehicle_data = {**partner_profile, **member}
+    if not passes_vehicle_type(vehicle_data, total_requested_quantity):
+        raise HTTPException(status_code=409, detail=f"The selected vehicle is not suitable for the selected batch ({total_requested_quantity:g} units).")
+    _, committed_weight = await partner_commitment(partner_id)
+    if not passes_capacity(vehicle_data, committed_weight, total_requested_quantity):
+        raise HTTPException(status_code=409, detail=f"The selected partner has insufficient remaining vehicle capacity for {total_requested_quantity:g} units.")
 
     transfers = MongoDB.get_collection("warehouse_order_transfers")
     outgoing = MongoDB.get_collection("outgoing_stock")
@@ -16018,6 +16065,7 @@ async def assign_same_district_local_hub_partner(
             "assignedPartnerName": partner_profile.get("name") or member.get("name") or "Delivery Partner",
             "transferVehicleNumber": partner_profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
             "transferVehicleType": partner_profile.get("vehicleType") or member.get("vehicleType") or "",
+            "quantity": prevalidated_quantities.get(order_id, 0.0),
             "status": "assigned", "assignedAt": now,
             "assignedBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
         }
