@@ -362,6 +362,9 @@ export default function FulfillmentDispatchPage() {
   const [b2bDeliveryPartnerByGroup,setB2bDeliveryPartnerByGroup]=useState<Record<string,string>>({});
   const [b2bDeliveryNotesByGroup,setB2bDeliveryNotesByGroup]=useState<Record<string,string>>({});
   const [busy,setBusy]=useState("");
+  const [localHubBatchResolution,setLocalHubBatchResolution]=useState<any>(null);
+  const [localHubBatchPartnerByGroup,setLocalHubBatchPartnerByGroup]=useState<Record<string,string>>({});
+  const [localHubBatchResult,setLocalHubBatchResult]=useState<any>(null);
   const [routeCorrection,setRouteCorrection]=useState<Record<string,{address:string;locality:string;district:string;state:string;pincode:string;sourceDistrict:string}>>({});
   const farmerQuery=useQuery({queryKey:["unifiedFarmerFulfillmentTransfers"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-transfers"),refetchInterval:15000});
   const b2bFulfillmentQuery=useQuery({queryKey:["b2b","warehouse-fulfillment"],queryFn:()=>api.get("/b2b/warehouse/fulfillment"),refetchInterval:15000,retry:1});
@@ -659,6 +662,21 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const blockedSelectedDispatchOrders=selectedDispatchOrders.filter((o:any)=>!isSelectableForOperations(o));
   const visibleEligibleDispatchOrders=filtered.filter(isSelectableForOperations);
   const selectedInterDistrictOrders=eligibleSelectedDispatchOrders.filter((o:any)=>o.route==="inter_district");
+  const isMultiSameDistrictSelection=selectedDispatchOrders.length>1&&selectedDispatchOrders.every((o:any)=>!o.isB2BDeliveryGroup&&o.route==="same_district");
+  const currentLocalHubBatchOrderIds=selectedDispatchOrders.map((o:any)=>String(o.orderId||o.id||"")).sort();
+  const localHubBatchMatchesSelection=Boolean(
+    localHubBatchResolution?.requestedOrderIds
+    && localHubBatchResolution.requestedOrderIds.slice().sort().join("|")===currentLocalHubBatchOrderIds.join("|")
+  );
+  const localHubBatchGroups=localHubBatchMatchesSelection?(localHubBatchResolution.groups||[]):[];
+  const localHubBatchUnresolved=localHubBatchMatchesSelection?(localHubBatchResolution.unresolvedOrders||[]):[];
+  const localHubBatchMatchedCount=localHubBatchGroups.reduce((sum:number,group:any)=>sum+(group.orders||[]).length,0);
+  const localHubBatchFullyResolved=localHubBatchMatchesSelection&&localHubBatchGroups.length>0&&localHubBatchUnresolved.length===0&&localHubBatchMatchedCount===selectedDispatchOrders.length;
+  const localHubBatchPartnersComplete=localHubBatchFullyResolved&&localHubBatchGroups.every((group:any)=>{
+    const teamId=localHubBatchPartnerByGroup[String(group.hubId)];
+    const team=teams.find((item:any)=>item.id===teamId);
+    return Boolean(team&&Number(team.capacity||0)>=Number(group.totalQuantity||0));
+  });
   const openTransferPartnerAssignment=(ordersToAssign:any[])=>{
     const eligibleOrders=ordersToAssign.filter(isSelectableForOperations);
     if(!eligibleOrders.length){
@@ -858,8 +876,13 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     else toast.success("Assigned the selected transfer partner for "+assigned+" order(s).");
     setTransferPreparationOpen(false);
   };
-  const selectAllEligibleOrders=()=>setSelectedOrders(Object.fromEntries(filtered.filter(isSelectableForOperations).map((o:any)=>[o.source+":"+o.id,true])));
-  const clearSelectedOrders=()=>setSelectedOrders({});
+  const selectAllEligibleOrders=()=>{
+    setLocalHubBatchResolution(null);setLocalHubBatchPartnerByGroup({});setLocalHubBatchResult(null);
+    setSelectedOrders(Object.fromEntries(filtered.filter(isSelectableForOperations).map((o:any)=>[o.source+":"+o.id,true])));
+  };
+  const clearSelectedOrders=()=>{
+    setSelectedOrders({});setLocalHubBatchResolution(null);setLocalHubBatchPartnerByGroup({});setLocalHubBatchResult(null);
+  };
   const assignSelectedSameDistrictPartner=async()=>{
     // The Operations panel is bound to the single order shown in its detail
     // panel. Do not use the global checkbox selection here: it can retain
@@ -915,10 +938,109 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     if(failures.length)toast.error(failures.length+" order(s) could not be confirmed: "+failures.slice(0,3).join("; "));
     await refresh();
   };
+  const resolveSelectedLocalHubBatch=async(orderRows:any[])=>{
+    const orderIds=orderRows.map((order:any)=>String(order.orderId||order.id||"")).filter(Boolean);
+    if(orderIds.length!==orderRows.length||orderIds.some((id:string)=>!isDatabaseId(id))){
+      toast.error("Every selected order must have a valid customer order ID before Local Hub matching.");
+      return;
+    }
+    setWorking("resolve-local-hub-groups");
+    setLocalHubBatchResolution(null);
+    setLocalHubBatchPartnerByGroup({});
+    setLocalHubBatchResult(null);
+    setSelectedKey("");
+    try{
+      const response=await api.post("/warehouse/me/local-hubs/resolve-selection",{orderIds});
+      const payload=response?.data?.data||response?.data||response;
+      const groups=Array.isArray(payload?.groups)?payload.groups:[];
+      const unresolved=Array.isArray(payload?.unresolvedOrders)?payload.unresolvedOrders:[];
+      const matchedCount=groups.reduce((sum:number,group:any)=>sum+(group.orders||[]).length,0);
+      setLocalHubBatchResolution({...payload,groups,unresolvedOrders:unresolved,requestedOrderIds:orderIds});
+      if(unresolved.length||matchedCount!==orderIds.length){
+        toast.error("Automatic Local Hub matching completed with "+matchedCount+" of "+orderIds.length+" orders matched. Review the unresolved orders.");
+      }else{
+        toast.success("Automatically grouped "+matchedCount+" orders into "+groups.length+" Local Hub transfer group(s).");
+      }
+    }catch(error:any){
+      const message=error?.response?.data?.detail||error?.message||"Unable to calculate Local Hub groups.";
+      setLocalHubBatchResolution({requestedOrderIds:orderIds,groups:[],unresolvedOrders:[],error:String(message),selectedOrderCount:orderIds.length,matchedOrderCount:0});
+      toast.error(String(message));
+    }finally{
+      setWorking("");
+    }
+  };
+  const confirmAutoLocalHubBatch=async()=>{
+    if(!localHubBatchFullyResolved){
+      toast.error("Resolve every selected order to an eligible Local Hub before confirming this batch.");
+      return;
+    }
+    if(!localHubBatchPartnersComplete){
+      toast.error("Assign an approved pickup partner with sufficient capacity to every Local Hub group.");
+      return;
+    }
+    setWorking("confirm-local-hub-batch");
+    const successfulGroups:any[]=[];
+    const failures:any[]=[];
+    for(const group of localHubBatchGroups){
+      const hubId=String(group.hubId||"");
+      const orderIds=(group.orders||[]).map((order:any)=>String(order.orderId||"")).filter(Boolean);
+      const partnerId=String(localHubBatchPartnerByGroup[hubId]||"");
+      const team=teams.find((item:any)=>item.id===partnerId);
+      if(!hubId||!orderIds.length||!team){
+        failures.push({hubName:group.hubName||"Local Hub",reason:"A valid hub, order list or pickup partner is missing."});
+        continue;
+      }
+      try{
+        await api.post("/warehouse/me/local-hubs/"+hubId+"/assign-partner",{
+          orderIds,
+          deliveryPartnerId:partnerId,
+        });
+        let authorized=0;
+        const authorizationErrors:string[]=[];
+        for(const orderId of orderIds){
+          try{
+            await api.post("/warehouse/me/local-hubs/"+hubId+"/orders/"+orderId+"/dispatch",{});
+            authorized++;
+          }catch(error:any){
+            const reason=error?.response?.data?.detail||error?.message||"Dispatch authorization failed";
+            const order=(group.orders||[]).find((item:any)=>String(item.orderId)===orderId);
+            authorizationErrors.push((order?.orderNumber||orderId)+": "+reason);
+          }
+        }
+        successfulGroups.push({
+          hubId,hubName:group.hubName||"Local Hub",orderCount:orderIds.length,
+          partnerName:team.name,vehicle:team.vehicleNumber||team.vehicle||"Vehicle not recorded",
+          totalQuantity:Number(group.totalQuantity||0),authorizedOrderCount:authorized,
+          authorizationErrors,
+        });
+        if(authorizationErrors.length)failures.push({hubName:group.hubName||"Local Hub",reason:authorizationErrors.join("; ")});
+      }catch(error:any){
+        failures.push({
+          hubName:group.hubName||"Local Hub",
+          reason:error?.response?.data?.detail||error?.message||"Partner assignment failed",
+        });
+      }
+    }
+    const outcome={successfulGroups,failures,totalOrders:localHubBatchMatchedCount,completedAt:new Date().toISOString()};
+    setLocalHubBatchResult(outcome);
+    setWorking("");
+    await refresh();
+    const assignedCount=successfulGroups.reduce((sum:number,group:any)=>sum+group.orderCount,0);
+    const authorizedCount=successfulGroups.reduce((sum:number,group:any)=>sum+group.authorizedOrderCount,0);
+    if(!failures.length&&assignedCount===localHubBatchMatchedCount){
+      toast.success("Successfully assigned pickup partners and authorized "+authorizedCount+" Local Hub transfer(s).");
+    }else{
+      toast.error("Assigned "+assignedCount+" of "+localHubBatchMatchedCount+" Local Hub orders. Review the result panel for any failed groups.");
+    }
+  };
   const bulkProcessSelected=async()=>{
     const chosen=eligibleSelectedDispatchOrders;
     const skipped=blockedSelectedDispatchOrders;
     if(!selectedDispatchOrders.length){toast.error("Select at least one order first");return;}
+    if(chosen.length>1&&chosen.length===selectedDispatchOrders.length&&chosen.every((order:any)=>!order.isB2BDeliveryGroup&&order.route==="same_district")){
+      await resolveSelectedLocalHubBatch(chosen);
+      return;
+    }
     if(!chosen.length){
       const details=skipped.slice(0,3).map((o:any)=>o.orderNumber+": "+o.dispatchStatus+(o.source==="farmer"&&!o.physicalReceiptConfirmed?" · physical receipt not confirmed":"")).join("; ");
       toast.error("None of the selected orders is ready for dispatch. "+details);
