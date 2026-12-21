@@ -7245,7 +7245,7 @@ async def _build_grouped_b2b_invoice_snapshot(
     }
 
 
-@router.get("/orders/group-invoice")
+@router.get("/consolidated-orders/invoice")
 async def get_grouped_b2b_invoice(
     order_ids: List[str] = Query(...),
     current_user: dict = Depends(get_current_user),
