@@ -694,6 +694,13 @@ export default function WarehouseIncomingPage() {
       ? isReceiptQualityPassed(item) && status !== "rejected"
       : physicallyReceived;
   };
+  const isIncomingWarehouseOrderPacked = (item: any) => {
+    const status = String(item.status || item.displayStatus || "").toLowerCase();
+    const packingStatus = String(item.packingStatus || item.fulfillmentStatus || "").toLowerCase();
+    return ["packed", "ready_for_dispatch"].includes(status) ||
+      ["packed", "ready_for_dispatch"].includes(packingStatus) ||
+      Boolean(item.packedAt || item.packingCompletedAt || item.isPacked === true);
+  };
   const canSelectForFarmerLabelVerification = (item: any) => {
     if (!isFarmerPackedIncoming(item) || isFarmerLabelVerified(item)) return false;
     const status = String(item.status || item.displayStatus || "").toLowerCase();
@@ -756,10 +763,16 @@ export default function WarehouseIncomingPage() {
   // Warehouse Fulfillment customer orders must enter Order Packing after QC approval.
   // Farmer-packed and received inter-warehouse orders are already packed, so they
   // continue directly to route classification instead of repeating warehouse packing.
-  const selectedBatchApprovedWarehouseOrders = selectedBatchApprovedWarehouse.filter(isCustomerOrderIncoming);
+  const selectedBatchPackedWarehouseOrders = selectedBatchApprovedWarehouse.filter((item: any) =>
+    isCustomerOrderIncoming(item) && isIncomingWarehouseOrderPacked(item)
+  );
+  const selectedBatchApprovedWarehouseOrders = selectedBatchApprovedWarehouse.filter((item: any) =>
+    isCustomerOrderIncoming(item) && !isIncomingWarehouseOrderPacked(item)
+  );
   const selectedBatchApprovedDispatch = [
     ...selectedBatchApprovedOtherWarehouse,
     ...selectedBatchApprovedFarmer,
+    ...selectedBatchPackedWarehouseOrders,
   ];
   const selectedBatchApprovedStock = selectedBatchApprovedWarehouse.filter((item: any) => !isCustomerOrderIncoming(item));
   // Only warehouse-fulfilled bulk orders need warehouse-side labels after QC.
@@ -804,9 +817,7 @@ export default function WarehouseIncomingPage() {
     const qualityPassed = isReceiptQualityPassed(item) || ["approved", "stored", "packed", "completed"].includes(status);
     const labelsPrinted = labelPrintedIds.includes(itemId) ||
       Boolean(item.labelsPrinted === true || item.labelPrinted === true || item.labelsPrintedAt || item.labelPrintedAt);
-    const packed = ["packed", "completed", "ready_for_dispatch", "dispatched"].includes(status) ||
-      ["packed", "completed", "ready_for_dispatch"].includes(String(item.packingStatus || item.fulfillmentStatus || "").toLowerCase()) ||
-      Boolean(item.packedAt || item.packingCompletedAt || item.isPacked === true);
+    const packed = isIncomingWarehouseOrderPacked(item);
 
     if (kind === "farmer") {
       const complete = received && labelsVerified;
