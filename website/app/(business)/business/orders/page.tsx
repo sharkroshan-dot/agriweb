@@ -1544,7 +1544,47 @@ export default function BusinessOrdersPage() {
                           <StatusTimeline status={groupTimelineStatus}/>
                         </div>
                       ) : null}
-
+                  {grouped ? (() => {
+                    const issueOrders=group.orders.filter((order:any)=>["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+                    const completable=group.orders.every((order:any)=>order.status==="completed"||(order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase())));
+                    const fullyCompleted=group.orders.every((order:any)=>order.status==="completed");
+                    const cancellable=group.orders.every((order:any)=>order.status==="confirmed");
+                    const paymentBlocked=group.orders.some((order:any)=>order.status==="cancelled"||["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+                    const supplierNames=Array.from(new Set(group.orders.map((order:any)=>String(order.farmerInfo?.farmName||order.farmerName||"Farm supplier").trim()).filter(Boolean)));
+                    return <div className="mt-3 flex flex-col gap-3 border-t border-emerald-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 sm:max-w-[34%]">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Suppliers</p>
+                        <p className="mt-1 text-sm font-semibold text-slate-800">{supplierNames.join(" · ")}</p>
+                        <p className="mt-1 text-xs text-slate-500">{group.orders.length} product portions · {group.totalQuantity.toLocaleString("en-IN")} kg</p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
+                        <Button size="sm" variant="outline" onClick={()=>setExpandedGroupKey(current=>current===group.key?null:group.key)}>
+                          {expandedGroupKey===group.key?<ChevronUp className="h-4 w-4"/>:<ChevronDown className="h-4 w-4"/>}
+                          {expandedGroupKey===group.key?"Hide details":"View details"}
+                        </Button>
+                        {group.balanceDue>0.009&&!paymentBlocked&&<Button size="sm" disabled={!!payingGroupKey||!!payingId} onClick={()=>payB2BGroup(group)}>
+                          <CreditCard className="h-4 w-4"/>{payingGroupKey===group.key?"Processing…":group.isCashOnDelivery?"Pay online instead":"Pay online"}
+                        </Button>}
+                        {canInspectWholeGroup&&<Button size="sm" variant="outline" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}>
+                          <ClipboardCheck className="h-4 w-4"/> Inspect & confirm all products
+                        </Button>}
+                        {issueOrders.length>0&&<Button size="sm" variant="outline" onClick={()=>setGroupDisputeFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:issueOrders})}>
+                          <AlertTriangle className="h-4 w-4"/> Review all product issues ({issueOrders.length})
+                        </Button>}
+                        {completable&&<Button size="sm" disabled={!!payingGroupKey||updateMutation.isPending} onClick={()=>completeB2BGroup(group)}>
+                          <CheckCircle className="h-4 w-4"/>{payingGroupKey==="complete:"+group.key?"Completing…":"Confirm entire order & complete"}
+                        </Button>}
+                        {fullyCompleted&&<>
+                          <Button size="sm" variant="outline" onClick={()=>setGroupInvoiceFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><FileText className="h-4 w-4"/> View all invoices</Button>
+                          <Button size="sm" variant="outline" onClick={()=>setGroupRateFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><Star className="h-4 w-4"/> Rate all suppliers</Button>
+                        </>}
+                        {cancellable&&<Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" disabled={!!payingGroupKey} onClick={()=>cancelB2BGroup(group)}>
+                          <XCircle className="h-4 w-4"/>{payingGroupKey==="cancel:"+group.key?"Cancelling…":"Cancel entire order"}
+                        </Button>}
+                      </div>
+                      {paymentBlocked&&group.balanceDue>0.009&&<p className="text-xs text-amber-700 sm:absolute sm:bottom-1 sm:left-4">Combined payment is paused while a product portion is cancelled or a goods-receipt issue remains unresolved.</p>}
+                    </div>;
+                  })() : null}
                     </div>
                   ) : null}
                   <div className={grouped ? "divide-y divide-slate-100" : "space-y-3"}>
@@ -1863,47 +1903,7 @@ export default function BusinessOrdersPage() {
               );
                     })}
                   </div>
-                  {grouped ? (() => {
-                    const issueOrders=group.orders.filter((order:any)=>["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
-                    const completable=group.orders.every((order:any)=>order.status==="completed"||(order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase())));
-                    const fullyCompleted=group.orders.every((order:any)=>order.status==="completed");
-                    const cancellable=group.orders.every((order:any)=>order.status==="confirmed");
-                    const paymentBlocked=group.orders.some((order:any)=>order.status==="cancelled"||["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
-                    const supplierNames=Array.from(new Set(group.orders.map((order:any)=>String(order.farmerInfo?.farmName||order.farmerName||"Farm supplier").trim()).filter(Boolean)));
-                    return <div className="flex flex-col gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="min-w-0 sm:max-w-[34%]">
-                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Suppliers</p>
-                        <p className="mt-1 text-sm font-semibold text-slate-800">{supplierNames.join(" · ")}</p>
-                        <p className="mt-1 text-xs text-slate-500">{group.orders.length} product portions · {group.totalQuantity.toLocaleString("en-IN")} kg</p>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
-                        <Button size="sm" variant="outline" onClick={()=>setExpandedGroupKey(current=>current===group.key?null:group.key)}>
-                          {expandedGroupKey===group.key?<ChevronUp className="h-4 w-4"/>:<ChevronDown className="h-4 w-4"/>}
-                          {expandedGroupKey===group.key?"Hide details":"View details"}
-                        </Button>
-                        {group.balanceDue>0.009&&!paymentBlocked&&<Button size="sm" disabled={!!payingGroupKey||!!payingId} onClick={()=>payB2BGroup(group)}>
-                          <CreditCard className="h-4 w-4"/>{payingGroupKey===group.key?"Processing…":group.isCashOnDelivery?"Pay online instead":"Pay online"}
-                        </Button>}
-                        {canInspectWholeGroup&&<Button size="sm" variant="outline" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}>
-                          <ClipboardCheck className="h-4 w-4"/> Inspect & confirm all products
-                        </Button>}
-                        {issueOrders.length>0&&<Button size="sm" variant="outline" onClick={()=>setGroupDisputeFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:issueOrders})}>
-                          <AlertTriangle className="h-4 w-4"/> Review all product issues ({issueOrders.length})
-                        </Button>}
-                        {completable&&<Button size="sm" disabled={!!payingGroupKey||updateMutation.isPending} onClick={()=>completeB2BGroup(group)}>
-                          <CheckCircle className="h-4 w-4"/>{payingGroupKey==="complete:"+group.key?"Completing…":"Confirm entire order & complete"}
-                        </Button>}
-                        {fullyCompleted&&<>
-                          <Button size="sm" variant="outline" onClick={()=>setGroupInvoiceFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><FileText className="h-4 w-4"/> View all invoices</Button>
-                          <Button size="sm" variant="outline" onClick={()=>setGroupRateFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><Star className="h-4 w-4"/> Rate all suppliers</Button>
-                        </>}
-                        {cancellable&&<Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" disabled={!!payingGroupKey} onClick={()=>cancelB2BGroup(group)}>
-                          <XCircle className="h-4 w-4"/>{payingGroupKey==="cancel:"+group.key?"Cancelling…":"Cancel entire order"}
-                        </Button>}
-                      </div>
-                      {paymentBlocked&&group.balanceDue>0.009&&<p className="text-xs text-amber-700 sm:absolute sm:bottom-1 sm:left-4">Combined payment is paused while a product portion is cancelled or a goods-receipt issue remains unresolved.</p>}
-                    </div>;
-                  })() : null}
+
                 </div>
               );
             })}
