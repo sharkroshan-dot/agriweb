@@ -986,6 +986,29 @@ function GoodsReceiptDisputeModal({ order, onClose }: { order: any; onClose: () 
 }
 
 
+function GroupGoodsReceiptDisputeModal({ orders, groupLabel, onClose }: { orders: any[]; groupLabel: string; onClose: () => void }) {
+  const queryClient=useQueryClient();
+  const options=[{key:"replacement_received",label:"Replacement produce received"},{key:"accept_as_is",label:"Accept received quantity as-is"},{key:"credit_or_refund_agreed",label:"Credit / refund agreed separately"},{key:"withdrawn",label:"Withdraw dispute"}];
+  const [rows,setRows]=useState<Record<string,any>>(()=>Object.fromEntries(orders.map((order:any)=>[String(order.id),{resolution:"accept_as_is",notes:"",replacementQuantity:String(Math.max(0,Number(order.goodsReceipt?.requestedQuantityKg||order.quantityKg||0)-Number(order.goodsReceipt?.acceptedQuantityKg||0)))}])));
+  const [saving,setSaving]=useState(false);
+  const valid=orders.length>0&&orders.every((order:any)=>{const row=rows[String(order.id)]||{};const requested=Number(order.goodsReceipt?.requestedQuantityKg||order.quantityKg||0);const accepted=Number(order.goodsReceipt?.acceptedQuantityKg||0);const replacement=Number(row.replacementQuantity);return String(row.notes||"").trim().length>=3&&(row.resolution!=="replacement_received"||(Number.isFinite(replacement)&&replacement>0&&Math.abs(replacement-(requested-accepted))<0.011));});
+  const saveAll=async()=>{if(!valid||saving)return;setSaving(true);let saved=0;const failures:string[]=[];for(const order of orders){const row=rows[String(order.id)];try{await api.post("/b2b/orders/"+encodeURIComponent(order.id)+"/goods-receipt/resolve",{resolution:row.resolution,notes:String(row.notes||"").trim(),replacementReceivedQuantityKg:row.resolution==="replacement_received"?Number(row.replacementQuantity):0});saved++;}catch(error:any){failures.push((order.orderNumber||order.id)+": "+(error?.response?.data?.detail||error?.message||"Resolution failed"));}}await queryClient.invalidateQueries({queryKey:["b2b","orders"]});setSaving(false);if(failures.length){toast.error(saved+" of "+orders.length+" issue(s) resolved. "+failures.join("; "));if(saved)onClose();return;}toast.success("Saved all product issue resolutions for "+groupLabel+".");onClose();};
+  return <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3 sm:p-5" onClick={saving?undefined:onClose}><Card className="max-h-[92vh] w-full max-w-3xl overflow-y-auto" onClick={e=>e.stopPropagation()}><CardContent className="space-y-4 p-5"><div><h2 className="text-lg font-bold">Review all product issues</h2><p className="text-xs text-slate-500">{groupLabel} · {orders.length} affected product portion(s). Resolutions remain linked to original B2B order IDs.</p></div>
+    {orders.map((order:any)=>{const row=rows[String(order.id)]||{};const receipt=order.goodsReceipt||{};const shortfall=Math.max(0,Number(receipt.requestedQuantityKg||order.quantityKg||0)-Number(receipt.acceptedQuantityKg||0));return <section key={order.id} className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/40 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold">{order.productName} · {order.orderNumber}</p><p className="text-xs text-slate-600">Ordered {receipt.requestedQuantityKg??order.quantityKg} kg · Accepted {receipt.acceptedQuantityKg??"—"} kg</p></div><Badge variant={receipt.status==="response_received"?"success":"warning"}>{receipt.status==="response_received"?"Supplier responded":"Dispute open"}</Badge></div><p className="text-xs text-slate-700">Issues: {(receipt.issueTypes||[]).map((x:string)=>x.replace(/_/g," ")).join(", ")||"Not specified"}</p>{receipt.farmerResponse?.notes&&<p className="rounded bg-white p-2 text-xs">{receipt.farmerResponse.notes}</p>}<select className="h-10 w-full rounded-lg border bg-white px-3 text-sm" value={row.resolution} onChange={e=>setRows(old=>({...old,[order.id]:{...old[order.id],resolution:e.target.value}}))}>{options.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}</select>{row.resolution==="replacement_received"&&<Input type="number" min="0" step="0.01" value={row.replacementQuantity} onChange={e=>setRows(old=>({...old,[order.id]:{...old[order.id],replacementQuantity:e.target.value}}))} placeholder={"Replacement required: "+shortfall+" kg"}/>}<textarea rows={2} maxLength={3000} className="w-full rounded-lg border bg-white p-2 text-sm" value={row.notes} onChange={e=>setRows(old=>({...old,[order.id]:{...old[order.id],notes:e.target.value}}))} placeholder="Agreed resolution notes (required)"/>{row.resolution==="replacement_received"&&Math.abs(Number(row.replacementQuantity)-shortfall)>0.011&&<p className="text-xs text-rose-700">Replacement must cover exactly {shortfall} kg.</p>}</section>;})}
+    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">One button submits all resolutions. Any credit/refund agreement is recorded only; it does not move money or change payment balances.</p><div className="flex justify-end gap-2"><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={!valid||saving} onClick={saveAll}>{saving?"Saving resolutions…":"Save all product resolutions"}</Button></div></CardContent></Card></div>;
+}
+
+function GroupRateFarmerModal({ orders, groupLabel, onClose }: { orders:any[]; groupLabel:string; onClose:()=>void }) {
+  const queryClient=useQueryClient();const [ratings,setRatings]=useState<Record<string,number>>({quality:5,quantityAccuracy:5,delivery:5,communication:5});const [comment,setComment]=useState("");const [saving,setSaving]=useState(false);
+  const submit=async()=>{setSaving(true);let saved=0;const failures:string[]=[];for(const order of orders){try{await api.post("/b2b/orders/"+encodeURIComponent(order.id)+"/rate",{direction:"business_to_farmer",...ratings,comment});saved++;}catch(error:any){failures.push((order.orderNumber||order.id)+": "+(error?.response?.data?.detail||error?.message||"Rating failed"));}}await queryClient.invalidateQueries({queryKey:["b2b","orders"]});setSaving(false);if(failures.length){toast.error(saved+" of "+orders.length+" ratings saved. "+failures.join("; "));if(saved)onClose();return;}toast.success("Submitted supplier feedback for "+groupLabel+".");onClose();};
+  const fields=[{key:"quality",label:"Product quality"},{key:"quantityAccuracy",label:"Quantity accuracy"},{key:"delivery",label:"Delivery"},{key:"communication",label:"Communication"}];
+  return <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3" onClick={saving?undefined:onClose}><Card className="max-h-[90vh] w-full max-w-xl overflow-y-auto" onClick={e=>e.stopPropagation()}><CardContent className="space-y-4 p-5"><div><h2 className="text-lg font-bold">Rate all suppliers</h2><p className="text-xs text-slate-500">{groupLabel} · Feedback is saved against each original supplier order.</p></div>{orders.map((order:any)=><div key={order.id} className="rounded-lg border p-2"><p className="text-sm font-semibold">{order.farmerInfo?.farmName||"Supplier"}</p><p className="text-xs text-slate-500">{order.productName} · {order.orderNumber}</p></div>)}{fields.map(field=><div key={field.key} className="flex items-center justify-between gap-3"><span className="text-sm font-medium">{field.label}</span><div className="flex gap-1">{[1,2,3,4,5].map(value=><button type="button" key={value} onClick={()=>setRatings(old=>({...old,[field.key]:value}))}><StarIcon className={"h-5 w-5 "+(value<=ratings[field.key]?"fill-yellow-400 text-yellow-400":"text-slate-300")}/></button>)}</div></div>)}<textarea rows={3} maxLength={2000} className="w-full rounded-lg border p-2 text-sm" value={comment} onChange={e=>setComment(e.target.value)} placeholder="Shared supplier feedback (optional)"/><div className="flex justify-end gap-2"><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving} onClick={submit}>{saving?"Submitting…":"Submit all ratings"}</Button></div></CardContent></Card></div>;
+}
+
+function GroupInvoiceModal({ orders, onClose, onOpenInvoice }: { orders:any[]; onClose:()=>void; onOpenInvoice:(order:any)=>void }) {
+  return <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3 sm:p-5" onClick={onClose}><Card className="max-h-[90vh] w-full max-w-xl overflow-y-auto" onClick={e=>e.stopPropagation()}><CardContent className="space-y-4 p-5"><div><h2 className="text-lg font-bold">Invoices for this business order</h2><p className="text-xs text-slate-500">One business order group; original supplier invoices remain separately attributable.</p></div>{orders.map((order:any)=><div key={order.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-semibold">{order.orderNumber}</p><p className="text-xs text-slate-500">{order.productName} · {order.quantityKg} kg · {order.farmerInfo?.farmName||"Supplier"}</p></div><Button size="sm" variant="outline" onClick={()=>onOpenInvoice(order)}><FileText className="h-4 w-4"/> View invoice</Button></div>)}<div className="flex justify-end"><Button variant="outline" onClick={onClose}>Close</Button></div></CardContent></Card></div>;
+}
+
 export default function BusinessOrdersPage() {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState("all");
@@ -998,6 +1021,10 @@ export default function BusinessOrdersPage() {
   const [goodsReceiptGroupFor, setGoodsReceiptGroupFor] = useState<any>(null);
   const [goodsReceiptDisputeFor, setGoodsReceiptDisputeFor] = useState<any>(null);
   const [payingId, setPayingId] = useState<string | null>(null);
+  const [payingGroupKey, setPayingGroupKey] = useState<string | null>(null);
+  const [groupDisputeFor, setGroupDisputeFor] = useState<any>(null);
+  const [groupRateFor, setGroupRateFor] = useState<any>(null);
+  const [groupInvoiceFor, setGroupInvoiceFor] = useState<any>(null);
   const orderCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [requestedOrderId, setRequestedOrderId] = useState<string | null>(null);
   const [deepLinkHandled, setDeepLinkHandled] = useState(false);
@@ -1075,6 +1102,48 @@ export default function BusinessOrdersPage() {
     } finally {
       setPayingId(null);
     }
+  };
+
+  const payB2BGroup = async (group:any) => {
+    const payableOrders=group.orders.filter((order:any)=>{
+      const due=Math.max(0,Number(order.totalAmount||0)-getPaidAmount(order));
+      const issue=String(order.goodsReceipt?.status||"").toLowerCase();
+      return due>0.009&&order.status!=="cancelled"&&!["dispute_open","response_received"].includes(issue);
+    });
+    if(!payableOrders.length){toast.error("There is no eligible outstanding balance in this business order.");return;}
+    if(payableOrders.length!==group.orders.filter((order:any)=>order.status!=="cancelled").length){toast.error("Resolve cancelled or disputed product portions before paying the combined order.");return;}
+    setPayingGroupKey(group.key);
+    try{
+      const result=await api.post("/b2b/orders/group-payment-intent",{order_ids:payableOrders.map((order:any)=>order.id),payment_method:"razorpay"});
+      const intent=result?.data?.data||result?.data||result;
+      if(!intent?.order_id||!intent?.payment_id)throw new Error(intent?.error||"Could not start combined online payment.");
+      if(!(window as any).Razorpay)throw new Error("Razorpay Checkout is still loading. Please try again.");
+      await new Promise<void>((resolve,reject)=>{
+        let settled=false;const finish=(error?:Error)=>{if(settled)return;settled=true;if(error)reject(error);else resolve();};
+        const checkout=new (window as any).Razorpay({key:intent.key_id,amount:intent.amount,currency:intent.currency||"INR",name:intent.name||"AgriConnect",description:intent.description||"Combined B2B business order",order_id:intent.order_id,prefill:intent.prefill||{},theme:intent.theme||{color:"#059669"},
+          handler:async(gateway:any)=>{try{await api.post("/b2b/orders/group-verify-payment",{payment_id:intent.payment_id,razorpay_order_id:gateway.razorpay_order_id,razorpay_payment_id:gateway.razorpay_payment_id,razorpay_signature:gateway.razorpay_signature});await Promise.all([queryClient.invalidateQueries({queryKey:["b2b","orders"]}),queryClient.invalidateQueries({queryKey:["b2b","payments"]}),queryClient.invalidateQueries({queryKey:["b2b","analytics"]})]);toast.success("One combined payment of "+formatPrice(Number(intent.amount)/100)+" was allocated to "+payableOrders.length+" original product orders.");finish();}catch(error:any){finish(new Error(error?.message||"Payment verification/allocation failed. Check payment history before retrying."));}},
+          modal:{ondismiss:()=>finish()}
+        });
+        checkout.on("payment.failed",(event:any)=>finish(new Error(event?.error?.description||"Combined payment failed.")));checkout.open();
+      });
+    }catch(error:any){toast.error(error?.message||"Combined payment failed.");}
+    finally{setPayingGroupKey(null);}
+  };
+
+  const completeB2BGroup = async (group:any) => {
+    if(!group.orders.every((order:any)=>order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase()))){toast.error("Every product must be delivered and accepted or resolved before completing this business order.");return;}
+    setPayingGroupKey("complete:"+group.key);let completed=0;const failures:string[]=[];
+    for(const order of group.orders){try{await api.put("/b2b/orders/"+encodeURIComponent(order.id)+"/status",{status:"completed"});completed++;}catch(error:any){failures.push((order.orderNumber||order.id)+": "+(error?.response?.data?.detail||error?.message||"Completion failed"));}}
+    await queryClient.invalidateQueries({queryKey:["b2b","orders"]});setPayingGroupKey(null);
+    if(failures.length)toast.error(completed+" of "+group.orders.length+" orders completed. "+failures.join("; "));else toast.success("All "+completed+" product portions in the business order are complete.");
+  };
+
+  const cancelB2BGroup = async (group:any) => {
+    if(!window.confirm("Cancel all "+group.orders.length+" original product portions in this business order?"))return;
+    setPayingGroupKey("cancel:"+group.key);let cancelled=0;const failures:string[]=[];
+    for(const order of group.orders){try{await api.put("/b2b/orders/"+encodeURIComponent(order.id)+"/status",{status:"cancelled"});cancelled++;}catch(error:any){failures.push((order.orderNumber||order.id)+": "+(error?.response?.data?.detail||error?.message||"Cancellation failed"));}}
+    await queryClient.invalidateQueries({queryKey:["b2b","orders"]});setPayingGroupKey(null);
+    if(failures.length)toast.error(cancelled+" of "+group.orders.length+" orders cancelled. "+failures.join("; "));else toast.success("The entire business order was cancelled.");
   };
 
   useEffect(() => {
@@ -1446,17 +1515,25 @@ export default function BusinessOrdersPage() {
                           <StatusTimeline status={groupTimelineStatus}/>
                         </div>
                       ) : null}
-                      {grouped && canInspectWholeGroup ? (
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
-                          <div>
-                            <p className="text-sm font-semibold text-amber-950">All products are ready for inspection</p>
-                            <p className="text-xs text-amber-800">{inspectionOrders.length} product portion(s) · Inspect each below using one combined action.</p>
+                      {grouped && (()=> {
+                        const issueOrders=group.orders.filter((order:any)=>["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+                        const completable=group.orders.every((order:any)=>order.status==="delivered"&&["accepted","resolved"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+                        const fullyCompleted=group.orders.every((order:any)=>order.status==="completed");
+                        const cancellable=group.orders.every((order:any)=>order.status==="confirmed");
+                        const paymentBlocked=group.orders.some((order:any)=>order.status==="cancelled"||["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+                        return <div className="mt-3 space-y-2 rounded-xl border border-emerald-200 bg-white p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-700">Business order actions</p><span className="text-[11px] text-slate-500">One action applies to this grouped order</span></div>
+                          <div className="flex flex-wrap gap-2">
+                            {group.balanceDue>0.009&&!paymentBlocked&&<Button size="sm" disabled={!!payingGroupKey||!!payingId} onClick={()=>payB2BGroup(group)}><CreditCard className="h-4 w-4"/>{payingGroupKey===group.key?"Processing combined payment…":"Pay combined balance"}</Button>}
+                            {canInspectWholeGroup&&<Button size="sm" variant="outline" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}><ClipboardCheck className="h-4 w-4"/> Inspect & confirm all products</Button>}
+                            {issueOrders.length>0&&<Button size="sm" variant="outline" onClick={()=>setGroupDisputeFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:issueOrders})}><AlertTriangle className="h-4 w-4"/> Review all product issues ({issueOrders.length})</Button>}
+                            {completable&&<Button size="sm" disabled={!!payingGroupKey||updateMutation.isPending} onClick={()=>completeB2BGroup(group)}><CheckCircle className="h-4 w-4"/>{payingGroupKey==="complete:"+group.key?"Completing…":"Confirm entire order & complete"}</Button>}
+                            {fullyCompleted&&<><Button size="sm" variant="outline" onClick={()=>setGroupInvoiceFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><FileText className="h-4 w-4"/> View all invoices</Button><Button size="sm" variant="outline" onClick={()=>setGroupRateFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><Star className="h-4 w-4"/> Rate all suppliers</Button></>}
+                            {cancellable&&<Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" disabled={!!payingGroupKey} onClick={()=>cancelB2BGroup(group)}><XCircle className="h-4 w-4"/>{payingGroupKey==="cancel:"+group.key?"Cancelling…":"Cancel entire order"}</Button>}
                           </div>
-                          <Button size="sm" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}>
-                            <ClipboardCheck className="h-4 w-4"/> Inspect & confirm received
-                          </Button>
-                        </div>
-                      ) : null}
+                          {paymentBlocked&&group.balanceDue>0.009&&<p className="text-xs text-amber-700">Combined payment is paused while a product portion is cancelled or a goods-receipt issue remains unresolved.</p>}
+                        </div>;
+                      })()}
                     </div>
                   ) : null}
                   <div className={grouped ? "divide-y divide-slate-100" : "space-y-3"}>
@@ -1530,7 +1607,7 @@ export default function BusinessOrdersPage() {
                         {order.requiredDate && !order.scheduledDeliveryDate ? <span>Required {displayDate(order.requiredDate)}</span> : null}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {order.status !== "cancelled" && due > 0 && !["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
+                        {!grouped && order.status !== "cancelled" && due > 0 && !["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                           <Button size="sm" disabled={payingId === order.id} onClick={() => payB2BOrder(order)}>
                             {payingId === order.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
                             {payingId === order.id ? "Processing…" : codOrder ? "Pay online instead" : "Pay online"}
@@ -1541,30 +1618,30 @@ export default function BusinessOrdersPage() {
                             <ClipboardCheck className="h-4 w-4" /> Inspect & confirm received
                           </Button>
                         ) : null}
-                        {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" ? (
+                        {!grouped && order.status === "in_transit" && order.goodsReceipt?.status === "accepted" ? (
                           <Badge variant="success">Buyer confirmed · awaiting delivery partner handover</Badge>
                         ) : null}
-                        {["in_transit", "delivered"].includes(order.status) && ["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
+                        {!grouped && ["in_transit", "delivered"].includes(order.status) && ["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                           <Button size="sm" variant="outline" onClick={() => setGoodsReceiptDisputeFor(order)}>
                             <AlertTriangle className="h-4 w-4" /> {order.goodsReceipt?.status === "response_received" ? "Review supplier response" : "Review dispute"}
                           </Button>
                         ) : null}
-                        {order.status === "delivered" && ["accepted", "resolved"].includes(String(order.goodsReceipt?.status || "")) ? (
+                        {!grouped && order.status === "delivered" && ["accepted", "resolved"].includes(String(order.goodsReceipt?.status || "")) ? (
                           <Button size="sm" disabled={updateMutation.isPending} onClick={() => updateMutation.mutate({ id: order.id, payload: { status: "completed" } })}>
                             <CheckCircle className="h-4 w-4" /> Confirm final receipt & complete
                           </Button>
                         ) : null}
-                        {order.status === "completed" ? (
+                        {!grouped && order.status === "completed" ? (
                           <Button size="sm" variant="outline" onClick={() => setInvoiceFor(order)}>
                             <FileText className="h-4 w-4" /> Invoice
                           </Button>
                         ) : null}
-                        {order.status === "completed" ? (
+                        {!grouped && order.status === "completed" ? (
                           <Button size="sm" variant="outline" onClick={() => setRateFor(order)}>
                             <Star className="h-4 w-4" /> Rate supplier
                           </Button>
                         ) : null}
-                        {order.status === "confirmed" ? (
+                        {!grouped && order.status === "confirmed" ? (
                           <Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" onClick={() => updateMutation.mutate({ id: order.id, payload: { status: "cancelled" } })}>
                             <XCircle className="h-4 w-4" /> Cancel
                           </Button>
@@ -1782,6 +1859,9 @@ export default function BusinessOrdersPage() {
       {rateFor ? <RateFarmerModal order={rateFor} onClose={() => setRateFor(null)} /> : null}
       {goodsReceiptFor ? <GoodsReceiptModal order={goodsReceiptFor} onClose={() => setGoodsReceiptFor(null)} /> : null}
       {goodsReceiptGroupFor ? <GroupGoodsReceiptModal orders={goodsReceiptGroupFor.orders} groupLabel={goodsReceiptGroupFor.label} onClose={() => setGoodsReceiptGroupFor(null)} /> : null}
+      {groupDisputeFor ? <GroupGoodsReceiptDisputeModal orders={groupDisputeFor.orders} groupLabel={groupDisputeFor.label} onClose={()=>setGroupDisputeFor(null)} /> : null}
+      {groupRateFor ? <GroupRateFarmerModal orders={groupRateFor.orders} groupLabel={groupRateFor.label} onClose={()=>setGroupRateFor(null)} /> : null}
+      {groupInvoiceFor ? <GroupInvoiceModal orders={groupInvoiceFor.orders} onClose={()=>setGroupInvoiceFor(null)} onOpenInvoice={(order)=>{setGroupInvoiceFor(null);setInvoiceFor(order);}} /> : null}
       {goodsReceiptDisputeFor ? <GoodsReceiptDisputeModal order={goodsReceiptDisputeFor} onClose={() => setGoodsReceiptDisputeFor(null)} /> : null}
     </div>
   );
