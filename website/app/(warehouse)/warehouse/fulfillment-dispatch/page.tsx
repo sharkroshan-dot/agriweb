@@ -88,52 +88,59 @@ const recommendedLocalHub=(order:any,hubs:any[])=>{
   if(!ranked.length)return null;
   return {...ranked[0].hub,_recommendedDistanceKm:null,_recommendationSource:ranked[0].localityMatch?"service-area":"district"};
 };
+const orderCurrentWarehouseDistrict=(row:any)=>{
+  const destinationRole=norm(row.currentWarehouseRole)==="destination";
+  const current=row.currentWarehouse&&typeof row.currentWarehouse==="object"?row.currentWarehouse:{};
+  const currentAddress=current.address&&typeof current.address==="object"?current.address:{};
+  const source=row.sourceWarehouse&&typeof row.sourceWarehouse==="object"?row.sourceWarehouse:{};
+  const sourceAddress=source.address&&typeof source.address==="object"?source.address:{};
+  const candidates=destinationRole?[
+    row.currentWarehouseDistrict,row.destinationWarehouseDistrict,row.destinationWarehouse?.district,
+    current.district,current.districtName,currentAddress.district,currentAddress.city,
+    row.currentWarehouseLocation?.district,row.currentWarehouseLocation?.districtName,
+  ]:[
+    row.currentWarehouseDistrict,current.district,current.districtName,currentAddress.district,currentAddress.city,
+    row.warehouseDistrict,row.sourceWarehouseDistrict,row.sourceDistrict,
+    source.district,source.districtName,sourceAddress.district,sourceAddress.city,
+    row.currentWarehouseLocation?.district,row.currentWarehouseLocation?.districtName,
+    row.sourceWarehouseLocation?.district,row.sourceWarehouseLocation?.districtName,
+    row.warehouse?.district,row.warehouse?.address?.district,
+  ];
+  return normDistrict(firstText(...candidates));
+};
 function classify(row:any,source:Source):RouteKey {
-  // A stale routeCategory must never bypass the customer delivery-address gate.
+  // A route card is only valid when its actual customer delivery address is usable.
   if(!hasCompleteDeliveryAddress(row)) return "route_review";
   const raw=norm(row.routeCategory||row.farmerFulfillmentRouteType||row.warehouseRouteCategory);
   const consolidationComplete=["consolidated","complete","completed"].includes(norm(row.consolidationStatus||row.warehouseFulfillmentStage));
   if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
-  // Source receipt alone does not complete an inter-district warehouse transfer.
+
   const transferStates=transferStatusCandidates(row);
-  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)||transferStates.some((state:string)=>["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(state))||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
-  if(destinationReceived){
-    // Once the destination warehouse confirms receipt, classify from that
-    // warehouse (never from the original source warehouse). A source-to-customer
-    // distance is stale for the final-mile decision and must not be reused.
-    const destinationRole=norm(row.currentWarehouseRole)==="destination";
-    const from=normDistrict(
-      row.destinationWarehouseDistrict
-      ||row.destinationWarehouse?.district
-      ||(destinationRole?row.currentWarehouseDistrict:"")
-    );
-    const to=orderDestinationDistrict(row);
-    if(!from||!to)return "route_review";
-    // A confirmed receipt means this order is already at its destination
-    // district warehouse. Never send it to another warehouse. If the received
-    // warehouse district conflicts with the customer district, stop for review;
-    // otherwise its next leg is always the Local Hub, regardless of distance.
-    if(from!==to)return "route_review";
-    return "same_district";
-  }
-  // Once the warehouse confirms consolidation, route the complete customer order from this warehouse to its final delivery address.
-  if((raw==="multi_warehouse"||raw==="consolidation")&&!consolidationComplete) return "multi_warehouse";
-  if(["nearby","direct","nearby_delivery"].includes(raw)) return "nearby";
-  if(["same_district","local_hub","same_district_warehouse"].includes(raw)) return "same_district";
-  if(["inter_district","destination_warehouse","warehouse_transfer"].includes(raw)) return "inter_district";
-  const from=normDistrict(row.sourceDistrict||row.sourceWarehouseDistrict||row.currentWarehouseDistrict||row.warehouseDistrict||row.currentWarehouse?.district||row.currentWarehouseLocation?.district||row.currentWarehouseLocation?.districtName||row.sourceWarehouseLocation?.district||row.sourceWarehouseLocation?.districtName);
+  const destinationReceived=Boolean(row.destinationWarehouseReceivedAt||row.destinationReceivedAt)
+    ||transferStates.some((state:string)=>["destination_warehouse_received","received_at_destination","received_at_warehouse","destination_received"].includes(state))
+    ||(norm(row.currentWarehouseRole)==="destination"&&row.physicalReceiptConfirmed===true);
   const to=orderDestinationDistrict(row);
-  if(!from||!to) return "route_review";
-  if(from!==to) return "inter_district";
+
+  if(destinationReceived){
+    // The physically receiving warehouse, not the original source, owns the final-mile route.
+    const from=orderCurrentWarehouseDistrict(row);
+    if(!from||!to)return "route_review";
+    // A received order stays at this district warehouse. Conflicts must be corrected, not rerouted.
+    return from===to?"same_district":"route_review";
+  }
+
+  // District equality is the controlling rule for Same-District eligibility.
+  // Never let a stale routeCategory hide a genuine inter-district delivery.
+  const from=orderCurrentWarehouseDistrict(row);
+  if(!from||!to)return "route_review";
+  if(from!==to)return "inter_district";
+
+  // Same district: direct delivery is only for orders inside the configured nearby threshold.
+  // All other same-district orders must continue through their Local Hub workflow.
   const distance=orderRouteDistance(row);
-  const hasDistance=distance!==null&&Number.isFinite(distance);
-  const threshold=Number(row.nearbyThresholdKm??15);
-  if(hasDistance&&Number.isFinite(distance)&&distance<=threshold) return "nearby";
-  if(hasDistance&&Number.isFinite(distance)&&distance>threshold) return "same_district";
-  // Source and customer districts are both known and match, and the
-  // delivery address passed validation above. Use the Local Hub route when
-  // coordinates are absent; GPS is only needed to distinguish Nearby Direct
-  // Delivery from the same-district Local Hub path.
+  const thresholdRaw=Number(row.nearbyThresholdKm??15);
+  const threshold=Number.isFinite(thresholdRaw)&&thresholdRaw>0?thresholdRaw:15;
+  if(distance!==null&&Number.isFinite(distance)&&distance<=threshold)return "nearby";
   return "same_district";
 }
 const statusText=(v:any)=>String(v??"Unknown").replace(/_/g," ");
