@@ -80,6 +80,7 @@ export default function ProductDetailPage() {
   const { isWishlisted, toggle } = useWishlist();
   const wishlisted = isWishlisted(productId);
   const [quantity, setQuantity] = useState(1);
+  const [stockLoadState, setStockLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [userLocation, setUserLocation] = useState<{lat: number; lng: number} | null>(null);
   const connectProductStock = useInventoryStore((state) => state.connectProductStock);
   const setStock = useInventoryStore((state) => state.setStock);
@@ -119,10 +120,21 @@ export default function ProductDetailPage() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    setStockLoadState("loading");
     api.get(`/inventory/stock/${productId}`).then((res) => {
       const stock = res?.data || res;
-      if (stock) setStock(productId, stock);
-    }).catch(() => {});
+      if (!active) return;
+      if (stock && Number.isFinite(Number(stock.available_stock))) {
+        setStock(productId, stock);
+        setStockLoadState("ready");
+      } else {
+        setStockLoadState("error");
+      }
+    }).catch(() => {
+      if (active) setStockLoadState("error");
+    });
+    return () => { active = false; };
   }, [productId, setStock]);
 
   useEffect(() => {
@@ -166,8 +178,16 @@ export default function ProductDetailPage() {
   const available = stockInfo?.available_stock ?? 0;
   const totalStock = stockInfo?.total_stock ?? 0;
   const unit = stockInfo?.unit || product.unit || "kg";
-  const isOutOfStock = stockInfo?.is_out_of_stock ?? false;
-  const maxQty = Math.max(1, available);
+  const stockIsReady = stockLoadState === "ready" && !!stockInfo;
+  const stockIsUnavailable = stockLoadState === "error";
+  const isOutOfStock = stockIsReady && available <= 0;
+  const maxQty = stockIsReady ? available : 0;
+
+  useEffect(() => {
+    if (stockIsReady && available > 0 && quantity > available) {
+      setQuantity(Math.max(1, available));
+    }
+  }, [stockIsReady, available, quantity]);
 
   const handleQuantityChange = (delta: number) => {
     setQuantity((prev) => {
@@ -192,6 +212,10 @@ export default function ProductDetailPage() {
 
   const handleAddToCart = () => {
     if (!requireAuth()) return;
+    if (!stockIsReady || available <= 0) {
+      toast.error(stockIsUnavailable ? "Stock could not be verified. Please retry before ordering." : "Checking live stock. Please wait.");
+      return;
+    }
     if (quantity > maxQty) {
       toast.error(`Only ${maxQty} ${unit} available`);
       return;
@@ -217,6 +241,10 @@ export default function ProductDetailPage() {
 
   const handleBuyNow = () => {
     if (!requireAuth()) return;
+    if (!stockIsReady || available <= 0) {
+      toast.error(stockIsUnavailable ? "Stock could not be verified. Please retry before ordering." : "Checking live stock. Please wait.");
+      return;
+    }
     if (quantity > maxQty) {
       toast.error(`Only ${maxQty} ${unit} available`);
       return;
@@ -820,7 +848,9 @@ export default function ProductDetailPage() {
               <div className="rounded-xl border border-slate-100 bg-slate-50 p-3">
                 <div className="flex items-center justify-between gap-3 text-sm">
                   <span className="inline-flex items-center gap-2 font-medium text-slate-700"><Package className="h-5 w-5 text-emerald-700" />Available Stock</span>
-                  <span className={cn("font-bold", isOutOfStock ? "text-rose-600" : "text-emerald-700")}>{isOutOfStock ? "Out of stock" : `${available} ${unit}`}</span>
+                  <span className={cn("font-bold", !stockIsReady || isOutOfStock ? "text-rose-600" : "text-emerald-700")}>
+                    {!stockIsReady ? stockIsUnavailable ? "Stock unavailable" : "Checking stock…" : isOutOfStock ? "Out of stock" : `${available} ${unit}`}
+                  </span>
                 </div>
                 {totalStock > 0 && <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200"><div className={cn("h-full rounded-full", isOutOfStock ? "bg-rose-500" : "bg-emerald-600")} style={{ width: `${Math.min(100, (available / totalStock) * 100)}%` }} /></div>}
                 {!isOutOfStock && available > 0 && available <= 5 && <p className="mt-2 text-xs font-medium text-amber-700">Only {available} left in stock</p>}
@@ -852,7 +882,7 @@ export default function ProductDetailPage() {
                   {product.bulkDiscountPercent > 0 && <Badge className="mb-1 border-0 bg-rose-100 text-rose-700 hover:bg-rose-100">{product.bulkDiscountPercent}% off</Badge>}
                 </div>
                 {product.minBulkQty > 0 && <p className="mt-1 text-xs text-blue-700">Bulk price applies from {product.minBulkQty} {unit}</p>}
-                {!isOutOfStock && (
+                {stockIsReady && !isOutOfStock && (
                   <div className="mt-4 flex flex-wrap items-center gap-3">
                     <span className="text-sm font-semibold text-slate-800">Quantity:</span>
                     <div className="flex h-10 items-center overflow-hidden rounded-xl border border-slate-200">
@@ -868,7 +898,24 @@ export default function ProductDetailPage() {
 
               {product.pickupAvailable && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"><p className="font-semibold"><Store className="mr-1 inline h-4 w-4" />Farm pickup available</p><p className="mt-1 text-xs">{product.pickupInstructions || "Collect directly from the farm, subject to confirmation."}</p></div>}
 
-              {isOutOfStock ? (
+              {!stockIsReady ? (
+                <div className="space-y-2">
+                  <Button className="w-full rounded-xl" variant="outline" disabled>
+                    <Package className="mr-2 h-4 w-4" />{stockIsUnavailable ? "Stock unavailable — ordering disabled" : "Checking availability…"}
+                  </Button>
+                  {stockIsUnavailable && (
+                    <Button className="w-full rounded-xl" variant="outline" onClick={() => {
+                      setStockLoadState("loading");
+                      api.get(`/inventory/stock/${productId}`).then((res) => {
+                        const stock = res?.data || res;
+                        if (!stock || !Number.isFinite(Number(stock.available_stock))) throw new Error("Invalid stock response");
+                        setStock(productId, stock);
+                        setStockLoadState("ready");
+                      }).catch(() => setStockLoadState("error"));
+                    }}>Retry stock check</Button>
+                  )}
+                </div>
+              ) : isOutOfStock ? (
                 <div className="space-y-2">
                   <Button className="w-full rounded-xl" variant="outline" onClick={activeAlert ? removeAlert : () => openAlertPanel("back_in_stock")}><Bell className="mr-2 h-4 w-4" />{activeAlert ? "Alert On" : "Notify Me When Available"}</Button>
                   {activeAlert && <p className="text-center text-xs text-slate-500">{activeAlert.alertType === "price_drop" ? "Price-drop alert is active" : "Back-in-stock alert is active"}</p>}
@@ -882,7 +929,7 @@ export default function ProductDetailPage() {
                   <Button className="h-12 rounded-xl bg-emerald-700 font-semibold hover:bg-emerald-800" onClick={handleBuyNow}><span className="mr-2">ϟ</span>Buy Now</Button>
                 </div>
               )}
-              {!isOutOfStock && <button type="button" onClick={activeAlert ? removeAlert : () => openAlertPanel("price_drop")} className="flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"><Bell className="h-3.5 w-3.5" />{activeAlert ? "Price alert on — remove alert" : "Track price and get notified"}</button>}
+              {stockIsReady && !isOutOfStock && <button type="button" onClick={activeAlert ? removeAlert : () => openAlertPanel("price_drop")} className="flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"><Bell className="h-3.5 w-3.5" />{activeAlert ? "Price alert on — remove alert" : "Track price and get notified"}</button>}
               {available <= 0 && totalStock > 0 && <div className="flex items-center gap-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800"><AlertCircle className="h-4 w-4" />Temporarily out of stock — check back soon.</div>}
             </CardContent>
           </Card>

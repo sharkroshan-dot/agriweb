@@ -16,6 +16,7 @@ from app.schemas.inventory import (
     StockResponse,
     FarmerStockSummary,
     InventoryAnalytics,
+    BulkStockCheckRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,30 @@ async def get_product_stock(product_id: str):
             is_out_of_stock=True,
         )
     return stock
+
+
+@router.post("/stock/bulk")
+async def get_bulk_product_stock(data: BulkStockCheckRequest):
+    """Return live availability for cart/checkout lines, including variants."""
+    results = []
+    for item in data.items:
+        stock = await inventory_service.get_stock(item.productId, item.variantId)
+        found = stock is not None
+        results.append({
+            "productId": item.productId,
+            "variantId": item.variantId,
+            "requestedQuantity": item.quantity,
+            "found": found,
+            "totalQuantity": stock.total_stock if stock else 0,
+            "reservedQuantity": stock.reserved_stock if stock else 0,
+            "soldQuantity": stock.sold_stock if stock else 0,
+            "availableQuantity": stock.available_stock if stock else 0,
+            "availableStock": stock.available_stock if stock else 0,
+            "unit": stock.unit if stock else "unit",
+            "isOutOfStock": stock.is_out_of_stock if stock else True,
+        })
+
+    return {"success": True, "data": {"items": results}}
 
 
 @router.get("/farmer/summary")

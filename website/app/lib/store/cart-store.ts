@@ -24,7 +24,7 @@ interface CartStore {
 	addItem: (item: CartItem) => void;
 	removeItem: (id: string, variantId?: string) => void;
 	updateQuantity: (id: string, quantity: number, variantId?: string) => void;
-	updateItem: (id: string, patch: Partial<CartItem>) => void;
+	updateItem: (id: string, patch: Partial<CartItem>, variantId?: string) => void;
 	clearCart: () => void;
 	getTotal: () => number;
 	getItemCount: () => number;
@@ -56,9 +56,13 @@ export const useCartStore = create<CartStore>()(
 				set((state) => ({
 					items: state.items.map((i) => (i.id === id && (variantId === undefined || i.variantId === variantId) ? { ...i, quantity: Math.max(1, quantity) } : i)),
 				})),
-			updateItem: (id, patch) =>
+			updateItem: (id, patch, variantId) =>
 				set((state) => ({
-					items: state.items.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+					items: state.items.map((i) =>
+						i.id === id && (variantId === undefined || i.variantId === variantId)
+							? { ...i, ...patch }
+							: i
+					),
 				})),
 			clearCart: () => set({ items: [] }),
 			getTotal: () => {

@@ -11,6 +11,7 @@ import { Input } from "../../components/ui/input";
 import { useCartStore } from "../../lib/store/cart-store";
 import { api } from "../../lib/api/client";
 import { formatDate, formatPrice } from "../../lib/utils";
+import { fetchStockAvailability, stockLineKey } from "../../lib/utils/stock-availability";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { PageErrorState } from "../../components/common/page-state";
@@ -121,7 +122,14 @@ export default function CheckoutPage() {
   const [agriPointsInput, setAgriPointsInput] = useState("");
   const [appliedAgriPoints, setAppliedAgriPoints] = useState(0);
   const [agriPointsError, setAgriPointsError] = useState("");
-  const [stockAdjustment, setStockAdjustment] = useState<{ productId: string; requested: number; available: number } | null>(null);
+  const [stockAdjustment, setStockAdjustment] = useState<{
+    productId: string;
+    variantId?: string;
+    requested: number;
+    available: number;
+    unit: string;
+    reason: "out_of_stock" | "insufficient" | "unknown";
+  } | null>(null);
   const [completedOrderId, setCompletedOrderId] = useState("");
   const [completedOrderSnapshot, setCompletedOrderSnapshot] = useState<any>(null);
   const [completedTransactionId, setCompletedTransactionId] = useState("");
@@ -624,7 +632,7 @@ export default function CheckoutPage() {
   ]);
 
 
-  const handlePlaceOrder = async (quantityOverrides?: Record<string, number>) => {
+  const handlePlaceOrder = async () => {
     const addressId = selectedAddressId || defaultAddress?.id;
 
     if (!addressId) {
@@ -714,11 +722,41 @@ export default function CheckoutPage() {
     }
 
     try {
+      // Revalidate every line immediately before order creation. Server-side
+      // atomic reservation remains the final authority if stock changes again.
+      const liveStock = await fetchStockAvailability(items.map((item) => ({
+        productId: item.id,
+        variantId: item.variantId,
+        quantity: item.quantity,
+      })));
+      const stockProblem = items.map((item) => {
+        const line = liveStock.find((row) =>
+          row.productId === item.id && (row.variantId || undefined) === (item.variantId || undefined)
+        );
+        return { item, line };
+      }).find(({ item, line }) => !line?.found || (line.availableQuantity ?? 0) < item.quantity);
+
+      if (stockProblem) {
+        const { item, line } = stockProblem;
+        const available = line?.found ? Math.max(0, line.availableQuantity) : 0;
+        setPaymentStage("idle");
+        setPaymentMessage("");
+        setStockAdjustment({
+          productId: item.id,
+          variantId: item.variantId,
+          requested: item.quantity,
+          available,
+          unit: line?.unit || item.unit || "unit",
+          reason: !line?.found ? "unknown" : available <= 0 ? "out_of_stock" : "insufficient",
+        });
+        return;
+      }
+
       const payload: Record<string, any> = {
         items: items.map((item) => ({
           productId: item.id,
           variantId: item.variantId || undefined,
-          quantity: quantityOverrides?.[item.id] ?? item.quantity,
+          quantity: item.quantity,
           unitPrice: item.price,
         })),
         deliveryAddressId: addressId,
@@ -808,13 +846,28 @@ export default function CheckoutPage() {
         }
       }
       const shortage = detail?.code === "STOCK_SHORTAGE"
-        ? { productId: String(detail.productId), available: Number(detail.availableQuantity), requested: Number(detail.requestedQuantity) }
+        ? {
+            productId: String(detail.productId),
+            available: Math.max(0, Number(detail.availableQuantity) || 0),
+            requested: Number(detail.requestedQuantity) || 0,
+            unit: String(detail.unit || "unit"),
+          }
         : shortageMatch
-          ? { productId: shortageMatch[1], available: Number(shortageMatch[2]), requested: Number(shortageMatch[3]) }
+          ? { productId: shortageMatch[1], available: Number(shortageMatch[2]), requested: Number(shortageMatch[3]), unit: "unit" }
           : null;
-      if (shortage && shortage.available > 0 && shortage.available < shortage.requested) {
-        setStockAdjustment(shortage);
-        toast("Stock changed while you were checking out. Please confirm the available quantity.");
+      if (shortage) {
+        const reportedVariantId = detail?.variantId ? String(detail.variantId) : undefined;
+        const matchingItem = items.find((item) =>
+          item.id === shortage.productId &&
+          (!reportedVariantId || String(item.variantId || "") === reportedVariantId)
+        ) || items.find((item) => item.id === shortage.productId);
+        setStockAdjustment({
+          ...shortage,
+          variantId: reportedVariantId || matchingItem?.variantId,
+          unit: matchingItem?.unit || shortage.unit,
+          reason: shortage.available <= 0 ? "out_of_stock" : "insufficient",
+        });
+        toast("Stock changed while you were checking out. Review the updated availability.");
       } else if (msg.includes("Product not found")) {
         const productId = msg.match(/[a-f0-9]{24}/)?.[0];
         if (productId) {
@@ -1039,20 +1092,44 @@ if (!cartHydrated) {
       {stockAdjustment && (
         <div role="dialog" aria-modal="true" aria-labelledby="stock-adjustment-title" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-            <h2 id="stock-adjustment-title" className="text-xl font-bold text-slate-900">Update your order quantity?</h2>
-            <p className="text-sm text-slate-600">Sorry, the requested quantity is no longer available. Another customer purchased or reserved some of this stock moments ago.</p>
+            <h2 id="stock-adjustment-title" className="text-xl font-bold text-slate-900">
+              {stockAdjustment.reason === "unknown" ? "Stock could not be verified" : stockAdjustment.reason === "out_of_stock" ? "Product is out of stock" : "Update your order quantity?"}
+            </h2>
+            <p className="text-sm text-slate-600">
+              {stockAdjustment.reason === "unknown"
+                ? "We could not confirm the live stock for this item. Remove it or return to the cart and retry the stock check."
+                : stockAdjustment.reason === "out_of_stock"
+                  ? "There is no available stock for this product right now. Remove it from your cart to continue."
+                  : "Another customer purchased or reserved some of this stock moments ago. Your cart quantity must be updated before placing the order."}
+            </p>
             <div className="rounded-xl bg-emerald-50 p-4">
-              <p className="text-sm text-slate-600">Requested quantity: <strong>{stockAdjustment.requested} kg</strong></p>
-              <p className="mt-1 text-2xl font-bold text-emerald-800">{stockAdjustment.available} kg available</p>
-              <p className="text-sm text-slate-600">Would you like to continue with {stockAdjustment.available} kg?</p>
+              <p className="text-sm text-slate-600">Requested quantity: <strong>{stockAdjustment.requested} {stockAdjustment.unit}</strong></p>
+              <p className="mt-1 text-2xl font-bold text-emerald-800">{stockAdjustment.available} {stockAdjustment.unit} available</p>
             </div>
-            <div className="flex gap-3">
-              <Button className="flex-1" disabled={isPlacing} onClick={() => {
-                const adjustment = stockAdjustment;
+            <div className="flex flex-wrap gap-3">
+              {stockAdjustment.reason === "insufficient" && stockAdjustment.available > 0 && (
+                <Button className="flex-1" disabled={isPlacing} onClick={() => {
+                  updateItem(stockAdjustment.productId, { quantity: stockAdjustment.available }, stockAdjustment.variantId);
+                  setStockAdjustment(null);
+                  setPaymentStage("idle");
+                  setPaymentMessage("");
+                  toast.success("Cart quantity updated. Review the new total and place your order again.");
+                }}>Update quantity to {stockAdjustment.available} {stockAdjustment.unit}</Button>
+              )}
+              {(stockAdjustment.reason === "out_of_stock" || stockAdjustment.reason === "unknown") && (
+                <Button className="flex-1" disabled={isPlacing} onClick={() => {
+                  removeItem(stockAdjustment.productId, stockAdjustment.variantId);
+                  setStockAdjustment(null);
+                  setPaymentStage("idle");
+                  setPaymentMessage("");
+                  toast.success("Unavailable item removed from your cart.");
+                }}>Remove item</Button>
+              )}
+              <Button className="flex-1" variant="outline" onClick={() => {
                 setStockAdjustment(null);
-                void handlePlaceOrder({ [adjustment.productId]: adjustment.available });
-              }}>Yes, continue with {stockAdjustment.available} kg</Button>
-              <Button className="flex-1" variant="outline" onClick={() => setStockAdjustment(null)}>No, cancel</Button>
+                setPaymentStage("idle");
+                setPaymentMessage("");
+              }}>Cancel</Button>
             </div>
           </div>
         </div>

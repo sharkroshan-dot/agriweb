@@ -37,6 +37,36 @@ def _serialize_product(product: dict) -> dict:
     product.setdefault("verificationStatus", "farmer_declared")
     return product
 
+async def _attach_stock_availability(product: dict) -> dict:
+    """Attach inventory-backed availability without changing the farmer's raw quantity."""
+    product_id = str(product.get("_id") or product.get("id") or "")
+    summary = await inventory_repository.get_stock_summary(product_id) if product_id else None
+
+    if summary:
+        total = float(summary.get("total_stock", 0) or 0)
+        reserved = float(summary.get("reserved_stock", 0) or 0)
+        sold = float(summary.get("sold_stock", 0) or 0)
+        available = max(0.0, float(summary.get("available_stock", total - reserved - sold) or 0))
+        stock_unit = summary.get("unit") or product.get("unit") or "unit"
+    else:
+        # This matches InventoryService.get_stock() for products that pre-date
+        # the inventory collection and still use products.quantity.
+        total = max(0.0, float(product.get("quantity", 0) or 0))
+        reserved = 0.0
+        sold = 0.0
+        available = total
+        stock_unit = product.get("unit") or "unit"
+
+    product["totalStock"] = total
+    product["reservedStock"] = reserved
+    product["soldStock"] = sold
+    product["availableQuantity"] = available
+    product["availableStock"] = available
+    product["stockUnit"] = stock_unit
+    product["stockAvailabilityKnown"] = True
+    product["isOutOfStock"] = available <= 0
+    return product
+
 # ============== CATEGORY ENDPOINTS ==============
 
 @router.get("/categories", response_model=List[CategoryResponse])
@@ -481,6 +511,7 @@ async def search_products(
     # ObjectIds must be converted to strings for JSON serialization.
     for product in products:
         _serialize_product(product)
+        await _attach_stock_availability(product)
 
     return {
         "success": True,
@@ -501,6 +532,9 @@ async def get_featured_products(
 ):
     """Get featured products."""
     products = await ProductService.get_featured_products(limit)
+    for product in products:
+        _serialize_product(product)
+        await _attach_stock_availability(product)
     return {
         "success": True,
         "data": products
@@ -536,7 +570,8 @@ async def get_product(
     product["farmerDeclaredGrade"] = product.get("farmerDeclaredGrade") or product.get("qualityGrade")
     product["effectiveGrade"] = product.get("verifiedGrade") or product.get("farmerDeclaredGrade") or product.get("qualityGrade")
     product.setdefault("verificationStatus", "farmer_declared")
-    
+    await _attach_stock_availability(product)
+
     return product
 
 @router.get("/slug/{slug}")

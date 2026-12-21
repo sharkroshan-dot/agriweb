@@ -189,8 +189,19 @@ async function request<T = any>(method: HttpMethod, path: string, options: ApiRe
 
 if (!response.ok) {
     const text = await response.text().catch(() => "");
+    let responseData: any = null;
+    try {
+      responseData = text ? JSON.parse(text) : null;
+    } catch {
+      responseData = null;
+    }
     const error = new Error(extractErrorMessage(text, `Request failed with status ${response.status}`));
-    Object.assign(error, { status: response.status });
+    Object.assign(error, {
+      status: response.status,
+      responseData,
+      detail: responseData?.detail,
+      response: { status: response.status, data: responseData },
+    });
     throw error;
   }
 

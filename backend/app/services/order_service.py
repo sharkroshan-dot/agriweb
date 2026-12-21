@@ -258,10 +258,19 @@ class ProductNotFoundError(OrderCreationError):
         super().__init__(f"Product not found: {product_id}")
 
 class InsufficientStockError(OrderCreationError):
-    def __init__(self, product_id: str, requested: float, available: float):
+    def __init__(
+        self,
+        product_id: str,
+        requested: float,
+        available: float,
+        unit: str = "unit",
+        variant_id: Optional[str] = None,
+    ):
         self.product_id = str(product_id)
+        self.variant_id = str(variant_id) if variant_id else None
         self.requested = float(requested)
         self.available = max(0.0, float(available))
+        self.unit = str(unit or "unit")
         super().__init__(
             f"STOCK_SHORTAGE|{self.product_id}|{self.available:g}|{self.requested:g}"
         )
@@ -359,14 +368,23 @@ class OrderService:
                 )
             else:
                 available = await inventory_service.get_available_stock(item.productId)
+            stock_unit = (
+                (variant_inventory or {}).get("unit")
+                or product.get("unit")
+                or "unit"
+            )
             if not preorder and available < item.quantity:
-                raise InsufficientStockError(item.productId, item.quantity, available)
+                raise InsufficientStockError(
+                    item.productId, item.quantity, available, stock_unit, item.variantId
+                )
             if preorder:
                 reserved_stock = float((variant_inventory or {}).get("reserved_stock", 0) or 0) if variant_inventory else float(
                     (await inventory_repository.get_by_product_id(item.productId) or {}).get("reserved_stock", 0) or 0
                 )
                 if reserved_stock + 0.0001 < float(item.quantity):
-                    raise InsufficientStockError(item.productId, item.quantity, reserved_stock)
+                    raise InsufficientStockError(
+                        item.productId, item.quantity, reserved_stock, stock_unit, item.variantId
+                    )
             
             product_farmer_id = str(product["farmerId"])
             order_farmer_ids.add(product_farmer_id)
@@ -805,10 +823,16 @@ class OrderService:
                     inventory_id=item.variantId if item.variantId else None,
                 )
                 if not reserved:
+                    latest_stock = await inventory_service.get_stock(
+                        item.productId,
+                        item.variantId if item.variantId else None,
+                    )
                     raise InsufficientStockError(
                         item.productId,
                         item.quantity,
-                        await inventory_service.get_available_stock(item.productId),
+                        latest_stock.available_stock if latest_stock else 0,
+                        latest_stock.unit if latest_stock else "unit",
+                        item.variantId,
                     )
                 reserved_items.append((item.productId, item.quantity, item.variantId))
         except Exception:

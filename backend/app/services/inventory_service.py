@@ -44,7 +44,13 @@ class InventoryService:
         """Get currently available stock for a product."""
         summary = await inventory_repository.get_stock_summary(product_id)
         if not summary:
-            product = await product_repository.get_by_id(product_id)
+            try:
+                product = await product_repository.find_one({
+                    "_id": ObjectId(product_id),
+                    "deletedAt": None,
+                })
+            except Exception:
+                product = None
             if product:
                 return product.get("quantity", 0)
             return 0
@@ -56,9 +62,15 @@ class InventoryService:
         summary = await inventory_repository.get_stock_summary(product_id)
         if summary:
             return StockResponse(**summary)
-        product = await product_repository.get_by_id(product_id)
+        try:
+            product = await product_repository.find_one({
+                "_id": ObjectId(product_id),
+                "deletedAt": None,
+            })
+        except Exception:
+            product = None
         if product:
-            available = product.get("quantity", 0)
+            available = max(0, float(product.get("quantity", 0) or 0))
             return StockResponse(
                 product_id=product_id,
                 total_stock=available,
