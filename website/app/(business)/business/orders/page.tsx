@@ -59,6 +59,27 @@ const ORDER_FILTERS = [
 const WAREHOUSE_STATUSES = ["picked_up", "warehouse_received", "transfer_in_transit", "destination_warehouse_received"];
 const TRANSIT_STATUSES = ["dispatched", "in_transit"];
 
+const BUSINESS_ORDER_FLOW = [
+  "confirmed", "preparing", "quality_check", "ready_for_pickup", "picked_up",
+  "warehouse_received", "transfer_in_transit", "destination_warehouse_received",
+  "in_transit", "delivered", "completed",
+];
+
+function getGroupTimelineStatus(orders: any[]) {
+  if (!orders?.length) return "confirmed";
+  const normalized = orders.map((order:any) => {
+    const status = String(order.status || "confirmed").toLowerCase();
+    return status === "dispatched" ? "in_transit" : status;
+  });
+  return normalized.reduce((slowest:string,current:string) => {
+    const slowIndex = BUSINESS_ORDER_FLOW.indexOf(slowest);
+    const currentIndex = BUSINESS_ORDER_FLOW.indexOf(current);
+    if (currentIndex < 0) return slowest;
+    if (slowIndex < 0 || currentIndex < slowIndex) return current;
+    return slowest;
+  }, normalized[0]);
+}
+
 function isCashOnDeliveryOrder(order: any) {
   const paymentValues = [order?.paymentMode, order?.paymentMethod, order?.paymentTerms, order?.paymentType]
     .map((value) => String(value || "").trim().toLowerCase().replace(/-/g, "_"));
@@ -698,6 +719,179 @@ function GoodsReceiptModal({ order, onClose }: { order: any; onClose: () => void
 }
 
 
+function GroupGoodsReceiptModal({ orders, groupLabel, onClose }: { orders: any[]; groupLabel: string; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [rows, setRows] = useState<Record<string, any>>(() => Object.fromEntries(
+    orders.map((order:any) => [String(order.id), {
+      receivedQuantity: String(Math.max(0, Number(order.quantityKg || 0))),
+      acceptedQuantity: String(Math.max(0, Number(order.quantityKg || 0))),
+      issues: [],
+      notes: "",
+    }])
+  ));
+  const [evidenceUrls, setEvidenceUrls] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const issueOptions = [
+    { key: "missing_quantity", label: "Missing quantity" },
+    { key: "rejected_quantity", label: "Quantity rejected" },
+    { key: "quality_issue", label: "Quality does not meet requirements" },
+    { key: "damaged_goods", label: "Produce damaged during handling" },
+    { key: "wrong_product", label: "Wrong product delivered" },
+    { key: "packaging_issue", label: "Packaging problem" },
+  ];
+
+  const validations = orders.map((order:any) => {
+    const row = rows[String(order.id)] || {};
+    const requested = Math.max(0, Number(order.quantityKg || 0));
+    const received = Number(row.receivedQuantity);
+    const accepted = Number(row.acceptedQuantity);
+    return {
+      order,
+      requested,
+      received,
+      accepted,
+      valid: String(row.receivedQuantity ?? "").trim() !== ""
+        && String(row.acceptedQuantity ?? "").trim() !== ""
+        && Number.isFinite(received) && Number.isFinite(accepted)
+        && received >= 0 && received <= requested
+        && accepted >= 0 && accepted <= received,
+    };
+  });
+  const valid = orders.length > 0 && validations.every((row:any) => row.valid);
+  const evidence = evidenceUrls.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+
+  const updateRow = (orderId:string, patch:any) => setRows(current => ({
+    ...current,
+    [orderId]: { ...current[orderId], ...patch },
+  }));
+
+  const submitAll = async () => {
+    if (!valid || saving) return;
+    if (evidence.length > 5 || evidence.some(url => !/^https?:\/\//i.test(url) || url.length > 2048)) {
+      toast.error("Use up to five valid HTTP or HTTPS evidence links.");
+      return;
+    }
+    setSaving(true);
+    let saved = 0;
+    const failures:string[] = [];
+    for (const row of validations) {
+      const orderId = String(row.order.id);
+      const details = rows[orderId] || {};
+      try {
+        await api.post("/b2b/orders/" + encodeURIComponent(orderId) + "/goods-receipt", {
+          receivedQuantityKg: row.received,
+          acceptedQuantityKg: row.accepted,
+          issues: details.issues || [],
+          notes: String(details.notes || ""),
+          evidenceUrls: evidence,
+        });
+        saved++;
+      } catch (error:any) {
+        failures.push((row.order.orderNumber || orderId) + ": " + (error?.response?.data?.detail || error?.message || "Could not save inspection"));
+      }
+    }
+
+    if (saved > 0) {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["b2b", "orders"] }),
+        queryClient.invalidateQueries({ queryKey: ["b2b", "payments"] }),
+        queryClient.invalidateQueries({ queryKey: ["b2b", "analytics"] }),
+      ]);
+    }
+    setSaving(false);
+    if (failures.length) {
+      toast.error(saved + " of " + orders.length + " product inspection(s) saved. " + failures.join("; ") + ". Refresh and inspect the remaining products.");
+      if (saved > 0) onClose();
+      return;
+    }
+    toast.success("Goods receipt and quality inspection saved for all " + saved + " product(s) in " + groupLabel + ".");
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-3 sm:p-5" onClick={saving ? undefined : onClose}>
+      <Card className="max-h-[92vh] w-full max-w-3xl overflow-y-auto" onClick={(event)=>event.stopPropagation()}>
+        <CardContent className="space-y-5 p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-lg font-bold text-slate-950">Inspect & confirm entire business order</p>
+              <p className="mt-1 text-sm text-slate-500">{groupLabel} · {orders.length} product portion(s)</p>
+              <p className="mt-1 text-xs text-slate-500">Inspect each product below, then submit all goods receipts with one button. Each original B2B order keeps its own inspection record.</p>
+            </div>
+            <Badge variant="success">Combined inspection</Badge>
+          </div>
+
+          <div className="space-y-3">
+            {validations.map((item:any) => {
+              const orderId = String(item.order.id);
+              const row = rows[orderId] || {};
+              return (
+                <section key={orderId} className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900">{item.order.productName || "B2B product"} · {item.order.quantityKg || 0} kg</p>
+                      <p className="text-xs text-slate-500">{item.order.orderNumber || orderId} · Supplier {item.order.farmerInfo?.farmName || "Farm"}</p>
+                    </div>
+                    <Badge variant="outline">Ordered {item.requested} kg</Badge>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-slate-700">Quantity physically received (kg)</label>
+                      <Input type="number" min="0" max={item.requested} step="0.01" value={row.receivedQuantity ?? ""} onChange={e=>{
+                        const received=e.target.value;
+                        const n=Number(received);
+                        updateRow(orderId,{receivedQuantity:received,acceptedQuantity:Number.isFinite(n)?String(Math.min(Number(row.acceptedQuantity||0),n)):row.acceptedQuantity});
+                      }}/>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-slate-700">Quantity accepted after quality check (kg)</label>
+                      <Input type="number" min="0" max={item.requested} step="0.01" value={row.acceptedQuantity ?? ""} onChange={e=>updateRow(orderId,{acceptedQuantity:e.target.value})}/>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-700">Product inspection issues (select if applicable)</p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {issueOptions.map(issue=>(
+                        <label key={issue.key} className="flex items-center gap-2 rounded-lg border border-slate-100 p-2 text-xs text-slate-700">
+                          <input type="checkbox" checked={(row.issues||[]).includes(issue.key)} onChange={e=>updateRow(orderId,{issues:e.target.checked?[...(row.issues||[]),issue.key]:(row.issues||[]).filter((value:string)=>value!==issue.key)})}/>
+                          {issue.label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700">Inspection notes for {item.order.productName || "this product"}</label>
+                    <textarea rows={2} maxLength={3000} value={row.notes||""} onChange={e=>updateRow(orderId,{notes:e.target.value})} placeholder="Describe this product's condition or quantity issue…" className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"/>
+                  </div>
+                  {!item.valid ? <p className="text-xs font-medium text-rose-700">Enter valid received and accepted quantities. Accepted quantity cannot exceed received quantity or the ordered quantity.</p> : null}
+                </section>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-sm font-semibold text-slate-800">Shared inspection evidence links (optional)</label>
+            <textarea rows={2} value={evidenceUrls} onChange={e=>setEvidenceUrls(e.target.value)} placeholder="Paste up to five HTTP or HTTPS image/document links, one per line…" className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"/>
+            <p className="text-xs text-slate-500">These evidence links are attached to each product's individual goods receipt.</p>
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+            Each product is inspected separately. A shortage or quality issue opens a dispute only for the affected product; other accepted products keep their own receipt status. Payment balances are not changed by inspection.
+          </div>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+            <Button disabled={!valid || saving} onClick={submitAll}>
+              {saving ? <Loader2 className="h-4 w-4 animate-spin"/> : <ClipboardCheck className="h-4 w-4"/>}
+              {saving ? "Saving product inspections…" : "Submit all product inspections"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 function GoodsReceiptDisputeModal({ order, onClose }: { order: any; onClose: () => void }) {
   const queryClient = useQueryClient();
   const receipt = order.goodsReceipt || {};
@@ -801,6 +995,7 @@ export default function BusinessOrdersPage() {
   const [invoiceFor, setInvoiceFor] = useState<any>(null);
   const [rateFor, setRateFor] = useState<any>(null);
   const [goodsReceiptFor, setGoodsReceiptFor] = useState<any>(null);
+  const [goodsReceiptGroupFor, setGoodsReceiptGroupFor] = useState<any>(null);
   const [goodsReceiptDisputeFor, setGoodsReceiptDisputeFor] = useState<any>(null);
   const [payingId, setPayingId] = useState<string | null>(null);
   const orderCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1185,6 +1380,15 @@ export default function BusinessOrdersPage() {
           <div className="space-y-3">
             {visibleOrderGroups.map((group:any) => {
               const grouped = group.orders.length > 1;
+              const inspectionPendingOrders = group.orders.filter((order:any)=>
+                !order.goodsReceipt && !["delivered","completed","cancelled"].includes(String(order.status||"").toLowerCase())
+              );
+              const inspectionOrders = inspectionPendingOrders.filter((order:any)=>
+                String(order.status||"").toLowerCase()==="in_transit" && Boolean(order.finalDeliveryStartedAt)
+              );
+              const canInspectWholeGroup = inspectionPendingOrders.length > 0
+                && inspectionOrders.length === inspectionPendingOrders.length;
+              const groupTimelineStatus = getGroupTimelineStatus(group.orders);
               const groupStatusVariant = group.statuses.length === 1
                 ? statusVariant[group.orders[0]?.status] || "secondary"
                 : "secondary";
@@ -1233,6 +1437,26 @@ export default function BusinessOrdersPage() {
                           </span>
                         ))}
                       </div>
+                      {grouped ? (
+                        <div className="mt-4 space-y-2 rounded-xl border border-emerald-100 bg-white/90 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-bold uppercase tracking-wide text-slate-600">Combined delivery timeline</p>
+                            <p className="text-[11px] text-slate-500">Overall progress follows the least-advanced product portion.</p>
+                          </div>
+                          <StatusTimeline status={groupTimelineStatus}/>
+                        </div>
+                      ) : null}
+                      {grouped && canInspectWholeGroup ? (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                          <div>
+                            <p className="text-sm font-semibold text-amber-950">All products are ready for inspection</p>
+                            <p className="text-xs text-amber-800">{inspectionOrders.length} product portion(s) · Inspect each below using one combined action.</p>
+                          </div>
+                          <Button size="sm" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}>
+                            <ClipboardCheck className="h-4 w-4"/> Inspect & confirm received
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                   <div className={grouped ? "divide-y divide-slate-100" : "space-y-3"}>
@@ -1297,7 +1521,7 @@ export default function BusinessOrdersPage() {
                       </div>
                     </div>
 
-                    <StatusTimeline status={order.status} />
+                    {!grouped ? <StatusTimeline status={order.status} /> : null}
 
                     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -1312,7 +1536,7 @@ export default function BusinessOrdersPage() {
                             {payingId === order.id ? "Processing…" : codOrder ? "Pay online instead" : "Pay online"}
                           </Button>
                         ) : null}
-                        {order.status === "in_transit" && order.finalDeliveryStartedAt && !order.goodsReceipt ? (
+                        {!grouped && order.status === "in_transit" && order.finalDeliveryStartedAt && !order.goodsReceipt ? (
                           <Button size="sm" onClick={() => setGoodsReceiptFor(order)}>
                             <ClipboardCheck className="h-4 w-4" /> Inspect & confirm received
                           </Button>
@@ -1557,6 +1781,7 @@ export default function BusinessOrdersPage() {
       {invoiceFor ? <InvoiceModal order={invoiceFor} onClose={() => setInvoiceFor(null)} /> : null}
       {rateFor ? <RateFarmerModal order={rateFor} onClose={() => setRateFor(null)} /> : null}
       {goodsReceiptFor ? <GoodsReceiptModal order={goodsReceiptFor} onClose={() => setGoodsReceiptFor(null)} /> : null}
+      {goodsReceiptGroupFor ? <GroupGoodsReceiptModal orders={goodsReceiptGroupFor.orders} groupLabel={goodsReceiptGroupFor.label} onClose={() => setGoodsReceiptGroupFor(null)} /> : null}
       {goodsReceiptDisputeFor ? <GoodsReceiptDisputeModal order={goodsReceiptDisputeFor} onClose={() => setGoodsReceiptDisputeFor(null)} /> : null}
     </div>
   );
