@@ -3096,7 +3096,7 @@ async def verify_b2b_payment(
     return {"success": True, "data": verified}
 
 
-@router.post("/orders/group/payment-intent")
+@router.post("/orders/group-payment-intent")
 async def create_b2b_group_payment_intent(
     order_ids: List[str] = Body(..., embed=True),
     payment_method: str = Body("razorpay", embed=True),
@@ -3198,7 +3198,7 @@ async def create_b2b_group_payment_intent(
     }
 
 
-@router.post("/orders/group/verify-payment")
+@router.post("/orders/group-verify-payment")
 async def verify_b2b_group_payment(
     payment_id: str = Body(..., embed=True),
     razorpay_order_id: str = Body(..., embed=True),
