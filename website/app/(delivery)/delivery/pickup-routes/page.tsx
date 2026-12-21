@@ -49,13 +49,6 @@ const destinationReceiptConfirmedStatuses = new Set([
   "warehouse_received",
   "receipt_confirmed",
   "received",
-  "quality_check",
-  "quality_passed",
-  "ready_to_store",
-  "stored",
-  "approved",
-  "completed",
-  "transfer_completed",
 ]);
 
 const isDestinationReceiptConfirmed = (item: any) => {
@@ -71,7 +64,7 @@ const isDestinationReceiptConfirmed = (item: any) => {
     item?.receiptStatus
   );
   return destinationReceiptConfirmedStatuses.has(currentLegStatus) ||
-    ["received", "confirmed", "approved", "accepted", "quality_passed"].includes(receiptStatus);
+    ["received", "confirmed"].includes(receiptStatus);
 };
 
 const getTransferLifecycleRank = (item: any) => {
