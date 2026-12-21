@@ -1840,49 +1840,61 @@ export default function DeliveryPickupRoutesPage() {
                             {order.status==="in_transit" && order.goodsReceipt?.status!=="accepted" && <Badge variant="warning">Waiting for buyer confirmation</Badge>}
                           </div>
                         </div>
+                        {order.status === "in_transit" && (() => {
+                          const total = Math.max(0, Number(order.totalAmount || 0));
+                          const paid = Math.min(total, Math.max(0, Number(order.paidAmount ?? order.advanceAmount ?? 0)));
+                          const due = Math.max(0, Number(order.amountDue ?? (total - paid)));
+                          const cashCollected = Math.max(0, Number(order.cashCollectedAmount || 0));
+                          const onlinePaid = Math.max(0, Number(order.onlinePaidAmount ?? Math.max(0, paid - cashCollected)));
+                          const rawMode = String(order.paymentMode || order.paymentMethod || "").trim().toLowerCase().replace(/[- ]+/g, "_");
+                          const isCod = ["cod", "cash_on_delivery"].includes(rawMode);
+                          const modeLabel = isCod
+                            ? "Cash on Delivery (COD)"
+                            : ["online", "prepaid", "upi", "card", "net_banking", "razorpay"].includes(rawMode)
+                              ? "Online / Prepaid"
+                              : String(order.paymentMode || order.paymentMethod || "Payment mode not recorded").replace(/_/g, " ");
+                          const receiptAccepted = ["accepted", "resolved"].includes(String(order.goodsReceipt?.status || "").toLowerCase());
+                          return (
+                            <div className="mt-3 space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-sm font-bold text-slate-900">Payment & cash collection</p>
+                                <Badge variant={due <= 0.009 ? "success" : isCod ? "warning" : "secondary"}>
+                                  {due <= 0.009 ? "Fully paid" : isCod ? "COD collection due" : "Online payment"}
+                                </Badge>
+                              </div>
+                              <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                                <div><p className="text-xs text-slate-500">Payment method</p><p className="mt-1 font-semibold text-slate-900">{modeLabel}</p></div>
+                                <div><p className="text-xs text-slate-500">Order total</p><p className="mt-1 font-semibold text-slate-900">₹{total.toFixed(2)}</p></div>
+                                <div><p className="text-xs text-slate-500">Paid online / advance</p><p className="mt-1 font-semibold text-emerald-700">₹{onlinePaid.toFixed(2)}</p></div>
+                                <div><p className="text-xs text-slate-500">{isCod ? "COD amount to collect" : "Balance due"}</p><p className={"mt-1 font-bold "+(due > 0.009 ? "text-amber-700" : "text-emerald-700")}>₹{due.toFixed(2)}</p></div>
+                              </div>
+                              {cashCollected > 0 && <p className="rounded-md border border-emerald-200 bg-emerald-50 p-2 text-xs font-medium text-emerald-800">Cash already recorded: ₹{cashCollected.toFixed(2)}. Awaiting warehouse remittance settlement.</p>}
+                              {isCod && due > 0.009 && receiptAccepted && (
+                                <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
+                                  <p className="text-sm font-semibold text-amber-950">Collect ₹{due.toFixed(2)} cash from the business buyer.</p>
+                                  <label className="block text-xs font-medium text-slate-700">Cash actually received (₹)</label>
+                                  <Input type="number" min="0.01" max={due} step="0.01" value={b2bCashAmount[order.id] ?? String(due.toFixed(2))} onChange={e => setB2bCashAmount(old => ({...old,[order.id]:e.target.value}))}/>
+                                  <label className="block text-xs font-medium text-slate-700">Cash receipt reference (optional)</label>
+                                  <Input value={b2bCashReference[order.id] || ""} onChange={e => setB2bCashReference(old => ({...old,[order.id]:e.target.value}))} placeholder="Receipt number or collection reference"/>
+                                  <Button className="w-full sm:w-auto" disabled={b2bCashBusy === order.id} onClick={() => collectB2BCash(order)}>
+                                    <CheckCircle2 className="mr-2 h-4 w-4"/>{b2bCashBusy === order.id ? "Recording cash..." : "Confirm Cash Collected"}
+                                  </Button>
+                                  <p className="text-xs text-slate-600">Click only after you have physically received the cash. Only the amount entered will be recorded against this B2B order.</p>
+                                </div>
+                              )}
+                              {isCod && due > 0.009 && !receiptAccepted && (
+                                <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">COD payment is ₹{due.toFixed(2)}. First ask the business buyer to inspect the product and submit an accepted goods receipt in Business → Orders. The cash confirmation button will be enabled after buyer acceptance.</p>
+                              )}
+                              {!isCod && due > 0.009 && (
+                                <p className="rounded-md border border-blue-200 bg-white p-3 text-xs leading-5 text-blue-900">This is not a COD order. Do not collect cash. The outstanding ₹{due.toFixed(2)} must be paid online by the business buyer.</p>
+                              )}
+                              {due <= 0.009 && <p className="text-xs font-semibold text-emerald-800">No money remains to collect. Do not collect additional payment.</p>}
+                            </div>
+                          );
+                        })()}
                         {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
                     <div className="mt-4 space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                       <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods.</p>
-                      {(() => {
-                        const total = Math.max(0, Number(order.totalAmount || 0));
-                        const paid = Math.min(total, Math.max(0, Number(order.paidAmount || 0)));
-                        const due = Math.max(0, Number(order.amountDue ?? (total - paid)));
-                        const mode = String(order.paymentMode || "").toLowerCase().replace(/-/g, "_").replace(/ /g, "_");
-                        const isCod = ["cod", "cash_on_delivery"].includes(mode);
-                        const paymentStatus = String(order.paymentStatus || "pending").toLowerCase();
-                        return (
-                          <div className="space-y-3 rounded-md border border-slate-200 bg-white p-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-sm font-semibold text-slate-900">Business payment status</span>
-                              <Badge variant={due <= 0.009 ? "success" : isCod ? "warning" : "secondary"}>
-                                {due <= 0.009 ? "Fully paid" : isCod ? "COD balance due" : paymentStatus === "advance" ? "Partially paid online" : "Online payment pending"}
-                              </Badge>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-                              <div><p className="text-xs text-slate-500">Order total</p><p className="font-semibold">₹{total.toFixed(2)}</p></div>
-                              <div><p className="text-xs text-slate-500">Paid online / advance</p><p className="font-semibold text-emerald-700">₹{Math.max(0, Number(order.onlinePaidAmount ?? (paid - Number(order.cashCollectedAmount || 0))).toFixed(2))}</p></div>
-                              <div><p className="text-xs text-slate-500">Cash collected</p><p className="font-semibold">₹{Number(order.cashCollectedAmount || 0).toFixed(2)}</p></div>
-                              <div><p className="text-xs text-slate-500">Balance due</p><p className="font-semibold text-amber-700">₹{due.toFixed(2)}</p></div>
-                            </div>
-                            {due > 0.009 && isCod && (
-                              <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
-                                <p className="text-sm font-semibold text-amber-900">Collect only the remaining COD amount: ₹{due.toFixed(2)}</p>
-                                <label className="block text-xs font-medium">Cash actually received (₹)</label>
-                                <Input type="number" min="0.01" max={due} step="0.01" value={b2bCashAmount[order.id] ?? String(due.toFixed(2))} onChange={e => setB2bCashAmount(old => ({...old,[order.id]:e.target.value}))}/>
-                                <label className="block text-xs font-medium">Receipt reference (optional)</label>
-                                <Input value={b2bCashReference[order.id] || ""} onChange={e => setB2bCashReference(old => ({...old,[order.id]:e.target.value}))} placeholder="Cash receipt / collection reference"/>
-                                <Button disabled={b2bCashBusy === order.id} onClick={() => collectB2BCash(order)}><CheckCircle2 className="mr-2 h-4 w-4"/>{b2bCashBusy === order.id ? "Recording cash..." : "Confirm Cash Collected"}</Button>
-                                <p className="text-xs text-slate-600">If the buyer paid part online, collect only this remaining balance. Record only cash physically received.</p>
-                              </div>
-                            )}
-                            {due > 0.009 && !isCod && (
-                              <p className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">Do not collect cash. The buyer must complete the remaining online payment of ₹{due.toFixed(2)}.</p>
-                            )}
-                            {due <= 0.009 && <p className="text-sm font-semibold text-emerald-700">Payment fully received. Do not collect any more money.</p>}
-                            {Number(order.cashCollectedAmount || 0) > 0 && <p className="text-xs text-slate-600">Cash collected by you: ₹{Number(order.cashCollectedAmount).toFixed(2)} · awaiting warehouse remittance settlement.</p>}
-                          </div>
-                        );
-                      })()}
                       <div className="grid grid-cols-1 gap-3 rounded-lg border border-emerald-200 bg-white p-3 md:grid-cols-2 md:items-start">
                         <div className="min-w-0">
                           <label className="mb-1 block text-sm font-semibold text-slate-900">Recipient name <span className="text-red-600">*</span></label>
