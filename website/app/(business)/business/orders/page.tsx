@@ -1105,16 +1105,14 @@ export default function BusinessOrdersPage() {
   };
 
   const payB2BGroup = async (group:any) => {
-    const payableOrders=group.orders.filter((order:any)=>{
-      const due=Math.max(0,Number(order.totalAmount||0)-getPaidAmount(order));
-      const issue=String(order.goodsReceipt?.status||"").toLowerCase();
-      return due>0.009&&order.status!=="cancelled"&&!["dispute_open","response_received"].includes(issue);
-    });
+    const activeOrders=group.orders.filter((order:any)=>order.status!=="cancelled");
+    const blockedOrders=activeOrders.filter((order:any)=>["dispute_open","response_received"].includes(String(order.goodsReceipt?.status||"").toLowerCase()));
+    const payableOrders=activeOrders.filter((order:any)=>Math.max(0,Number(order.totalAmount||0)-getPaidAmount(order))>0.009);
     if(!payableOrders.length){toast.error("There is no eligible outstanding balance in this business order.");return;}
-    if(payableOrders.length!==group.orders.filter((order:any)=>order.status!=="cancelled").length){toast.error("Resolve cancelled or disputed product portions before paying the combined order.");return;}
+    if(blockedOrders.length||!activeOrders.length){toast.error("Resolve cancelled or disputed product portions before paying the combined order.");return;}
     setPayingGroupKey(group.key);
     try{
-      const result=await api.post("/b2b/orders/group-payment-intent",{order_ids:payableOrders.map((order:any)=>order.id),payment_method:"razorpay"});
+      const result=await api.post("/b2b/orders/group-payment-intent",{order_ids:activeOrders.map((order:any)=>order.id),payment_method:"razorpay"});
       const intent=result?.data?.data||result?.data||result;
       if(!intent?.order_id||!intent?.payment_id)throw new Error(intent?.error||"Could not start combined online payment.");
       if(!(window as any).Razorpay)throw new Error("Razorpay Checkout is still loading. Please try again.");
@@ -1771,21 +1769,21 @@ export default function BusinessOrdersPage() {
                               </p>
                             ) : null}
 
-                            {order.status === "delivered" && !order.goodsReceipt ? (
+                            {!grouped && order.status === "delivered" && !order.goodsReceipt ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
                                 <div><p className="text-sm font-semibold text-amber-950">Delivery is ready for inspection</p><p className="text-xs text-amber-800">Check the goods and record the quantity and quality received.</p></div>
                                 <Button size="sm" onClick={() => setGoodsReceiptFor(order)}><ClipboardCheck className="h-4 w-4" /> Inspect delivery</Button>
                               </div>
                             ) : null}
 
-                            {order.status === "delivered" && ["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
+                            {!grouped && order.status === "delivered" && ["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
                                 <div><p className="text-sm font-semibold text-amber-950">A goods receipt issue needs review</p><p className="text-xs text-amber-800">{order.goodsReceipt.status === "response_received" ? "The supplier has replied. Review the response and record the agreed resolution." : "Waiting for the supplier response, or record an agreed outcome when ready."}</p></div>
                                 <Button size="sm" variant="outline" onClick={() => setGoodsReceiptDisputeFor(order)}><AlertTriangle className="h-4 w-4" /> {order.goodsReceipt.status === "response_received" ? "Review response" : "Review dispute"}</Button>
                               </div>
                             ) : null}
 
-                            {order.status === "delivered" && order.goodsReceipt?.status === "resolved" ? (
+                            {!grouped && order.status === "delivered" && order.goodsReceipt?.status === "resolved" ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                                 <div><p className="text-sm font-semibold text-emerald-950">Dispute resolution recorded</p><p className="text-xs text-emerald-800">Confirm final receipt to complete this order and make its invoice available.</p></div>
                                 <Button size="sm" disabled={updateMutation.isPending} onClick={() => updateMutation.mutate({ id: order.id, payload: { status: "completed" } })}><CheckCircle className="h-4 w-4" /> Confirm final receipt</Button>
@@ -1813,7 +1811,7 @@ export default function BusinessOrdersPage() {
                               <DetailValue label="Payment status" value={paymentState} icon={Wallet} />
                               <DetailValue label="Payment transaction" value={order.paymentTransactionId || order.paymentId || "No verified transaction"} icon={FileText} />
                             </div>
-                            {due > 0 && order.status !== "cancelled" && !["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
+                            {!grouped && due > 0 && order.status !== "cancelled" && !["dispute_open", "response_received"].includes(String(order.goodsReceipt?.status || "")) ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3.5">
                                 <div><p className="text-sm font-semibold text-amber-950">Outstanding balance</p><p className="text-xs text-amber-800">{codOrder ? "Cash on delivery is selected. You can still choose to pay this balance online instead." : "Pay the remaining amount through the secure online checkout."}</p></div>
                                 <Button size="sm" disabled={payingId === order.id} onClick={() => payB2BOrder(order)}>
@@ -1833,7 +1831,7 @@ export default function BusinessOrdersPage() {
                                 <p className="mt-1 text-xs leading-5 text-slate-500">{order.recurring ? "This invoice belongs to this completed scheduled delivery occurrence." : "The final invoice is generated after the business confirms receipt and completes the order."}</p>
                               </div>
                             </div>
-                            {order.status === "completed" ? (
+                            {!grouped && order.status === "completed" ? (
                               <Button size="sm" onClick={() => setInvoiceFor(order)}><FileText className="h-4 w-4" /> View invoice</Button>
                             ) : (
                               <Badge variant="outline">Available after completion</Badge>
