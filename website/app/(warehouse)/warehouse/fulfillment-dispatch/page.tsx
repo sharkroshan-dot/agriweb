@@ -382,14 +382,24 @@ export default function FulfillmentDispatchPage() {
     for(const order of b2bFulfillmentOrders){
       const status=norm(order.status);
       const route=norm(order.fulfillmentRoute||order.deliveryType);
-      const isFinalDeliveryInTransit=status==="in_transit"&&Boolean(order.finalDeliveryPartner||order.finalDeliveryAssignedAt);
-      const destinationReceived=status==="destination_warehouse_received";
+      const fulfillmentStage=norm(order.warehouseFulfillmentStage||order.currentStage);
+      const consolidationStatus=norm(order.consolidationStatus);
+      const consolidationCompleted=Boolean(order.consolidationCompletedAt||order.consolidatedAt)
+        || ["consolidated","completed"].includes(consolidationStatus)
+        || ["consolidated","ready_for_business_delivery"].includes(fulfillmentStage)
+        || ["consolidated","ready_for_business_delivery"].includes(status);
+      const isFinalDeliveryInTransit=["in_transit","delivery_in_transit","final_delivery_in_transit"].includes(status)
+        && Boolean(order.finalDeliveryPartner||order.finalDeliveryAssignedAt);
+      const destinationReceived=[
+        "destination_warehouse_received","destination_received","received_at_destination",
+        "consolidated","ready_for_business_delivery",
+      ].includes(status)
+        || Boolean(order.destinationReceivedAt||order.destinationWarehouseReceivedAt)
+        || (route==="long_distance"&&consolidationCompleted&&Boolean(order.destinationWarehouseId));
       const directWarehouseReady=status==="warehouse_received"
         && ["nearby_single_farmer","nearby_multi_farmer"].includes(route)
         && norm(order.warehouseQualityCheck||order.qualityCheck)==="passed";
       const destinationQualityPassed=norm(order.destinationQualityCheck)==="passed";
-      const consolidationCompleted=Boolean(order.consolidationCompletedAt)
-        || ["consolidated","completed"].includes(norm(order.consolidationStatus));
       const requiresConsolidation=(route==="long_distance"||route==="nearby_multi_farmer")
         && Number(order.b2bFarmerCount||1)>1;
       const readyForFinalDelivery=(
@@ -996,7 +1006,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       <Card className="fulfillment-summary-card border-red-200 bg-red-50/50"><CardContent className="flex h-full min-h-[104px] items-center gap-2 p-3"><div className="rounded-full bg-red-100 p-2.5 text-red-700"><AlertTriangle className="h-5 w-5"/></div><div><p className="text-xs text-red-800">Needs Attention</p><p className="mt-1 text-2xl font-bold">{routeCounts.route_review}</p></div></CardContent></Card>
     </div>
 
-    <Card className="overflow-hidden border-violet-200">
+    <Card id="b2b-business-deliveries" className="scroll-mt-24 overflow-hidden border-violet-300 shadow-sm">
       <CardContent className="space-y-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
@@ -1044,6 +1054,10 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
     <div className="grid min-w-0 items-stretch gap-3 xl:grid-cols-[minmax(250px,0.88fr)_minmax(0,1.85fr)_minmax(330px,1.12fr)] 2xl:grid-cols-[minmax(270px,0.88fr)_minmax(0,1.85fr)_minmax(360px,1.12fr)]">
       <Card className="min-w-0 overflow-hidden xl:min-h-[680px]"><CardContent className="space-y-3 p-4 xl:max-h-[760px] xl:overflow-y-auto">
         <div className="flex items-center justify-between gap-2"><div><h2 className="text-lg font-bold">Route Groups</h2><p className="text-xs text-muted-foreground">Choose a route to view its orders.</p></div><Badge variant="outline">{activeRoute==="all"?orders.length:routeCounts[activeRoute]} orders</Badge></div>
+        <a href="#b2b-business-deliveries" className="flex w-full items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 px-3 py-3 text-left transition hover:border-violet-400 hover:bg-violet-100">
+          <span className="flex min-w-0 items-center gap-2.5"><span className="rounded-lg bg-white p-2 text-violet-700"><Warehouse className="h-4 w-4"/></span><span className="min-w-0"><span className="block text-sm font-semibold text-violet-950">B2B Business Deliveries</span><span className="block text-xs text-violet-800">Consolidated orders · final delivery partner assignment</span></span></span>
+          <span className="shrink-0 rounded-full bg-violet-700 px-2.5 py-1 text-xs font-bold text-white">{b2bBusinessDeliveryGroups.reduce((sum:number,group:any)=>sum+group.readyOrders.length,0)} ready</span>
+        </a>
         <button type="button" onClick={()=>{setActiveRoute("all");setActiveStage("All");setSelectedKey("");setSelectedOrders({});}} className={"flex w-full items-center gap-3 rounded-xl border p-3 text-left "+(activeRoute==="all"?"border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100":"hover:border-emerald-300")}><span className="rounded-lg bg-emerald-50 p-2 text-emerald-700"><Package className="h-4 w-4"/></span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">All Orders</span><span className="block text-xs text-muted-foreground">All transfer and delivery orders</span></span><Badge variant="secondary">{orders.length}</Badge></button>
         {ROUTES.map(r=><button type="button" key={r.key} onClick={()=>{const nextRoute=activeRoute===r.key?"all":r.key;setActiveRoute(nextRoute);setActiveStage("All");setSelectedKey("");setSelectedOrders({});}} className={"flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors "+(activeRoute===r.key?"border-emerald-500 bg-emerald-50 ring-1 ring-emerald-100":"border-slate-200 hover:border-emerald-300 hover:bg-slate-50")}><span className="rounded-lg bg-emerald-50 p-2 text-emerald-700">{r.key==="nearby"?<Truck className="h-4 w-4"/>:r.key==="inter_district"?<ArrowLeftRight className="h-4 w-4"/>:r.key==="multi_warehouse"?<Package className="h-4 w-4"/>:<MapPin className="h-4 w-4"/>}</span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{r.label}</span><span className="mt-0.5 block text-xs text-muted-foreground">{r.description}</span></span><Badge variant="secondary">{routeCounts[r.key]}</Badge></button>)}
       </CardContent></Card>
