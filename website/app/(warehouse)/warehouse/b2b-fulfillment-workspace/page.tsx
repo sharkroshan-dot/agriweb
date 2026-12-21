@@ -187,11 +187,15 @@ export default function B2BFulfillmentPage() {
     const related = [order.transferStatus, order.warehouseFulfillmentStage].map(normalizedStatus);
     const all = [primary, ...related];
     if (["delivered", "completed", "delivered_to_business", "business_delivered"].some((value) => all.includes(value))) return "delivered";
-    if (all.includes("in_transit")) return "in_transit";
+    const finalDeliveryAssigned = Boolean(
+      order.finalDeliveryPartner || order.finalDeliveryAssignedAt || order.finalDeliveryStartedAt
+    );
+    if (all.includes("in_transit") && finalDeliveryAssigned) return "in_transit";
     if (
       ["destination_warehouse_received", "destination_received", "received_at_destination"].some((value) => all.includes(value))
       || Boolean(order.destinationReceivedAt || order.destinationWarehouseReceivedAt)
     ) return "destination_warehouse_received";
+    if (all.includes("in_transit")) return "in_transit";
     if (["transfer_in_transit", "warehouse_transfer_in_transit", "inter_warehouse_transfer_in_transit"].some((value) => all.includes(value))) return "transfer_in_transit";
     return primary || related.find(Boolean) || "";
   };
