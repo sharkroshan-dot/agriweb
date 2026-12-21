@@ -3170,7 +3170,12 @@ async def create_b2b_group_payment_intent(
         return (order_type, buyer, rfq, destination, delivery_date, address, slot)
 
     identities = {consolidation_identity(order) for order in orders}
-    if len(identities) != 1 or not all(consolidation_identity(orders[0])):
+    reference_identity = consolidation_identity(orders[0])
+    # Buyer, RFQ and destination are mandatory group keys. Date, address and
+    # time slot may be blank on legacy orders; blank values still participate
+    # in the equality check so only identically-missing fields can group.
+    has_required_identity = bool(reference_identity[1] and reference_identity[2] and reference_identity[3])
+    if len(identities) != 1 or not has_required_identity:
         raise HTTPException(
             status_code=409,
             detail="These orders do not share the same buyer, RFQ, destination warehouse, delivery type, date, address and time slot. Pay them separately.",
