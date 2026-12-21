@@ -15968,6 +15968,39 @@ async def resolve_same_district_local_hub_selection(
     }
 
 
+@router.get("/me/local-hub-transfers")
+async def list_my_local_hub_transfers(current_user: dict = Depends(get_current_user)):
+    """Return Local Hub transfer legs created by this source warehouse."""
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only source warehouse managers can view Local Hub transfers")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Source warehouse not found")
+    warehouse_id = str(warehouse["_id"])
+    rows = await MongoDB.get_collection("warehouse_order_transfers").find({
+        "sourceWarehouseId": {"$in": [warehouse["_id"], warehouse_id]},
+        "destinationFacilityType": "local_hub",
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("updatedAt", -1).to_list(length=500)
+    output = []
+    hubs = MongoDB.get_collection("warehouses")
+    for row in rows:
+        order_id = str(row.get("orderId") or "")
+        order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
+        hub_id = str(row.get("destinationWarehouseId") or row.get("localHubId") or "")
+        hub = await hubs.find_one({"_id": ObjectId(hub_id), "deletedAt": {"$in": [None, False, ""]}}) if ObjectId.is_valid(hub_id) else None
+        item = dict(row)
+        item["id"] = str(row.get("_id") or "")
+        item["orderId"] = order_id
+        item["orderNumber"] = (order or {}).get("orderNumber") or row.get("orderNumber") or order_id
+        item["customerName"] = (order or {}).get("customerName") or (order or {}).get("buyerName") or (order or {}).get("customer", {}).get("name") if isinstance((order or {}).get("customer"), dict) else (order or {}).get("customerName") or (order or {}).get("buyerName") or "Customer"
+        item["localHubName"] = row.get("localHubName") or row.get("destinationWarehouseName") or (hub or {}).get("name") or "Local Hub"
+        item["localHubAddress"] = (hub or {}).get("address") or ""
+        item["status"] = str(row.get("status") or "assigned")
+        output.append(_make_json_safe(item))
+    return {"success": True, "data": {"transfers": output, "count": len(output)}}
+
+
 @router.post("/me/local-hubs/{hub_id}/assign-partner")
 async def assign_same_district_local_hub_partner(
     hub_id: str,
@@ -16176,7 +16209,9 @@ async def assign_same_district_local_hub_partner(
             "transferVehicleNumber": partner_profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
             "transferVehicleType": partner_profile.get("vehicleType") or member.get("vehicleType") or "",
             "quantity": prevalidated_quantities.get(order_id, 0.0),
-            "status": "assigned", "assignedAt": now,
+            "status": "assigned",
+            "dispatchAuthorizationRequired": True,
+            "assignedAt": now,
             "assignedBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
         }
         if existing:
@@ -16241,11 +16276,16 @@ async def authorize_same_district_local_hub_dispatch(
     })
     if not transfer:
         raise HTTPException(status_code=409, detail="Assign a transfer partner before authorizing this Local Hub transfer")
+    if transfer.get("dispatchAuthorizedAt"):
+        return {"success": True, "data": {"transferId": str(transfer["_id"]), "status": "assigned", "dispatchAuthorizedAt": transfer.get("dispatchAuthorizedAt")}, "message": "Local Hub dispatch was already authorized. The partner can start the transfer."}
     now = datetime.utcnow()
-    await transfers.update_one({"_id": transfer["_id"], "status": "assigned"}, {
-        "$set": {"dispatchAuthorizedAt": now, "dispatchAuthorizedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}
+    result = await transfers.update_one({"_id": transfer["_id"], "status": "assigned", "dispatchAuthorizedAt": {"$in": [None, ""]}}, {
+        "$set": {"dispatchAuthorizedAt": now, "dispatchAuthorizedBy": ObjectId(str(current_user["_id"])), "updatedAt": now},
+        "$push": {"routeTimeline": {"status": "dispatch_authorized", "label": "Warehouse dispatch authorized", "recordedAt": now, "recordedBy": str(current_user["_id"])}},
     })
-    return {"success": True, "data": {"transferId": str(transfer["_id"]), "status": "assigned"}, "message": "Local Hub transfer authorized. The partner must press Start Transfer to begin the journey."}
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="Local Hub transfer changed while dispatch was being authorized. Refresh and retry.")
+    return {"success": True, "data": {"transferId": str(transfer["_id"]), "status": "assigned", "dispatchAuthorizedAt": now}, "message": "Local Hub dispatch authorized. The partner must press Start Transfer to begin the journey."}
 
 
 @router.get("/me/warehouse-fulfillment-transfers/available-partners")
