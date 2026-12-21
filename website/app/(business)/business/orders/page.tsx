@@ -174,6 +174,22 @@ function groupBusinessOrders(orders: any[]) {
     const paidAmount = groupedOrders.reduce((sum:number,order:any)=>sum+getPaidAmount(order),0);
     const balanceDue = groupedOrders.reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.totalAmount||0)-getPaidAmount(order)),0);
     const totalQuantity = groupedOrders.reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.quantityKg||0)),0);
+    const codCount = groupedOrders.filter((order:any)=>isCashOnDeliveryOrder(order)).length;
+    const paymentModeLabel = codCount === groupedOrders.length
+      ? "Cash on delivery · online optional"
+      : codCount === 0
+        ? "Online payment"
+        : "Mixed payment methods";
+    const paymentStatusLabel = balanceDue <= 0.009
+      ? "Paid"
+      : paidAmount > 0.009
+        ? "Partially paid"
+        : "Payment pending";
+    const paymentStatusVariant = balanceDue <= 0.009
+      ? "success"
+      : paidAmount > 0.009
+        ? "warning"
+        : "outline";
     return {
       key,
       orders: groupedOrders,
@@ -193,6 +209,10 @@ function groupBusinessOrders(orders: any[]) {
       paidAmount,
       balanceDue,
       totalQuantity,
+      paymentModeLabel,
+      paymentStatusLabel,
+      paymentStatusVariant,
+      isCashOnDelivery: codCount === groupedOrders.length,
     };
   });
 }
@@ -1482,10 +1502,12 @@ export default function BusinessOrdersPage() {
                           <p className="mt-1 text-sm font-semibold text-emerald-950">{group.buyerName}</p>
                           <p className="text-xs text-slate-600">RFQ {group.rfqId ? group.rfqId.slice(-8).toUpperCase() : "reference unavailable"} · {group.orders.length} original supplier order(s)</p>
                         </div>
-                        <div className="text-left sm:text-right">
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Combined order total</p>
-                          <p className="text-xl font-bold text-slate-950">{formatPrice(group.totalAmount)}</p>
-                          <p className="text-xs text-slate-600">{group.totalQuantity.toLocaleString("en-IN")} kg · Balance {formatPrice(group.balanceDue)}</p>
+                        <div className="flex min-w-[190px] flex-col items-start gap-1 sm:items-end sm:text-right">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Order total</p>
+                          <p className="text-2xl font-bold tracking-tight text-slate-950">{formatPrice(group.totalAmount)}</p>
+                          <Badge variant={group.paymentStatusVariant} className="capitalize">{group.paymentStatusLabel}</Badge>
+                          <Badge variant="outline">{group.paymentModeLabel}</Badge>
+                          <p className="text-xs font-semibold text-slate-600">Balance due: {formatPrice(group.balanceDue)}</p>
                         </div>
                       </div>
                       <div className="mt-3 grid gap-2 sm:grid-cols-3">
@@ -1498,8 +1520,9 @@ export default function BusinessOrdersPage() {
                           <p className="mt-1 truncate text-xs font-semibold text-slate-800">{group.deliveryCity || group.deliveryAddress}</p>
                         </div>
                         <div className="rounded-lg border border-emerald-100 bg-white/90 p-2.5">
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Payment summary</p>
-                          <p className="mt-1 text-xs font-semibold text-slate-800">Paid {formatPrice(group.paidAmount)} · Due {formatPrice(group.balanceDue)}</p>
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Balance due</p>
+                          <p className="mt-1 text-sm font-bold text-slate-900">{formatPrice(group.balanceDue)}</p>
+                          <p className="text-[10px] text-slate-500">Paid {formatPrice(group.paidAmount)} of {formatPrice(group.totalAmount)}</p>
                         </div>
                       </div>
                       <div className="mt-3 flex flex-wrap gap-2">
@@ -1534,7 +1557,7 @@ export default function BusinessOrdersPage() {
                               {expandedGroupKey===group.key?<ChevronUp className="h-4 w-4"/>:<ChevronDown className="h-4 w-4"/>}
                               {expandedGroupKey===group.key?"Hide details":"View details"}
                             </Button>
-                            {group.balanceDue>0.009&&!paymentBlocked&&<Button size="sm" disabled={!!payingGroupKey||!!payingId} onClick={()=>payB2BGroup(group)}><CreditCard className="h-4 w-4"/>{payingGroupKey===group.key?"Processing combined payment…":"Pay combined balance"}</Button>}
+                            {group.balanceDue>0.009&&!paymentBlocked&&<Button size="sm" disabled={!!payingGroupKey||!!payingId} onClick={()=>payB2BGroup(group)}><CreditCard className="h-4 w-4"/>{payingGroupKey===group.key?"Processing…":group.isCashOnDelivery?"Pay online instead":"Pay online"}</Button>}
                             {canInspectWholeGroup&&<Button size="sm" variant="outline" onClick={()=>setGoodsReceiptGroupFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:inspectionOrders})}><ClipboardCheck className="h-4 w-4"/> Inspect & confirm all products</Button>}
                             {issueOrders.length>0&&<Button size="sm" variant="outline" onClick={()=>setGroupDisputeFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:issueOrders})}><AlertTriangle className="h-4 w-4"/> Review all product issues ({issueOrders.length})</Button>}
                             {completable&&<Button size="sm" disabled={!!payingGroupKey||updateMutation.isPending} onClick={()=>completeB2BGroup(group)}><CheckCircle className="h-4 w-4"/>{payingGroupKey==="complete:"+group.key?"Completing…":"Confirm entire order & complete"}</Button>}
@@ -1577,19 +1600,21 @@ export default function BusinessOrdersPage() {
                         <h3 className="text-base font-semibold text-slate-900">{order.productName || "B2B produce order"}</h3>
                         <p className="text-sm text-slate-500">{order.quantityKg || 0} kg · {order.qualityGrade || "Quality grade not specified"} · {order.farmerInfo?.farmName || "Farm supplier"}</p>
                       </div>
-                      <div className="flex items-center justify-between gap-3 sm:block sm:text-right">
-                        <div>
-                          <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Order total</p>
-                          <p className="text-xl font-bold tracking-tight text-slate-950">{formatPrice(total)}</p>
+                      {!grouped ? (
+                        <div className="flex items-center justify-between gap-3 sm:block sm:text-right">
+                          <div>
+                            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Order total</p>
+                            <p className="text-xl font-bold tracking-tight text-slate-950">{formatPrice(total)}</p>
+                          </div>
+                          <div className="flex flex-col items-end gap-1">
+                            <Badge variant={paymentState === "paid" ? "success" : paid > 0 ? "warning" : "outline"} className="capitalize">{paymentState === "paid" ? "Paid" : paid > 0 ? "Partially paid" : "Payment pending"}</Badge>
+                            {codOrder ? <Badge variant="outline">Cash on delivery · online optional</Badge> : null}
+                          </div>
                         </div>
-                        <div className="flex flex-col items-end gap-1">
-                          <Badge variant={paymentState === "paid" ? "success" : paid > 0 ? "warning" : "outline"} className="capitalize">{paymentState === "paid" ? "Paid" : paid > 0 ? "Partially paid" : "Payment pending"}</Badge>
-                          {codOrder ? <Badge variant="outline">Cash on delivery · online optional</Badge> : null}
-                        </div>
-                      </div>
+                      ) : null}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+                    {!grouped ? <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
                       <div className="flex min-w-0 items-start gap-2 rounded-xl bg-slate-50 p-3">
                         <CalendarDays className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                         <div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery date</p><p className="mt-0.5 truncate text-xs font-semibold text-slate-700">{displayDate(deliveryDate)}</p></div>
@@ -1606,7 +1631,7 @@ export default function BusinessOrdersPage() {
                         <Wallet className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                         <div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Balance due</p><p className="mt-0.5 truncate text-xs font-semibold text-slate-700">{formatPrice(due)}</p></div>
                       </div>
-                    </div>
+                    </div> : null}
 
                     {!grouped ? <StatusTimeline status={order.status} /> : null}
 
