@@ -695,11 +695,13 @@ export default function WarehouseIncomingPage() {
       : physicallyReceived;
   };
   const isIncomingWarehouseOrderPacked = (item: any) => {
-    const status = String(item.status || item.displayStatus || "").toLowerCase();
-    const packingStatus = String(item.packingStatus || item.fulfillmentStatus || "").toLowerCase();
+    const linkedOrder = item.order || item.customerOrder || {};
+    const status = String(item.status || item.displayStatus || linkedOrder.status || "").toLowerCase();
+    const packingStatus = String(item.packingStatus || item.fulfillmentStatus || linkedOrder.packingStatus || linkedOrder.fulfillmentStatus || "").toLowerCase();
     return ["packed", "ready_for_dispatch"].includes(status) ||
       ["packed", "ready_for_dispatch"].includes(packingStatus) ||
-      Boolean(item.packedAt || item.packingCompletedAt || item.isPacked === true);
+      Boolean(item.packedAt || item.packingCompletedAt || item.isPacked === true ||
+        linkedOrder.packedAt || linkedOrder.packingCompletedAt || linkedOrder.isPacked === true);
   };
   const canSelectForFarmerLabelVerification = (item: any) => {
     if (!isFarmerPackedIncoming(item) || isFarmerLabelVerified(item)) return false;
@@ -815,8 +817,10 @@ export default function WarehouseIncomingPage() {
       ["received", "quality_check", "approved", "stored", "rejected", "packed", "completed", "ready_for_dispatch", "dispatched", "ready_for_route_classification"].includes(status);
     const labelsVerified = isFarmerLabelVerified(item) || status === "ready_for_route_classification";
     const qualityPassed = isReceiptQualityPassed(item) || ["approved", "stored", "packed", "completed"].includes(status);
+    const linkedOrder = item.order || item.customerOrder || {};
     const labelsPrinted = labelPrintedIds.includes(itemId) ||
-      Boolean(item.labelsPrinted === true || item.labelPrinted === true || item.labelsPrintedAt || item.labelPrintedAt);
+      Boolean(item.labelsPrinted === true || item.labelPrinted === true || item.labelsPrintedAt || item.labelPrintedAt ||
+        linkedOrder.labelsPrinted === true || linkedOrder.labelPrinted === true || linkedOrder.labelsPrintedAt || linkedOrder.labelPrintedAt);
     const packed = isIncomingWarehouseOrderPacked(item);
 
     if (kind === "farmer") {
