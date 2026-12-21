@@ -303,7 +303,8 @@ class PaymentService:
         # ledger entry, revenue split, or notification for an already-successful
         # payment.
         if payment.get("status") == PaymentStatus.SUCCESS:
-            return payment
+            if payment.get("paymentContext") != "b2b_group" or payment.get("groupAllocationCompletedAt"):
+                return payment
 
         success = False
         mark_success = getattr(payment_repository, "mark_success_if_pending", None)
@@ -367,6 +368,191 @@ class PaymentService:
                     reference=gateway_response.get("razorpay_payment_id") or payment.get("transactionId"),
                     metadata={"gateway": gateway_response, "paymentContext": "bulk_event"},
                 )
+            return await payment_repository.get_by_id(payment_id)
+
+        if payment.get("paymentContext") == "b2b_group":
+            from app.repositories.base_repository import BaseRepository
+            from app.services.ledger_service import ledger_service
+
+            b2b_order_repo = BaseRepository("b2b_orders")
+            allocations = payment.get("b2bGroupAllocations") or []
+            user_id = str(payment.get("userId") or "")
+            allocated_total = 0.0
+            allocation_summaries = []
+            gateway_reference = gateway_response.get("razorpay_payment_id") or payment.get("transactionId")
+
+            for allocation in allocations:
+                order_id = str(allocation.get("orderId") or "")
+                if not ObjectId.is_valid(order_id):
+                    logger.error("B2B group payment %s contains invalid order ID", payment_id)
+                    return None
+                order_oid = ObjectId(order_id)
+                order = await b2b_order_repo.get_by_id(order_id)
+                if not order or str(order.get("businessUserId") or "") != user_id:
+                    logger.error("B2B group payment %s cannot find owned order %s", payment_id, order_id)
+                    return None
+
+                child_filter = {
+                    "parentGroupPaymentId": ObjectId(payment_id),
+                    "orderId": order_oid,
+                    "deletedAt": None,
+                }
+                child_payment = await payment_repository.find_one(child_filter)
+                if not child_payment:
+                    child_id = await payment_repository.create_payment({
+                        "orderId": order_oid,
+                        "userId": payment.get("userId"),
+                        "amount": round(float(allocation.get("amount") or 0), 2),
+                        "currency": "INR",
+                        "paymentMethod": "razorpay",
+                        "status": PaymentStatus.SUCCESS,
+                        "paymentContext": "b2b_group_allocation",
+                        "parentGroupPaymentId": ObjectId(payment_id),
+                        "transactionId": f"b2b_group_{payment_id}_{order_id}",
+                        "gatewayTransactionId": gateway_reference,
+                        "gatewayResponse": gateway_response,
+                    })
+                    if not child_id:
+                        logger.error("Could not create B2B group allocation payment for order %s", order_id)
+                        return None
+                    child_payment = await payment_repository.get_by_id(child_id)
+                child_payment_id = str(child_payment["_id"])
+                child_oid = ObjectId(child_payment_id)
+
+                already_allocated = child_payment_id in {
+                    str(value) for value in (order.get("onlinePaymentIds") or [])
+                }
+                amount = round(float(child_payment.get("amount") or allocation.get("amount") or 0), 2)
+                total_amount = round(float(order.get("totalAmount") or order.get("total") or 0), 2)
+                payment_status = str(order.get("paymentStatus") or "pending").lower()
+                if payment_status == "paid":
+                    paid_before = total_amount
+                elif order.get("paidAmount") is not None:
+                    paid_before = float(order.get("paidAmount") or 0)
+                elif payment_status == "advance":
+                    paid_before = float(order.get("advanceAmount") or 0)
+                else:
+                    paid_before = 0.0
+                current_due = round(max(0.0, total_amount - paid_before), 2)
+
+                if not already_allocated:
+                    # Guard against a separate payment having settled this
+                    # portion after the group checkout was created. Never
+                    # over-credit a supplier order.
+                    applied_amount = min(amount, current_due)
+                    if applied_amount <= 0.009:
+                        allocation_summaries.append({
+                            "orderId": order_id, "paymentId": child_payment_id,
+                            "amountApplied": 0.0, "amountUnapplied": amount,
+                        })
+                        continue
+
+                    paid_after = round(min(total_amount, paid_before + applied_amount), 2)
+                    fully_paid = paid_after + 0.01 >= total_amount
+                    now = datetime.utcnow()
+                    history = list(order.get("statusHistory") or [])
+                    history.append({
+                        "status": str(order.get("status") or "confirmed"),
+                        "previousStatus": str(order.get("status") or "confirmed"),
+                        "action": "payment_received",
+                        "title": "Consolidated B2B online payment received",
+                        "actorRole": "business",
+                        "actorId": user_id,
+                        "details": (
+                            f"₹{applied_amount:.2f} was allocated from consolidated payment {payment_id}. "
+                            f"Total paid: ₹{paid_after:.2f} of ₹{total_amount:.2f}."
+                        ),
+                        "timestamp": now,
+                        "metadata": {
+                            "paymentId": child_payment_id,
+                            "groupPaymentId": payment_id,
+                            "razorpayPaymentId": gateway_reference,
+                            "amountPaid": applied_amount,
+                            "totalPaid": paid_after,
+                            "amountDue": round(max(0.0, total_amount - paid_after), 2),
+                        },
+                    })
+                    result = await b2b_order_repo.collection.update_one(
+                        {
+                            "_id": order_oid,
+                            "businessUserId": order.get("businessUserId"),
+                            "onlinePaymentIds": {"$ne": child_oid},
+                        },
+                        {
+                            "$set": {
+                                "paymentStatus": "paid" if fully_paid else "advance",
+                                "paymentMode": (
+                                    "cod" if str(order.get("paymentMode") or order.get("paymentMethod") or "").strip().lower().replace("-", "_").replace(" ", "_") in ("cod", "cash_on_delivery")
+                                    else "razorpay"
+                                ),
+                                "lastOnlinePaymentAt": now,
+                                "lastOnlinePaymentId": child_oid,
+                                "paymentId": child_oid,
+                                "paymentTransactionId": gateway_reference,
+                                "paidAt": now,
+                                "codAmountDue": round(max(0.0, total_amount - paid_after), 2),
+                                "statusHistory": history,
+                                "updatedAt": now,
+                            },
+                            "$inc": {
+                                "paidAmount": applied_amount,
+                                "onlinePaidAmount": applied_amount,
+                            },
+                            "$addToSet": {"onlinePaymentIds": child_oid},
+                        },
+                    )
+                    if not result.modified_count:
+                        latest = await b2b_order_repo.get_by_id(order_id)
+                        if child_payment_id not in {str(value) for value in (latest or {}).get("onlinePaymentIds", [])}:
+                            logger.error("Could not allocate group payment %s to order %s", payment_id, order_id)
+                            return None
+                    else:
+                        order = await b2b_order_repo.get_by_id(order_id)
+
+                if child_payment.get("status") != PaymentStatus.SUCCESS:
+                    await payment_repository.update_payment_status(
+                        child_payment_id, PaymentStatus.SUCCESS,
+                        {"groupPaymentId": payment_id, "razorpayPaymentId": gateway_reference},
+                    )
+                    child_payment = await payment_repository.get_by_id(child_payment_id)
+                try:
+                    await PaymentService.create_payment_splits(child_payment_id)
+                except Exception:
+                    logger.exception("Could not create supplier payment split for B2B order %s", order_id)
+
+                allocated_total = round(allocated_total + min(amount, current_due), 2)
+                allocation_summaries.append({
+                    "orderId": order_id,
+                    "paymentId": child_payment_id,
+                    "amountApplied": min(amount, current_due),
+                    "amountUnapplied": round(max(0.0, amount - current_due), 2),
+                })
+
+            now = datetime.utcnow()
+            await payment_repository.update(
+                {"_id": ObjectId(payment_id)},
+                {
+                    "groupAllocationStatus": "completed",
+                    "groupAllocationCompletedAt": now,
+                    "groupAllocationSummaries": allocation_summaries,
+                    "allocatedAmount": allocated_total,
+                    "unallocatedAmount": round(max(0.0, float(payment.get("amount") or 0) - allocated_total), 2),
+                    "updatedAt": now,
+                },
+            )
+            await ledger_service.record(
+                amount=float(payment.get("amount") or 0),
+                direction="credit",
+                entry_type="payment_received",
+                user_id=user_id,
+                payment_id=payment_id,
+                reference=gateway_reference,
+                metadata={
+                    "paymentContext": "b2b_group",
+                    "orderIds": [str(value) for value in (payment.get("b2bGroupOrderIds") or [])],
+                    "allocations": allocation_summaries,
+                },
+            )
             return await payment_repository.get_by_id(payment_id)
 
         # Update payment state without resurrecting an order that was already
@@ -519,6 +705,93 @@ class PaymentService:
 
         # Get updated payment
         return await payment_repository.get_by_id(payment_id)
+
+    @staticmethod
+    async def create_b2b_group_payment_intent(
+        business_user_id: str,
+        allocations: List[Dict[str, Any]],
+        description: str = "Consolidated B2B business order",
+    ) -> Dict[str, Any]:
+        """Create one Razorpay payment for several original B2B order portions."""
+        if not allocations:
+            return {"error": "No outstanding B2B balance was supplied"}
+        if not (settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET):
+            return {"error": "Online payment is temporarily unavailable. Configure Razorpay test/live keys."}
+
+        try:
+            normalized = [
+                {
+                    "orderId": str(row["orderId"]),
+                    "amount": round(float(row["amount"]), 2),
+                }
+                for row in allocations
+                if float(row.get("amount") or 0) > 0
+            ]
+            total_amount = round(sum(row["amount"] for row in normalized), 2)
+            if not normalized or total_amount <= 0:
+                return {"error": "There is no outstanding balance to pay"}
+            if any(not ObjectId.is_valid(row["orderId"]) for row in normalized):
+                return {"error": "A B2B order has an invalid identifier"}
+        except (KeyError, TypeError, ValueError):
+            return {"error": "Invalid consolidated B2B payment allocations"}
+
+        from app.services.user_service import UserService
+        customer = await UserService.get_user_by_id(str(business_user_id))
+        if not customer:
+            return {"error": "Business buyer account not found"}
+
+        payer_id: Any = ObjectId(str(business_user_id)) if ObjectId.is_valid(str(business_user_id)) else str(business_user_id)
+        payment_data = {
+            "userId": payer_id,
+            "amount": total_amount,
+            "currency": "INR",
+            "paymentMethod": "razorpay",
+            "status": PaymentStatus.PENDING,
+            "paymentContext": "b2b_group",
+            "b2bGroupOrderIds": [ObjectId(row["orderId"]) for row in normalized],
+            "b2bGroupAllocations": normalized,
+            "groupAllocationStatus": "pending",
+            "description": description[:180],
+        }
+        payment_id = await payment_repository.create_payment(payment_data)
+        if not payment_id:
+            return {"error": "Could not create consolidated B2B payment record"}
+
+        try:
+            razorpay_order = razorpay_client.order.create({
+                "amount": int(round(total_amount * 100)),
+                "currency": "INR",
+                "receipt": f"b2b_group_{payment_id}"[:40],
+                "notes": {
+                    "payment_id": payment_id,
+                    "payment_context": "b2b_group",
+                    "order_count": str(len(normalized)),
+                    "business_user_id": str(business_user_id),
+                },
+            })
+            await payment_repository.update_transaction_id(payment_id, razorpay_order["id"])
+            return {
+                "payment_id": payment_id,
+                "key_id": settings.RAZORPAY_KEY_ID,
+                "order_id": razorpay_order["id"],
+                "amount": razorpay_order["amount"],
+                "currency": razorpay_order["currency"],
+                "name": settings.PROJECT_NAME,
+                "description": description[:180],
+                "prefill": {
+                    "name": f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip() or "Business buyer",
+                    "email": customer.get("email") or "",
+                    "contact": customer.get("phone") or "",
+                },
+                "theme": {"color": "#059669"},
+                "order_count": len(normalized),
+            }
+        except Exception as exc:
+            logger.exception("Could not create consolidated B2B Razorpay order")
+            await payment_repository.update_payment_status(
+                payment_id, PaymentStatus.FAILED, {"reason": str(exc)[:500]}
+            )
+            return {"error": "Unable to start consolidated online checkout. Please try again."}
 
     @staticmethod
     async def verify_razorpay_payment(
