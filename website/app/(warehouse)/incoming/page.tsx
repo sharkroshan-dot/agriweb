@@ -1004,6 +1004,7 @@ export default function WarehouseIncomingPage() {
     if (!window.confirm("Confirm warehouse receipt for " + eligible.length + " selected packed Farmer Fulfillment orders? These orders are already packed and quality-checked at source, so they will proceed directly to Fulfillment & Dispatch.")) return;
     setIsSaving(true);
     let succeeded = 0;
+    const succeededItems: any[] = [];
     try {
       for (const item of eligible) {
         const id = String(item.id || item._id);
@@ -1014,8 +1015,15 @@ export default function WarehouseIncomingPage() {
           throw new Error((response?.data?.message || saved?.message || "The server did not confirm the received status") + " (returned status: " + (savedStatus || "missing") + ")");
         }
         succeeded += 1;
+        succeededItems.push(item);
       }
-      toast.success("Warehouse receipt confirmed for " + succeeded + " Farmer Fulfillment order(s). They are now eligible for automatic route classification in Fulfillment & Dispatch.");
+      if (succeededItems.length) {
+        setNextStepNotice({
+          title: "Farmer warehouse receipt completed",
+          description: succeededItems.length + " selected packed order(s) are now received. Next, verify or print their customer labels in Operations.",
+        });
+      }
+      toast.success("Warehouse receipt confirmed for " + succeeded + " Farmer Fulfillment order(s). Verify / Print Labels is the next step.");
       setStatusFilter("all");
       setCurrentPage(1);
       await refetch();
@@ -1046,6 +1054,17 @@ export default function WarehouseIncomingPage() {
         if (qualityCheck === "passed") qualityApprovedItems.push(item);
       }
       toast.success(`${decision === "approve" ? "Approved" : "Rejected"} quality for ${succeeded} orders.`);
+      if (qualityCheck === "passed" && qualityApprovedItems.length) {
+        setNextStepNotice({
+          title: "Warehouse quality inspection completed",
+          description: qualityApprovedItems.length + " selected warehouse order(s) passed inspection. Next, print their customer labels from Operations.",
+        });
+      } else if (qualityCheck === "failed" && succeeded > 0) {
+        setNextStepNotice({
+          title: "Quality inspection rejected",
+          description: succeeded + " selected order(s) are on hold. Resolve the quality rejection before continuing to packing or dispatch.",
+        });
+      }
       await refetch();
       // Label printing is the next explicit workflow action after QC approval.
       // Keep the approved orders selected so the Operations panel can show Print Labels.
@@ -1227,7 +1246,13 @@ export default function WarehouseIncomingPage() {
         succeeded++;
         // Each row is marked as a packing reference for this accepted bulk lot.
       }
-      toast.success(`Warehouse receipt completed for ${succeeded} order reference(s). The next step, Quality Check (Approve / Reject), is now available in Operations.`);
+      toast.success(`Warehouse receipt completed for ${succeeded} order reference(s). Continue to Quality Check in Operations.`);
+      if (succeeded > 0) {
+        setNextStepNotice({
+          title: "Bulk receiving completed",
+          description: succeeded + " selected warehouse order reference(s) have been received. Next, complete Bulk Quality Inspection in Operations.",
+        });
+      }
       setShowBulkReceiveDialog(false);
       setBulkMeasuredTotal("");
       // A received shipment no longer belongs to the In Transit filter. Switch to
@@ -1263,7 +1288,13 @@ export default function WarehouseIncomingPage() {
         if (response?.data?.success === false || !["received", "quality_check", "stored"].includes(savedStatus)) throw new Error(response?.data?.message || saved?.message || "The server did not confirm the received status.");
         succeeded++;
       }
-      toast.success("Bulk receipt recorded for " + succeeded + " order references. Bulk Quality Inspection is now available in Operations.");
+      toast.success("Bulk receipt recorded for " + succeeded + " order references. Continue to Bulk Quality Inspection in Operations.");
+      if (succeeded > 0) {
+        setNextStepNotice({
+          title: "Bulk receiving completed",
+          description: succeeded + " selected warehouse order reference(s) have been received. Next, approve or reject the bulk lot using Quality Inspection in Operations.",
+        });
+      }
       setBulkMeasuredTotal(""); setBulkReceiveNotes(""); setStatusFilter("all"); await refetch();
     } catch (error: any) {
       toast.error("Bulk receipt saved for " + succeeded + " of " + items.length + " order references. " + (error?.response?.data?.detail || error?.message || "Refresh and review the affected orders."));
