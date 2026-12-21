@@ -863,13 +863,14 @@ export default function WarehouseIncomingPage() {
       : kind === "other"
         ? (states.some((state: any) => state.currentStep === 0) ? "Confirm Transfer Receipt" :
           states.some((state: any) => state.currentStep === 1) ? "Verify / Print Labels" : "Go to Fulfillment & Dispatch")
-        : (states.some((state: any) => state.currentStep === 0) ? "Bulk Receiving" :
+        : (items.some((item: any) => String(item.status || item.displayStatus || "").toLowerCase() === "rejected" || String(item.qualityCheck || item.quality_check || "").toLowerCase() === "failed") ? "Resolve quality hold" :
+          states.some((state: any) => state.currentStep === 0) ? "Bulk Receiving" :
           states.some((state: any) => state.currentStep === 1) ? "Bulk Quality Inspection" :
           states.some((state: any) => state.currentStep === 2) ? "Print Labels" :
           states.some((state: any) => state.currentStep === 3) ? "Go to Order Packing" : "Fulfillment & Dispatch");
     return {
       stageLabels, stageCompletedCounts, completedSteps, totalStages,
-      percent: totalStages ? Math.round((completedSteps / totalStages) * 100) : 0,
+      percent: items.length ? Math.round((completedOrders / items.length) * 100) : 0,
       completedOrders, inProgressOrders: Math.max(0, items.length - completedOrders),
       currentStep,
       nextStep,
