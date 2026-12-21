@@ -13528,11 +13528,7 @@ async def get_my_outgoing_stock(
             or current_warehouse_address.get("districtName")
             or current_warehouse_address.get("district_name")
             or current_warehouse_location.get("district")
-            or current_warehouse_address.get("city")
-            or current_warehouse_address.get("town")
-            or current_warehouse_location.get("city")
-            or warehouse.get("city")
-            or warehouse.get("town")
+            or current_warehouse_location.get("districtName")
             or ""
         )
         # The warehouse currently handling this outgoing order is the route
@@ -15901,8 +15897,6 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
             address.get("district"), address.get("districtName"), address.get("district_name"),
             nested_address.get("district"), nested_address.get("districtName"),
             location.get("district"), location.get("districtName"),
-            address.get("city"), address.get("town"), location.get("city"),
-            hub.get("city"), hub.get("town"),
         )
         if value is not None and str(value).strip()
     ), ""))
@@ -16283,8 +16277,7 @@ async def resolve_same_district_local_hub_selection(
             parent.get("district"), parent.get("districtName"), parent.get("district_name"),
             parent_address.get("district"), parent_address.get("districtName"),
             parent_address.get("district_name"), parent_location.get("district"),
-            parent_address.get("city"), parent_address.get("town"),
-            parent_location.get("city"), parent.get("city"), parent.get("town"),
+            parent_location.get("districtName"),
         ))
         if not parent_district:
             unresolved.append({
