@@ -674,10 +674,21 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
   const localHubBatchUnresolved=localHubBatchMatchesSelection?(localHubBatchResolution.unresolvedOrders||[]):[];
   const localHubBatchMatchedCount=localHubBatchGroups.reduce((sum:number,group:any)=>sum+(group.orders||[]).length,0);
   const localHubBatchFullyResolved=localHubBatchMatchesSelection&&localHubBatchGroups.length>0&&localHubBatchUnresolved.length===0&&localHubBatchMatchedCount===selectedDispatchOrders.length;
+  const localHubBatchPartnerAllocatedQuantity=(partnerId:string,excludingHubId?:string)=>localHubBatchGroups.reduce((sum:number,group:any)=>{
+    const hubId=String(group.hubId||"");
+    return hubId!==String(excludingHubId||"")&&String(localHubBatchPartnerByGroup[hubId]||"")===partnerId
+      ?sum+Number(group.totalQuantity||0):sum;
+  },0);
+  const localHubBatchTeamCanCarryGroup=(team:any,group:any)=>{
+    const alreadyAllocated=localHubBatchPartnerAllocatedQuantity(String(team.id||""),String(group.hubId||""));
+    return Number(team.capacity||0)>0
+      && Number(team.capacity||0)>=alreadyAllocated+Number(group.totalQuantity||0);
+  };
+  const localHubBatchEligibleTeams=(group:any)=>localHubTeams.filter((team:any)=>localHubBatchTeamCanCarryGroup(team,group));
   const localHubBatchPartnersComplete=localHubBatchFullyResolved&&localHubBatchGroups.every((group:any)=>{
     const teamId=localHubBatchPartnerByGroup[String(group.hubId)];
-    const team=teams.find((item:any)=>item.id===teamId);
-    return Boolean(team&&Number(team.capacity||0)>=Number(group.totalQuantity||0));
+    const team=localHubTeams.find((item:any)=>item.id===teamId);
+    return Boolean(team&&localHubBatchTeamCanCarryGroup(team,group));
   });
   const localHubBatchAuthorizedCount=(localHubBatchResult?.successfulGroups||[]).reduce((sum:number,group:any)=>sum+Number(group.authorizedOrderCount||0),0);
   const localHubBatchFullyAuthorized=Boolean(
@@ -1281,7 +1292,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                 {localHubBatchGroups.map((group:any,index:number)=>{
                   const hubId=String(group.hubId||"");
                   const selectedPartnerId=localHubBatchPartnerByGroup[hubId]||"";
-                  const eligibleTeams=localHubTeams.filter((team:any)=>Number(team.capacity||0)>=Number(group.totalQuantity||0));
+                  const eligibleTeams=localHubBatchEligibleTeams(group);
                   const team=eligibleTeams.find((entry:any)=>entry.id===selectedPartnerId);
                   const distances=(group.orders||[]).map((order:any)=>Number(order.distanceKm)).filter((distance:number)=>Number.isFinite(distance)&&distance>=0);
                   const averageDistance=distances.length?distances.reduce((sum:number,d:number)=>sum+d,0)/distances.length:null;
