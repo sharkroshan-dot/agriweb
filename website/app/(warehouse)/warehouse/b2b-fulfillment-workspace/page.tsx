@@ -210,7 +210,6 @@ export default function B2BFulfillmentPage() {
     delivered: orders.filter((o: any) => stageOf(o) === "delivered").length,
   };
   const getB2BActivityDate = (order: any): Date | null => {
-    const status = normalizedStatus(order.status);
     const stage = stageOf(order);
     const rawDate =
       (stage === "delivered" ? order.deliveredAt || order.completedAt : null) ||
@@ -231,7 +230,7 @@ export default function B2BFulfillmentPage() {
 
     // Date-only values are interpreted in the browser's local calendar, just
     // like the Incoming Stock date filter.
-    if (typeof rawDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(rawDate)) {
+    if (typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
       const [year, month, day] = rawDate.split("-").map(Number);
       const localDate = new Date(year, month - 1, day);
       return Number.isNaN(localDate.getTime()) ? null : localDate;
