@@ -122,8 +122,8 @@ export function WarehouseSidebar() {
 
   return (
     <aside className="role-sidebar warehouse-sidebar hidden w-[276px] shrink-0 border-r border-slate-200/80 bg-white md:block">
-      <div className="warehouse-sidebar-inner sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto p-2 lg:p-2.5">
-        <div className="warehouse-identity mb-2 overflow-hidden rounded-xl border border-emerald-100 bg-emerald-50/70 p-2 shadow-sm">
+      <div className="warehouse-sidebar-inner sticky top-16 h-[calc(100vh-4rem)] min-h-0 overflow-hidden p-1.5 lg:p-2">
+        <div className="warehouse-identity mb-1 overflow-hidden rounded-lg border border-emerald-100 bg-emerald-50/70 p-1.5 shadow-sm">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-100">
               <Warehouse className="h-4 w-4 text-emerald-600" />
@@ -133,13 +133,13 @@ export function WarehouseSidebar() {
               <p className="text-[10px] text-slate-500">{capacity === null ? "Capacity unavailable" : `Capacity: ${Math.round(capacity)}% used`}</p>
             </div>
           </div>
-          <div className="mt-1.5 grid grid-cols-2 gap-1 border-t border-emerald-100 pt-1.5">
+          <div className="mt-1 grid grid-cols-2 gap-1 border-t border-emerald-100 pt-1">
             <div className="flex items-center justify-between gap-1"><p className="text-[9px] text-slate-500">Total items</p><p className="text-[10px] font-bold tabular-nums">{totalItems === null ? "—" : totalItems.toLocaleString()}</p></div>
             <div className="flex items-center justify-between gap-1"><p className="text-[9px] text-slate-500">Capacity left</p><p className={cn("text-[10px] font-bold tabular-nums", capacityTone === "critical" ? "text-rose-600" : capacityTone === "warning" ? "text-amber-600" : "text-emerald-700")}>{capacityLeft === null ? "—" : `${Math.round(capacityLeft)}%`}</p></div>
           </div>
         </div>
 
-        <nav aria-label="Warehouse navigation" className="warehouse-nav space-y-1">
+        <nav aria-label="Warehouse navigation" className="warehouse-nav flex flex-col gap-0">
           {visibleSections.map((section) => {
             const hasActiveItem = section.items.some((item) => {
               const view = searchParams.get("view");
@@ -153,13 +153,13 @@ export function WarehouseSidebar() {
                   type="button"
                   aria-expanded={!isCollapsed}
                   onClick={() => setCollapsedSections((current) => current.includes(section.title) ? current.filter((title) => title !== section.title) : [...current, section.title])}
-                  className="group flex w-full items-center justify-between rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-slate-50"
+                  className="group flex min-h-[12px] w-full items-center justify-between rounded px-1 py-0 text-left transition-colors hover:bg-slate-50"
                 >
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-slate-600">{section.title}</span>
+                  <span className="min-w-0 truncate text-[8px] font-bold uppercase tracking-wide text-slate-400 group-hover:text-slate-600" title={section.title}>{section.title}</span>
                   {isCollapsed ? <ChevronRight className="h-3.5 w-3.5 text-slate-400" /> : <ChevronDown className="h-3.5 w-3.5 text-slate-400" />}
                 </button>
                 {!isCollapsed && (
-                  <div className="ml-1.5 space-y-0.5 border-l border-slate-200 pl-1.5">
+                  <div className="ml-1 space-y-0 border-l border-slate-200 pl-1">
                     {section.items.map((item) => {
                       const view = searchParams.get("view");
                       const expectedView = item.href.includes("?view=") ? item.href.split("?view=")[1] : null;
@@ -168,14 +168,15 @@ export function WarehouseSidebar() {
                         <Link
                           key={item.name}
                           href={item.href}
+                          title={item.name}
                           aria-current={isActive ? "page" : undefined}
                           className={cn(
-                            "warehouse-nav-link flex min-w-0 items-center gap-2 rounded-md px-1.5 py-0.5 text-[10px] leading-tight font-medium transition-colors duration-150",
+                            "warehouse-nav-link flex min-w-0 items-center gap-1 rounded px-1 py-0 text-[9px] leading-none font-medium whitespace-nowrap transition-colors duration-150",
                             isActive ? "bg-emerald-700 text-white shadow-sm shadow-emerald-900/10" : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
                           )}
                         >
-                          <item.icon className="h-3.5 w-3.5 shrink-0" />
-                          <span className="min-w-0 break-words leading-tight">{item.name}</span>
+                          <item.icon className="h-3 w-3 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">{item.name}</span>
                         </Link>
                       );
                     })}
@@ -187,7 +188,7 @@ export function WarehouseSidebar() {
         </nav>
 
         <div className={cn(
-          "mt-2 flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2 py-1",
+          "mt-1 flex min-w-0 items-center justify-between gap-2 rounded-md border px-1.5 py-0.5",
           capacityTone === "critical" ? "border-rose-200 bg-rose-50" :
             capacityTone === "warning" ? "border-amber-200 bg-amber-50" :
               capacityTone === "healthy" ? "border-emerald-200 bg-emerald-50/80" :

@@ -480,27 +480,29 @@ button { -webkit-tap-highlight-color: transparent; }
     background: rgba(255,255,255,.96);
     border-color: #e7eee9;
   }
-  .warehouse-sidebar-inner { scrollbar-width: thin; scrollbar-color: #d7e3dc transparent; }
+  .warehouse-sidebar-inner { overflow-y: hidden !important; scrollbar-width: none; -ms-overflow-style: none; }
+  .warehouse-sidebar-inner::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .warehouse-identity {
     background: linear-gradient(140deg,#effaf3 0%,#f8fcf8 100%);
     border-color: #dcefe3;
     border-radius: 18px;
     box-shadow: 0 6px 20px rgba(5,100,71,.045);
   }
-  .warehouse-nav { gap: .35rem; }
+  .warehouse-nav { gap: 0; }
   .warehouse-nav section > div:first-child h2 {
     color: #82928a;
     font-size: 10px;
     letter-spacing: .11em;
   }
   .warehouse-nav-link {
-    min-height: 22px;
-    border-radius: 7px;
+    min-height: 17px;
+    border-radius: 5px;
     color: #52645b;
     font-weight: 560;
     transition: background .16s ease, color .16s ease;
   }
   .warehouse-nav-link:hover { background: #f0f7f2; color: #075c42; }
+  .warehouse-nav-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .warehouse-nav-link[aria-current="page"] {
     background: linear-gradient(105deg,#087f5b,#09976a);
     color: white;
