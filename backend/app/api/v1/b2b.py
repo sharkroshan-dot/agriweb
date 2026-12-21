@@ -4654,6 +4654,10 @@ async def list_b2b_warehouse_fulfillment(current_user: dict = Depends(get_curren
                 order.get("status") == ORDER_DESTINATION_RECEIVED
                 and order.get("destinationQualityCheck") == "passed"
                 and order.get("fulfillmentRoute") == "long_distance"
+                and (
+                    int(order.get("b2bFarmerCount") or 1) <= 1
+                    or has_value(order.get("consolidationCompletedAt"))
+                )
             )
         ),
         "directDeliveryInTransit": sum(1 for order in orders if order.get("status") == ORDER_IN_TRANSIT),
