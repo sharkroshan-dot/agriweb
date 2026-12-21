@@ -7938,13 +7938,30 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     addr = inv.get("deliveryAddress") or {}
     if not isinstance(addr, dict):
         addr = {"address": addr}
-    addr_text = ", ".join([
-        str(addr.get(k)) for k in ("addressLine1", "addressLine2", "locality", "landmark")
+    addr_text = str(inv.get("deliveryAddressText") or "").strip() or ", ".join([
+        str(addr.get(k)) for k in (
+            "formattedAddress", "address", "street", "addressLine1",
+            "addressLine2", "locality", "landmark", "village",
+        )
         if str(addr.get(k) or "").strip()
-    ]) or str(addr.get("address") or "—")
-    city = f"{addr.get('city') or inv.get('deliveryCity') or '—'}"
-    state_pin = " ".join([str(addr.get("state") or inv.get("deliveryState") or "—"),
-                          str(addr.get("pincode") or "").strip()]).strip()
+    ]) or "—"
+    city = str(addr.get("city") or inv.get("deliveryCity") or "—")
+    district = str(addr.get("district") or inv.get("deliveryDistrict") or "").strip()
+    state = str(addr.get("state") or inv.get("deliveryState") or "").strip()
+    pincode = str(addr.get("pincode") or addr.get("postalCode") or "").strip()
+    state_pin = " ".join(part for part in (state, pincode) if part).strip() or "—"
+    delivery_date = inv.get("deliveryDate") or inv.get("scheduledDeliveryDate") or inv.get("requiredDate")
+    delivery_slot = str(inv.get("deliveryTimeSlot") or addr.get("timeSlot") or "").strip()
+    delivery_location = inv.get("deliveryLocation") or {}
+    if isinstance(delivery_location, dict):
+        delivery_location_text = str(
+            delivery_location.get("address")
+            or delivery_location.get("formattedAddress")
+            or delivery_location.get("name")
+            or ""
+        ).strip()
+    else:
+        delivery_location_text = str(delivery_location or "").strip()
 
     flow: List[Any] = []
 
@@ -8014,7 +8031,11 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
         [Paragraph("Payment Terms", label), Paragraph(f"<b>{esc(inv.get('paymentTerms') or '—').replace('_', ' ').upper()}</b>", body),
          Paragraph("Invoice Type", label), Paragraph("<b>CONSOLIDATED PROCUREMENT STATEMENT</b>" if is_consolidated else "<b>B2B PROCUREMENT</b>", body)],
         [Paragraph("Delivery City", label), Paragraph(f"<b>{esc(city)}</b>", body),
-         Paragraph("Delivery State", label), Paragraph(f"<b>{esc(state_pin)}</b>", body)],
+         Paragraph("Delivery District", label), Paragraph(f"<b>{esc(district or '—')}</b>", body)],
+        [Paragraph("Delivery State", label), Paragraph(f"<b>{esc(state_pin)}</b>", body),
+         Paragraph("Delivery Date", label), Paragraph(f"<b>{esc(dstr(delivery_date))}</b>", body)],
+        [Paragraph("Delivery Time Slot", label), Paragraph(f"<b>{esc(delivery_slot or '—')}</b>", body),
+         Paragraph("Destination", label), Paragraph(f"<b>{esc(delivery_location_text or city)}</b>", body)],
     ]
     details = Table(detail_rows, colWidths=[32 * mm, 55 * mm, 32 * mm, 55 * mm])
     details.setStyle(TableStyle([
@@ -8026,7 +8047,9 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     flow.append(details)
     flow.append(Spacer(1, 2 * mm))
     flow.append(Paragraph("DELIVERY ADDRESS", label))
-    flow.append(Paragraph(f"<b>{esc(addr_text)}</b>, <b>{esc(city)}</b> {esc(state_pin)}", body_sm))
+    delivery_parts = [addr_text, city, district, state_pin]
+    delivery_display = ", ".join(part for part in delivery_parts if part and part != "—")
+    flow.append(Paragraph(f"<b>{esc(delivery_display or 'Delivery address not provided')}</b>", body_sm))
     flow.append(Spacer(1, 5 * mm))
 
     # --- Original product/order line items ---
