@@ -15993,7 +15993,8 @@ async def list_my_local_hub_transfers(current_user: dict = Depends(get_current_u
         item["id"] = str(row.get("_id") or "")
         item["orderId"] = order_id
         item["orderNumber"] = (order or {}).get("orderNumber") or row.get("orderNumber") or order_id
-        item["customerName"] = (order or {}).get("customerName") or (order or {}).get("buyerName") or (order or {}).get("customer", {}).get("name") if isinstance((order or {}).get("customer"), dict) else (order or {}).get("customerName") or (order or {}).get("buyerName") or "Customer"
+        customer = (order or {}).get("customer") if isinstance((order or {}).get("customer"), dict) else {}
+        item["customerName"] = (order or {}).get("customerName") or (order or {}).get("buyerName") or customer.get("name") or "Customer"
         item["localHubName"] = row.get("localHubName") or row.get("destinationWarehouseName") or (hub or {}).get("name") or "Local Hub"
         item["localHubAddress"] = (hub or {}).get("address") or ""
         item["status"] = str(row.get("status") or "assigned")
@@ -16248,7 +16249,7 @@ async def assign_same_district_local_hub_partner(
         }})
         assignments.append({"orderId": order_id, "transferId": transfer_id, "status": "assigned", "localHubName": transfer_doc["localHubName"]})
 
-    return {"success": True, "data": {"assignments": assignments}, "message": f"Transfer partner assigned to {len(assignments)} order(s). The partner can now see them in Delivery Partner > Warehouse Transfer Routes."}
+    return {"success": True, "data": {"assignments": assignments}, "message": f"Transfer partner assigned to {len(assignments)} order(s). Review the Local Hub group and confirm dispatch; the partner can start the journey after warehouse authorization."}
 
 
 @router.post("/me/local-hubs/{hub_id}/orders/{order_id}/dispatch")
