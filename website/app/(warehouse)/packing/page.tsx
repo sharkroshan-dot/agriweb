@@ -74,6 +74,7 @@ export default function WarehousePackingPage() {
   const [farmAssignmentMessages, setFarmAssignmentMessages] = useState<Record<string, { kind: "success" | "error" | "info"; text: string }>>({});
   const [farmAssignedLocally, setFarmAssignedLocally] = useState<Record<string, boolean>>({});
   const [farmStartedLocally, setFarmStartedLocally] = useState<Record<string, boolean>>({});
+  const [nextStepNotice, setNextStepNotice] = useState<{ title: string; description: string; buttonLabel?: string; href?: string; kind: "success" | "warning" } | null>(null);
   const { data, isLoading, error: packingError, refetch } = useQuery({
     queryKey: ["warehousePackingTasks", requestedOrderIds.join(",")],
     queryFn: () => api.get("/warehouse/me/packing-tasks", {
@@ -318,8 +319,24 @@ export default function WarehousePackingPage() {
           await api.put("/warehouse/me/shortages/" + shortage.id + "/resolution", { resolutionType: "customer_approval_pending", approvedQuantity: shortage.availableQuantity, notes: "Customer must choose whether to accept the available quantity or cancel the order. Warehouse cannot cancel it on the customer\u0027s behalf." });
         }
         toast.success("Physical shortage recorded. Customer approval is required before dispatch.");
+        setNextStepNotice({
+          title: "Packing completed with a shortage",
+          description: "The order is on hold pending the customer's quantity decision. Dispatch is blocked until the customer responds.",
+          kind: "warning",
+        });
       } else {
-        toast.success("Packing finished. Dispatch records were created automatically; open Fulfillment & Dispatch to continue route planning and dispatch.");
+        const orderId = String(t.orderId || t.order?._id || t.order?.id || "").trim();
+        const orderNumber = String(t.orderNumber || t.order?.orderNumber || "").trim();
+        const references = [orderId, orderNumber].filter(Boolean);
+        const href = "/warehouse/fulfillment-dispatch" + (references.length ? "?orderIds=" + encodeURIComponent(references.join(",")) : "");
+        toast.success("Packing finished. The order is ready for route planning and dispatch.");
+        setNextStepNotice({
+          title: "Packing completed successfully",
+          description: "Dispatch records were created. Continue to route classification, delivery partner assignment and dispatch.",
+          buttonLabel: "Continue to Fulfillment & Dispatch",
+          href,
+          kind: "success",
+        });
       }
       await Promise.all([refetch(), refetchShortages()]);
     } catch (error: any) { toast.error(error?.response?.data?.detail || error?.message || "Could not finish packing this order."); }
@@ -385,6 +402,19 @@ export default function WarehousePackingPage() {
           <Button type="button" variant="outline" onClick={() => { void Promise.all([refetch(), refetchShortages()]); }}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
         </div>
       </div>
+
+      {nextStepNotice && <Card className={nextStepNotice.kind === "warning" ? "border-amber-200 bg-amber-50 shadow-sm" : "border-emerald-200 bg-emerald-50 shadow-sm"}>
+        <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className={nextStepNotice.kind === "warning" ? "text-sm font-bold text-amber-950" : "text-sm font-bold text-emerald-950"}>Next step: {nextStepNotice.title}</p>
+            <p className={nextStepNotice.kind === "warning" ? "mt-1 text-xs leading-5 text-amber-900" : "mt-1 text-xs leading-5 text-emerald-900"}>{nextStepNotice.description}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {nextStepNotice.href && <Button type="button" onClick={() => window.location.assign(nextStepNotice.href!)}>{nextStepNotice.buttonLabel || "Continue"} <Truck className="ml-2 h-4 w-4"/></Button>}
+            <Button type="button" variant="ghost" size="sm" onClick={() => setNextStepNotice(null)}>Dismiss</Button>
+          </div>
+        </CardContent>
+      </Card>}
 
       {packingError && <Card className="border-red-200 bg-red-50"><CardContent className="p-4 text-sm text-red-700">Unable to load warehouse packing tasks. Check the backend logs or refresh the page.</CardContent></Card>}
       {isLoading ? <div className="h-32 animate-pulse rounded-lg bg-muted"/> : (
