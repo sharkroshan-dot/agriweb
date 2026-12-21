@@ -968,9 +968,11 @@ export default function DeliveryPickupRoutesPage() {
           ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
           : sourceWarehouseRoutePoint ? [sourceWarehouseRoutePoint] : [])
       : activeOperationCollected.length > 0
-        ? (plannedNextLegPoints.length === 2
-            ? plannedNextLegPoints
-            : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean))
+        ? (livePartnerRoutePoint && activeLegPoints.length === 2
+            ? [livePartnerRoutePoint, activeLegPoints[1]]
+            : plannedNextLegPoints.length === 2
+              ? plannedNextLegPoints
+              : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean))
         : activeOperationStop?.arrived?.length > 0
           // The partner has already reached this stop. Keep the current live
           // marker and destination visible without drawing a misleading route.
