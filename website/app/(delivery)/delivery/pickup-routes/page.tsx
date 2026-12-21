@@ -10,7 +10,7 @@ import { Badge } from "../../../components/ui/badge";
 import { Input } from "../../../components/ui/input";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const normalizeWarehousePoint = (value: any): { lat: number; lng: number } | null => {
   if (!value) return null;
@@ -432,6 +432,7 @@ export default function DeliveryPickupRoutesPage() {
   const [b2bCashAmount, setB2bCashAmount] = useState<Record<string, string>>({});
   const [b2bCashReference, setB2bCashReference] = useState<Record<string, string>>({});
   const [b2bCashBusy, setB2bCashBusy] = useState<string>("");
+  const [b2bGroupStartBusy, setB2bGroupStartBusy] = useState<string>("");
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [expandedWarehouseStopOrders, setExpandedWarehouseStopOrders] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
@@ -527,6 +528,64 @@ export default function DeliveryPickupRoutesPage() {
     return { ...item, status };
   }).filter((item: any) => !isDestinationReceiptConfirmed(item));
   const b2bDeliveries = b2bDeliveriesQ.data?.data?.orders || [];
+  const b2bDeliveryGroups = useMemo(() => {
+    const grouped = new Map<string, any[]>();
+    const normalizeAddress = (value: any) => {
+      if (typeof value === "string") return value.trim().toLowerCase().replace(/\\s+/g, " ");
+      if (!value || typeof value !== "object") return "";
+      const fields = [
+        value.formattedAddress, value.addressLine1, value.address_line1, value.street,
+        value.line1, value.addressLine2, value.address_line2, value.locality,
+        value.area, value.city, value.district, value.state, value.pincode,
+        value.pinCode, value.postalCode,
+      ];
+      return fields.filter(Boolean).map((part:any)=>String(part).trim().toLowerCase()).join("|");
+    };
+    for (const order of b2bDeliveries) {
+      const rfqId = String(order.rfqId || "").trim();
+      const buyerId = String(order.businessUserId || order.businessProfileId || "").trim();
+      const destinationId = String(order.destinationWarehouseId || "").trim();
+      const deliveryDate = String(order.scheduledDeliveryDate || order.deliveryDeadline || order.requiredDate || "").slice(0,10);
+      const addressKey = normalizeAddress(order.deliveryAddress);
+      const timeSlot = String(order.deliveryTimeSlot || "").trim().toLowerCase();
+      // RFQ is mandatory for grouping. Older records without it must remain
+      // independent instead of being merged solely because their addresses match.
+      const key = rfqId && buyerId && destinationId
+        ? [buyerId, rfqId, destinationId, deliveryDate, addressKey, timeSlot].join("|")
+        : "single:" + String(order.id || order.orderNumber);
+      grouped.set(key, [...(grouped.get(key) || []), order]);
+    }
+    return [...grouped.entries()].map(([key, rows]) => {
+      const orders = rows.slice().sort((a:any,b:any)=>String(a.orderNumber||a.id).localeCompare(String(b.orderNumber||b.id)));
+      const first = orders[0];
+      const pendingStart = orders.filter((order:any)=>
+        String(order.status || "").toLowerCase() === "in_transit" && !order.finalDeliveryStartedAt
+      );
+      const completed = orders.filter((order:any)=>["delivered","completed","delivered_to_business"].includes(String(order.status||"").toLowerCase()));
+      const inProgress = orders.filter((order:any)=>Boolean(order.finalDeliveryStartedAt) && !["delivered","completed","delivered_to_business"].includes(String(order.status||"").toLowerCase()));
+      const quantity = orders.reduce((sum:number,order:any)=>sum+Number(order.quantityKg||0),0);
+      const address = first.deliveryAddress;
+      const addressText = typeof address === "string"
+        ? address
+        : [address?.addressLine1,address?.address_line1,address?.street,address?.line1,address?.locality,address?.area,address?.city,address?.district,address?.state,address?.pincode].filter(Boolean).join(", ") || "Address not recorded";
+      return {
+        key,
+        orders,
+        buyerName: first.businessName || "Business buyer",
+        rfqNumber: first.rfqNumber || first.rfqId || "",
+        destinationWarehouseName: first.destinationWarehouseName || "",
+        deliveryAddress: addressText,
+        deliveryDate: first.scheduledDeliveryDate || first.deliveryDeadline || first.requiredDate || null,
+        deliveryTimeSlot: first.deliveryTimeSlot || "",
+        pendingStart,
+        completed,
+        inProgress,
+        quantity,
+        totalAmount: orders.reduce((sum:number,order:any)=>sum+Number(order.totalAmount||0),0),
+        allDelivered: orders.length>0 && completed.length===orders.length,
+      };
+    }).sort((a:any,b:any)=>String(a.deliveryDate||"").localeCompare(String(b.deliveryDate||"")));
+  }, [b2bDeliveries]);
 
   // Keep unfinished routes from earlier days visible while viewing Today so a
   // delivery partner cannot lose sight of work that still needs handover.
@@ -1327,7 +1386,7 @@ export default function DeliveryPickupRoutesPage() {
     ["in_transit", "out_for_delivery", "delivery_started"].includes(String(order.status || "").toLowerCase()) ||
     Boolean(order.finalDeliveryStartedAt)
   ).length;
-  const b2bPendingCount = Math.max(0, b2bDeliveries.length - b2bCompletedCount - b2bInProgressCount);
+  const b2bPendingCount = Math.max(0, b2bDeliveryGroups.length - b2bCompletedCount - b2bInProgressCount);
   const overduePickupCount = datePeriod === "today"
     ? allRoutes.filter((item: any) => isCarryoverRoute(item) && !isPickupCompleted(item) && !isInDatePeriod(item, "today")).length
     : 0;
@@ -1471,6 +1530,33 @@ export default function DeliveryPickupRoutesPage() {
     } catch (e:any) {
       toast.error(e?.response?.data?.detail || e?.message || "Unable to update B2B delivery");
     }
+  };
+
+  const startB2BDeliveryGroup = async (group:any) => {
+    const pending = group.pendingStart || [];
+    if (!pending.length) {
+      toast("All orders in this consolidated delivery have already started or completed.", { icon: "ℹ️" });
+      return;
+    }
+    setB2bGroupStartBusy(group.key);
+    let started = 0;
+    const failures:string[] = [];
+    for (const order of pending) {
+      try {
+        await api.put(
+          "/delivery/me/b2b-delivery-orders/" + encodeURIComponent(String(order.id)) + "/status",
+          undefined,
+          { params: { status: "started" } },
+        );
+        started++;
+      } catch (error:any) {
+        failures.push((order.orderNumber || order.id) + ": " + (error?.response?.data?.detail || error?.message || "Could not start"));
+      }
+    }
+    if (started) toast.success("Started final delivery for " + started + " of " + pending.length + " order portion(s) in " + (group.rfqNumber || "this B2B delivery") + ".");
+    if (failures.length) toast.error(failures.slice(0,3).join("; "));
+    setB2bGroupStartBusy("");
+    await b2bDeliveriesQ.refetch();
   };
 
   const actOnHubTransfer = async (transfer:any,status:"started"|"arrived_at_hub") => {
@@ -1677,7 +1763,7 @@ export default function DeliveryPickupRoutesPage() {
           aria-pressed={routeView === "b2b"}
         >
           <Truck className="mr-2 h-5 w-5" /> B2B Business Deliveries
-          <Badge className="ml-2" variant={routeView === "b2b" ? "secondary" : "outline"}>{b2bDeliveries.length}</Badge>
+          <Badge className="ml-2" variant={routeView === "b2b" ? "secondary" : "outline"}>{b2bDeliveryGroups.length}</Badge>
         </Button>
       </div>
 
@@ -1698,25 +1784,39 @@ export default function DeliveryPickupRoutesPage() {
                   <p className="mt-1 text-sm text-muted-foreground">When a warehouse assigns and dispatches a B2B order to you, it will appear here.</p>
                   <Button className="mt-4" variant="outline" onClick={() => void b2bDeliveriesQ.refetch()}>Refresh B2B Deliveries</Button>
                 </div>
-              ) : b2bDeliveries.map((order:any) => (
-                <div key={order.id} className="rounded-xl border p-4">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="space-y-1">
-                      <p className="font-semibold">Order {order.orderNumber || order.id}</p>
-                      <p className="text-sm text-muted-foreground">{order.productName || "B2B order"} · {order.quantityKg ?? "—"} kg</p>
-                      <p className="text-sm text-muted-foreground">Business: {order.businessName || "Business buyer"}</p>
-                      <p className="text-sm text-muted-foreground">Delivery address: {typeof order.deliveryAddress === "string" ? order.deliveryAddress : [order.deliveryAddress?.addressLine1, order.deliveryAddress?.address_line1, order.deliveryAddress?.street, order.deliveryAddress?.city, order.deliveryAddress?.district, order.deliveryAddress?.state, order.deliveryAddress?.pincode].filter(Boolean).join(", ") || "Address not recorded"}</p>
-                      <p className="text-sm">Status: <span className="font-medium">{String(order.status || "in_transit").replace(/_/g," ")}</span></p>
+              ) : b2bDeliveryGroups.map((group:any) => (
+                <div key={group.key} className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
+                  <div className="flex flex-col gap-3 border-b border-emerald-100 bg-emerald-50/60 p-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-base font-bold text-slate-950">{group.buyerName}</p>
+                      <p className="text-xs font-semibold text-emerald-800">{group.rfqNumber ? "RFQ " + group.rfqNumber : "B2B delivery"} · {group.orders.length} product portion(s)</p>
+                      <p className="text-xs text-slate-600">Delivery address: {group.deliveryAddress}</p>
+                      <p className="text-xs text-slate-600">Delivery: {group.deliveryDate ? new Date(group.deliveryDate).toLocaleDateString("en-IN") : "Date not recorded"} {group.deliveryTimeSlot ? "· " + group.deliveryTimeSlot : ""}</p>
+                      {group.destinationWarehouseName && <p className="text-xs text-slate-600">Dispatch warehouse: {group.destinationWarehouseName}</p>}
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      {order.status === "in_transit" && !order.finalDeliveryStartedAt && <Button onClick={() => actOnB2BDelivery(order,"started")}><Truck className="mr-2 h-4 w-4"/>Start Delivery</Button>}
-                      {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && <Badge variant="success">Buyer confirmed receipt · handover ready</Badge>}
-                      {order.status === "in_transit" && order.goodsReceipt?.status !== "accepted" && <Badge variant="warning">Waiting for business buyer confirmation</Badge>}
-                      {order.status === "in_transit" && <Button variant="outline" onClick={() => void b2bDeliveriesQ.refetch()}>Refresh Status</Button>}
-                      {order.status === "delivered" && <Badge variant="outline">Delivered</Badge>}
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <Badge variant={group.allDelivered ? "success" : group.pendingStart.length ? "secondary" : "outline"}>
+                        {group.allDelivered ? "Delivered" : group.pendingStart.length ? group.pendingStart.length + " ready to start" : group.inProgress.length ? "In delivery" : "Delivery updated"}
+                      </Badge>
+                      {group.pendingStart.length>0 && <Button disabled={b2bGroupStartBusy===group.key} onClick={()=>startB2BDeliveryGroup(group)}><Truck className="mr-2 h-4 w-4"/>{b2bGroupStartBusy===group.key ? "Starting delivery..." : "Start Delivery"}</Button>}
+                      <Button type="button" variant="outline" onClick={()=>void b2bDeliveriesQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
                     </div>
                   </div>
-                  {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
+                  <div className="divide-y divide-slate-100 px-4">
+                    {group.orders.map((order:any) => (
+                      <div key={order.id} className="py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900">{order.orderNumber || order.id}</p>
+                            <p className="text-sm text-slate-700">{order.productName || "B2B order"} · {order.quantityKg ?? "—"} kg</p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={order.status==="delivered" ? "success" : "outline"}>{String(order.status || "in_transit").replace(/_/g," ")}</Badge>
+                            {order.status==="in_transit" && order.goodsReceipt?.status==="accepted" && <Badge variant="success">Buyer accepted</Badge>}
+                            {order.status==="in_transit" && order.goodsReceipt?.status!=="accepted" && <Badge variant="warning">Waiting for buyer confirmation</Badge>}
+                          </div>
+                        </div>
+                        {order.status === "in_transit" && order.goodsReceipt?.status === "accepted" && (
                     <div className="mt-4 space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                       <p className="text-sm font-medium text-emerald-900">The business buyer has inspected and accepted the goods.</p>
                       {(() => {
@@ -1783,9 +1883,12 @@ export default function DeliveryPickupRoutesPage() {
                       </div>
                     </div>
                   )}
-                  {order.status === "in_transit" && order.goodsReceipt?.status === "dispute_open" && (
-                    <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">The business reported a quantity or quality issue. Delivery completion is blocked until the issue is resolved.</p>
-                  )}
+                        {order.status === "in_transit" && order.goodsReceipt?.status === "dispute_open" && (
+                          <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">The business reported a quantity or quality issue for this product portion. Delivery completion is blocked until the issue is resolved.</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ))}
             </CardContent>
