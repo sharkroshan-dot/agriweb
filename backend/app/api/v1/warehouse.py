@@ -16216,7 +16216,16 @@ async def assign_same_district_local_hub_partner(
             "assignedBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
         }
         if existing:
-            await transfers.update_one({"_id": existing["_id"]}, {"$set": transfer_doc})
+            await transfers.update_one(
+                {"_id": existing["_id"]},
+                {
+                    "$set": transfer_doc,
+                    "$unset": {
+                        "dispatchAuthorizedAt": "",
+                        "dispatchAuthorizedBy": "",
+                    },
+                },
+            )
             transfer_id = str(existing["_id"])
         else:
             transfer_doc["createdAt"] = now
