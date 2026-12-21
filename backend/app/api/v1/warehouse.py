@@ -15757,20 +15757,85 @@ def _local_hub_order_quantity(order: Dict[str, Any]) -> float:
 
 
 def _local_hub_is_eligible(hub: Dict[str, Any]) -> bool:
+    """Require a real, active, approved Local Hub; missing approval is not approval."""
     if not isinstance(hub, dict) or hub.get("deletedAt") not in (None, False, ""):
         return False
-    facility_type = str(hub.get("facilityType") or "").strip().lower()
-    if facility_type not in ("local_hub", "localhub"):
+    facility_type = str(hub.get("facilityType") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if facility_type not in ("local_hub", "localhub") and hub.get("isLocalFulfillmentHub") is not True:
         return False
     if hub.get("isActive") is False:
-        return False
-    approval = str(hub.get("approvalStatus") or "").strip().lower()
-    if approval and approval not in ("approved", "active"):
         return False
     status_value = str(hub.get("status") or "").strip().lower()
     if status_value and status_value not in ("active", "approved", "operational"):
         return False
+    is_active = hub.get("isActive") is True or status_value in ("active", "operational", "approved")
+    if not is_active:
+        return False
+    approval = str(hub.get("approvalStatus") or "").strip().lower()
+    is_approved = approval in ("approved", "active") or hub.get("isApproved") is True
+    if not is_approved:
+        return False
     return True
+
+
+def _local_hub_district(hub: Dict[str, Any]) -> str:
+    address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    return normalize_collection_district(next((
+        str(value).strip()
+        for value in (
+            hub.get("district"), hub.get("districtName"), hub.get("district_name"),
+            address.get("district"), address.get("districtName"), address.get("district_name"),
+            nested_address.get("district"), nested_address.get("districtName"),
+            location.get("district"), location.get("districtName"),
+            address.get("city"), address.get("town"), location.get("city"),
+            hub.get("city"), hub.get("town"),
+        )
+        if value is not None and str(value).strip()
+    ), ""))
+
+
+def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
+    """Return every configured Taluk/service-area alias on a Local Hub."""
+    values: List[str] = []
+    for key in (
+        "serviceAreas", "serviceAreaTaluks", "coveredTaluks", "taluks",
+        "assignedTaluks", "talukMappings", "taluk", "talukName",
+        "assignedTaluk", "serviceArea", "coverageAreas",
+    ):
+        raw = hub.get(key)
+        if raw is None:
+            continue
+        items = raw if isinstance(raw, list) else [raw]
+        for item in items:
+            if isinstance(item, dict):
+                name = (
+                    item.get("name") or item.get("taluk") or item.get("talukName")
+                    or item.get("label") or item.get("value")
+                )
+                if name:
+                    values.append(str(name))
+            elif str(item).strip():
+                values.append(str(item))
+    return {
+        _normalize_local_hub_area(value)
+        for value in values if _normalize_local_hub_area(value)
+    }
+
+
+def _local_hub_location(hub: Dict[str, Any]) -> Any:
+    address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    return (
+        hub.get("location") or hub.get("coordinates") or hub.get("geo")
+        or address.get("location") or address.get("coordinates")
+        or nested_address.get("location") or nested_address.get("coordinates")
+        or (
+            {"lat": hub.get("latitude"), "lng": hub.get("longitude")}
+            if hub.get("latitude") is not None and hub.get("longitude") is not None else None
+        )
+    )
 
 
 def _local_hub_available_capacity(hub: Dict[str, Any]) -> float:
@@ -15814,8 +15879,11 @@ async def resolve_same_district_local_hub_selection(
     parent_id = str(parent["_id"])
     hubs_collection = MongoDB.get_collection("warehouses")
     hub_docs = await hubs_collection.find({
-        "parentWarehouseId": parent["_id"],
-        "facilityType": "local_hub",
+        "parentWarehouseId": {"$in": [parent["_id"], parent_id]},
+        "$or": [
+            {"facilityType": {"$in": ["local_hub", "localhub"]}},
+            {"isLocalFulfillmentHub": True},
+        ],
         "deletedAt": {"$in": [None, False, ""]},
     }).to_list(length=500)
     hubs = [hub for hub in hub_docs if _local_hub_is_eligible(hub)]
