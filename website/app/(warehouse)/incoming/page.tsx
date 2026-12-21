@@ -921,6 +921,7 @@ export default function WarehouseIncomingPage() {
     if (!eligible.length) { toast.error("Select arrived transfers from another warehouse."); return; }
     setIsSaving(true);
     let succeeded = 0;
+    const succeededItems: any[] = [];
     const failures: string[] = [];
     try {
       for (const item of eligible) {
@@ -935,15 +936,24 @@ export default function WarehouseIncomingPage() {
             throw new Error(response?.data?.message || payload?.message || "Destination receipt was not confirmed");
           }
           succeeded += 1;
+          succeededItems.push(item);
         } catch (error: any) {
           failures.push(label + ": " + (error?.response?.data?.detail || error?.message || "Receipt failed"));
         }
       }
       await Promise.all([refetch(), refetchTransfers()]);
+      if (succeededItems.length) {
+        setNextStepNotice({
+          title: "Destination receipt completed",
+          description: succeededItems.length + " selected transfer(s) have been received. The next process is route classification and dispatch.",
+          buttonLabel: "Continue to Fulfillment & Dispatch",
+          href: createNextStepHref("/warehouse/fulfillment-dispatch", succeededItems),
+        });
+      }
       if (failures.length) {
         toast.error("Destination receipt confirmed for " + succeeded + " of " + eligible.length + " transfers. " + failures.join(" | "));
       } else {
-        toast.success("Destination receipt confirmed for all " + succeeded + " transfer(s). These packed orders are ready for Fulfillment & Dispatch; no destination QC or relabeling is required.");
+        toast.success("Destination receipt confirmed for all " + succeeded + " transfer(s). Continue to Fulfillment & Dispatch for route classification.");
       }
       setStatusFilter("all");
       setCurrentPage(1);
