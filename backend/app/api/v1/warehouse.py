@@ -15839,14 +15839,30 @@ def _local_hub_location(hub: Dict[str, Any]) -> Any:
 
 
 def _local_hub_available_capacity(hub: Dict[str, Any]) -> float:
+    """Read available capacity from current and legacy Local Hub schemas."""
     try:
-        explicit = hub.get("availableCapacity")
+        explicit = next((
+            hub.get(key) for key in (
+                "availableCapacity", "available_capacity", "availableCapacityKg",
+                "remainingCapacity", "capacityAvailable",
+            ) if hub.get(key) is not None
+        ), None)
         if explicit is not None:
             return max(0.0, float(explicit))
-        total = hub.get("capacity", hub.get("totalCapacity", hub.get("storageCapacity")))
+        total = next((
+            hub.get(key) for key in (
+                "capacity", "totalCapacity", "storageCapacity",
+                "capacityKg", "maxCapacity", "maxCapacityKg",
+            ) if hub.get(key) is not None
+        ), None)
         if total is None:
             return 0.0
-        used = float(hub.get("usedCapacity") or 0)
+        used = float(
+            hub.get("usedCapacity")
+            or hub.get("occupiedCapacity")
+            or hub.get("reservedCapacity")
+            or 0
+        )
         return max(0.0, float(total) - used)
     except (TypeError, ValueError):
         return 0.0
@@ -15886,6 +15902,20 @@ async def resolve_same_district_local_hub_selection(
         ],
         "deletedAt": {"$in": [None, False, ""]},
     }).to_list(length=500)
+    # A few older hubs were created with facilityType local_hub but no explicit
+    # parentWarehouseId. Keep those discoverable only when their warehouse
+    # profile explicitly identifies them as this source's local fulfillment hub.
+    legacy_hubs = await hubs_collection.find({
+        "parentWarehouseId": {"$in": [None, ""]},
+        "facilityType": {"$in": ["local_hub", "localhub"]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=500)
+    seen_hub_ids = {str(hub.get("_id")) for hub in hub_docs if hub.get("_id")}
+    for candidate in legacy_hubs:
+        candidate_parent = str(candidate.get("sourceWarehouseId") or candidate.get("warehouseId") or "")
+        if candidate_parent == parent_id and str(candidate.get("_id")) not in seen_hub_ids:
+            hub_docs.append(candidate)
+            seen_hub_ids.add(str(candidate.get("_id")))
     hubs = [hub for hub in hub_docs if _local_hub_is_eligible(hub)]
 
     # Subtract capacity already reserved by active hub transfers. Sorting first
