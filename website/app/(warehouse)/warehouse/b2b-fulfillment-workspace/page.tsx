@@ -20,7 +20,6 @@ export default function B2BFulfillmentPage() {
   const [view, setView] = useState<"active" | "completed">("active");
   const [routingMode, setRoutingMode] = useState<Record<string, "automatic" | "manual">>({});
   const [selectedOrderId, setSelectedOrderId] = useState<string>("");
-  const [operationsTab, setOperationsTab] = useState<"overview" | "actions" | "audit">("overview");
   const [searchText, setSearchText] = useState("");
   const [farmFilter, setFarmFilter] = useState("all");
   const [productFilter, setProductFilter] = useState("all");
@@ -480,12 +479,12 @@ export default function B2BFulfillmentPage() {
             <div><h2 className="font-semibold text-slate-900">{stageFilter==="all"?"B2B Orders":label(stageFilter)+" Orders"} ({filteredOrders.length})</h2><p className="text-xs text-slate-500">Select an order to inspect its details and next available operation.</p></div>
             <div className="relative w-full sm:max-w-[290px]"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><Input value={searchText} onChange={e=>setSearchText(e.target.value)} placeholder="Search by order, RFQ, farm or product..." className="pl-9"/></div>
           </div>
-        <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-3">Order / RFQ</th><th className="px-3 py-3">Farm</th><th className="px-3 py-3">Product & Qty</th><th className="px-3 py-3">Next Process</th><th className="px-3 py-3">Expected Date</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredOrders.map((o:any)=>{const orderName=o.orderNumber||`B2B-${o.id.slice(-6)}`;const isSelected=selectedOrder?.id===o.id;return <tr key={o.id} onClick={()=>{setSelectedOrderId(o.id);setOperationsTab("overview");}} aria-selected={isSelected} className={`cursor-pointer transition hover:bg-emerald-50/60 ${isSelected?"bg-emerald-50/80 ring-1 ring-inset ring-emerald-200":""}`}><td className="px-3 py-3"><p className="font-bold text-slate-900">{orderName}</p><p className="mt-0.5 text-xs text-slate-500">{o.rfqNumber||o.rfqId||"RFQ reference unavailable"}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{farmNameOf(o)}</p><p className="text-xs text-slate-500">{areaNameOf(o)}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{productNameOf(o)}</p><p className="text-xs text-slate-500">{o.quantityKg??"—"} kg</p></td><td className="px-3 py-3"><Badge variant="outline" className={["destination_quality","consolidation","ready_delivery","delivery_transit","delivered"].includes(stageOf(o))?"border-emerald-200 bg-emerald-50 text-emerald-800":""}>{currentProcessLabel(o)}</Badge></td><td className="px-3 py-3"><p className="font-medium text-slate-700">{o.pickupDate?new Date(o.pickupDate).toLocaleDateString("en-IN"):(o.deliveryDeadline||o.requiredDate?new Date(o.deliveryDeadline||o.requiredDate).toLocaleDateString("en-IN"):"Not scheduled")}</p><p className="text-xs text-slate-500">{o.pickupWindowStart||o.deliveryTimeSlot||"Time not set"}</p></td></tr>})}</tbody></table></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-3">Order / RFQ</th><th className="px-3 py-3">Farm</th><th className="px-3 py-3">Product & Qty</th><th className="px-3 py-3">Next Process</th><th className="px-3 py-3">Expected Date</th></tr></thead><tbody className="divide-y divide-slate-100">{filteredOrders.map((o:any)=>{const orderName=o.orderNumber||`B2B-${o.id.slice(-6)}`;const isSelected=selectedOrder?.id===o.id;return <tr key={o.id} onClick={()=>setSelectedOrderId(o.id)} aria-selected={isSelected} className={`cursor-pointer transition hover:bg-emerald-50/60 ${isSelected?"bg-emerald-50/80 ring-1 ring-inset ring-emerald-200":""}`}><td className="px-3 py-3"><p className="font-bold text-slate-900">{orderName}</p><p className="mt-0.5 text-xs text-slate-500">{o.rfqNumber||o.rfqId||"RFQ reference unavailable"}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{farmNameOf(o)}</p><p className="text-xs text-slate-500">{areaNameOf(o)}</p></td><td className="px-3 py-3"><p className="font-semibold text-slate-800">{productNameOf(o)}</p><p className="text-xs text-slate-500">{o.quantityKg??"—"} kg</p></td><td className="px-3 py-3"><Badge variant="outline" className={["destination_quality","consolidation","ready_delivery","delivery_transit","delivered"].includes(stageOf(o))?"border-emerald-200 bg-emerald-50 text-emerald-800":""}>{currentProcessLabel(o)}</Badge></td><td className="px-3 py-3"><p className="font-medium text-slate-700">{o.pickupDate?new Date(o.pickupDate).toLocaleDateString("en-IN"):(o.deliveryDeadline||o.requiredDate?new Date(o.deliveryDeadline||o.requiredDate).toLocaleDateString("en-IN"):"Not scheduled")}</p><p className="text-xs text-slate-500">{o.pickupWindowStart||o.deliveryTimeSlot||"Time not set"}</p></td></tr>})}</tbody></table></div>
           <div className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">Showing {filteredOrders.length} of {displayedOrders.length} orders</div>
         </Card>
       </main>
       <aside className="min-w-0">
-        <Card className="border-slate-200 shadow-sm">
+        <Card className="h-fit border-slate-200 shadow-sm">
         <div className="border-b bg-slate-50/70 px-4 py-3"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-900">Operations</h2><Badge variant="outline">{view==="completed"?"Read only":selectedOrder?"Single order":"No selection"}</Badge></div><p className="mt-1 text-xs text-slate-500">Selected order details and its next available process.</p></div>
         {selectedOrder ? <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-emerald-50/60 p-3"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Selected B2B order</p><h2 className="mt-0.5 break-all text-lg font-bold text-slate-900">{selectedOrder.orderNumber||`B2B-${selectedOrder.id.slice(-6)}`}</h2><p className="truncate text-xs text-slate-500">RFQ: {selectedOrder.rfqNumber||selectedOrder.rfqId||"Not available"}</p></div><Badge>{shipmentStageLabel(selectedOrder)}</Badge></div> : <p className="py-8 text-center text-sm text-slate-500">Select an order to view its details.</p>}
         {selectedOrder && <>
@@ -494,20 +493,7 @@ export default function B2BFulfillmentPage() {
             <div className="mt-1 flex flex-wrap items-center gap-2"><Badge variant="outline" className="border-emerald-200 bg-white text-emerald-800">{currentProcessLabel(selectedOrder)}</Badge><Badge variant="outline">{shipmentStageLabel(selectedOrder)}</Badge></div>
             <p className="mt-2 text-xs leading-5 text-slate-600">{stageOf(selectedOrder)==="consolidation"?"All required portions must be received and approved before consolidation can be completed from Order Consolidation.":stageOf(selectedOrder)==="ready_delivery"?"This order is ready for final delivery. Assign the delivery partner in Fulfillment & Dispatch.":stageOf(selectedOrder)==="destination_quality"?"Record destination quality approval before consolidation or final delivery.":"The available next process is shown below."}</p>
           </div>
-        <div className="grid grid-cols-3 gap-1 border-b border-slate-200 bg-white p-2">
-          {([
-            {key:"overview",label:"Overview"},
-            {key:"actions",label:"Next Action"},
-            {key:"audit",label:"Audit"},
-          ] as const).map((tab)=>(
-            <button key={tab.key} type="button" aria-pressed={operationsTab===tab.key}
-              onClick={()=>setOperationsTab(tab.key)}
-              className={"rounded-lg px-2 py-2 text-xs font-semibold transition "+(operationsTab===tab.key?"bg-emerald-700 text-white shadow-sm":"bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800")}>
-              {tab.label}
-            </button>
-          ))}
-        </div>
-        {operationsTab === "overview" && <section className="space-y-2 bg-white p-3">
+        <section className="space-y-3 border-b border-slate-200 bg-white p-3">
           <div className="grid grid-cols-2 gap-2 text-sm">
             <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Product & quantity</p><p className="mt-1 font-semibold text-slate-900">{productNameOf(selectedOrder)} · {selectedOrder.quantityKg ?? "—"} kg</p><p className="text-[11px] text-slate-500">Packed {selectedOrder.packedQuantityKg ?? "—"} kg · Received {selectedOrder.receivedQuantityKg ?? selectedOrder.destinationReceivedQuantityKg ?? "—"} kg</p></div>
             <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Business buyer</p><p className="mt-1 font-semibold text-slate-900">{businessNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">Order value: ₹{Number(selectedOrder.totalAmount || 0).toFixed(2)}</p></div>
@@ -517,15 +503,13 @@ export default function B2BFulfillmentPage() {
             <div className="col-span-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Warehouse movement</p><p className="mt-1 font-semibold text-slate-900">{selectedOrder.sourceWarehouseName || selectedOrder.sourceWarehouseId || "Source warehouse"} → {selectedOrder.destinationWarehouseName || (selectedOrder.fulfillmentRoute === "long_distance" ? "Destination warehouse" : "Business (direct delivery)")}</p><p className="text-[11px] text-slate-500">Initial route (history): {fulfillmentRouteLabel(selectedOrder.fulfillmentRoute || selectedOrder.deliveryType || "routing_required")}</p></div>
             {(selectedOrder.pickupTeam || selectedOrder.pickupTeamName) && <div className="col-span-2 rounded-lg border border-emerald-100 bg-emerald-50/60 p-2.5"><p className="text-[11px] text-emerald-700">Pickup assignment</p><p className="mt-1 text-sm font-semibold text-emerald-900">{selectedOrder.pickupTeamName || selectedOrder.pickupTeam}</p><p className="text-[11px] text-slate-600">{selectedOrder.pickupVehicle || "Registered vehicle"}</p></div>}
           </div>
-          <Button type="button" variant="outline" className="w-full" onClick={()=>setOperationsTab("actions")}>View available next action <ArrowRight className="ml-2 h-3.5 w-3.5"/></Button>
-        </section>}
-        {operationsTab === "audit" && <section className="border-b border-slate-200 bg-white p-3">
+        </section>
+        <section className="border-b border-slate-200 bg-white p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900">Order audit</h3>
             <Button size="sm" variant="outline" onClick={() => void orderDetailsQuery.refetch()}><RefreshCw className="mr-1 h-3.5 w-3.5"/>Refresh</Button>
           </div>
-          <details className="group">
-            <summary className="cursor-pointer rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">View buyer, payment, delivery and issue history</summary>
+          <div className="space-y-3">
           {orderDetailsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading complete order history…</p> : orderDetailsQuery.isError ? <p className="mt-2 rounded-md bg-amber-50 p-2 text-xs text-amber-800">Could not load order audit details. Refresh or check warehouse access.</p> : orderAudit ? <div className="mt-2 space-y-3 text-xs">
             <div className="rounded-lg border border-slate-200 p-3">
               <p className="mb-2 font-semibold text-slate-800">Business buyer contact</p>
@@ -596,9 +580,9 @@ export default function B2BFulfillmentPage() {
               <p>Completed: {auditDate(orderAudit.completedAt)}</p>
             </div>
           </div> : <p className="mt-2 text-xs text-slate-500">Select an order to inspect its buyer, payment, handover and issue records.</p>}
-          </details>
-        </section>}
-        {operationsTab === "actions" && <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="mb-3"><h3 className="text-sm font-bold text-slate-900">Available Operations</h3><p className="mt-0.5 text-xs text-slate-500">Actions for the selected B2B order.</p></div><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
+          </div>
+        </section>
+        <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="mb-3"><h3 className="text-sm font-bold text-slate-900">Available Operations</h3><p className="mt-0.5 text-xs text-slate-500">Actions for the selected B2B order.</p></div><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
       const f = form(o.id);
       const teamId = String(f.pickupTeam || o.pickupTeam || "");
       const team = teams.find((t: any) => String(t.deliveryPartnerId || t.userId || t.id || t._id) === teamId);
@@ -611,7 +595,7 @@ export default function B2BFulfillmentPage() {
         : recommendedRoute
           ? "Business (direct delivery)"
           : "Route not classified";
-      return <Card key={o.id || orderName} className="overflow-hidden rounded-xl border-slate-200 shadow-none"><CardContent className="space-y-2 p-3">
+      return <div key={o.id || orderName} className="space-y-3 p-1">
         {o.pickupTeam && <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-800">Pickup partner: {o.pickupTeamName || team?.name || "Assigned"} · Vehicle: {vehicle || "Registered vehicle"} · Status: {label(o.warehouseCollectionStatus || "team_assigned")}</p>}
         {o.status === "transfer_in_transit" && <div className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-xs text-blue-950"><p className="font-semibold">{o.warehouseTransferSide === "source_outgoing" ? "Transfer sent from source warehouse" : o.warehouseTransferSide === "destination_incoming" ? "Transfer arriving at destination warehouse" : "Warehouse transfer in progress"}</p><p>From: {sourceWarehouse} · To: {destinationWarehouse}</p><p>Dispatched: {o.transferDispatchedAt ? new Date(o.transferDispatchedAt).toLocaleString("en-IN") : "Time not recorded"} · B2B order: {orderName}</p></div>}
 
@@ -766,8 +750,8 @@ export default function B2BFulfillmentPage() {
         {(["at_risk", "needs_review", "urgent"].includes(routeRecommendations[o.id]?.schedulePlan?.status) || Boolean((routeRecommendations[o.id]?.schedulePlan?.deliveryDeadline || o.deliveryDeadline) && new Date(routeRecommendations[o.id]?.schedulePlan?.deliveryDeadline || o.deliveryDeadline).getTime() < Date.now())) && !["delivered", "completed", "cancelled"].includes(o.status) && <section className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4"><h3 className="font-semibold text-amber-950">Delivery deadline recovery</h3><p className="text-sm text-amber-900">The scheduled delivery deadline has passed or needs review. Contact the buyer to confirm a revised date and time before saving the new schedule.</p><div className="rounded-lg border border-amber-200 bg-white p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-medium uppercase tracking-wide text-slate-500">Business buyer</p><p className="font-semibold text-slate-900">{businessNameOf(o)}</p><p className="text-sm text-slate-700">{o.businessInfo?.phone || o.businessPhone || o.businessContactPhone || "Buyer phone number not available"}</p></div>{(o.businessInfo?.phone || o.businessPhone || o.businessContactPhone) && <div className="flex flex-wrap gap-2"><a href={`tel:${String(o.businessInfo?.phone || o.businessPhone || o.businessContactPhone).replace(/[^+\\d]/g, "")}`} className="inline-flex h-9 items-center gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-3 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"><Phone className="h-4 w-4"/>Call buyer</a><Button type="button" disabled={whatsappMutation.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot} onClick={() => whatsappMutation.mutate({ id: o.id, payload: { newDeliveryDeadline: f.newDeliveryDeadline, newDeliveryTimeSlot: f.newDeliveryTimeSlot, rescheduleReason: f.rescheduleReason || "" } })} className="inline-flex h-9 items-center gap-2 border border-green-300 bg-green-50 px-3 text-sm font-semibold text-green-800 hover:bg-green-100"><MessageCircle className="h-4 w-4"/>{whatsappMutation.isPending ? "Sending..." : "Send WhatsApp"}</Button></div>}</div><p className="text-xs text-slate-500">Click Send WhatsApp to send the schedule-confirmation message automatically through AgriConnect. A successful API response is recorded in order history; the buyer must still reply to confirm.</p></div><div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-1 block text-sm font-medium">New delivery date</label><Input type="date" min={new Date().toISOString().slice(0, 10)} value={f.newDeliveryDeadline || ""} onChange={e => setForm(o.id, { newDeliveryDeadline: e.target.value })}/></div><div><label className="mb-1 block text-sm font-medium">New morning time slot</label><select className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={f.newDeliveryTimeSlot || ""} onChange={e => setForm(o.id, { newDeliveryTimeSlot: e.target.value })}><option value="">Select agreed slot</option><option value="06:00-08:00">6:00–8:00 AM</option><option value="07:00-09:00">7:00–9:00 AM</option><option value="08:00-10:00">8:00–10:00 AM</option><option value="09:00-11:00">9:00–11:00 AM</option></select></div></div><div><label className="mb-1 block text-sm font-medium">Reason agreed with business</label><Input value={f.rescheduleReason || ""} onChange={e => setForm(o.id, { rescheduleReason: e.target.value })} placeholder="Explain the cutoff, transfer, or capacity issue"/></div><Button disabled={mutation.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot || !String(f.rescheduleReason || "").trim()} onClick={() => act(o.id, { action: "reschedule_delivery", newDeliveryDeadline: f.newDeliveryDeadline, newDeliveryTimeSlot: f.newDeliveryTimeSlot, rescheduleReason: f.rescheduleReason })}>Save agreed schedule &amp; notify business</Button></section>}
          {["delivered", "completed"].includes(o.status) && <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">Business delivery recorded. Final status: {label(o.status)}.</p>}
         </>}
-      </CardContent></Card>;
-    })}</div></div>}
+      </div>;
+    })}</div></div>
         </>}
         </Card>
       </aside>
