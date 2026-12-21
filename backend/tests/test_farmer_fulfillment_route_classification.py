@@ -20,9 +20,14 @@ def test_inter_district_route_uses_delivery_district_even_within_threshold():
     assert classify_farmer_fulfillment_route(30, 15, "north", "south", False) == "inter_district"
 
 
-def test_same_district_route_requires_distance_beyond_threshold():
+def test_same_district_route_requires_verified_distance():
+    assert classify_farmer_fulfillment_route(0, 15, "north", "north", False) == "nearby"
+    assert classify_farmer_fulfillment_route(15, 15, "north", "north", False) == "nearby"
+    assert classify_farmer_fulfillment_route(15.01, 15, "north", "north", False) == "same_district"
     assert classify_farmer_fulfillment_route(20, 15, "north", "north", False) == "same_district"
     assert classify_farmer_fulfillment_route(None, 15, "north", "north", False) == "needs_location"
+    assert classify_farmer_fulfillment_route(-1, 15, "north", "north", False) == "needs_location"
+    assert classify_farmer_fulfillment_route(1001, 15, "north", "north", False) == "needs_location"
 
 
 def test_multi_warehouse_route_is_not_overridden_by_distance_or_delivery_mode():
