@@ -683,15 +683,6 @@ class WarehouseFarmerReturnRequest(BaseModel):
 router = APIRouter()
 
 
-def _allow_downstream_transfer_dispatch_anytime() -> None:
-    """Warehouse-to-warehouse and local-hub dispatches are available 24/7.
-
-    The former 06:00-20:00 IST restriction blocked valid transfers at night.
-    Farm pickup scheduling remains independent and is not changed here.
-    """
-    return None
-
-
 async def _get_farmer_fulfillment_incoming_rows(order: dict, warehouse_id: str) -> List[Dict[str, Any]]:
     """Load packed receipt rows linked to an order across supported legacy schemas."""
     order_id = str(order.get("_id") or "")
@@ -6217,7 +6208,6 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
     """
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can dispatch farmer fulfillment")
-    _allow_downstream_transfer_dispatch_anytime()
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
@@ -8571,7 +8561,6 @@ async def dispatch_farmer_fulfillment_to_consolidation(
     """Dispatch one received/stored farmer-packed portion from its source warehouse to the consolidation warehouse."""
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can dispatch farmer fulfillment transfers")
-    _allow_downstream_transfer_dispatch_anytime()
     if not ObjectId.is_valid(order_id):
         raise HTTPException(status_code=400, detail="Invalid order ID")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
