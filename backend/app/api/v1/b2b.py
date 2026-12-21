@@ -7966,7 +7966,10 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
         [Paragraph("Subtotal", right), Paragraph(num(subtotal), right)],
         [Paragraph("Delivery charge", right), Paragraph(num(delivery), right)],
         [Paragraph("Other charges", right), Paragraph(num(inv.get("otherCharges")), right)],
-        [Paragraph(f"Tax ({float(inv.get('taxRate') or 0):g}%)", right), Paragraph(num(inv.get("taxes")), right)],
+        [Paragraph(
+            "Combined taxes (saved supplier amounts)" if is_consolidated else f"Tax ({float(inv.get('taxRate') or 0):g}%)",
+            right,
+        ), Paragraph(num(inv.get("taxes")), right)],
         [Paragraph("<b>Invoice total</b>", ParagraphStyle("gt", parent=right, fontSize=12, textColor=colors.HexColor("#059669"))),
          Paragraph(f"<b>{num(total)}</b>", ParagraphStyle("gtn", parent=right, fontSize=12, textColor=colors.HexColor("#059669")))],
         [Paragraph("Amount paid", right), Paragraph(num(paid_amount), right)],
