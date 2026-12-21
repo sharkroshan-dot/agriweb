@@ -5496,12 +5496,27 @@ def _b2b_order_visible_to_warehouse(
     }
     destination_id = str(order.get("destinationWarehouseId") or "")
 
-    # Destination receipt is the warehouse-ownership hand-off. Prefer the
-    # explicit receipt fields / transfer stage over a stale primary status so
-    # the source warehouse cannot keep processing an order already received.
+    # Once consolidation is completed, final delivery ownership belongs to
+    # the warehouse that holds the consolidated stock. For inter-district
+    # routes this is the destination warehouse; for same-district routes it
+    # remains the source/current warehouse.
     transfer_stage = str(
         order.get("transferStatus") or order.get("warehouseFulfillmentStage") or ""
     ).strip().lower().replace("-", "_").replace(" ", "_")
+    consolidation_status = str(order.get("consolidationStatus") or "").strip().lower()
+    consolidation_completed = bool(
+        order.get("consolidationCompletedAt") or order.get("consolidatedAt")
+        or transfer_stage in {"consolidated", "ready_for_business_delivery"}
+        or consolidation_status in {"consolidated", "completed"}
+        or status in {"consolidated", "ready_for_business_delivery"}
+    )
+    if consolidation_completed:
+        delivery_owner_id = destination_id or source_id
+        return bool(warehouse_id and delivery_owner_id == warehouse_id)
+
+    # Destination receipt is the warehouse-ownership hand-off. Prefer the
+    # explicit receipt fields / transfer stage over a stale primary status so
+    # the source warehouse cannot keep processing an order already received.
     destination_received = (
         status == ORDER_DESTINATION_RECEIVED
         or transfer_stage in {
