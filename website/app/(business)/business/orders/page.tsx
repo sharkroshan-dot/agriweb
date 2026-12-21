@@ -1571,9 +1571,10 @@ export default function BusinessOrdersPage() {
                         {issueOrders.length>0&&<Button size="sm" variant="outline" onClick={()=>setGroupDisputeFor({label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName,orders:issueOrders})}>
                           <AlertTriangle className="h-4 w-4"/> Review all product issues ({issueOrders.length})
                         </Button>}
-                        {completable&&<Button size="sm" disabled={!!payingGroupKey||updateMutation.isPending} onClick={()=>completeB2BGroup(group)}>
+                        {completable&&!fullyCompleted&&<Button size="sm" disabled={!!payingGroupKey||updateMutation.isPending} onClick={()=>completeB2BGroup(group)}>
                           <CheckCircle className="h-4 w-4"/>{payingGroupKey==="complete:"+group.key?"Completing…":"Confirm entire order & complete"}
                         </Button>}
+                        {fullyCompleted&&<Badge variant="success" className="inline-flex items-center gap-1"><CheckCircle className="h-3.5 w-3.5"/>Business Order Completed</Badge>}
                         {fullyCompleted&&<>
                           <Button size="sm" variant="outline" onClick={()=>setGroupInvoiceFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><FileText className="h-4 w-4"/> View all invoices</Button>
                           <Button size="sm" variant="outline" onClick={()=>setGroupRateFor({orders:group.orders,label:group.rfqId?"RFQ "+group.rfqId.slice(-8).toUpperCase():group.buyerName})}><Star className="h-4 w-4"/> Rate all suppliers</Button>
