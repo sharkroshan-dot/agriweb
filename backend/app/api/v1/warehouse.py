@@ -16233,20 +16233,20 @@ async def resolve_same_district_local_hub_selection(
             order.get("deliveryDistrict"), order.get("deliveryDistrictName"),
             order.get("customerDistrict"), order.get("destinationDistrict"),
             order.get("destinationDistrictName"),
-            # City/town is only a last-resort district hint when no explicit
-            # district field exists in the checkout snapshot.
-            delivery_address.get("city"), delivery_address.get("town"),
-            nested_address.get("city"), nested_address.get("town"),
         ))
         delivery_taluk = _first_value(
+            order.get("deliveryTaluk"), order.get("deliveryTalukName"),
+            order.get("taluk"), order.get("talukName"), order.get("taluka"),
+            order.get("subDistrict"), order.get("sub_district"),
+            order.get("tehsil"), order.get("mandal"),
             delivery_address.get("taluk"), delivery_address.get("talukName"),
-            delivery_address.get("taluk_name"), delivery_address.get("subDistrict"),
-            delivery_address.get("sub_district"), delivery_address.get("tehsil"),
-            delivery_address.get("mandal"), delivery_address.get("block"),
-            nested_address.get("taluk"), nested_address.get("talukName"),
+            delivery_address.get("taluk_name"), delivery_address.get("taluka"),
+            delivery_address.get("talukaName"), delivery_address.get("subDistrict"),
+            delivery_address.get("sub_district"), delivery_address.get("sub_district_name"),
+            delivery_address.get("tehsil"), delivery_address.get("mandal"),
+            delivery_address.get("block"), nested_address.get("taluk"),
+            nested_address.get("talukName"), nested_address.get("taluka"),
             nested_address.get("subDistrict"), nested_address.get("tehsil"),
-            order.get("deliveryTaluk"), order.get("taluk"), order.get("subDistrict"),
-            order.get("sub_district"), order.get("tehsil"), order.get("mandal"),
         )
         locality = _first_value(
             delivery_address.get("locality"), delivery_address.get("area"),
@@ -16256,11 +16256,15 @@ async def resolve_same_district_local_hub_selection(
             nested_address.get("village"), order.get("deliveryLocality"),
         )
         pincode = _first_value(
+            order.get("deliveryPincode"), order.get("deliveryPinCode"),
+            order.get("deliveryPostalCode"), order.get("postalCode"),
             delivery_address.get("zipCode"), delivery_address.get("zip_code"),
             delivery_address.get("postalCode"), delivery_address.get("postal_code"),
             delivery_address.get("pincode"), delivery_address.get("pinCode"),
             delivery_address.get("zip"), nested_address.get("zipCode"),
-            nested_address.get("postalCode"),
+            nested_address.get("zip_code"), nested_address.get("postalCode"),
+            nested_address.get("postal_code"), nested_address.get("pincode"),
+            nested_address.get("pinCode"),
         )
         if not delivery_district:
             unresolved.append({
@@ -16308,8 +16312,11 @@ async def resolve_same_district_local_hub_selection(
         customer_point = (
             delivery_location or delivery_address.get("coordinates")
             or delivery_address.get("geo") or order.get("customerLocation")
-            or order.get("deliveryLocation")
+            or order.get("deliveryLocation") or order.get("deliveryCoordinates")
+            or order.get("customerCoordinates")
         )
+        if isinstance(customer_point, (list, tuple)) and len(customer_point) >= 2:
+            customer_point = {"type": "Point", "coordinates": list(customer_point[:2])}
         if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
             lat = delivery_address.get("lat", delivery_address.get("latitude"))
             lng = delivery_address.get("lng", delivery_address.get("lon", delivery_address.get("longitude")))
@@ -16317,6 +16324,10 @@ async def resolve_same_district_local_hub_selection(
                 lat = nested_address.get("lat", nested_address.get("latitude"))
             if lng is None:
                 lng = nested_address.get("lng", nested_address.get("lon", nested_address.get("longitude")))
+            if lat is None:
+                lat = order.get("deliveryLatitude", order.get("customerLatitude"))
+            if lng is None:
+                lng = order.get("deliveryLongitude", order.get("customerLongitude"))
             if lat is not None and lng is not None:
                 customer_point = {"lat": lat, "lng": lng}
         if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
@@ -16367,10 +16378,26 @@ async def resolve_same_district_local_hub_selection(
             "outsideServiceRadius": 0,
             "insufficientCapacity": 0,
             "notTalukMapped": 0,
+            "talukMappedHubs": 0,
+            "talukMappedOutsideWarehouseDistrict": 0,
         }
+        taluk_key = _normalize_local_hub_area(delivery_taluk)
         for hub in hubs:
             hub_district = _local_hub_district(hub)
-            if not hub_district or hub_district != normalized_district:
+            district_match = bool(hub_district and hub_district == normalized_district)
+            normalized_areas = _local_hub_taluk_values(hub)
+            taluk_match = bool(taluk_key and taluk_key in normalized_areas)
+            if taluk_match:
+                candidate_diagnostics["talukMappedHubs"] += 1
+                if not district_match:
+                    candidate_diagnostics["talukMappedOutsideWarehouseDistrict"] += 1
+            # Taluk assignment is authoritative even when the hub is located
+            # across an administrative district boundary, provided its approved
+            # service-area mapping covers this Taluk and it passes distance,
+            # capacity and active/approval checks. Distance fallback is stricter:
+            # it may only select a hub physically in the current warehouse's
+            # district (which has already been matched to the customer's district).
+            if not district_match and not taluk_match:
                 continue
             hub_point = _local_hub_location(hub)
             distance = distance_km(customer_point, hub_point)
@@ -16399,36 +16426,36 @@ async def resolve_same_district_local_hub_selection(
             if remaining_capacity + 1e-9 < quantity:
                 candidate_diagnostics["insufficientCapacity"] += 1
                 continue
-            normalized_areas = _local_hub_taluk_values(hub)
-            taluk_key = _normalize_local_hub_area(delivery_taluk)
             locality_key = _normalize_local_hub_area(locality)
-            taluk_match = bool(taluk_key and taluk_key in normalized_areas)
             locality_match = bool(locality_key and locality_key in normalized_areas)
             if not taluk_match:
                 candidate_diagnostics["notTalukMapped"] += 1
             candidates.append({
                 "hub": hub,
+                "hubDistrict": hub_district,
                 "distanceKm": distance,
                 "serviceRadiusKm": service_radius,
                 "availableCapacity": remaining_capacity,
                 "talukMatch": taluk_match,
+                "districtMatch": district_match,
                 "localityMatch": locality_match,
             })
 
-        # First preference is an approved, active hub explicitly assigned to
-        # this Taluk. When no such Taluk mapping is eligible, choose the nearest
-        # same-district hub that satisfies its radius and capacity constraints.
+        # Prefer the approved Local Hub explicitly assigned to the customer's
+        # Taluk. If no mapped hub passes distance/radius/capacity checks, fall
+        # back to the nearest eligible hub physically in this same district.
         taluk_candidates = [candidate for candidate in candidates if candidate["talukMatch"]]
+        distance_fallback_candidates = [candidate for candidate in candidates if candidate["districtMatch"]]
         if taluk_candidates:
             chosen = min(taluk_candidates, key=lambda candidate: candidate["distanceKm"])
             match_method = "taluk_service_area"
             match_label = f"Assigned Taluk hub · {delivery_taluk}"
-        elif candidates:
-            chosen = min(candidates, key=lambda candidate: candidate["distanceKm"])
+        elif distance_fallback_candidates:
+            chosen = min(distance_fallback_candidates, key=lambda candidate: candidate["distanceKm"])
             match_method = "nearest_same_district_fallback"
             match_label = (
                 f"No eligible hub mapped to {delivery_taluk or 'this Taluk'}; "
-                "nearest approved Local Hub within its service radius"
+                "nearest approved Local Hub in same district by distance"
             )
         else:
             area_label = delivery_taluk or locality or "this area"
@@ -16512,6 +16539,8 @@ async def resolve_same_district_local_hub_selection(
             "taluk": delivery_taluk or "Not provided",
             "locality": locality or "Not provided",
             "district": delivery_district,
+            "pincode": pincode or "Not provided",
+            "coordinates": _make_json_safe(customer_point),
             "distanceKm": chosen["distanceKm"],
             "distanceMethod": "straight_line_estimate",
             "matchMethod": match_method,
