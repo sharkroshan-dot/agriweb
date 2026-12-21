@@ -4256,7 +4256,7 @@ async def resolve_b2b_goods_receipt_dispute(
     saved = await order_repo.update({
         "_id": order_oid,
         "businessUserId": ObjectId(current_user["_id"]),
-        "status": ORDER_IN_TRANSIT,
+        "status": ORDER_DELIVERED,
         "goodsReceipt.status": expected_receipt_status,
     }, {
         "goodsReceipt": receipt,
