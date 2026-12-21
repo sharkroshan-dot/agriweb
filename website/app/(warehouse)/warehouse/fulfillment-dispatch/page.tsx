@@ -77,7 +77,23 @@ const orderDestinationLocality=(o:any)=>{
   const a=o.deliveryAddress||o.shippingAddress||{};
   return normDistrict(a.locality||a.area||a.village||a.town||a.city||a.municipality||o.deliveryLocality||o.deliveryVillage||o.deliveryTown||o.deliveryCity);
 };
-const orderDestinationDistrict=(o:any)=>{const delivery=o.deliveryAddress||o.shippingAddress||o.customerAddress||{};const nested=delivery.address&&typeof delivery.address==="object"?delivery.address:{};const location=delivery.location&&typeof delivery.location==="object"?delivery.location:{};const topLevelLocation=o.deliveryLocation&&typeof o.deliveryLocation==="object"?o.deliveryLocation:{};return normDistrict(delivery.district||delivery.districtName||delivery.district_name||nested.district||nested.districtName||nested.district_name||nested.city||nested.town||location.district||location.districtName||location.city||topLevelLocation.district||topLevelLocation.districtName||topLevelLocation.city||delivery.city||delivery.town||delivery.municipality||o.deliveryDistrict||o.customerDistrict||o.deliveryCity||o.destinationDistrict||o.district);};
+const orderDestinationDistrict=(o:any)=>{
+  const delivery=o.deliveryAddress||o.shippingAddress||o.customerAddress||{};
+  const nested=delivery.address&&typeof delivery.address==="object"?delivery.address:{};
+  const location=delivery.location&&typeof delivery.location==="object"?delivery.location:{};
+  const topLevelLocation=o.deliveryLocation&&typeof o.deliveryLocation==="object"?o.deliveryLocation:{};
+  return normDistrict(
+    delivery.district||delivery.districtName||delivery.district_name
+    ||nested.district||nested.districtName||nested.district_name
+    ||location.district||location.districtName
+    ||topLevelLocation.district||topLevelLocation.districtName
+    ||o.deliveryDistrict||o.deliveryDistrictName||o.customerDistrict
+    ||o.destinationDistrict||o.destinationDistrictName
+    ||delivery.city||delivery.town||delivery.municipality
+    ||nested.city||nested.town||location.city||topLevelLocation.city
+    ||o.deliveryCity||o.district
+  );
+};
 const recommendedLocalHub=(order:any,hubs:any[])=>{
   const active=(hubs||[]).filter((h:any)=>norm(h.status)==="active"&&h.deletedAt==null);
   if(!active.length)return null;
