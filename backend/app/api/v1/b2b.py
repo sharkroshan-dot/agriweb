@@ -7191,7 +7191,10 @@ async def _build_grouped_b2b_invoice_snapshot(
     rfq_number = str(orders[0].get("rfqNumber") or orders[0].get("rfqReference") or orders[0].get("rfqId") or "")
     rfq_suffix = re.sub(r"[^A-Za-z0-9]", "", rfq_number or str(orders[0].get("rfqId") or ""))[-10:].upper()
     issued_values = [snapshot.get("issuedAt") for snapshot in snapshots if snapshot.get("issuedAt")]
-    issued_at = max(issued_values, key=lambda value: value if isinstance(value, datetime) else str(value)) if issued_values else datetime.utcnow()
+    issued_at = max(
+        issued_values,
+        key=lambda value: value.isoformat() if isinstance(value, datetime) else str(value),
+    ) if issued_values else datetime.utcnow()
 
     return {
         "isConsolidated": True,
@@ -7817,6 +7820,8 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     paid_amount = round(float(inv.get("paidAmount") or 0), 2)
     amount_due = round(float(inv.get("amountDue") if inv.get("amountDue") is not None else max(0.0, total - paid_amount)), 2)
     payment_label = "PAID IN FULL" if amount_due <= 0 else ("PARTIALLY PAID" if paid_amount > 0 else "PAYMENT DUE")
+    is_consolidated = bool(inv.get("isConsolidated"))
+    rate_display = "Multiple supplier rates" if is_consolidated else f"{num(rate)}/kg"
     addr = inv.get("deliveryAddress") or {}
     if not isinstance(addr, dict):
         addr = {"address": addr}
@@ -7854,18 +7859,22 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     flow.append(Paragraph(
         payment_label,
         ParagraphStyle("badge", parent=body, fontSize=9,
-            textColor=colors.HexColor("#166534") if paid else colors.HexColor("#92400e"),
-            backColor=colors.HexColor("#dcfce7") if paid else colors.HexColor("#fef3c7"))))
+            textColor=colors.HexColor("#166534") if paid_amount > 0 and amount_due <= 0.009 else colors.HexColor("#92400e"),
+            backColor=colors.HexColor("#dcfce7") if paid_amount > 0 and amount_due <= 0.009 else colors.HexColor("#fef3c7"))))
     flow.append(Spacer(1, 4 * mm))
 
     # --- Parties: Supplier | Buyer ---
+    supplier_lines = inv.get("supplierNames") or [inv.get("farmName") or "Farm"]
+    supplier_text = "<br/>".join(esc(name) for name in supplier_lines)
+    if is_consolidated:
+        supplier_text += "<br/><font size=8>Original orders: " + esc(", ".join(inv.get("orderNumbers") or [])) + "</font>"
     parties = Table([
-        [Paragraph("SUPPLIER", label), Paragraph("BILL TO", label)],
-        [Paragraph(f"<b>{esc(inv.get('farmName') or 'Farm')}</b><br/>{esc(inv.get('seller', {}).get('gstin') or '')}", body),
+        [Paragraph("SUPPLIERS" if is_consolidated else "SUPPLIER", label), Paragraph("BILL TO", label)],
+        [Paragraph(f"<b>{supplier_text}</b>", body),
          Paragraph(f"<b>{esc(inv.get('buyerName') or 'Business')}</b><br/>{esc(inv.get('buyer', {}).get('gstin') or '')}", body)],
-        [Paragraph(esc(inv.get("farmerContact") or ""), body_sm),
+        [Paragraph(esc(inv.get("farmerContact") or "") if not is_consolidated else "Multiple supplier contacts", body_sm),
          Paragraph(esc(inv.get("buyerContact") or ""), body_sm)],
-        [Paragraph(esc(inv.get("farmerLocation") or ""), body_sm),
+        [Paragraph(esc(inv.get("farmerLocation") or "") if not is_consolidated else "", body_sm),
          Paragraph(esc(inv.get("buyerLocation") or ""), body_sm)],
     ], colWidths=[87 * mm, 87 * mm])
     parties.setStyle(TableStyle([
@@ -7883,14 +7892,14 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     # --- Order details ---
     flow.append(Paragraph("ORDER DETAILS", ParagraphStyle("sect", parent=label, textColor=colors.HexColor("#059669"), fontSize=9, spaceAfter=2)))
     detail_rows = [
-        [Paragraph("Product", label), Paragraph(f"<b>{esc(inv.get('productName') or '—')}</b>", body),
-         Paragraph("Quality Grade", label), Paragraph(f"<b>{esc(inv.get('qualityGrade') or '—')}</b>", body)],
-        [Paragraph("Quantity", label), Paragraph(f"<b>{qty:g} kg</b>", body),
-         Paragraph("Rate", label), Paragraph(f"<b>{num(rate)}/kg</b>", body)],
+        [Paragraph("Order type", label), Paragraph("<b>Consolidated B2B order</b>" if is_consolidated else "<b>B2B procurement</b>", body),
+         Paragraph("Product portions", label), Paragraph(f"<b>{len(inv.get('items') or []) if is_consolidated else 1}</b>", body)],
+        [Paragraph("Total quantity", label), Paragraph(f"<b>{qty:g} kg</b>", body),
+         Paragraph("Rate", label), Paragraph(f"<b>{esc(rate_display)}</b>", body)],
         [Paragraph("Delivery Method", label), Paragraph(f"<b>{esc((inv.get('deliveryMethod') or '—').replace('_', ' ').upper())}</b>", body),
-         Paragraph("Payment Method", label), Paragraph(f"<b>{esc(inv.get('paymentMode') or '—').upper()}</b>", body)],
+         Paragraph("Payment Method", label), Paragraph(f"<b>{esc(inv.get('paymentMode') or '—').replace('_', ' ').upper()}</b>", body)],
         [Paragraph("Payment Terms", label), Paragraph(f"<b>{esc(inv.get('paymentTerms') or '—').replace('_', ' ').upper()}</b>", body),
-         Paragraph("Invoice Type", label), Paragraph("<b>B2B PROCUREMENT</b>", body)],
+         Paragraph("Invoice Type", label), Paragraph("<b>CONSOLIDATED PROCUREMENT STATEMENT</b>" if is_consolidated else "<b>B2B PROCUREMENT</b>", body)],
         [Paragraph("Delivery City", label), Paragraph(f"<b>{esc(city)}</b>", body),
          Paragraph("Delivery State", label), Paragraph(f"<b>{esc(state_pin)}</b>", body)],
     ]
@@ -7907,13 +7916,38 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
     flow.append(Paragraph(f"<b>{esc(addr_text)}</b>, <b>{esc(city)}</b> {esc(state_pin)}", body_sm))
     flow.append(Spacer(1, 5 * mm))
 
-    # --- Line item ---
-    items = Table([
-        [Paragraph("<b>Product</b>", label), Paragraph("<b>Quality</b>", label),
-         Paragraph("<b>Qty</b>", label), Paragraph("<b>Rate/kg</b>", label), Paragraph("<b>Amount</b>", label)],
-        [esc(inv.get("productName") or "—"), esc(inv.get("qualityGrade") or "—"),
-         f"{qty:g} kg", num(rate), num(subtotal)],
-    ], colWidths=[50 * mm, 34 * mm, 26 * mm, 32 * mm, 32 * mm])
+    # --- Original product/order line items ---
+    invoice_lines = inv.get("items") or [{
+        "product": inv.get("productName") or "—",
+        "quality": inv.get("qualityGrade") or "—",
+        "quantityKg": qty,
+        "ratePerKg": rate,
+        "amount": subtotal,
+        "supplierName": inv.get("farmName") or "Farm",
+        "orderNumber": inv.get("orderNumber") or "",
+    }]
+    item_rows = [[
+        Paragraph("<b>Product / original order</b>", label),
+        Paragraph("<b>Supplier</b>", label),
+        Paragraph("<b>Quality</b>", label),
+        Paragraph("<b>Qty</b>", label),
+        Paragraph("<b>Rate/kg</b>", label),
+        Paragraph("<b>Amount</b>", label),
+    ]]
+    for item in invoice_lines:
+        product_label = esc(item.get("product") or "—")
+        order_ref = esc(item.get("orderNumber") or "")
+        if order_ref:
+            product_label += f"<br/><font size=7 color='#64748b'>{order_ref}</font>"
+        item_rows.append([
+            Paragraph(product_label, body_sm),
+            Paragraph(esc(item.get("supplierName") or inv.get("farmName") or "Farm"), body_sm),
+            Paragraph(esc(item.get("quality") or "—"), body_sm),
+            Paragraph(f"{float(item.get('quantityKg') or 0):g} kg", body_sm),
+            Paragraph(num(item.get("ratePerKg")), body_sm),
+            Paragraph(num(item.get("amount")), right_sm),
+        ])
+    items = Table(item_rows, colWidths=[42 * mm, 38 * mm, 25 * mm, 20 * mm, 24 * mm, 29 * mm], repeatRows=1)
     items.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e2e8f0")),
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
@@ -7956,10 +7990,16 @@ def _build_invoice_pdf(inv: Dict[str, Any]) -> BytesIO:
         flow.append(Spacer(1, 5 * mm))
 
     flow.append(Paragraph(
-        "This is a system-generated B2B procurement invoice for the order record. "
-        "It is not a substitute for a statutory GST tax invoice where one is required. "
-        "The registered supplier must issue the applicable tax invoice with all required statutory particulars. "
-        "For queries contact support via the AgriConnect platform.",
+        (
+            "This is a system-generated consolidated B2B procurement statement combining the buyer's completed product order portions. "
+            "The individual supplier invoice references and supplier-level line items are retained above. "
+            "It is not a substitute for the statutory GST tax invoices that each registered supplier must issue where applicable. "
+            "Each supplier remains responsible for its own statutory tax invoice."
+        ) if is_consolidated else (
+            "This is a system-generated B2B procurement invoice for the order record. "
+            "It is not a substitute for a statutory GST tax invoice where one is required. "
+            "The registered supplier must issue the applicable tax invoice with all required statutory particulars."
+        ),
         small))
     doc.build(flow)
     buf.seek(0)
