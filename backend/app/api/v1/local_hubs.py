@@ -452,7 +452,9 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     return {"success": True, "data": {"jobId": job_id, "status": JOB_OPEN}, "message": "Order published to the delivery-partner marketplace"}
 
 
-@router.post("/warehouse/me/local-hubs/{hub_id}/assign-partner")
+# Legacy duplicate route is intentionally not registered. The canonical handler
+# lives in warehouse.py and supports automatic Local Hub groups.
+# @router.post("/warehouse/me/local-hubs/{hub_id}/assign-partner")
 async def assign_same_district_local_hub_transfer_partner(
     hub_id: str,
     payload: dict,
@@ -669,7 +671,9 @@ async def assign_same_district_local_hub_transfer_partner(
     return {"success": True, "data": {"hubId": hub_id, "partnerId": partner_id, "orders": assigned, "totalQuantity": total_quantity}, "message": f"{len(assigned)} order(s) assigned to {partner_name}. The partner can now see the transfer and start the trip when ready."}
 
 
-@router.post("/warehouse/me/local-hubs/{hub_id}/orders/{order_id}/dispatch")
+# Legacy duplicate route is intentionally not registered. The canonical handler
+# lives in warehouse.py and supports automatic Local Hub groups.
+# @router.post("/warehouse/me/local-hubs/{hub_id}/orders/{order_id}/dispatch")
 async def dispatch_order_to_local_hub(hub_id: str, order_id: str, current_user: dict = Depends(get_current_user)):
     """Dispatch an order from the manager's warehouse to one of its local hubs."""
     if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
