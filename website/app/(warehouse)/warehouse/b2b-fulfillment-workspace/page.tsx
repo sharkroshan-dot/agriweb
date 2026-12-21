@@ -484,34 +484,34 @@ export default function B2BFulfillmentPage() {
         </Card>
       </main>
       <aside className="min-w-0">
-        <Card className="h-fit border-slate-200 shadow-sm">
+        <Card className="h-auto border-slate-200 shadow-sm">
         <div className="border-b bg-slate-50/70 px-4 py-3"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold text-slate-900">Operations</h2><Badge variant="outline">{view==="completed"?"Read only":selectedOrder?"Single order":"No selection"}</Badge></div><p className="mt-1 text-xs text-slate-500">Selected order details and its next available process.</p></div>
         {selectedOrder ? <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-emerald-50/60 p-3"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Selected B2B order</p><h2 className="mt-0.5 break-all text-lg font-bold text-slate-900">{selectedOrder.orderNumber||`B2B-${selectedOrder.id.slice(-6)}`}</h2><p className="truncate text-xs text-slate-500">RFQ: {selectedOrder.rfqNumber||selectedOrder.rfqId||"Not available"}</p></div><Badge>{shipmentStageLabel(selectedOrder)}</Badge></div> : <p className="py-8 text-center text-sm text-slate-500">Select an order to view its details.</p>}
         {selectedOrder && <>
-          <div className="mb-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-3">
+          <div className="border-b border-emerald-100 px-3 py-3">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">Current stage</p>
             <div className="mt-1 flex flex-wrap items-center gap-2"><Badge variant="outline" className="border-emerald-200 bg-white text-emerald-800">{currentProcessLabel(selectedOrder)}</Badge><Badge variant="outline">{shipmentStageLabel(selectedOrder)}</Badge></div>
             <p className="mt-2 text-xs leading-5 text-slate-600">{stageOf(selectedOrder)==="consolidation"?"All required portions must be received and approved before consolidation can be completed from Order Consolidation.":stageOf(selectedOrder)==="ready_delivery"?"This order is ready for final delivery. Assign the delivery partner in Fulfillment & Dispatch.":stageOf(selectedOrder)==="destination_quality"?"Record destination quality approval before consolidation or final delivery.":"The available next process is shown below."}</p>
           </div>
-        <section className="space-y-3 border-b border-slate-200 bg-white p-3">
+        <div className="space-y-3 px-3 py-3">
           <div className="grid grid-cols-2 gap-2 text-sm">
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Product & quantity</p><p className="mt-1 font-semibold text-slate-900">{productNameOf(selectedOrder)} · {selectedOrder.quantityKg ?? "—"} kg</p><p className="text-[11px] text-slate-500">Packed {selectedOrder.packedQuantityKg ?? "—"} kg · Received {selectedOrder.receivedQuantityKg ?? selectedOrder.destinationReceivedQuantityKg ?? "—"} kg</p></div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Business buyer</p><p className="mt-1 font-semibold text-slate-900">{businessNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">Order value: ₹{Number(selectedOrder.totalAmount || 0).toFixed(2)}</p></div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Farm & pickup</p><p className="mt-1 font-semibold text-slate-900">{farmNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">{areaNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">Pickup: {selectedOrder.pickupDate ? new Date(selectedOrder.pickupDate).toLocaleDateString("en-IN") : "Not scheduled"} · {selectedOrder.pickupWindowStart || "18:00"}–{selectedOrder.pickupWindowEnd || "23:59"}</p></div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Business delivery</p><p className="mt-1 font-semibold text-slate-900">{selectedOrder.deliveryDeadline || selectedOrder.requiredDate || selectedOrder.scheduledDeliveryDate ? new Date(selectedOrder.deliveryDeadline || selectedOrder.requiredDate || selectedOrder.scheduledDeliveryDate).toLocaleDateString("en-IN") : "Date not set"}</p><p className="text-[11px] text-slate-500">{selectedOrder.deliveryTimeSlot || "Time slot not set"}</p></div>
-            <div className="col-span-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Business delivery address</p><p className="mt-1 font-medium text-slate-900"><MapPin className="mr-1 inline h-3.5 w-3.5"/>{selectedOrder.deliveryAddress || selectedOrder.deliveryCity || selectedOrder.deliveryLocation?.formattedAddress || "Address not available"}</p></div>
-            <div className="col-span-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5"><p className="text-[11px] text-slate-500">Warehouse movement</p><p className="mt-1 font-semibold text-slate-900">{selectedOrder.sourceWarehouseName || selectedOrder.sourceWarehouseId || "Source warehouse"} → {selectedOrder.destinationWarehouseName || (selectedOrder.fulfillmentRoute === "long_distance" ? "Destination warehouse" : "Business (direct delivery)")}</p><p className="text-[11px] text-slate-500">Initial route (history): {fulfillmentRouteLabel(selectedOrder.fulfillmentRoute || selectedOrder.deliveryType || "routing_required")}</p></div>
-            {(selectedOrder.pickupTeam || selectedOrder.pickupTeamName) && <div className="col-span-2 rounded-lg border border-emerald-100 bg-emerald-50/60 p-2.5"><p className="text-[11px] text-emerald-700">Pickup assignment</p><p className="mt-1 text-sm font-semibold text-emerald-900">{selectedOrder.pickupTeamName || selectedOrder.pickupTeam}</p><p className="text-[11px] text-slate-600">{selectedOrder.pickupVehicle || "Registered vehicle"}</p></div>}
+            <div className="border-b border-slate-100 py-2"><p className="text-[11px] text-slate-500">Product & quantity</p><p className="mt-1 font-semibold text-slate-900">{productNameOf(selectedOrder)} · {selectedOrder.quantityKg ?? "—"} kg</p><p className="text-[11px] text-slate-500">Packed {selectedOrder.packedQuantityKg ?? "—"} kg · Received {selectedOrder.receivedQuantityKg ?? selectedOrder.destinationReceivedQuantityKg ?? "—"} kg</p></div>
+            <div className="border-b border-slate-100 py-2"><p className="text-[11px] text-slate-500">Business buyer</p><p className="mt-1 font-semibold text-slate-900">{businessNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">Order value: ₹{Number(selectedOrder.totalAmount || 0).toFixed(2)}</p></div>
+            <div className="border-b border-slate-100 py-2"><p className="text-[11px] text-slate-500">Farm & pickup</p><p className="mt-1 font-semibold text-slate-900">{farmNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">{areaNameOf(selectedOrder)}</p><p className="text-[11px] text-slate-500">Pickup: {selectedOrder.pickupDate ? new Date(selectedOrder.pickupDate).toLocaleDateString("en-IN") : "Not scheduled"} · {selectedOrder.pickupWindowStart || "18:00"}–{selectedOrder.pickupWindowEnd || "23:59"}</p></div>
+            <div className="border-b border-slate-100 py-2"><p className="text-[11px] text-slate-500">Business delivery</p><p className="mt-1 font-semibold text-slate-900">{selectedOrder.deliveryDeadline || selectedOrder.requiredDate || selectedOrder.scheduledDeliveryDate ? new Date(selectedOrder.deliveryDeadline || selectedOrder.requiredDate || selectedOrder.scheduledDeliveryDate).toLocaleDateString("en-IN") : "Date not set"}</p><p className="text-[11px] text-slate-500">{selectedOrder.deliveryTimeSlot || "Time slot not set"}</p></div>
+            <div className="col-span-2 border-b border-slate-100 py-2"><p className="text-[11px] text-slate-500">Business delivery address</p><p className="mt-1 font-medium text-slate-900"><MapPin className="mr-1 inline h-3.5 w-3.5"/>{selectedOrder.deliveryAddress || selectedOrder.deliveryCity || selectedOrder.deliveryLocation?.formattedAddress || "Address not available"}</p></div>
+            <div className="col-span-2 border-b border-slate-100 py-2"><p className="text-[11px] text-slate-500">Warehouse movement</p><p className="mt-1 font-semibold text-slate-900">{selectedOrder.sourceWarehouseName || selectedOrder.sourceWarehouseId || "Source warehouse"} → {selectedOrder.destinationWarehouseName || (selectedOrder.fulfillmentRoute === "long_distance" ? "Destination warehouse" : "Business (direct delivery)")}</p><p className="text-[11px] text-slate-500">Initial route (history): {fulfillmentRouteLabel(selectedOrder.fulfillmentRoute || selectedOrder.deliveryType || "routing_required")}</p></div>
+            {(selectedOrder.pickupTeam || selectedOrder.pickupTeamName) && <div className="col-span-2 border-b border-emerald-100 py-2"><p className="text-[11px] text-emerald-700">Pickup assignment</p><p className="mt-1 text-sm font-semibold text-emerald-900">{selectedOrder.pickupTeamName || selectedOrder.pickupTeam}</p><p className="text-[11px] text-slate-600">{selectedOrder.pickupVehicle || "Registered vehicle"}</p></div>}
           </div>
-        </section>
-        <section className="border-b border-slate-200 bg-white p-3">
+        </div>
+        <div className="space-y-2 px-3 py-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900">Order audit</h3>
             <Button size="sm" variant="outline" onClick={() => void orderDetailsQuery.refetch()}><RefreshCw className="mr-1 h-3.5 w-3.5"/>Refresh</Button>
           </div>
           <div className="space-y-3">
           {orderDetailsQuery.isLoading ? <p className="mt-2 text-xs text-slate-500">Loading complete order history…</p> : orderDetailsQuery.isError ? <p className="mt-2 rounded-md bg-amber-50 p-2 text-xs text-amber-800">Could not load order audit details. Refresh or check warehouse access.</p> : orderAudit ? <div className="mt-2 space-y-3 text-xs">
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="border-t border-slate-100 pt-3">
               <p className="mb-2 font-semibold text-slate-800">Business buyer contact</p>
               <p className="font-semibold text-slate-900">{orderAudit.businessName || orderAudit.buyerName || buyerDetails.businessName || buyerDetails.name || "Business buyer"}</p>
               <p>Contact: {orderAudit.contactName || orderAudit.contactPerson || buyerDetails.contactName || buyerDetails.contactPerson || buyerDetails.name || "Not recorded"}</p>
@@ -520,7 +520,7 @@ export default function B2BFulfillmentPage() {
               <p className="mt-1">Address: {typeof (orderAudit.deliveryAddress || orderAudit.businessAddress || orderAudit.shippingAddress) === "string" ? (orderAudit.deliveryAddress || orderAudit.businessAddress || orderAudit.shippingAddress) : [orderAudit.deliveryAddress?.addressLine1, orderAudit.deliveryAddress?.street, orderAudit.deliveryAddress?.locality, orderAudit.deliveryAddress?.city, orderAudit.deliveryAddress?.district, orderAudit.deliveryAddress?.state, orderAudit.deliveryAddress?.pincode].filter(Boolean).join(", ") || orderAudit.deliveryLocation?.formattedAddress || "Not recorded"}</p>
               <div className="mt-2 flex flex-wrap gap-2">{buyerPhone && <a className="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold text-emerald-700" href={`tel:${buyerPhone}`}><Phone className="h-3 w-3"/>Call buyer</a>}{buyerPhone && <a className="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold text-emerald-700" target="_blank" rel="noreferrer" href={`https://wa.me/${String(buyerPhone).replace(/\\D/g, "")}`}><MessageCircle className="h-3 w-3"/>WhatsApp</a>}{buyerEmail && <a className="rounded-md border px-2 py-1 font-semibold text-emerald-700" href={`mailto:${buyerEmail}`}>Email buyer</a>}</div>
             </div>
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="border-t border-slate-100 pt-3">
               <p className="mb-2 font-semibold text-slate-800">Payment & cash settlement</p>
               <div className="grid grid-cols-2 gap-2">
                 <p>Method: <strong>{label(orderAudit.paymentMode || orderAudit.paymentMethod || "unknown")}</strong></p>
@@ -541,7 +541,7 @@ export default function B2BFulfillmentPage() {
               <p className="mt-2 font-semibold">Warehouse cash remittance history</p>
               {(orderAudit.cashSettlementHistory || []).length ? orderAudit.cashSettlementHistory.map((entry:any,index:number)=><p key={index} className="border-t py-1">{auditDate(entry.confirmedAt)} · {auditMoney(entry.amount)} · Confirmed by: {entry.confirmedByName || entry.confirmedBy || "Warehouse"} · {label(entry.status || "settled")}</p>) : <p className="text-slate-500">No warehouse remittance recorded.</p>}
             </div>
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="border-t border-slate-100 pt-3">
               <p className="mb-2 font-semibold text-slate-800">Delivery partner & recipient handover</p>
               <p>Partner: {orderAudit.finalDeliveryPartnerName || orderAudit.finalDeliveryPartner || "Not assigned"}</p>
               <p>Delivery started: {auditDate(orderAudit.finalDeliveryStartedAt)}</p>
@@ -551,7 +551,7 @@ export default function B2BFulfillmentPage() {
               <p>Delivered at: {auditDate(orderAudit.deliveredAt)}</p>
               <p>Delivery proof: {orderAudit.deliveryProof || orderAudit.deliveryNotes || "Not recorded"}</p>
             </div>
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="border-t border-slate-100 pt-3">
               <p className="mb-2 font-semibold text-slate-800">Issues & complaints</p>
               {[(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().length ? [(orderAudit.issues || []), (orderAudit.complaints || []), (orderAudit.disputes || []), (orderAudit.issueHistory || [])].flat().map((issue:any,index:number)=><div key={issue.id || issue._id || index} className="border-t py-2">
                 <div className="flex items-center justify-between gap-2"><p className="font-semibold">{label(issue.type || issue.category || issue.status || "Issue")}</p><Badge variant={issue.status === "resolved" ? "success" : "warning"}>{label(issue.status || "open")}</Badge></div>
@@ -569,7 +569,7 @@ export default function B2BFulfillmentPage() {
                 <Button size="sm" disabled={issueMutation.isPending || !issueDescription.trim()} onClick={() => issueMutation.mutate({orderId:selectedOrderId,payload:{category:issueCategory,description:issueDescription.trim()}})}>Record issue</Button>
               </div>
             </div>
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="border-t border-slate-100 pt-3">
               <p className="mb-2 font-semibold text-slate-800">Order & fulfillment activity</p>
               <p>Created: {auditDate(orderAudit.createdAt)}</p>
               <p>Current status: {label(orderAudit.status)}</p>
@@ -581,8 +581,8 @@ export default function B2BFulfillmentPage() {
             </div>
           </div> : <p className="mt-2 text-xs text-slate-500">Select an order to inspect its buyer, payment, handover and issue records.</p>}
           </div>
-        </section>
-        <div className="border-t border-slate-100 bg-slate-50/60 p-3"><div className="mb-3"><h3 className="text-sm font-bold text-slate-900">Available Operations</h3><p className="mt-0.5 text-xs text-slate-500">Actions for the selected B2B order.</p></div><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
+        </div>
+        <div className="space-y-3 px-3 py-3"><div className="mb-3"><h3 className="text-sm font-bold text-slate-900">Available Operations</h3><p className="mt-0.5 text-xs text-slate-500">Actions for the selected B2B order.</p></div><div className="space-y-2">{[selectedOrder].filter(Boolean).map((o: any) => {
       const f = form(o.id);
       const teamId = String(f.pickupTeam || o.pickupTeam || "");
       const team = teams.find((t: any) => String(t.deliveryPartnerId || t.userId || t.id || t._id) === teamId);
