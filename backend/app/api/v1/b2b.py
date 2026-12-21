@@ -6613,6 +6613,62 @@ async def update_b2b_warehouse_fulfillment(
             raise HTTPException(status_code=400, detail="The correct warehouse must receive and pass quality inspection before final delivery")
         if not data.deliveryPartner or not str(data.deliveryPartner).strip():
             raise HTTPException(status_code=400, detail="Select a registered delivery team before dispatch")
+
+        # Final-mile dispatch belongs to the warehouse that physically holds
+        # the order. For inter-district orders this is the destination warehouse,
+        # not the original source warehouse that initiated the transfer.
+        delivery_warehouse_id = str(
+            order.get("destinationWarehouseId")
+            if current == ORDER_DESTINATION_RECEIVED
+            else order.get("sourceWarehouseId") or order.get("assignedWarehouseId")
+                or order.get("warehouseId") or order.get("receivedAtWarehouseId") or ""
+        )
+        final_delivery_partner_id = str(data.deliveryPartner).strip()
+        final_delivery_partner_name = ""
+        if role not in ("admin", "super_admin"):
+            acting_warehouse_id = await _resolve_b2b_current_warehouse_id(current_user)
+            if not ObjectId.is_valid(delivery_warehouse_id) or acting_warehouse_id != delivery_warehouse_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only the warehouse currently holding this B2B order can assign its final delivery partner.",
+                )
+            membership = await warehouse_pickup_team_repository.get_membership(
+                delivery_warehouse_id, final_delivery_partner_id
+            )
+            if not membership:
+                raise HTTPException(
+                    status_code=403,
+                    detail="The selected final delivery partner is not an approved member of the order's current warehouse.",
+                )
+            final_delivery_partner_id = str(
+                membership.get("userId") or membership.get("deliveryPartnerId") or final_delivery_partner_id
+            )
+            partner_user = await user_repository.get_by_id(final_delivery_partner_id)
+            if not partner_user:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The approved final delivery partner has no valid user account. Update the warehouse pickup-team registration.",
+                )
+            final_delivery_partner_name = str(
+                membership.get("name") or partner_user.get("name")
+                or partner_user.get("fullName") or partner_user.get("email") or "Registered delivery partner"
+            )
+            try:
+                vehicle_capacity = float(
+                    membership.get("capacityKg") or membership.get("vehicleCapacityKg")
+                    or membership.get("capacity") or membership.get("vehicleCapacity") or 0
+                )
+            except (TypeError, ValueError):
+                vehicle_capacity = 0
+            order_quantity = float(
+                order.get("packedQuantityKg") or order.get("destinationReceivedQuantityKg")
+                or order.get("quantityKg") or order.get("quantity") or 0
+            )
+            if vehicle_capacity <= 0 or order_quantity <= 0 or order_quantity > vehicle_capacity:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The selected final delivery partner's registered vehicle capacity is insufficient for this B2B portion.",
+                )
         delivery_deadline = _parse_b2b_delivery_deadline(order)
         if not isinstance(delivery_deadline, datetime):
             raise HTTPException(status_code=409, detail="Business delivery date and morning time slot are required before final-mile dispatch")
@@ -6620,7 +6676,14 @@ async def update_b2b_warehouse_fulfillment(
             raise HTTPException(status_code=409, detail="The scheduled business delivery slot has passed. Agree on a new delivery schedule before dispatch")
         if route == "long_distance" and current == ORDER_DESTINATION_RECEIVED and not order.get("destinationReceivedAt"):
             raise HTTPException(status_code=400, detail="Destination warehouse receipt must be recorded before final delivery")
-        update.update({"status": ORDER_IN_TRANSIT, "finalDeliveryPartner": data.deliveryPartner, "finalDeliveryAssignedAt": datetime.utcnow(), "finalDeliveryAssignedBy": str(current_user.get("_id")), "deliveryNotes": data.notes})
+        update.update({
+            "status": ORDER_IN_TRANSIT,
+            "finalDeliveryPartner": final_delivery_partner_id,
+            "finalDeliveryPartnerName": final_delivery_partner_name or order.get("finalDeliveryPartnerName") or "",
+            "finalDeliveryAssignedAt": datetime.utcnow(),
+            "finalDeliveryAssignedBy": str(current_user.get("_id")),
+            "deliveryNotes": data.notes,
+        })
     elif action == "reschedule_delivery":
         if role not in allowed_warehouse and role not in ("admin", "super_admin"):
             raise HTTPException(status_code=403, detail="Only warehouse staff can request a revised B2B delivery schedule")
