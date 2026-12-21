@@ -447,8 +447,6 @@ export default function DeliveryPickupRoutesPage() {
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
   const [partnerLiveLocation, setPartnerLiveLocation] = useState<{lat:number;lng:number;accuracy:number;timestamp:number} | null>(null);
   const [partnerApproximateLocation, setPartnerApproximateLocation] = useState<{lat:number;lng:number;accuracy:number;timestamp:number} | null>(null);
-  const [sourceNavigationOpened, setSourceNavigationOpened] = useState(false);
-  const [sourceGpsCheckBusy, setSourceGpsCheckBusy] = useState(false);
   const [partnerLocationStatus, setPartnerLocationStatus] = useState("Waiting for GPS permission");
   const [warehouseRouteMetrics, setWarehouseRouteMetrics] = useState<{routeKey:string;distanceKm:number|null;durationMinutes:number|null;source:"driving"|"stored"|"straight_line"|null}>({routeKey:"",distanceKm:null,durationMinutes:null,source:null});
   const lastWarehouseLocationSentAt = useRef(0);
@@ -671,15 +669,6 @@ export default function DeliveryPickupRoutesPage() {
   const approximateDistanceToSourceKm = !partnerLiveLocation && partnerApproximateLocation && sourceWarehousePoint
     ? distanceBetweenWarehousePointsKm(partnerApproximateLocation, sourceWarehousePoint)
     : null;
-  // Collection confirmation is a physical handover action. Require a fresh
-  // browser GPS fix within 2 km of the source warehouse before enabling it.
-  const canConfirmSourceCollection = Boolean(
-    partnerLiveLocation &&
-    Date.now() - partnerLiveLocation.timestamp <= 30000 &&
-    liveDistanceToSourceKm !== null &&
-    liveDistanceToSourceKm <= 2 &&
-    partnerLiveLocation.accuracy <= 150
-  );
   const selectedAssignedCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="assigned").length;
   const selectedInTransitCount = selectedWarehouseTransfers.filter((item:any)=>item.status==="in_transit").length;
   const groupWarehouseDestinationStops = (items:any[]) => {
@@ -1397,12 +1386,6 @@ export default function DeliveryPickupRoutesPage() {
         : status === "started" ? transfer.status === "collected_at_source"
         : transfer.status === "in_transit"
     );
-    if (status === "collected_at_source" && !canConfirmSourceCollection) {
-      toast.error(liveDistanceToSourceKm === null
-        ? "Source collection can only be confirmed after live GPS reaches the source warehouse. Enable location access and refresh the route."
-        : "Travel to the source warehouse before confirming collection. Current distance: " + liveDistanceToSourceKm.toFixed(1) + " km.");
-      return;
-    }
     if (!eligible.length || warehouseBulkBusy) return;
     setWarehouseBulkBusy(groupKey + ":" + status);
     const failures:string[] = [];
@@ -1426,99 +1409,6 @@ export default function DeliveryPickupRoutesPage() {
         : status === "started"
           ? `Started transfer for all ${succeeded} eligible order(s) from this warehouse.`
           : `Recorded destination arrival for all ${succeeded} eligible order(s) from this warehouse.`);
-    }
-  };
-
-  const verifyAndConfirmSourceCollection = async () => {
-    if (!selectedWarehouseRoute || !sourceCollectionOrders.length) {
-      toast.error("No orders are waiting for source collection.");
-      return;
-    }
-    if (!navigator.geolocation) {
-      toast.error("This browser does not support GPS. Use a device with location access enabled.");
-      return;
-    }
-    if (!sourceWarehousePoint) {
-      toast.error("The source warehouse coordinates are unavailable. Ask the warehouse to update its registered location.");
-      return;
-    }
-    if (sourceGpsCheckBusy || warehouseBulkBusy) return;
-    setSourceGpsCheckBusy(true);
-    try {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          maximumAge: 0,
-          timeout: 30000,
-        });
-      });
-      const timestamp = Number(position.timestamp);
-      const ageMs = Date.now() - timestamp;
-      const accuracy = Number(position.coords.accuracy);
-      const point = {
-        lat: Number(position.coords.latitude),
-        lng: Number(position.coords.longitude),
-        accuracy,
-        timestamp,
-      };
-      if (!isPlausibleWarehousePoint(point) || !Number.isFinite(timestamp) || ageMs < -5000 || ageMs > 30000) {
-        throw new Error("The device did not return a valid fresh GPS position. Try checking your location again.");
-      }
-      setPartnerApproximateLocation(point);
-      if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 150) {
-        setPartnerLiveLocation(null);
-        setPartnerLocationStatus(`Approximate GPS only · ±${Math.round(accuracy)} m. Need a fresh fix within 150 m to confirm collection.`);
-        throw new Error(`GPS accuracy is ±${Math.round(accuracy)} m. Move outdoors or enable precise device location, then try again. Collection has not been confirmed.`);
-      }
-      const distanceKm = distanceBetweenWarehousePointsKm(point, sourceWarehousePoint);
-      if (!Number.isFinite(distanceKm) || distanceKm > 2) {
-        setPartnerLiveLocation(null);
-        setPartnerLocationStatus(`GPS verified · ${distanceKm.toFixed(1)} km from source warehouse`);
-        throw new Error(`You are ${distanceKm.toFixed(1)} km from the source warehouse. Travel within 2 km before confirming collection.`);
-      }
-
-      setPartnerLiveLocation(point);
-      setPartnerApproximateLocation(point);
-      setPartnerLocationStatus(`GPS verified · ±${Math.round(accuracy)} m · ${distanceKm.toFixed(1)} km from source`);
-      await api.post("/delivery/me/warehouse-fulfillment-transfers/location", undefined, {
-        params: { latitude: point.lat, longitude: point.lng, accuracy: point.accuracy },
-      });
-
-      const failures: string[] = [];
-      let succeeded = 0;
-      for (const transfer of sourceCollectionOrders) {
-        try {
-          await api.put(
-            "/delivery/me/warehouse-fulfillment-transfers/" + transfer.id + "/status",
-            undefined,
-            { params: { status: "collected_at_source" } },
-          );
-          succeeded += 1;
-        } catch (error: any) {
-          failures.push(
-            String(transfer.orderNumber || transfer.orderId || transfer.id) +
-            ": " + (error?.response?.data?.detail || error?.message || "Failed")
-          );
-        }
-      }
-      await warehouseTransfersQ.refetch();
-      if (failures.length) {
-        toast.error(`${succeeded} of ${sourceCollectionOrders.length} orders collected. ${failures.length} failed; refresh and review the remaining orders.`);
-        console.error("Source collection verification errors", failures);
-      } else {
-        toast.success(`GPS verified. Source collection confirmed for all ${succeeded} order(s). Start Transfer is now available.`);
-      }
-    } catch (error: any) {
-      const message = error?.code === 1
-        ? "Location permission denied. Allow precise location access in the browser."
-        : error?.code === 2
-          ? "Device location is unavailable. Turn on Windows location services and try again."
-          : error?.code === 3
-            ? "GPS timed out. Move to an open area and check again."
-            : error?.message || "Could not verify your location.";
-      toast.error(message);
-    } finally {
-      setSourceGpsCheckBusy(false);
     }
   };
 
@@ -2021,49 +1911,22 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                   <p className="flex items-center gap-2 text-sm font-bold text-emerald-900"><Navigation className="h-4 w-4"/>Next Operation</p>
-                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination warehouse receipts are confirmed.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record physical arrival. Destination warehouse receipt is a separate action.":sourceCollectionPending&&canConfirmSourceCollection?"You are within "+(liveDistanceToSourceKm??0).toFixed(1)+" km of "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+". Confirm collection for the "+sourceCollectionOrders.length+" remaining assigned order(s).":activeOperationCollected.length?"Source collection is confirmed for "+activeOperationCollected.length+" order(s). Start the transfer to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next unfinished destination")+".":sourceCollectionPending?"Travel to "+(selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse")+(liveDistanceToSourceKm!==null?" · "+liveDistanceToSourceKm.toFixed(1)+" km away":". Live GPS is required")+". Confirm collection only after arriving at the source.":operationReceiptPendingCount>0?"Arrived at destination. Waiting for the destination warehouse to confirm receipt. The order remains visible until receipt is confirmed.":"Waiting for the next eligible transfer operation."}</p>
+                  <p className="mt-1 text-xs leading-5 text-emerald-900">{operationRouteComplete?"All destination warehouse receipts are confirmed.":activeOperationInTransit.length?"Continue to "+(activeOperationStop?.stop?.destinationWarehouseName||"the current destination")+" and record physical arrival. Destination warehouse receipt is a separate action.":activeOperationCollected.length?"Source collection is confirmed for "+activeOperationCollected.length+" order(s). Start the transfer to "+(activeOperationStop?.stop?.destinationWarehouseName||"the next unfinished destination")+".":sourceCollectionPending?"Travel to "+(selectedWarehouseRoute?.sourceWarehouseName|| (selectedSourceWarehouse?getWarehouseDisplayName(selectedSourceWarehouse,"source"):"the source warehouse"))+". After collecting the assigned orders, confirm source collection below.":operationReceiptPendingCount>0?"Arrived at destination. Waiting for the destination warehouse to confirm receipt. The order remains visible until receipt is confirmed.":"Waiting for the next eligible transfer operation."}</p>
                 </div>
                 <div className="space-y-2 border-t pt-3">
                   {activeOperationInTransit.length>0 ? (
                     <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
-                  ) : sourceCollectionPending && canConfirmSourceCollection ? (
-                    <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}><CheckCircle2 className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":collected_at_source")?"Confirming collection…":`Confirm Source Collection · ${sourceCollectionOrders.length} orders`}</Button>
                   ) : sourceCollectionPending ? (
-                    <div className="space-y-2">
-                      <Button className="w-full border border-emerald-300 bg-white py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" variant="outline"
-                        onClick={()=>{
-                          const point=getMapPointForWarehouse(selectedSourceWarehouse,"source");
-                          const url=point
-                            ? "https://www.google.com/maps/dir/?api=1&destination="+encodeURIComponent(point.lat+","+point.lng)+"&travelmode=driving"
-                            : "https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(getWarehouseDisplayName(selectedSourceWarehouse,"source"));
-                          window.open(url,"_blank","noopener,noreferrer");
-                          setSourceNavigationOpened(true);
-                        }}>
-                        <Navigation className="mr-2 h-5 w-5"/>{sourceNavigationOpened
-                          ? "Continue Navigation to Source · "+sourceCollectionOrders.length+" orders"
-                          : "Navigate to Source Warehouse · "+sourceCollectionOrders.length+" orders"}
-                      </Button>
-                      <p className="text-center text-[11px] text-slate-600">
-                        {canConfirmSourceCollection
-                          ? "Your precise GPS is within the source area. Confirm collection for the remaining orders."
-                          : sourceNavigationOpened
-                            ? "Navigation opened. Return to AgriConnect and check your precise device location before confirming collection. "+(liveDistanceToSourceKm!==null?liveDistanceToSourceKm.toFixed(1)+" km away.":"Waiting for a GPS fix.")
-                            : "Open driving directions. AgriConnect will continue checking your device location."}
-                      </p>
-                      {sourceNavigationOpened ? (
-                        <Button
-                          type="button"
-                          className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800"
-                          disabled={sourceGpsCheckBusy || !!warehouseBulkBusy}
-                          onClick={() => void verifyAndConfirmSourceCollection()}
-                        >
-                          <CheckCircle2 className="mr-2 h-5 w-5" />
-                          {sourceGpsCheckBusy
-                            ? "Checking GPS & confirming…"
-                            : "Check Location & Confirm Source Collection · " + sourceCollectionOrders.length + " orders"}
-                        </Button>
-                      ) : null}
-                    </div>
+                    <Button
+                      className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800"
+                      disabled={!!warehouseBulkBusy || sourceCollectionOrders.length === 0}
+                      onClick={() => void actOnWarehouseGroup(sourceCollectionOrders,"collected_at_source",selectedWarehouseRoute!.key)}
+                    >
+                      <CheckCircle2 className="mr-2 h-5 w-5"/>
+                      {warehouseBulkBusy.endsWith(":collected_at_source")
+                        ? "Confirming collection…"
+                        : `Confirm Source Collection · ${sourceCollectionOrders.length} orders`}
+                    </Button>
                   ) : activeOperationCollected.length>0 ? (
                     <Button className="w-full bg-emerald-700 py-5 text-base font-bold hover:bg-emerald-800" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationCollected,"started",selectedWarehouseRoute!.key)}><Navigation className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":started")?"Starting transfer…":`Start Transfer to Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationCollected.length} orders`}</Button>
                   ) : null}
