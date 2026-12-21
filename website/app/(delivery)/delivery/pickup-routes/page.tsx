@@ -2377,10 +2377,12 @@ export default function DeliveryPickupRoutesPage() {
                         <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
                         <p className="text-sm text-muted-foreground">Source warehouse: {transfer.sourceWarehouseName || "Source warehouse"}</p>
                         <p className="text-sm text-muted-foreground">Destination Local Hub: {transfer.localHubName || "Assigned local hub"}</p>
-                        <p className="text-sm text-muted-foreground">Quantity: {transfer.quantity ?? "See sealed manifest"} · Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>
+                        <p className="text-sm text-muted-foreground">Quantity: {transfer.quantity ?? "See sealed manifest"} · Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>{transfer.status==="assigned" && transfer.dispatchAuthorizationRequired && !transfer.dispatchAuthorizedAt && <p className="text-xs font-medium text-amber-700">The source warehouse must click Confirm &amp; Dispatch before you can start this trip.</p>}{transfer.dispatchAuthorizedAt && transfer.status==="assigned" && <p className="text-xs font-medium text-emerald-700">Warehouse dispatch confirmed. You can now start the transfer.</p>}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {transfer.status==="assigned"&&<Button onClick={()=>actOnHubTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>}
+                        {transfer.status==="assigned" && (transfer.dispatchAuthorizationRequired && !transfer.dispatchAuthorizedAt
+                          ? <Badge className="border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Awaiting warehouse dispatch confirmation</Badge>
+                          : <Button onClick={()=>actOnHubTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>)}
                         {["in_transit","started"].includes(String(transfer.status))&&<Button onClick={()=>actOnHubTransfer(transfer,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>Arrived at Local Hub</Button>}
                         {transfer.status==="arrived_at_hub"&&<Badge variant="outline">Waiting for hub receipt</Badge>}
                       </div>
