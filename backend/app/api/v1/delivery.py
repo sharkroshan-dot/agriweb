@@ -7119,6 +7119,8 @@ async def update_my_farmer_fulfillment_hub_transfer_status(
         ],
     })
     if warehouse_transfer:
+        if warehouse_transfer.get("dispatchAuthorizationRequired") and not warehouse_transfer.get("dispatchAuthorizedAt"):
+            raise HTTPException(status_code=409, detail="The source warehouse has not confirmed dispatch yet. Wait for the warehouse to press Confirm & Dispatch.")
         current = str(warehouse_transfer.get("status") or "").strip().lower()
         if transfer_status == "started":
             if current != "assigned":
