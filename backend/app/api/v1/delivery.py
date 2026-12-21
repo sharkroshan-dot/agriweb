@@ -6602,39 +6602,10 @@ async def update_my_farmer_fulfillment_warehouse_transfer_status(
         if transfer_status == "collected_at_source":
             if current_status != "assigned":
                 raise HTTPException(status_code=409, detail=f"Cannot confirm source collection from status {current_status}")
-            # A partner must be physically at the source warehouse before
-            # confirming collection. The frontend guard is only convenience;
-            # enforce the same rule on the server to prevent remote status changes.
-            source_id = str(warehouse_transfer.get("sourceWarehouseId") or warehouse_transfer.get("warehouseId") or "")
-            source_warehouse = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(source_id)}) if ObjectId.is_valid(source_id) else None
-            live_location = await MongoDB.get_collection("delivery_partner_live_locations").find_one({"partnerUserId": str(current_user["_id"])})
-            if source_warehouse:
-                source_location = source_warehouse.get("location") or source_warehouse.get("coordinates") or {}
-                source_coordinates = source_location.get("coordinates") if isinstance(source_location, dict) else source_location if isinstance(source_location, (list, tuple)) else None
-                source_lat = source_lon = None
-                if isinstance(source_coordinates, (list, tuple)) and len(source_coordinates) >= 2:
-                    source_lon, source_lat = float(source_coordinates[0]), float(source_coordinates[1])
-                if isinstance(source_location, dict):
-                    source_lat = source_location.get("lat") or source_location.get("latitude")
-                    source_lon = source_location.get("lng") or source_location.get("lon") or source_location.get("longitude")
-                if source_lat is None:
-                    source_lat = source_warehouse.get("latitude") or source_warehouse.get("lat")
-                if source_lon is None:
-                    source_lon = source_warehouse.get("longitude") or source_warehouse.get("lng") or source_warehouse.get("lon")
-                # If the warehouse has no registered coordinates, retain the
-                # existing manual confirmation flow; otherwise require fresh GPS.
-                if source_lat is not None and source_lon is not None:
-                    if not live_location or live_location.get("latitude") is None or live_location.get("longitude") is None:
-                        raise HTTPException(status_code=409, detail="Live GPS is required to confirm collection at the source warehouse.")
-                    updated_at = live_location.get("updatedAt")
-                    if not updated_at or (datetime.utcnow() - updated_at).total_seconds() > 180:
-                        raise HTTPException(status_code=409, detail="Your GPS location is stale. Refresh live location at the source warehouse and try again.")
-                    accuracy = live_location.get("accuracy")
-                    if accuracy is not None and float(accuracy) > 150:
-                        raise HTTPException(status_code=409, detail="GPS accuracy is too low to confirm source collection. Wait for a better GPS signal.")
-                    distance_km = _haversine_km(float(live_location["latitude"]), float(live_location["longitude"]), float(source_lat), float(source_lon))
-                    if distance_km is not None and distance_km > 2:
-                        raise HTTPException(status_code=409, detail=f"Travel to the source warehouse before confirming collection. Your current GPS position is {distance_km:.1f} km away.")
+            # Source collection is an explicit delivery-partner operation.
+            # GPS/location verification is intentionally not part of this
+            # confirmation step; the partner confirms the physical handover.
+            # Assignment ownership and the current status are still enforced.
             next_status, time_field = "collected_at_source", "sourceCollectedAt"
         elif transfer_status == "started":
             if current_status != "collected_at_source":
