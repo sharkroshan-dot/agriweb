@@ -8165,6 +8165,167 @@ async def assign_farmer_fulfillment_destination_pickup_team(
         logger.exception("Unable to notify partner about inter-district transfer")
     return {"success": True, "data": {"orderId": order_id, "orderNumber": display_number, "status": "assigned", "deliveryPartnerId": profile_id, "isEventOrder": bool(event_request)}, "message": "Approved pickup team assigned to destination transfer"}
 
+async def _sync_b2b_orders_after_destination_transfer_receipt(
+    order_id: str,
+    warehouse: Dict[str, Any],
+    transfer_record: Dict[str, Any],
+    current_user: Dict[str, Any],
+    received_at: datetime,
+) -> int:
+    """Move linked B2B order portions into the destination warehouse workflow.
+
+    Incoming Stock keeps the operational transfer and stock rows, while B2B
+    orders are stored in a separate collection. Synchronize that B2B document
+    after the destination explicitly confirms receipt so the B2B workspace
+    stops showing the historical inter-warehouse transfer stage.
+    """
+    warehouse_id = str(warehouse.get("_id") or "")
+    if not ObjectId.is_valid(warehouse_id) or not ObjectId.is_valid(order_id):
+        return 0
+    warehouse_refs = [ObjectId(warehouse_id), warehouse_id]
+    order_refs = [ObjectId(order_id), order_id]
+
+    incoming_collection = MongoDB.get_collection("incoming_stock")
+    incoming_rows = await incoming_collection.find({
+        "orderId": {"$in": order_refs},
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=1000)
+
+    b2b_order_ids = set()
+    explicit_id = transfer_record.get("b2bOrderId")
+    if explicit_id and ObjectId.is_valid(str(explicit_id)):
+        b2b_order_ids.add(str(explicit_id))
+    explicit_ids = transfer_record.get("b2bOrderIds") or []
+    if isinstance(explicit_ids, (list, tuple, set)):
+        b2b_order_ids.update(str(value) for value in explicit_ids if ObjectId.is_valid(str(value)))
+    for row in incoming_rows:
+        candidate = str(row.get("b2bOrderId") or row.get("b2b_order_id") or "").strip()
+        if ObjectId.is_valid(candidate):
+            b2b_order_ids.add(candidate)
+
+    # Some B2B transfer manifests use the B2B order ID directly as orderId.
+    b2b_orders = MongoDB.get_collection("b2b_orders")
+    direct_order = await b2b_orders.find_one({
+        "_id": ObjectId(order_id),
+        "deletedAt": None,
+    })
+    if direct_order:
+        b2b_order_ids.add(order_id)
+
+    if not b2b_order_ids:
+        return 0
+
+    destination_name = (
+        warehouse.get("name") or warehouse.get("warehouseName") or "Destination Warehouse"
+    )
+    source_id = str(
+        transfer_record.get("sourceWarehouseId")
+        or transfer_record.get("warehouseId")
+        or ""
+    )
+    changed = 0
+    for b2b_order_id in sorted(b2b_order_ids):
+        if not ObjectId.is_valid(b2b_order_id):
+            continue
+        b2b_order = await b2b_orders.find_one({
+            "_id": ObjectId(b2b_order_id),
+            "deletedAt": None,
+        })
+        if not b2b_order:
+            continue
+
+        existing_destination = str(b2b_order.get("destinationWarehouseId") or "")
+        if existing_destination and existing_destination != warehouse_id:
+            # Never move a B2B order to a warehouse other than the destination
+            # recorded on that order.
+            continue
+
+        current_status = str(b2b_order.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if current_status in {"delivered", "completed", "cancelled", "canceled", "refunded", "in_transit"}:
+            # "in_transit" is the final-mile delivery state in B2B, not the
+            # inter-warehouse transfer state. Do not roll it backwards.
+            continue
+        if current_status not in {
+            "ready_for_pickup", "picked_up", "warehouse_received",
+            "transfer_in_transit", "destination_warehouse_received",
+        }:
+            continue
+
+        linked_rows = [
+            row for row in incoming_rows
+            if str(row.get("b2bOrderId") or row.get("b2b_order_id") or "").strip() == b2b_order_id
+        ]
+        quality_values = [
+            str(
+                row.get("qualityCheck") or row.get("warehouseQualityCheck")
+                or row.get("qualityStatus") or row.get("inspectionStatus") or ""
+            ).strip().lower()
+            for row in linked_rows
+        ]
+        explicit_quality = [value for value in quality_values if value]
+        quality_failed = any(value in {"failed", "fail", "rejected"} for value in explicit_quality)
+        quality_passed = bool(linked_rows) and all(
+            value in {"passed", "pass", "approved", "accepted", "good", "ok"}
+            or (
+                not value
+                and (
+                    row.get("qualityCheckRequired") is False
+                    or str(row.get("sourceMode") or "").strip().lower() == "warehouse_to_warehouse_transfer"
+                )
+            )
+            for row in linked_rows
+        )
+
+        update_data: Dict[str, Any] = {
+            "status": "destination_warehouse_received",
+            "destinationWarehouseId": ObjectId(warehouse_id),
+            "destinationWarehouseName": destination_name,
+            "currentWarehouseId": ObjectId(warehouse_id),
+            "currentWarehouseName": destination_name,
+            "currentWarehouseRole": "destination",
+            "destinationWarehouseReceivedAt": received_at,
+            "destinationReceivedAt": received_at,
+            "destinationReceivedBy": str(current_user.get("_id") or ""),
+            "transferStatus": "destination_warehouse_received",
+            "warehouseFulfillmentStage": "destination_warehouse_received",
+            "updatedAt": received_at,
+        }
+        if source_id and not b2b_order.get("sourceWarehouseId"):
+            update_data["sourceWarehouseId"] = ObjectId(source_id) if ObjectId.is_valid(source_id) else source_id
+        if quality_failed:
+            update_data["destinationQualityCheck"] = "failed"
+        elif quality_passed:
+            update_data["destinationQualityCheck"] = "passed"
+
+        history = list(b2b_order.get("statusHistory") or [])
+        if not any(
+            isinstance(event, dict)
+            and event.get("action") == "destination_warehouse_received"
+            for event in history
+        ):
+            history.append({
+                "status": "destination_warehouse_received",
+                "previousStatus": b2b_order.get("status"),
+                "action": "destination_warehouse_received",
+                "title": "B2B order received at destination warehouse",
+                "actorRole": str(current_user.get("role") or "warehouse"),
+                "actorId": str(current_user.get("_id") or ""),
+                "details": "Destination warehouse confirmed receipt of the inter-warehouse transfer. The order is now in the destination warehouse's fulfillment workflow.",
+                "timestamp": received_at,
+            })
+            update_data["statusHistory"] = history
+
+        result = await b2b_orders.update_one(
+            {"_id": ObjectId(b2b_order_id), "deletedAt": None},
+            {"$set": update_data},
+        )
+        if result.modified_count:
+            changed += 1
+
+    return changed
+
+
 @router.post("/me/warehouse-fulfillment-transfers/{order_id}/receive-at-destination")
 @router.post("/me/farmer-fulfillment/{order_id}/receive-at-destination")
 async def receive_farmer_fulfillment_at_destination(
@@ -8266,6 +8427,9 @@ async def receive_farmer_fulfillment_at_destination(
                     "updatedAt": now,
                 }},
             )
+        await _sync_b2b_orders_after_destination_transfer_receipt(
+            order_id, warehouse, warehouse_transfer, current_user, now
+        )
         await order_repository.append_tracking_event(
             order_id, "destination_warehouse_received", "Order received at destination warehouse",
             "The destination warehouse confirmed physical receipt of the warehouse-fulfilled transfer.",
@@ -8370,6 +8534,9 @@ async def receive_farmer_fulfillment_at_destination(
                 "updatedAt": now,
             }},
         )
+    await _sync_b2b_orders_after_destination_transfer_receipt(
+        order_id, warehouse, leg, current_user, now
+    )
     await order_repository.append_tracking_event(
         order_id, "destination_warehouse_received", "Order received at destination warehouse",
         "The destination warehouse confirmed physical receipt of the sealed farmer-packed order.",
