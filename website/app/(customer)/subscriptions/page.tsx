@@ -153,6 +153,7 @@ export default function CustomerSubscriptionsPage() {
   const [customAddressId, setCustomAddressId] = useState("");
   const [customDeliveryCity, setCustomDeliveryCity] = useState("");
   const [preferSameFarmers, setPreferSameFarmers] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<{ id: string; name: string } | null>(null);
 
   const { data: plansData, isLoading: plansLoading, isError: plansError } = useQuery({
     queryKey: ["availableBasketPlans"],
@@ -222,9 +223,10 @@ export default function CustomerSubscriptionsPage() {
   const manageMutation = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "pause" | "resume" | "cancel" }) =>
       api.post(`/subscriptions/${id}/${action}`),
-    onSuccess: () => {
+    onSuccess: (_data: any, variables: { id: string; action: "pause" | "resume" | "cancel" }) => {
       queryClient.invalidateQueries({ queryKey: ["customerSubscriptions"] });
-      toast.success("Basket updated");
+      if (variables.action === "cancel") setCancelTarget(null);
+      toast.success(variables.action === "cancel" ? "Basket subscription cancelled" : variables.action === "pause" ? "Basket paused" : "Basket resumed");
     },
     onError: (err: any) => toast.error(err?.message || "Failed to update basket"),
   });
@@ -574,7 +576,7 @@ export default function CustomerSubscriptionsPage() {
                     <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
                       <div className="min-w-[130px]">
                         <p className="flex items-center gap-2 text-xs text-slate-500"><CalendarDays className="h-4 w-4 text-emerald-700" />Next Delivery</p>
-                        <p className="pl-6 text-sm font-semibold text-slate-800">{subscription.nextDelivery ? new Date(subscription.nextDelivery).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "To be scheduled"}</p>
+                        <p className="pl-6 text-sm font-semibold text-slate-800">{paused ? "No upcoming delivery" : cancelled ? "Subscription cancelled" : subscription.nextDelivery ? new Date(subscription.nextDelivery).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "To be scheduled"}</p>
                       </div>
                       <div className="min-w-[120px]">
                         <p className="flex items-center gap-2 text-xs text-slate-500"><Truck className="h-4 w-4 text-emerald-700" />Delivery Day</p>
@@ -633,7 +635,7 @@ export default function CustomerSubscriptionsPage() {
                         </details>
                       )}
                       {!cancelled && <Button size="sm" variant="outline" className="rounded-xl" disabled={manageMutation.isPending} onClick={() => manageMutation.mutate({ id: subscription.id, action: paused ? "resume" : "pause" })}>{paused ? <Play className="mr-1 h-3.5 w-3.5" /> : <Pause className="mr-1 h-3.5 w-3.5" />}{paused ? "Resume" : "Pause"}</Button>}
-                      {!cancelled && <Button size="sm" variant="outline" className="rounded-xl border-red-200 text-red-600 hover:bg-red-50" disabled={manageMutation.isPending} onClick={() => manageMutation.mutate({ id: subscription.id, action: "cancel" })}><Trash2 className="mr-1 h-3.5 w-3.5" />Cancel</Button>}
+                      {!cancelled && <Button size="sm" variant="outline" className="rounded-xl border-red-200 text-red-600 hover:bg-red-50" disabled={manageMutation.isPending} onClick={() => setCancelTarget({ id: subscription.id, name: subscription.planName || "Farm Basket" })}><Trash2 className="mr-1 h-3.5 w-3.5" />Cancel</Button>}
                     </div>
                   </CardContent>
                 </Card>
@@ -672,6 +674,50 @@ export default function CustomerSubscriptionsPage() {
             ))}
           </div>
         </section>
+      )}
+
+      {cancelTarget && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-basket-title"
+            aria-describedby="cancel-basket-description"
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600">
+                <Trash2 className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h2 id="cancel-basket-title" className="text-lg font-bold text-slate-950">Cancel this basket subscription?</h2>
+                <p className="mt-1 text-sm font-semibold text-slate-700">{cancelTarget.name}</p>
+              </div>
+            </div>
+            <p id="cancel-basket-description" className="mt-4 text-sm leading-6 text-slate-600">
+              Future recurring baskets will stop being generated. Existing orders will be handled according to their current fulfillment and payment status. A custom-basket fulfillment whose stock has already been reserved will continue.
+            </p>
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={manageMutation.isPending}
+                onClick={() => setCancelTarget(null)}
+              >
+                Keep Subscription
+              </Button>
+              <Button
+                type="button"
+                className="bg-red-600 text-white hover:bg-red-700"
+                disabled={manageMutation.isPending}
+                onClick={() => manageMutation.mutate({ id: cancelTarget.id, action: "cancel" })}
+              >
+                {manageMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+                Confirm Cancellation
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       <div className="overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-green-50 to-lime-50 px-5 py-5 sm:px-7">
