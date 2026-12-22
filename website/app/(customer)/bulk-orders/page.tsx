@@ -19,7 +19,6 @@ import {
   PackageCheck,
   Search,
   RotateCcw,
-  Building2,
   Gift,
   Landmark,
   BriefcaseBusiness,
@@ -259,6 +258,11 @@ export default function CustomerBulkOrdersPage() {
   const requests = allRequests.filter((request: any) => request.purchaseMode !== "family_weekly");
   const orders = ordersData?.data?.orders || [];
 
+  const requestById = useMemo(
+    () => new Map(requests.map((request: any) => [String(request.id), request])),
+    [requests],
+  );
+
   const filteredRequests = useMemo(() => requests.filter((request: any) => {
     const matchesSearch = !search.trim() || recordSearchText(request).includes(search.trim().toLowerCase());
     return matchesSearch && matchesEventType(request, eventType) &&
@@ -267,17 +271,25 @@ export default function CustomerBulkOrdersPage() {
   }), [requests, search, eventType, statusFilter, dateRange]);
 
   const filteredOrders = useMemo(() => orders.filter((order: any) => {
-    const matchesSearch = !search.trim() || recordSearchText(order, true).includes(search.trim().toLowerCase());
-    return matchesSearch && matchesEventType(order, eventType) &&
+    const parentRequest = requestById.get(String(order.requestId));
+    const searchableOrder = {
+      ...parentRequest,
+      ...order,
+      purpose: order.purpose || parentRequest?.purpose,
+      buyerCategory: order.buyerCategory || parentRequest?.buyerCategory,
+      requestType: order.requestType || parentRequest?.requestType,
+      requestNumber: order.requestNumber || parentRequest?.requestNumber,
+    };
+    const matchesSearch = !search.trim() || recordSearchText(searchableOrder, true).includes(search.trim().toLowerCase());
+    return matchesSearch && matchesEventType(searchableOrder, eventType) &&
       (statusFilter === "all" || normalized(order.status) === statusFilter) &&
       matchesDateRange(order, dateRange);
-  }), [orders, search, eventType, statusFilter, dateRange]);
+  }), [orders, requestById, search, eventType, statusFilter, dateRange]);
 
   const pendingRequests = requests.filter((request: any) => ["open", "offers_received"].includes(normalized(request.status))).length;
   const awardedRequests = requests.filter((request: any) => normalized(request.status) === "awarded").length;
   const inFulfillmentOrders = orders.filter((order: any) => ["confirmed", "preparing", "picked_up", "out_for_delivery"].includes(normalized(order.status))).length;
   const deliveredOrders = orders.filter((order: any) => normalized(order.status) === "delivered").length;
-  const isLoading = requestsLoading || ordersLoading;
   const activeRows = tab === "requests" ? filteredRequests : filteredOrders;
   const activeLoading = tab === "requests" ? requestsLoading : ordersLoading;
 
@@ -448,9 +460,15 @@ export default function CustomerBulkOrdersPage() {
                 <div className="flex min-w-0 items-start gap-3">
                   <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><Truck className="h-5 w-5" /></span>
                   <div className="min-w-0 space-y-1">
-                    <Badge variant="outline" className="w-fit border-blue-200 bg-blue-50 text-blue-700">Bulk Order</Badge>
+                    <RequestTypePill record={{
+                      ...requestById.get(String(o.requestId)),
+                      ...o,
+                      purpose: o.purpose || requestById.get(String(o.requestId))?.purpose,
+                      buyerCategory: o.buyerCategory || requestById.get(String(o.requestId))?.buyerCategory,
+                      requestType: o.requestType || requestById.get(String(o.requestId))?.requestType,
+                    }} />
                     <p className="truncate text-sm font-bold text-slate-950">{o.orderNumber || "Bulk order"}</p>
-                    <p className="text-sm font-medium text-slate-700">{o.purpose || "Bulk purchase"}</p>
+                    <p className="text-sm font-medium text-slate-700">{o.purpose || requestById.get(String(o.requestId))?.purpose || "Bulk purchase"}</p>
                   </div>
                 </div>
                 <div className="space-y-1 text-xs text-slate-600">
