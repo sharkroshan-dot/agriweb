@@ -93,6 +93,7 @@ export default function ColdStoragePage() {
   const [inspection, setInspection] = useState({ inspectionStatus: "approved", condition: "losing_freshness", inspectionNotes: "" });
   const [actionForm, setActionForm] = useState({ quantity: "", notes: "", destination: "Fulfillment & Dispatch" });
   const [errorMessage, setErrorMessage] = useState("");
+  const [linkProductId, setLinkProductId] = useState("");
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["warehouseColdStorage"],
@@ -135,7 +136,7 @@ export default function ColdStoragePage() {
     mutationFn: ({ id, payload }: { id: string; payload: Record<string, any> }) => api.patch(`/warehouse/me/cold-storage/${id}`, payload),
     onSuccess: (result: any) => {
       const updated = result?.data || result;
-      if (updated?.id) setSelected(updated);
+      if (updated?.id) { setSelected(updated); setLinkProductId(""); }
       setMode(null); setErrorMessage(""); void refresh();
     },
     onError: (error: any) => setErrorMessage(error?.message || "Could not update this cold-storage entry."),
@@ -288,7 +289,7 @@ export default function ColdStoragePage() {
                         <td className="px-4 py-4"><div className="inline-flex rounded-md border border-emerald-100 bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-800">{item.storageCode || id.slice(-8).toUpperCase()}</div><div className="mt-1 text-xs text-slate-500">{displayDate(item.addedDate || item.createdAt)}</div></td>
                         <td className="px-4 py-4"><div className="font-semibold text-slate-900">{item.productName || item.productId || "Product not named"}</div><div className="mt-1 text-xs text-slate-600">Farmer: {item.farmerName || "Not entered"}</div><div className="text-xs text-slate-600">Order: {item.orderId || "Not linked"}</div>{item.orderItemId ? <div className="text-xs text-slate-500">Order line: {item.orderItemId}</div> : null}{item.lotNumber ? <div className="text-xs text-slate-500">Lot: {item.lotNumber}</div> : null}</td>
                         <td className="px-4 py-4 font-semibold text-slate-900">{numberValue(item.quantity).toLocaleString("en-IN", { maximumFractionDigits: 2 })} {item.unit || "kg"}</td>
-                        <td className="px-4 py-4"><div className="font-medium capitalize text-slate-800">{String(item.storageType || "chilled").replaceAll("_", " ")}</div><div className="mt-1 text-xs text-slate-600">{item.temperature != null ? <><Thermometer className="mr-1 inline h-3 w-3" />{item.temperature}°C</> : "Temperature not recorded"}</div><div className="text-xs text-slate-500">{item.chamber || "Chamber not set"}{item.storageLocation ? " · " + item.storageLocation : ""}</div></td>
+                        <td className="px-4 py-4"><div className="font-medium capitalize text-slate-800">{String(item.storageType || "chilled").replace(/_/g, " ")}</div><div className="mt-1 text-xs text-slate-600">{item.temperature != null ? <><Thermometer className="mr-1 inline h-3 w-3" />{item.temperature}°C</> : "Temperature not recorded"}</div><div className="text-xs text-slate-500">{item.chamber || "Chamber not set"}{item.storageLocation ? " · " + item.storageLocation : ""}</div></td>
                         <td className="px-4 py-4"><span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{conditionLabels[item.condition] || item.condition || "Not recorded"}</span>{item.conditionNotes ? <div className="mt-1 max-w-40 truncate text-xs text-slate-500">{item.conditionNotes}</div> : null}</td>
                         <td className="px-4 py-4"><span className={"inline-flex rounded-full border px-2 py-1 text-xs font-semibold " + statusPill(itemStatus)}>{statusLabels[itemStatus] || itemStatus}</span><div className="mt-1 text-xs text-slate-500">{inspectionPending && itemStatus === "in_storage" ? "Needs inspection" : item.inspectionStatus === "approved" ? "Inspection approved" : item.inspectionStatus || "Pending"}</div></td>
                         <td className="px-4 py-4"><div className="flex items-center gap-1.5">
@@ -319,7 +320,7 @@ export default function ColdStoragePage() {
                 ["Order line", selected.orderItemId || "—"],
                 ["Lot number", selected.lotNumber || "—"],
                 ["Stored quantity", numberValue(selected.quantity) + " " + (selected.unit || "kg")],
-                ["Storage", String(selected.storageType || "chilled").replaceAll("_", " ")],
+                ["Storage", String(selected.storageType || "chilled").replace(/_/g, " ")],
                 ["Temperature", selected.temperature != null ? selected.temperature + "°C" : "—"],
                 ["Location", [selected.chamber, selected.storageLocation].filter(Boolean).join(" · ") || "—"],
                 ["Condition", conditionLabels[selected.condition] || selected.condition || "—"],
@@ -327,6 +328,12 @@ export default function ColdStoragePage() {
                 ["Next inspection", displayDate(selected.reviewDate)],
                 ["Expected expiry", displayDate(selected.expectedExpiry)],
               ].map(([label, value]) => <div key={label} className="flex items-start justify-between gap-3 text-sm"><span className="text-slate-500">{label}</span><span className="max-w-[58%] break-words text-right font-medium text-slate-800">{value}</span></div>)}
+              {selected.inventoryHoldApplied !== true && selectedStatus === "in_storage" ? <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+                <div className="text-sm font-semibold text-amber-900">Link to warehouse inventory</div>
+                <p className="text-xs text-amber-800">Enter the catalogue product ID to match this entry with an existing stock row. The system will hold the full remaining quantity from normal picking.</p>
+                <input value={linkProductId} onChange={(event) => setLinkProductId(event.target.value)} className={inputClass} placeholder="Catalogue product ID" />
+                <button type="button" disabled={!linkProductId.trim() || updateMutation.isPending} onClick={() => updateMutation.mutate({ id: String(selected.id || selected._id), payload: { productId: linkProductId.trim() } })} className={secondaryButton + " w-full border-amber-300 text-amber-900"}><Package className="h-4 w-4" /> Link & Hold Stock</button>
+              </div> : null}
               <div className="border-t border-slate-100 pt-3">
                 <div className="mb-2 text-xs text-slate-500">Inspection status</div>
                 <span className={"inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold " + statusPill(selected.inspectionStatus === "approved" ? "in_storage" : "needs_inspection")}>{selected.inspectionStatus || "pending"}</span>
@@ -359,9 +366,9 @@ export default function ColdStoragePage() {
                 <div><h3 className="mb-3 text-sm font-semibold text-slate-900">1. Product and source identification</h3><div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Product name *"><input required value={form.productName} onChange={(e) => setForm({ ...form, productName: e.target.value })} className={inputClass} placeholder="e.g. Tomato" /></Field>
                   <Field label="Product / catalogue ID" hint="Optional; enter when known"><input value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })} className={inputClass} placeholder="Product ID" /></Field>
-                  <Field label="Farmer name"><input value={form.farmerName} onChange={(e) => setForm({ ...form, farmerName: e.target.value })} className={inputClass} placeholder="Farmer / supplier name" /></Field>
+                  <Field label="Farmer name *"><input required value={form.farmerName} onChange={(e) => setForm({ ...form, farmerName: e.target.value })} className={inputClass} placeholder="Farmer / supplier name" /></Field>
                   <Field label="Farmer ID" hint="Optional reference"><input value={form.farmerId} onChange={(e) => setForm({ ...form, farmerId: e.target.value })} className={inputClass} placeholder="Farmer ID" /></Field>
-                  <Field label="Source order ID"><input value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })} className={inputClass} placeholder="e.g. ORD-20261222-001" /></Field>
+                  <Field label="Source order / reference ID *" hint="Use the exact order number. For unlinked goods, enter a unique MANUAL- reference."><input required minLength={4} value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })} className={inputClass} placeholder="e.g. ORD-20261222-001 or MANUAL-001" /></Field>
                   <Field label="Order line / item ID" hint="Important when one order has multiple products"><input value={form.orderItemId} onChange={(e) => setForm({ ...form, orderItemId: e.target.value })} className={inputClass} placeholder="Order item reference" /></Field>
                   <Field label="Variant / grade"><input value={form.variantName} onChange={(e) => setForm({ ...form, variantName: e.target.value })} className={inputClass} placeholder="e.g. Grade A / medium" /></Field>
                   <Field label="Lot / batch number"><input value={form.lotNumber} onChange={(e) => setForm({ ...form, lotNumber: e.target.value })} className={inputClass} placeholder="Existing lot number, if available" /></Field>
