@@ -897,8 +897,51 @@ def _distance_for_farmer(request: dict, farmer: dict) -> float:
 
 
 async def _event_candidates(request: dict) -> dict:
-    """Build a product-by-product nearby sourcing plan from live farmer inventory."""
+    """Build a product-by-product sourcing plan, optionally retaining prior weekly farmers."""
     farmers = await farmer_repository.find_many({"deletedAt": None}, limit=1000)
+
+    prefer_same_farmers = bool(request.get("preferSameFarmers"))
+    previous_farmers_by_product = {}
+    previous_request = None
+    if (
+        prefer_same_farmers
+        and request.get("isRecurringBasketOrder")
+        and request.get("subscriptionId")
+    ):
+        try:
+            bulk_requests = MongoDB.get_collection("bulk_requests")
+            previous_query = {
+                "subscriptionId": request.get("subscriptionId"),
+                "isRecurringBasketOrder": True,
+                "eventSourcingStatus": "confirmed",
+            }
+            current_delivery_date = request.get("subscriptionDeliveryDate")
+            if current_delivery_date:
+                previous_query["subscriptionDeliveryDate"] = {"$lt": current_delivery_date}
+            previous_request = await bulk_requests.find_one(
+                previous_query,
+                sort=[("subscriptionDeliveryDate", -1)],
+            )
+            if previous_request:
+                previous_rows = await event_fulfillment_repo.find_many({
+                    "requestId": previous_request["_id"],
+                    "deletedAt": None,
+                }, limit=500)
+                for previous_row in previous_rows:
+                    if str(previous_row.get("status") or "") in ("cancelled", "warehouse_rejected"):
+                        continue
+                    product_key = BulkOrderService._normalize(previous_row.get("productName"))
+                    farmer_id = str(previous_row.get("farmerId") or "")
+                    if product_key and farmer_id:
+                        previous_farmers_by_product.setdefault(product_key, set()).add(farmer_id)
+        except Exception as exc:
+            logger.warning(
+                "Could not load previous weekly basket farmer preferences for request %s: %s",
+                request.get("requestNumber") or request.get("_id"),
+                exc,
+            )
+            previous_farmers_by_product = {}
+
     deadline = _event_deadline(request)
     hours_left = None
     if deadline:
@@ -938,6 +981,7 @@ async def _event_candidates(request: dict) -> dict:
                 else:
                     score = distance_score * 0.35 + min(coverage, 100.0) * 0.35 + (rating / 5.0) * 100 * 0.20 + (100.0 if available >= required else 50.0) * 0.10
 
+                preferred_from_previous_week = str(farmer_id) in previous_farmers_by_product.get(name, set())
                 candidates.append({
                     "farmerId": str(farmer_id),
                     "farmName": farmer.get("farmName") or farmer.get("name") or "Farmer",
@@ -947,9 +991,16 @@ async def _event_candidates(request: dict) -> dict:
                     "distanceKm": distance,
                     "rating": rating,
                     "score": round(score, 1),
+                    "preferredFromPreviousWeek": preferred_from_previous_week,
                 })
 
-        candidates.sort(key=lambda x: (x["score"], -x["distanceKm"]), reverse=True)
+        # Previous confirmed suppliers are tried first when they still have
+        # matching live stock. Other eligible farmers automatically cover any
+        # remaining quantity.
+        candidates.sort(
+            key=lambda x: (bool(x.get("preferredFromPreviousWeek")), x["score"], -x["distanceKm"]),
+            reverse=True,
+        )
         remaining = required
         selected = []
         for candidate in candidates:
@@ -980,10 +1031,18 @@ async def _event_candidates(request: dict) -> dict:
                 "shortageKg": round(remaining, 2),
             })
 
+    preferred_farmer_count = len({
+        farmer_id
+        for farmer_ids in previous_farmers_by_product.values()
+        for farmer_id in farmer_ids
+    })
     return {
         "urgent": urgent,
         "hoursUntilDelivery": hours_left,
-        "searchStrategy": "nearby_first" if urgent else "balanced",
+        "searchStrategy": "same_farmers_first" if prefer_same_farmers else ("nearby_first" if urgent else "balanced"),
+        "preferSameFarmers": prefer_same_farmers,
+        "previousCycleFound": previous_request is not None,
+        "preferredFarmerCount": preferred_farmer_count,
         "plan": plan,
         "missing": missing,
         "canFulfill": len(missing) == 0,
