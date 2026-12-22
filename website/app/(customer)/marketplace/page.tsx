@@ -37,7 +37,7 @@ function MarketplaceInner() {
   };
 
   const productsQuery=usePersistentQuery({
-    queryKey:["unified-marketplace",scope,place,radius,coords,category,params.search||"",params.sortBy||"",params.minPrice||"",params.maxPrice||""],
+    queryKey:["unified-marketplace-stock-v2",scope,place,radius,coords,category,params.search||"",params.sortBy||"",params.minPrice||"",params.maxPrice||""],
     enabled:scope!=="state"||!!place.state,
     queryFn:()=>{
       // Always use the product search endpoint: it enriches each result with

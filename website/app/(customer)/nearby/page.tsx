@@ -121,7 +121,7 @@ function NearbyInner() {
   // kept out of the URL (they are not a shareable view state).
   const productsQuery = usePersistentQuery({
     enabled: tab === "nearby",
-    queryKey: ["nearby", "products", tab, radius, sortBy, place, coords],
+    queryKey: ["nearby", "products", "stock-v2", tab, radius, sortBy, place, coords],
     queryFn: () => {
       if (tab === "nearby" && coords) {
         return api.get("/products/search", {
