@@ -297,6 +297,7 @@ export default function CustomerSubscriptionsPage() {
             <div className="absolute inset-0 bg-gradient-to-r from-emerald-50/30 via-transparent to-transparent" />
           </div>
         </div>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-100 bg-white p-4 shadow-sm">
         <div>
           <h2 className="font-bold text-slate-900">Build My Own Weekly Basket</h2>
