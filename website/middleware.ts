@@ -16,7 +16,7 @@ const ROLE_PROTECTED_PREFIXES: Record<string, string> = {
 const CUSTOMER_ONLY_PREFIXES = [
   "/cart", "/checkout", "/orders", "/profile", "/reviews", "/wallet",
   "/refunds", "/subscriptions", "/agripoints", "/alerts", "/pickups",
-  "/my-deliveries", "/delivery-slots", "/bulk-orders", "/coupons",
+  "/my-deliveries", "/delivery-slots", "/bulk-orders",
   "/wishlist", "/harvests", "/payments",
 ];
 
