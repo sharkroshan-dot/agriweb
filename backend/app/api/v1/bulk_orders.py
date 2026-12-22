@@ -847,6 +847,10 @@ class EventSourceConfirm(BaseModel):
 
 class EventFulfillmentStatusUpdate(BaseModel):
     status: str
+    packedQuantityKg: Optional[float] = Field(None, gt=0)
+    qualityCheck: Optional[str] = None
+    qualityNotes: Optional[str] = None
+    qualityChecklist: Optional[dict] = None
 
 
 def _event_deadline(request: dict) -> Optional[datetime]:
@@ -2367,6 +2371,40 @@ async def update_event_fulfillment_status(
     if new_status not in allowed:
         raise HTTPException(status_code=400, detail="Invalid event fulfillment status")
 
+    # Farmer event packing must follow the complete sequence. A client cannot
+    # skip packing or quality inspection by submitting a later status directly.
+    if new_status == "packing" and current != "accepted":
+        raise HTTPException(status_code=409, detail="Confirm the event product portion before starting packing.")
+    if new_status == "packed":
+        if current != "packing":
+            raise HTTPException(status_code=409, detail="Start packing before completing packing and quality check.")
+        if data.packedQuantityKg is None:
+            raise HTTPException(status_code=422, detail="Enter the actual packed quantity before completing packing.")
+        allocated_quantity = float(fulfillment.get("allocatedQuantityKg") or 0)
+        if abs(float(data.packedQuantityKg) - allocated_quantity) > 0.01:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Packed quantity must match the allocated quantity of {allocated_quantity:g} kg. Resolve the quantity difference before pickup.",
+            )
+        required_checks = ("freshness", "sorting", "packaging")
+        checklist = data.qualityChecklist or {}
+        if any(checklist.get(key) is not True for key in required_checks):
+            raise HTTPException(status_code=409, detail="Complete freshness, sorting and packaging checks before approving farmer quality.")
+        if str(data.qualityCheck or "").strip().lower() != "passed":
+            raise HTTPException(status_code=409, detail="Farmer quality check must pass before marking the portion packed.")
+    if new_status == "ready_for_collection":
+        if current != "packed":
+            raise HTTPException(status_code=409, detail="Complete packing and pass the farmer quality check before marking this portion ready for pickup.")
+        allocated_quantity = float(fulfillment.get("allocatedQuantityKg") or 0)
+        packed_quantity = float(fulfillment.get("packedQuantityKg") or 0)
+        stored_checklist = fulfillment.get("qualityChecklist") or {}
+        if (
+            str(fulfillment.get("qualityCheck") or "").strip().lower() != "passed"
+            or abs(packed_quantity - allocated_quantity) > 0.01
+            or any(stored_checklist.get(key) is not True for key in ("freshness", "sorting", "packaging"))
+        ):
+            raise HTTPException(status_code=409, detail="Packing quantity and farmer quality approval must be recorded before pickup.")
+    
     # Keep farm-side milestones restricted to the assigned farmer. A warehouse
     # must not be able to accept or mark packing complete on the farmer's behalf.
     farmer_stage = new_status in ("accepted", "packing", "packed", "ready_for_collection", "cancelled")
@@ -2499,6 +2537,14 @@ async def update_event_fulfillment_status(
     await event_fulfillment_repo.update({"_id": fulfillment["_id"]}, {
         "status": new_status,
         "updatedAt": datetime.utcnow(),
+        **({"packingStartedAt": datetime.utcnow()} if new_status == "packing" else {}),
+        **({
+            "packedQuantityKg": float(data.packedQuantityKg),
+            "qualityCheck": "passed",
+            "qualityNotes": data.qualityNotes,
+            "qualityChecklist": data.qualityChecklist,
+            "packedAt": datetime.utcnow(),
+        } if new_status == "packed" else {}),
         **({"inventoryReservedAt": fulfillment.get("inventoryReservedAt")} if fulfillment.get("inventoryReservedAt") else {}),
         **({"inventoryFinalizedAt": datetime.utcnow()} if new_status == "stored" and fulfillment.get("inventoryReservedAt") and not fulfillment.get("inventoryFinalizedAt") else {}),
         **({"inventoryReservedAt": None} if new_status in ("cancelled", "warehouse_rejected") else {}),
