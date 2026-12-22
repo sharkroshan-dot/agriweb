@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   MapPin,
   Star,
@@ -80,6 +81,7 @@ function farmerNameOf(product: any) {
 }
 
 function NearbyInner() {
+  const router = useRouter();
   const { params, update } = usePageParams();
   const addItem = useCartStore((s) => s.addItem);
 
@@ -457,11 +459,19 @@ function NearbyInner() {
                       <Button
                         className="rounded-full"
                         size="sm"
-                        disabled={!product.stockAvailabilityKnown || Number(product.availableQuantity) < 1}
-                        onClick={() => handleAddToCart(product)}
+                        disabled={!product.stockAvailabilityKnown}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (Number(product.availableQuantity) < 1) {
+                            router.push(`/product/${product.id}`);
+                            return;
+                          }
+                          handleAddToCart(product);
+                        }}
                       >
                         <ShoppingCart className="mr-1.5 h-4 w-4" />
-                        {!product.stockAvailabilityKnown ? "Checking…" : Number(product.availableQuantity) < 1 ? "Out of Stock" : "Add"}
+                        {!product.stockAvailabilityKnown ? "Checking…" : Number(product.availableQuantity) < 1 ? "Notify Me" : "Add"}
                       </Button>
                     </div>
                   </CardContent>

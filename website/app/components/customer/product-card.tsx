@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Heart, MapPin, Package, ShoppingCart, Star, XCircle } from "lucide-react";
 import { Button } from "../ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "../ui/card";
@@ -17,6 +18,7 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product, compact = false, list = false }: ProductCardProps) {
+	const router = useRouter();
 	const addItem = useCartStore((s: any) => s.addItem);
 	const { isWishlisted, toggle } = useWishlist();
 	const productId = product.id || product._id;
@@ -74,6 +76,19 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 		toast.success(`${product.name} added to cart!`);
 	};
 
+	const handleStockAction = (e: React.MouseEvent) => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (!hasStockValue) return;
+		if (!isAvailable) {
+			// Open product details where the customer can subscribe to the
+			// existing back-in-stock notification.
+			router.push(`/product/${productId}`);
+			return;
+		}
+		handleAddToCart(e);
+	};
+
 	const handleWishlist = (e: React.MouseEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
@@ -110,8 +125,8 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 					</div>
 					<div className="flex shrink-0 items-center justify-between gap-4 sm:flex-col sm:items-end">
 						<div className="text-right"><p className="text-lg font-bold text-emerald-700">{formatPrice(product.price) ?? "N/A"}</p><p className="text-xs text-slate-500">per {product.unit || "kg"}</p></div>
-						<Button size="sm" className="rounded-full bg-emerald-700 hover:bg-emerald-800" onClick={handleAddToCart} disabled={!isAvailable}>
-							<ShoppingCart className="mr-1.5 h-4 w-4"/>{!hasStockValue?"Checking…":isAvailable?"Add to Cart":"Out of Stock"}
+						<Button size="sm" className="rounded-full bg-emerald-700 hover:bg-emerald-800" onClick={handleStockAction} disabled={!hasStockValue}>
+							<ShoppingCart className="mr-1.5 h-4 w-4"/>{!hasStockValue?"Checking…":isAvailable?"Add to Cart":"Notify Me"}
 						</Button>
 					</div>
 				</div>
@@ -157,12 +172,12 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							size="sm"
 							variant="outline"
 							className="mt-3 h-10 w-full rounded-lg border-emerald-600 bg-white font-semibold text-emerald-700 shadow-none hover:bg-emerald-50 hover:text-emerald-800 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
-							onClick={handleAddToCart}
-							disabled={!isAvailable}
-							aria-label={isAvailable ? `Add ${product.name} to cart` : `${product.name} is out of stock`}
+							onClick={handleStockAction}
+							disabled={!hasStockValue}
+							aria-label={!hasStockValue ? `Checking stock for ${product.name}` : isAvailable ? `Add ${product.name} to cart` : `Notify me when ${product.name} is available`}
 						>
 							<ShoppingCart className="mr-2 h-4 w-4" />
-							{!hasStockValue ? "Checking availability" : isAvailable ? "Add to Cart" : "Out of Stock"}
+							{!hasStockValue ? "Checking availability" : isAvailable ? "Add to Cart" : "Notify Me"
 						</Button>
 					</div>
 				</div>
@@ -227,9 +242,9 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 			<CardFooter className="mt-auto p-4 pt-0">
 				<div className="w-full space-y-2">
 					{product.farmDistanceKm && <p className="flex items-center gap-1 text-xs text-slate-500"><MapPin className="h-3.5 w-3.5 text-emerald-600" />{Number(product.farmDistanceKm).toFixed(1)} km away</p>}
-				<Button className="w-full" onClick={handleAddToCart} disabled={!isAvailable}>
+				<Button className="w-full" onClick={handleStockAction} disabled={!hasStockValue}>
 					<ShoppingCart className="mr-2 h-4 w-4" />
-					{!hasStockValue?"Checking availability":isAvailable?"Add to Cart":"Out of Stock"}
+					{!hasStockValue?"Checking availability":isAvailable?"Add to Cart":"Notify Me"}
 				</Button>
 				</div>
 				</CardFooter>
