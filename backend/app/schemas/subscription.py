@@ -106,3 +106,20 @@ class SubscriptionResponse(BaseModel):
     weekNumber: int = 0
     createdAt: datetime
     updatedAt: datetime
+
+
+class CustomBasketItemCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    category: Optional[str] = None
+    quantityKg: float = Field(gt=0, le=5000)
+    qualityGrade: Optional[str] = "standard"
+
+
+class CustomBasketSubscriptionCreate(BaseModel):
+    items: List[CustomBasketItemCreate] = Field(..., min_items=1, max_items=30)
+    cadence: Cadence = Cadence.WEEKLY
+    day: str = "Saturday"
+    familySize: Optional[int] = Field(None, ge=1, le=100)
+    deliveryTime: Optional[str] = None
+    deliveryAddressId: Optional[str] = None
+    deliveryCity: Optional[str] = None

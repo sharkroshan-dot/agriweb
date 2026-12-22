@@ -68,7 +68,8 @@ export default function CustomerBulkOrdersPage() {
     queryFn: () => api.get("/bulk-orders/orders"),
   });
 
-  const requests = requestsData?.data?.requests || [];
+  const allRequests = requestsData?.data?.requests || [];
+  const requests = allRequests.filter((request: any) => request.purchaseMode !== "family_weekly");
   const orders = ordersData?.data?.orders || [];
 
   return (
@@ -85,7 +86,7 @@ export default function CustomerBulkOrdersPage() {
         </Button>
       </div>
       <p className="text-sm text-gray-500">
-        Create a bulk, event, business, institutional, or weekly family order. AgriConnect tracks product quantities and every farmer/source portion through collection, warehouse receipt, consolidation, local-hub receipt, and final delivery.
+        Create and manage one-time wedding, birthday, function, institutional, business and other special-purpose orders. Recurring weekly baskets are managed separately in Farm Basket Subscriptions.
       </p>
 
       <div className="flex gap-2">
@@ -112,7 +113,7 @@ export default function CustomerBulkOrdersPage() {
             <CardContent className="flex flex-col items-center gap-3 py-12 text-center">
               <CalendarDays className="h-10 w-10 text-gray-300" />
               <p className="font-medium">No bulk requests yet</p>
-              <p className="text-sm text-gray-500">Create one and let farmers quote for your event.</p>
+              <p className="text-sm text-gray-500">Create an event or special-purpose request and let eligible farmers respond.</p>
               <Button asChild>
                 <Link href="/bulk-orders/create">Create Bulk Order</Link>
               </Button>
@@ -127,7 +128,7 @@ export default function CustomerBulkOrdersPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Badge variant="outline" className="border-purple-200 bg-purple-50 text-purple-700">
-                          {r.buyerCategory === "institution" ? "Institutional Bulk" : r.buyerCategory === "business" || r.requestType === "b2b" ? "Business / B2B RFQ" : r.buyerCategory === "individual" ? "Individual Bulk" : r.purchaseMode === "family_weekly" ? "🧺 Weekly Family Basket" : "🎉 Event Request"}
+                          {r.buyerCategory === "institution" ? "Institutional Bulk" : r.buyerCategory === "business" || r.requestType === "b2b" ? "Business / B2B RFQ" : r.buyerCategory === "individual" ? "Individual Event / Bulk" : "🎉 Event Request"}
                         </Badge>
                         <Link href={`/bulk-orders/${r.id}`} className="font-medium hover:underline">{r.requestNumber}</Link>
                       </div>

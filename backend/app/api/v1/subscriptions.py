@@ -14,6 +14,7 @@ from app.schemas.subscription import (
     BasketPlanCreate, BasketPlanUpdate, BasketPlanResponse,
     SubscriptionCreate, SubscriptionResponse, WeeklyAdjustRequest,
     Cadence, SubscriptionStatus, BasketPlanStatus, BasketItem,
+    CustomBasketSubscriptionCreate,
 )
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationType, NotificationPriority
@@ -199,6 +200,110 @@ async def generate_due_basket_orders() -> Dict[str, Any]:
             skipped += 1
             continue
         try:
+            if sub.get("isCustomBasket"):
+                # A customer-built basket is a recurring subscription. For each
+                # due cycle, create a family-weekly smart-sourcing request. The
+                # existing sourcing/confirm workflow then splits the basket
+                # across eligible farmers and reserves stock atomically.
+                bulk_requests = MongoDB.get_collection("bulk_requests")
+                existing_request = await bulk_requests.find_one({
+                    "subscriptionId": ObjectId(sub_id),
+                    "subscriptionDeliveryDate": due_date,
+                    "isRecurringBasketOrder": True,
+                })
+                if existing_request:
+                    skipped += 1
+                else:
+                    customer_id = str(sub.get("customerId"))
+                    customer_name = sub.get("customerName") or "Customer"
+                    items = sub.get("items") or []
+                    from app.services.bulk_order_service import BulkOrderService
+                    requested_date = due_date.strftime("%Y-%m-%d")
+                    request_doc = {
+                        "buyerType": "customer",
+                        "buyerCategory": "individual",
+                        "requestType": "bulk_event",
+                        "buyerUserId": ObjectId(customer_id),
+                        "buyerName": customer_name,
+                        "purpose": "Weekly Family Basket",
+                        "eventDate": None,
+                        "guestCount": None,
+                        "familySize": sub.get("familySize"),
+                        "deliveryDay": sub.get("day", "Saturday"),
+                        "purchaseMode": "family_weekly",
+                        "isManualWeeklyFamilyBasket": True,
+                        "isRecurringBasketOrder": True,
+                        "subscriptionId": ObjectId(sub_id),
+                        "subscriptionDeliveryDate": due_date,
+                        "requestedDeliveryDate": requested_date,
+                        "requestedDeliveryTime": sub.get("deliveryTime"),
+                        "deliveryCity": sub.get("deliveryCity"),
+                        "deliveryAddress": sub.get("deliveryAddress") or {},
+                        "items": [
+                            {
+                                "name": item.get("name"),
+                                "category": item.get("category"),
+                                "quantityKg": float(item.get("quantityKg") or item.get("quantity") or 0),
+                                "qualityGrade": item.get("qualityGrade") or "standard",
+                            }
+                            for item in items
+                        ],
+                        "budget": sub.get("budget"),
+                        "requestNumber": BulkOrderService.request_number(),
+                        "status": "open",
+                        "createdAt": now,
+                        "updatedAt": now,
+                    }
+                    result = await bulk_requests.insert_one(request_doc)
+                    request_doc["_id"] = result.inserted_id
+                    generated.append(request_doc["requestNumber"])
+                    await subs_col.update_one(
+                        {"_id": sub_id},
+                        {"$set": {
+                            "weekNumber": int(sub.get("weekNumber", 0) or 0) + 1,
+                            "lastGeneratedAt": now,
+                            "lastGeneratedRequestId": result.inserted_id,
+                            "nextDelivery": _next_occurrence(
+                                Cadence(sub.get("cadence", "weekly")),
+                                sub.get("day", "Saturday"),
+                                due_date,
+                            ),
+                        }},
+                    )
+                    try:
+                        await NotificationService.create_in_app_notification(
+                            customer_id,
+                            NotificationType.ORDER,
+                            "Your weekly basket is ready to review",
+                            f"{sub.get('planName', 'My Weekly Basket')} is ready for smart sourcing for {requested_date}. Review the available farmer allocations to confirm this week's basket.",
+                            {
+                                "subscriptionId": str(sub_id),
+                                "requestId": str(result.inserted_id),
+                                "isBasketOrder": True,
+                                "isCustomBasket": True,
+                            },
+                            NotificationPriority.MEDIUM,
+                        )
+                    except Exception as e:
+                        logger.warning("Custom basket notification failed: %s", e)
+                if existing_request:
+                    # A retry/admin scheduler run must advance past this already
+                    # generated cycle, otherwise the same due date is polled forever.
+                    await subs_col.update_one(
+                        {"_id": sub_id},
+                        {"$set": {
+                            "weekNumber": int(sub.get("weekNumber", 0) or 0) + 1,
+                            "lastGeneratedAt": sub.get("lastGeneratedAt") or now,
+                            "lastGeneratedRequestId": existing_request.get("_id"),
+                            "nextDelivery": _next_occurrence(
+                                Cadence(sub.get("cadence", "weekly")),
+                                sub.get("day", "Saturday"),
+                                due_date,
+                            ),
+                        }},
+                    )
+                continue
+
             plan = await plans_col.find_one({"_id": ObjectId(sub.get("planId"))})
             if not plan:
                 errors += 1
@@ -561,10 +666,37 @@ async def get_my_subscriptions(current_user: dict = Depends(get_current_user)):
     cursor = col.find({"customerId": ObjectId(str(current_user["_id"])), "deletedAt": None}).sort("createdAt", -1)
     subs = await cursor.to_list(length=500)
     result = []
+    bulk_requests = MongoDB.get_collection("bulk_requests")
     for s in subs:
+        latest_weekly_request = None
+        weekly_requests = []
+        if s.get("isCustomBasket"):
+            weekly_cursor = bulk_requests.find(
+                {"subscriptionId": s["_id"], "isRecurringBasketOrder": True}
+            ).sort("subscriptionDeliveryDate", -1).limit(24)
+            weekly_docs = await weekly_cursor.to_list(length=24)
+            weekly_requests = [
+                {
+                    "id": str(request.get("_id")),
+                    "requestNumber": request.get("requestNumber"),
+                    "status": request.get("status"),
+                    "eventSourcingStatus": request.get("eventSourcingStatus"),
+                    "requestedDeliveryDate": request.get("requestedDeliveryDate"),
+                    "eventDeliveryStatus": request.get("eventDeliveryStatus"),
+                    "eventFulfillmentMode": request.get("eventFulfillmentMode"),
+                }
+                for request in weekly_docs
+            ]
+            latest_weekly_request = weekly_requests[0] if weekly_requests else None
         result.append({
             "id": str(s["_id"]),
-            "planId": str(s.get("planId")),
+            "planId": str(s.get("planId")) if s.get("planId") else None,
+            "isCustomBasket": bool(s.get("isCustomBasket")),
+            "familySize": s.get("familySize"),
+            "deliveryTime": s.get("deliveryTime"),
+            "deliveryCity": s.get("deliveryCity"),
+            "latestWeeklyRequest": latest_weekly_request,
+            "weeklyRequests": weekly_requests,
             "customerId": str(s.get("customerId")),
             "customerName": s.get("customerName"),
             "planName": s.get("planName"),
@@ -572,7 +704,7 @@ async def get_my_subscriptions(current_user: dict = Depends(get_current_user)):
             "day": s.get("day"),
             "price": s.get("price"),
             "items": s.get("items", []),
-            "farmerId": str(s.get("farmerId")),
+            "farmerId": str(s.get("farmerId")) if s.get("farmerId") else None,
             "farmerName": s.get("farmerName"),
             "deliveryMode": s.get("deliveryMode"),
             "status": s.get("status"),
@@ -671,6 +803,121 @@ async def subscribe(data: SubscriptionCreate, current_user: dict = Depends(get_c
     }
 
 
+@router.post("/custom", response_model=dict, status_code=201)
+async def create_custom_basket_subscription(
+    data: CustomBasketSubscriptionCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Create a customer-owned recurring basket using the existing weekly sourcing workflow."""
+    if current_user.get("role") != "customer":
+        raise HTTPException(403, "Only customer accounts can create a custom weekly basket")
+
+    day = "1st of month" if data.cadence == Cadence.MONTHLY else data.day.strip()
+    if data.cadence != Cadence.MONTHLY and day not in WEEKDAYS:
+        raise HTTPException(400, "Choose a valid weekly delivery day")
+
+    customer_id = str(current_user["_id"])
+    delivery_address = {}
+    if data.deliveryAddressId:
+        try:
+            address_id = ObjectId(data.deliveryAddressId)
+        except Exception:
+            raise HTTPException(400, "Invalid delivery address")
+        address_col = MongoDB.get_collection("addresses")
+        address = await address_col.find_one({"_id": address_id})
+        if not address:
+            raise HTTPException(404, "Delivery address not found")
+        owner_id = address.get("user_id") or address.get("userId")
+        if owner_id is None or str(owner_id) != customer_id:
+            raise HTTPException(403, "You cannot use another customer's delivery address")
+        delivery_address = {
+            "addressLine1": address.get("address_line1") or address.get("addressLine1") or "",
+            "addressLine2": address.get("address_line2") or address.get("addressLine2"),
+            "city": address.get("city") or "",
+            "state": address.get("state") or "",
+            "zipCode": address.get("zip_code") or address.get("zipCode") or "",
+            "country": address.get("country") or "India",
+            "location": address.get("location"),
+        }
+    else:
+        delivery_address = await _get_customer_defaults(customer_id)
+
+    delivery_city = (data.deliveryCity or delivery_address.get("city") or "").strip()
+    if not delivery_address.get("addressLine1") and not delivery_city:
+        raise HTTPException(400, "Select a saved delivery address or enter a delivery city")
+
+    normalized_items = [
+        {
+            "name": item.name.strip(),
+            "category": (item.category or "").strip() or None,
+            "quantityKg": float(item.quantityKg),
+            "quantity": float(item.quantityKg),
+            "unit": "kg",
+            "qualityGrade": item.qualityGrade or "standard",
+        }
+        for item in data.items
+    ]
+    if len({item["name"].casefold() for item in normalized_items}) != len(normalized_items):
+        raise HTTPException(400, "Remove duplicate products from your weekly basket")
+
+    customer_name = current_user.get("name") or (
+        f"{current_user.get('firstName', '')} {current_user.get('lastName', '')}".strip()
+    ) or "Customer"
+    now = datetime.utcnow()
+    sub = {
+        "planId": None,
+        "isCustomBasket": True,
+        "customerId": ObjectId(customer_id),
+        "customerName": customer_name,
+        "planName": "My Custom Weekly Basket",
+        "description": "Customer-created recurring basket, smart-sourced for every delivery cycle.",
+        "cadence": data.cadence.value,
+        "day": day,
+        "price": 0,
+        "items": normalized_items,
+        "familySize": data.familySize,
+        "farmerId": None,
+        "farmerName": "Nearby farmers (smart-sourced)",
+        "deliveryMode": "delivery",
+        "deliveryTime": data.deliveryTime,
+        "deliveryAddress": delivery_address,
+        "deliveryAddressId": data.deliveryAddressId,
+        "deliveryCity": delivery_city,
+        "status": SubscriptionStatus.ACTIVE.value,
+        "nextDelivery": _next_occurrence(data.cadence, day),
+        "weekNumber": 0,
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    subs_col = MongoDB.get_collection("basket_subscriptions")
+    result = await subs_col.insert_one(sub)
+    return {
+        "success": True,
+        "data": {
+            "id": str(result.inserted_id),
+            "planId": None,
+            "isCustomBasket": True,
+            "customerId": customer_id,
+            "customerName": customer_name,
+            "planName": sub["planName"],
+            "cadence": sub["cadence"],
+            "day": sub["day"],
+            "price": 0,
+            "items": normalized_items,
+            "familySize": data.familySize,
+            "farmerId": None,
+            "farmerName": sub["farmerName"],
+            "deliveryMode": "delivery",
+            "deliveryTime": data.deliveryTime,
+            "status": sub["status"],
+            "nextDelivery": sub["nextDelivery"],
+            "weekNumber": 0,
+            "createdAt": now,
+            "updatedAt": now,
+        },
+    }
+
+
 @router.post("/{sub_id}/pause", response_model=dict)
 async def pause_subscription(sub_id: str, current_user: dict = Depends(get_current_user)):
     sub = await _get_subscription(sub_id, str(current_user["_id"]))
@@ -709,7 +956,26 @@ async def cancel_subscription(sub_id: str, current_user: dict = Depends(get_curr
         {"$set": {"status": SubscriptionStatus.CANCELLED.value, "deletedAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}},
     )
 
-    # Any already-generated future basket orders must be cancelled so the farmer
+    # Cancel unconfirmed future custom-basket requests. A cycle whose stock has
+    # already been reserved remains an in-progress fulfilment and is not silently
+    # discarded by cancelling the recurring subscription.
+    if sub.get("isCustomBasket"):
+        bulk_requests = MongoDB.get_collection("bulk_requests")
+        await bulk_requests.update_many(
+            {
+                "subscriptionId": sub["_id"],
+                "isRecurringBasketOrder": True,
+                "eventSourcingStatus": {"$ne": "confirmed"},
+                "status": {"$nin": ["cancelled", "awarded"]},
+            },
+            {"$set": {
+                "status": "cancelled",
+                "eventSourcingStatus": "cancelled",
+                "updatedAt": datetime.utcnow(),
+            }},
+        )
+
+    # Any already-generated farmer-plan basket orders must be cancelled so the farmer
     # does not fulfil them. If the customer already paid for one (online
     # payment), a full refund is routed through the authoritative refund engine,
     # which also cancels the order on approval. Unpaid basket orders (COD /

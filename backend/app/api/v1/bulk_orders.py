@@ -235,6 +235,11 @@ async def create_request(
     role = current_user.get("role")
     if role not in ("customer", "business"):
         raise HTTPException(status_code=403, detail="Only customers and business accounts can create requests")
+    if data.purchaseMode == "family_weekly":
+        raise HTTPException(
+            status_code=400,
+            detail="Weekly baskets are recurring subscriptions. Create them from Farm Basket Subscriptions.",
+        )
 
     buyer_category = (data.buyerCategory or ("business" if role == "business" else "event_organizer")).strip().lower()
     allowed_buyer_categories = {"individual", "event_organizer", "business", "institution"}

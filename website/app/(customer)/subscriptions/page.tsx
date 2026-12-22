@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarClock,
+  Plus,
   Loader2,
   CheckCircle2,
   Leaf,
@@ -28,6 +30,7 @@ import { api } from "../../lib/api/client";
 import { cn, formatPrice } from "../../lib/utils";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
 import toast from "react-hot-toast";
 
@@ -141,6 +144,14 @@ function BasketProduceImage({ src, alt, className, fallbackEmoji = "🥬 🥕 �
 export default function CustomerSubscriptionsPage() {
   const queryClient = useQueryClient();
   const [activeFilter, setActiveFilter] = useState<PlanFilter>("all");
+  const [showCustomBuilder, setShowCustomBuilder] = useState(false);
+  const [customItems, setCustomItems] = useState([{ name: "", category: "", quantityKg: "", qualityGrade: "standard" }]);
+  const [customCadence, setCustomCadence] = useState<"weekly" | "biweekly" | "monthly">("weekly");
+  const [customDay, setCustomDay] = useState("Saturday");
+  const [customFamilySize, setCustomFamilySize] = useState("4");
+  const [customDeliveryTime, setCustomDeliveryTime] = useState("6:00 AM – 9:00 AM");
+  const [customAddressId, setCustomAddressId] = useState("");
+  const [customDeliveryCity, setCustomDeliveryCity] = useState("");
 
   const { data: plansData, isLoading: plansLoading, isError: plansError } = useQuery({
     queryKey: ["availableBasketPlans"],
@@ -152,7 +163,25 @@ export default function CustomerSubscriptionsPage() {
     queryKey: ["customerSubscriptions"],
     queryFn: () => api.get("/subscriptions/me"),
     retry: 1,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
   });
+
+  const { data: addressData } = useQuery({
+    queryKey: ["customerAddresses"],
+    queryFn: () => api.get("/users/me/addresses"),
+    retry: 1,
+  });
+  const { data: legacyWeeklyData } = useQuery({
+    queryKey: ["legacyWeeklyBasketRequests"],
+    queryFn: () => api.get("/bulk-orders/requests", { params: { status: "all" } }),
+    retry: 1,
+  });
+  const customerAddresses = Array.isArray(addressData)
+    ? addressData
+    : addressData?.data?.addresses || addressData?.data || [];
+  const legacyWeeklyRequests = (legacyWeeklyData?.data?.requests || [])
+    .filter((request: any) => request.purchaseMode === "family_weekly" && !request.isRecurringBasketOrder);
 
   const availablePlans: BasketPlan[] = useMemo(() => {
     const payload = plansData?.data?.data ?? plansData?.data;
@@ -177,6 +206,17 @@ export default function CustomerSubscriptionsPage() {
     onError: (err: any) => toast.error(err?.message || "Failed to subscribe"),
   });
 
+  const customBasketMutation = useMutation({
+    mutationFn: (payload: any) => api.post("/subscriptions/custom", payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["customerSubscriptions"] });
+      setShowCustomBuilder(false);
+      setCustomItems([{ name: "", category: "", quantityKg: "", qualityGrade: "standard" }]);
+      toast.success("Your recurring basket has been created. The first weekly sourcing request will appear on its scheduled date.");
+    },
+    onError: (err: any) => toast.error(err?.message || "Failed to create custom weekly basket"),
+  });
+
   const manageMutation = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "pause" | "resume" | "cancel" }) =>
       api.post(`/subscriptions/${id}/${action}`),
@@ -186,6 +226,37 @@ export default function CustomerSubscriptionsPage() {
     },
     onError: (err: any) => toast.error(err?.message || "Failed to update basket"),
   });
+
+  const updateCustomItem = (index: number, patch: Partial<(typeof customItems)[number]>) =>
+    setCustomItems((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
+
+  const submitCustomBasket = () => {
+    const items = customItems
+      .filter((item) => item.name.trim() && Number(item.quantityKg) > 0)
+      .map((item) => ({
+        name: item.name.trim(),
+        category: item.category.trim() || undefined,
+        quantityKg: Number(item.quantityKg),
+        qualityGrade: item.qualityGrade,
+      }));
+    if (!items.length) {
+      toast.error("Add at least one product and quantity to your basket.");
+      return;
+    }
+    if (!customAddressId && !customDeliveryCity.trim()) {
+      toast.error("Select a saved delivery address or enter your delivery city.");
+      return;
+    }
+    customBasketMutation.mutate({
+      items,
+      cadence: customCadence,
+      day: customCadence === "monthly" ? "1st of month" : customDay,
+      familySize: customFamilySize ? Number(customFamilySize) : undefined,
+      deliveryTime: customDeliveryTime,
+      deliveryAddressId: customAddressId || undefined,
+      deliveryCity: customDeliveryCity.trim() || undefined,
+    });
+  };
 
   const mySubs = apiSubs.map((subscription: any) => ({
     ...subscription,
@@ -216,7 +287,7 @@ export default function CustomerSubscriptionsPage() {
               <div>
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">Farm Basket Subscriptions</h1>
                 <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
-                  Get fresh, seasonal produce regularly from verified farmers. Choose a plan, subscribe once, and enjoy hassle-free deliveries at your doorstep.
+                  Choose a farmer-created basket plan or build your own recurring weekly basket. AgriConnect smart-sources custom baskets from available farmers for each scheduled delivery.
                 </p>
               </div>
             </div>
@@ -226,7 +297,99 @@ export default function CustomerSubscriptionsPage() {
             <div className="absolute inset-0 bg-gradient-to-r from-emerald-50/30 via-transparent to-transparent" />
           </div>
         </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-100 bg-white p-4 shadow-sm">
+        <div>
+          <h2 className="font-bold text-slate-900">Build My Own Weekly Basket</h2>
+          <p className="mt-1 text-sm text-slate-500">Choose your own products and quantities for recurring delivery.</p>
+        </div>
+        <Button className="bg-emerald-700 hover:bg-emerald-800" onClick={() => setShowCustomBuilder((open) => !open)}>
+          <Plus className="mr-2 h-4 w-4" />{showCustomBuilder ? "Close Basket Builder" : "Build My Basket"}
+        </Button>
       </div>
+
+      {showCustomBuilder && (
+        <Card className="border-emerald-200 shadow-sm">
+          <CardHeader className="bg-emerald-50/70">
+            <CardTitle className="text-lg">Create Your Custom Recurring Basket</CardTitle>
+            <CardDescription>Choose products, quantities, delivery schedule and address. The same basket repeats until you pause or cancel it.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 p-4">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-800">Products and quantities</p>
+                <Button size="sm" variant="outline" onClick={() => setCustomItems((items) => [...items, { name: "", category: "", quantityKg: "", qualityGrade: "standard" }])}>
+                  <Plus className="mr-1 h-4 w-4" />Add Product
+                </Button>
+              </div>
+              {customItems.map((item, index) => (
+                <div key={index} className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_120px_110px_auto]">
+                  <Input value={item.name} onChange={(event) => updateCustomItem(index, { name: event.target.value })} placeholder="Product name (e.g. Tomato)" />
+                  <Input value={item.category} onChange={(event) => updateCustomItem(index, { category: event.target.value })} placeholder="Category (optional)" />
+                  <Input type="number" min="0.1" step="0.1" value={item.quantityKg} onChange={(event) => updateCustomItem(index, { quantityKg: event.target.value })} placeholder="Qty (kg)" />
+                  <select value={item.qualityGrade} onChange={(event) => updateCustomItem(index, { qualityGrade: event.target.value })} className="h-10 rounded-lg border border-input bg-background px-3 text-sm">
+                    <option value="standard">Standard</option><option value="premium">Premium</option><option value="economy">Economy</option>
+                  </select>
+                  <Button type="button" size="icon" variant="ghost" disabled={customItems.length === 1} onClick={() => setCustomItems((items) => items.filter((_, itemIndex) => itemIndex !== index))} aria-label="Remove product row">
+                    <Trash2 className="h-4 w-4 text-rose-600" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-600">Delivery frequency</label>
+                <select value={customCadence} onChange={(event) => setCustomCadence(event.target.value as "weekly" | "biweekly" | "monthly")} className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm">
+                  <option value="weekly">Every week</option><option value="biweekly">Every two weeks</option><option value="monthly">Monthly</option>
+                </select>
+              </div>
+              {customCadence !== "monthly" && <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-600">Preferred delivery day</label>
+                <select value={customDay} onChange={(event) => setCustomDay(event.target.value)} className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm">
+                  {["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"].map((day) => <option key={day} value={day}>{day}</option>)}
+                </select>
+              </div>}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-600">Family size (optional)</label>
+                <Input type="number" min="1" value={customFamilySize} onChange={(event) => setCustomFamilySize(event.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-600">Delivery time slot</label>
+                <select value={customDeliveryTime} onChange={(event) => setCustomDeliveryTime(event.target.value)} className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm">
+                  {["6:00 AM – 9:00 AM","9:00 AM – 12:00 PM","12:00 PM – 3:00 PM","3:00 PM – 6:00 PM","6:00 PM – 9:00 PM"].map((slot) => <option key={slot} value={slot}>{slot}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-600">Saved delivery address</label>
+                <select value={customAddressId} onChange={(event) => setCustomAddressId(event.target.value)} className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm">
+                  <option value="">Choose saved address</option>
+                  {customerAddresses.map((address: any) => <option key={address.id || address._id} value={String(address.id || address._id)}>
+                    {[address.address_line1 || address.addressLine1, address.city, address.state, address.zip_code || address.zipCode].filter(Boolean).join(", ")}
+                  </option>)}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-600">Or delivery city</label>
+                <Input value={customDeliveryCity} onChange={(event) => setCustomDeliveryCity(event.target.value)} placeholder="e.g. Coimbatore" />
+              </div>
+            </div>
+            <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-900">
+              <p className="font-semibold">How recurring smart sourcing works</p>
+              <p className="mt-1 text-xs leading-5">At each scheduled cycle, AgriConnect checks live stock and distance, splits products across eligible farmers when required, and asks you to review and confirm the sourcing plan before stock is reserved.</p>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowCustomBuilder(false)}>Cancel</Button>
+              <Button className="bg-emerald-700 hover:bg-emerald-800" disabled={customBasketMutation.isPending} onClick={submitCustomBasket}>
+                {customBasketMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShoppingBag className="mr-2 h-4 w-4" />}
+                Create Recurring Basket
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
@@ -367,11 +530,11 @@ export default function CustomerSubscriptionsPage() {
 
       <section id="my-subscriptions">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div><h2 className="text-lg font-bold text-slate-900">My Subscriptions</h2><p className="text-xs text-slate-500">Manage the farm baskets you have joined.</p></div>
+          <div><h2 className="text-lg font-bold text-slate-900">My Subscriptions</h2><p className="text-xs text-slate-500">Manage farmer-created plans and your custom recurring baskets.</p></div>
           <Badge variant="outline">{mySubs.length} subscription{mySubs.length === 1 ? "" : "s"}</Badge>
         </div>
         {isLoading ? <div className="flex justify-center py-8"><Loader2 className="h-7 w-7 animate-spin text-emerald-600" /></div> : mySubs.length === 0 ? (
-          <Card className="border-dashed border-slate-300 shadow-none"><CardContent className="flex items-center gap-3 p-5"><ShoppingBag className="h-8 w-8 text-slate-300" /><div><p className="font-semibold text-slate-800">Your subscriptions will appear here</p><p className="text-sm text-slate-500">Subscribe to a published basket plan to see its schedule and manage it here.</p></div></CardContent></Card>
+          <Card className="border-dashed border-slate-300 shadow-none"><CardContent className="flex items-center gap-3 p-5"><ShoppingBag className="h-8 w-8 text-slate-300" /><div><p className="font-semibold text-slate-800">Your subscriptions will appear here</p><p className="text-sm text-slate-500">Subscribe to a farmer-created plan or build your own recurring weekly basket to manage its schedule here.</p></div></CardContent></Card>
         ) : (
           <div className="space-y-3">
             {mySubs.map((subscription: any) => {
@@ -384,7 +547,7 @@ export default function CustomerSubscriptionsPage() {
                       <BasketProduceImage src={subscriptionArtwork(subscription, availablePlans).image} alt={`${subscription.planName || "Farm basket"} vegetables and produce`} className="h-14 w-14 shrink-0 rounded-xl" fallbackEmoji={subscriptionArtwork(subscription, availablePlans).emoji} />
                       <div className="min-w-0">
                         <p className="truncate text-[15px] font-extrabold text-slate-900">{subscription.planName || "Farm Basket"}</p>
-                        <p className="mt-1 text-xs text-slate-600">{subscription.cadence || "Recurring"} · {subscription.day || "Scheduled"} · {subscription.items?.length || 0} varieties</p>
+                        <p className="mt-1 text-xs text-slate-600">{subscription.isCustomBasket ? "Custom · Smart-sourced from nearby farmers" : subscription.farmerName || "Farmer plan"} · {subscription.cadence || "Recurring"} · {subscription.day || "Scheduled"} · {subscription.items?.length || 0} varieties</p>
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
@@ -396,9 +559,58 @@ export default function CustomerSubscriptionsPage() {
                         <p className="flex items-center gap-2 text-xs text-slate-500"><Truck className="h-4 w-4 text-emerald-700" />Delivery Day</p>
                         <p className="pl-6 text-sm font-semibold text-slate-800">{subscription.day || "As per plan"}</p>
                       </div>
+                      {subscription.isCustomBasket && (
+                        <div className="min-w-[140px]">
+                          <p className="text-xs text-slate-500">Weekly price</p>
+                          <p className="text-sm font-semibold text-slate-800">Confirmed after sourcing</p>
+                        </div>
+                      )}
                       <Badge className="border-0 bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800" variant="secondary">{paused ? "Paused" : cancelled ? "Cancelled" : "Active"}</Badge>
                     </div>
                     <div className="flex shrink-0 flex-wrap gap-2 sm:ml-auto">
+                      {subscription.isCustomBasket && subscription.latestWeeklyRequest && (
+                        <Link
+                          href={subscription.latestWeeklyRequest.status === "cancelled"
+                            ? `/bulk-orders/${subscription.latestWeeklyRequest.id}`
+                            : subscription.latestWeeklyRequest.eventSourcingStatus === "confirmed"
+                              ? `/bulk-orders/${subscription.latestWeeklyRequest.id}/tracking`
+                              : `/bulk-orders/${subscription.latestWeeklyRequest.id}/sourcing`}
+                          className="inline-flex h-9 items-center rounded-xl border border-emerald-200 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                        >
+                          {subscription.latestWeeklyRequest.status === "cancelled"
+                            ? "View Latest Basket"
+                            : subscription.latestWeeklyRequest.eventSourcingStatus === "confirmed"
+                              ? "View This Week's Fulfillment"
+                              : "Review This Week's Basket"}
+                        </Link>
+                      )}
+                      {subscription.isCustomBasket && (subscription.weeklyRequests || []).length > 0 && (
+                        <details className="basis-full rounded-xl border border-slate-200 bg-slate-50 p-3">
+                          <summary className="cursor-pointer text-xs font-semibold text-slate-700">
+                            Weekly basket history ({subscription.weeklyRequests.length})
+                          </summary>
+                          <div className="mt-2 space-y-2">
+                            {subscription.weeklyRequests.map((weeklyRequest: any) => (
+                              <div key={weeklyRequest.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2">
+                                <div>
+                                  <p className="text-xs font-semibold text-slate-800">{weeklyRequest.requestNumber || "Weekly basket"}</p>
+                                  <p className="text-[11px] text-slate-500">Delivery: {weeklyRequest.requestedDeliveryDate || "Scheduled"} · {String(weeklyRequest.status || "open").replace(/_/g, " ")}</p>
+                                </div>
+                                <Link
+                                  href={weeklyRequest.status === "cancelled"
+                                    ? `/bulk-orders/${weeklyRequest.id}`
+                                    : weeklyRequest.eventSourcingStatus === "confirmed"
+                                      ? `/bulk-orders/${weeklyRequest.id}/tracking`
+                                      : `/bulk-orders/${weeklyRequest.id}/sourcing`}
+                                  className="text-xs font-semibold text-emerald-700 hover:underline"
+                                >
+                                  View cycle
+                                </Link>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                       {!cancelled && <Button size="sm" variant="outline" className="rounded-xl" disabled={manageMutation.isPending} onClick={() => manageMutation.mutate({ id: subscription.id, action: paused ? "resume" : "pause" })}>{paused ? <Play className="mr-1 h-3.5 w-3.5" /> : <Pause className="mr-1 h-3.5 w-3.5" />}{paused ? "Resume" : "Pause"}</Button>}
                       {!cancelled && <Button size="sm" variant="outline" className="rounded-xl border-red-200 text-red-600 hover:bg-red-50" disabled={manageMutation.isPending} onClick={() => manageMutation.mutate({ id: subscription.id, action: "cancel" })}><Trash2 className="mr-1 h-3.5 w-3.5" />Cancel</Button>}
                     </div>
@@ -409,6 +621,37 @@ export default function CustomerSubscriptionsPage() {
           </div>
         )}
       </section>
+
+      {legacyWeeklyRequests.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">Previous One-time Weekly Basket Requests</h2>
+            <p className="text-xs text-slate-500">Older requests created before weekly baskets moved into recurring subscriptions. Their records and sourcing history are preserved here.</p>
+          </div>
+          <div className="space-y-2">
+            {legacyWeeklyRequests.map((request: any) => (
+              <Card key={request.id} className="border-slate-200">
+                <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900">{request.requestNumber || "Previous weekly basket"}</p>
+                    <p className="mt-1 text-xs text-slate-600">{(request.items || []).map((item: any) => `${item.name} ${item.quantityKg} kg`).join(" · ")}</p>
+                    <p className="mt-1 text-xs text-slate-500">Delivery: {request.requestedDeliveryDate} · {request.deliveryCity || request.deliveryAddress?.city || "Location not provided"}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="secondary">{String(request.status || "open").replace(/_/g, " ")}</Badge>
+                    <Link href={request.eventSourcingStatus === "confirmed"
+                      ? `/bulk-orders/${request.id}/tracking`
+                      : `/bulk-orders/${request.id}/sourcing`}
+                      className="inline-flex h-9 items-center rounded-lg border border-emerald-200 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
+                      View history
+                    </Link>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-green-50 to-lime-50 px-5 py-5 sm:px-7">
         <div className="flex items-center gap-4">
