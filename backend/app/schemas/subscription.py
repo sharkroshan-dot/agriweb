@@ -123,3 +123,4 @@ class CustomBasketSubscriptionCreate(BaseModel):
     deliveryTime: Optional[str] = None
     deliveryAddressId: Optional[str] = None
     deliveryCity: Optional[str] = None
+    preferSameFarmers: bool = False
