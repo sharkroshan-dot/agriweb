@@ -209,15 +209,40 @@ class OutgoingStockResponse(OutgoingStockBase):
 
 
 class ColdStorageBase(BaseModel):
-    warehouseId: str
-    productId: str
+    # The warehouse is always assigned by the authenticated warehouse API.
+    warehouseId: Optional[str] = None
+    # IDs are optional because staff can manually register a product when its
+    # source records are not immediately available. Source labels remain required
+    # on the UI for clear physical identification.
+    productId: Optional[str] = None
     variantId: Optional[str] = None
-    quantity: int = Field(ge=0)
-    temperature: float
-    humidity: Optional[float] = None
+    quantity: float = Field(gt=0)
+    temperature: Optional[float] = None
+    humidity: Optional[float] = Field(None, ge=0, le=100)
     storageType: str = "chilled"
     optimalTemperature: Optional[float] = None
-    optimalHumidity: Optional[float] = None
+    optimalHumidity: Optional[float] = Field(None, ge=0, le=100)
+    productName: Optional[str] = None
+    variantName: Optional[str] = None
+    farmerId: Optional[str] = None
+    farmerName: Optional[str] = None
+    orderId: Optional[str] = None
+    orderItemId: Optional[str] = None
+    lotNumber: Optional[str] = None
+    unit: str = "kg"
+    condition: str = "losing_freshness"
+    conditionNotes: Optional[str] = None
+    chamber: Optional[str] = None
+    storageLocation: Optional[str] = None
+    reviewDate: Optional[datetime] = None
+    expectedExpiry: Optional[datetime] = None
+    status: str = "in_storage"
+    inspectionStatus: str = "pending"
+    inspectionNotes: Optional[str] = None
+    lastInspectionAt: Optional[datetime] = None
+    releasedQuantity: float = 0
+    disposedQuantity: float = 0
+    releaseDestination: Optional[str] = None
 
 
 class ColdStorageCreate(ColdStorageBase):
@@ -225,19 +250,44 @@ class ColdStorageCreate(ColdStorageBase):
 
 
 class ColdStorageUpdate(BaseModel):
-    quantity: Optional[int] = Field(None, ge=0)
+    productName: Optional[str] = None
+    variantName: Optional[str] = None
+    productId: Optional[str] = None
+    variantId: Optional[str] = None
+    farmerName: Optional[str] = None
+    farmerId: Optional[str] = None
+    orderId: Optional[str] = None
+    orderItemId: Optional[str] = None
+    lotNumber: Optional[str] = None
+    unit: Optional[str] = None
+    condition: Optional[str] = None
+    conditionNotes: Optional[str] = None
+    storageType: Optional[str] = None
+    chamber: Optional[str] = None
+    storageLocation: Optional[str] = None
     temperature: Optional[float] = None
-    humidity: Optional[float] = None
+    humidity: Optional[float] = Field(None, ge=0, le=100)
     optimalTemperature: Optional[float] = None
-    optimalHumidity: Optional[float] = None
+    optimalHumidity: Optional[float] = Field(None, ge=0, le=100)
+    reviewDate: Optional[datetime] = None
+    expectedExpiry: Optional[datetime] = None
+    inspectionStatus: Optional[str] = None
+    inspectionNotes: Optional[str] = None
+
+
+class ColdStorageQuantityAction(BaseModel):
+    quantity: float = Field(gt=0)
+    notes: Optional[str] = None
+    destination: Optional[str] = None
 
 
 class ColdStorageResponse(ColdStorageBase):
     id: str
-    addedDate: datetime
-    expectedRemoval: Optional[datetime]
-    createdAt: datetime
-    updatedAt: datetime
+    storageCode: Optional[str] = None
+    addedDate: Optional[datetime] = None
+    expectedRemoval: Optional[datetime] = None
+    createdAt: Optional[datetime] = None
+    updatedAt: Optional[datetime] = None
 
     class Config:
         from_attributes = True
