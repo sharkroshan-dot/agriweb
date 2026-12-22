@@ -53,9 +53,12 @@ import { api } from "../../lib/api/client";
 
 const navGroups = [
   {
-    label: "Overview",
+    label: "Products & Inventory",
     items: [
-      { name: "Dashboard", href: "/farmer/dashboard", icon: LayoutDashboard },
+      { name: "Products & Inventory", href: "/farmer/products", icon: Package },
+      { name: "Farm Baskets", href: "/farmer/farm-baskets", icon: ShoppingBasket },
+      { name: "Harvest Calendar", href: "/farmer/harvests", icon: Sprout },
+      { name: "Harvest Planner", href: "/farmer/harvest-planner", icon: CalendarClock },
     ],
   },
   {
@@ -65,26 +68,11 @@ const navGroups = [
       { name: "Packing & Checking", href: "/farmer/packing", icon: PackageCheck },
       { name: "Batches & Traceability", href: "/farmer/batches", icon: Layers },
       { name: "Warehouse Returns", href: "/farmer/warehouse-returns", icon: PackageCheck },
-    ],
-  },
-  {
-    label: "Delivery & Routes",
-    items: [
       { name: "Order Map", href: "/farmer/order-map", icon: MapPin },
       { name: "Smart Route Planner", href: "/farmer/smart-route", icon: Map },
       { name: "My Delivery Route", href: "/farmer/route", icon: Truck },
       { name: "Supply & Delivery Calendar", href: "/farmer/supply-delivery-calendar", icon: Calendar },
       { name: "Delivery Slots", href: "/farmer/delivery-slots", icon: CalendarClock },
-    ],
-  },
-  {
-    label: "Products & Inventory",
-    items: [
-      { name: "Products & Inventory", href: "/farmer/products", icon: Package },
-      { name: "Farm Baskets", href: "/farmer/farm-baskets", icon: ShoppingBasket },
-      { name: "Harvest Calendar", href: "/farmer/harvests", icon: Sprout },
-      { name: "Harvest Planner", href: "/farmer/harvest-planner", icon: CalendarClock },
-      
     ],
   },
   {
@@ -98,17 +86,9 @@ const navGroups = [
     ],
   },
   {
-    label: "Earnings & Customers",
-    items: [
-      { name: "Earnings", href: "/farmer/earnings", icon: Wallet },
-      { name: "Customers", href: "/farmer/customers", icon: Users },
-      { name: "Ratings & Reviews", href: "/farmer/reviews", icon: Star },
-      { name: "Offers & Coupons", href: "/farmer/coupons", icon: BadgePercent },
-    ],
-  },
-  {
     label: "Insights & Planning",
     items: [
+      { name: "Dashboard", href: "/farmer/dashboard", icon: LayoutDashboard },
       { name: "Analytics", href: "/farmer/analytics", icon: BarChart },
       { name: "AI Farm Assistant", href: "/farmer/ai-farm-assistant", icon: Bot },
       { name: "Demand Heatmap", href: "/farmer/demand-heatmap", icon: Flame },
@@ -128,6 +108,15 @@ const navGroups = [
     ],
   },
   {
+    label: "Earnings & Customers",
+    items: [
+      { name: "Earnings", href: "/farmer/earnings", icon: Wallet },
+      { name: "Customers", href: "/farmer/customers", icon: Users },
+      { name: "Ratings & Reviews", href: "/farmer/reviews", icon: Star },
+      { name: "Offers & Coupons", href: "/farmer/coupons", icon: BadgePercent },
+    ],
+  },
+  {
     label: "Account & Security",
     items: [
       { name: "AgriConnect Score", href: "/farmer/agri-score", icon: BadgeCheck },
@@ -135,7 +124,7 @@ const navGroups = [
       { name: "Security", href: "/farmer/security", icon: ShieldCheck },
     ],
   },
-];
+];;
 
 export function FarmerSidebar() {
   const pathname = usePathname();
