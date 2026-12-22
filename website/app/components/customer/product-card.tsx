@@ -23,10 +23,20 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 	const wishlisted = isWishlisted(productId);
 	const image = product.images?.[0] || product.image || "/images/placeholder-product.jpg";
 	const stockValue = product.availableQuantity ?? product.availableStock ?? null;
-	const hasStockValue = product.stockAvailabilityKnown === true && stockValue !== null && stockValue !== undefined && Number.isFinite(Number(stockValue));
+	const hasStockValue = (product.stockAvailabilityKnown === true || stockValue !== null && stockValue !== undefined) &&
+		stockValue !== null && stockValue !== undefined && Number.isFinite(Number(stockValue));
 	const availableQuantity = hasStockValue ? Math.max(0, Number(stockValue)) : 0;
 	const formattedQuantity = Number.isInteger(availableQuantity) ? String(availableQuantity) : availableQuantity.toFixed(2).replace(/\\.?0+$/, "");
+	const stockUnit = product.stockUnit || product.unit || "unit";
 	const isAvailable = hasStockValue && availableQuantity > 0;
+	const isLowStock = isAvailable && availableQuantity <= 5;
+	const stockLabel = !hasStockValue ? "Checking availability" :
+		!isAvailable ? "Out of Stock" :
+		isLowStock ? "Low Stock" : "In Stock";
+	const stockDescription = !hasStockValue ? "Stock is being checked" :
+		!isAvailable ? "0 available" :
+		isLowStock ? `Only ${formattedQuantity} ${stockUnit} left` :
+		`${formattedQuantity} ${stockUnit} available`;
 
 	const handleAddToCart = (e: React.MouseEvent) => {
 		e.preventDefault();
@@ -73,7 +83,7 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 						<p className="mt-1 truncate text-sm text-slate-500">{product.farmerName || "Local Farmer"}</p>
 						<div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
 							<span className="inline-flex items-center gap-1"><Star className="h-3 w-3 text-yellow-500"/>{product.rating || 4.5}</span>
-							<span>{!hasStockValue ? "Stock unavailable" : availableQuantity > 0 ? `${availableQuantity} ${product.unit || "kg"} available` : "Out of stock"}</span>
+							<span className={cn("font-semibold",!hasStockValue?"text-slate-500":!isAvailable?"text-red-600":isLowStock?"text-amber-700":"text-emerald-700")}>{stockLabel} · {stockDescription}</span>
 						</div>
 					</div>
 					<div className="flex shrink-0 items-center justify-between gap-4 sm:flex-col sm:items-end">
@@ -116,7 +126,7 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							isAvailable ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"
 						)}>
 							<Package className="h-4 w-4 shrink-0" />
-							<span>{!hasStockValue ? "Stock unavailable" : availableQuantity > 0 ? `Available: ${formattedQuantity} ${product.unit || "kg"}` : "Out of stock"}</span>
+							<span className={cn("font-semibold",!hasStockValue?"text-slate-500":!isAvailable?"text-red-600":isLowStock?"text-amber-700":"text-emerald-700")}>{stockLabel} · {stockDescription}</span>
 						</div>
 						<Button
 							size="sm"
@@ -127,7 +137,7 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							aria-label={isAvailable ? `Add ${product.name} to cart` : `${product.name} is out of stock`}
 						>
 							<ShoppingCart className="mr-2 h-4 w-4" />
-							{!hasStockValue ? "Stock unavailable" : isAvailable ? "Add to Cart" : "Out of Stock"}
+							{!hasStockValue ? "Checking availability" : isAvailable ? "Add to Cart" : "Out of Stock"}
 						</Button>
 					</div>
 				</div>
@@ -183,7 +193,7 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							"text-right text-xs font-medium",
 							isAvailable ? "text-emerald-700" : "text-red-600"
 						)}>
-							{!hasStockValue ? "Stock unavailable" : isAvailable ? `${availableQuantity} ${product.unit || "unit"} available` : "Out of stock"}
+							{stockLabel} · {stockDescription}
 						</div>
 					</div>
 				</CardContent>

@@ -161,6 +161,13 @@ function NearbyInner() {
         rating: productRating(p),
         distance,
         isOrganic: p.isOrganic || false,
+        availableQuantity: p.availableQuantity ?? p.availableStock ?? null,
+        availableStock: p.availableStock ?? p.availableQuantity ?? null,
+        stockAvailabilityKnown: p.stockAvailabilityKnown === true ||
+          (p.availableQuantity !== null && p.availableQuantity !== undefined) ||
+          (p.availableStock !== null && p.availableStock !== undefined),
+        stockUnit: p.stockUnit || p.unit || "unit",
+        isOutOfStock: p.isOutOfStock === true,
         createdAt: p.createdAt || p.created_at,
       };
     });
@@ -205,6 +212,11 @@ function NearbyInner() {
   );
 
   const handleAddToCart = (product: any) => {
+    const available = Number(product.availableQuantity ?? product.availableStock);
+    if (!product.stockAvailabilityKnown || !Number.isFinite(available) || available < 1) {
+      toast.error("This product is out of stock or its availability could not be verified.");
+      return;
+    }
     addItem({
       id: product.id,
       name: product.name,
@@ -404,18 +416,31 @@ function NearbyInner() {
                         {product.rating > 0 ? product.rating.toFixed(1) : "New"}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-lg font-bold text-emerald-700">
                         {formatPrice(product.price)}
                         <span className="ml-0.5 text-xs font-normal text-slate-400">/{product.unit}</span>
                       </span>
+                      <span className={cn(
+                        "rounded-full px-2.5 py-1 text-[11px] font-bold",
+                        !product.stockAvailabilityKnown ? "bg-slate-100 text-slate-600" :
+                          Number(product.availableQuantity) <= 0 ? "bg-rose-100 text-rose-700" :
+                          Number(product.availableQuantity) <= 5 ? "bg-amber-100 text-amber-800" :
+                          "bg-emerald-100 text-emerald-800"
+                      )}>
+                        {!product.stockAvailabilityKnown ? "Checking availability" :
+                          Number(product.availableQuantity) <= 0 ? "Out of Stock" :
+                          Number(product.availableQuantity) <= 5 ? `Low Stock · Only ${product.availableQuantity} ${product.stockUnit} left` :
+                          `In Stock · ${product.availableQuantity} ${product.stockUnit} available`}
+                      </span>
                       <Button
                         className="rounded-full"
                         size="sm"
+                        disabled={!product.stockAvailabilityKnown || Number(product.availableQuantity) < 1}
                         onClick={() => handleAddToCart(product)}
                       >
                         <ShoppingCart className="mr-1.5 h-4 w-4" />
-                        Add
+                        {!product.stockAvailabilityKnown ? "Checking…" : Number(product.availableQuantity) < 1 ? "Out of Stock" : "Add"}
                       </Button>
                     </div>
                   </CardContent>

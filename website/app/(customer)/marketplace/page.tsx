@@ -40,18 +40,48 @@ function MarketplaceInner() {
     queryKey:["unified-marketplace",scope,place,radius,coords,category,params.search||"",params.sortBy||"",params.minPrice||"",params.maxPrice||""],
     enabled:scope!=="state"||!!place.state,
     queryFn:()=>{
-      if(scope==="state")return api.get("/marketplace/state",{params:{country:place.country||undefined,state:place.state,district:place.district||undefined,city:place.city||undefined,category:category||undefined,search:params.search||undefined,sortBy:params.sortBy||undefined}});
-      if(scope==="national")return api.get("/marketplace/national",{params:{country:place.country||undefined,state:place.state||undefined,district:place.district||undefined,city:place.city||undefined,category:category||undefined,minPrice:params.minPrice||undefined,maxPrice:params.maxPrice||undefined,sortBy:params.sortBy||undefined}});
-      const q:Record<string,any>={limit:100,sortBy:params.sortBy||"createdAt",sortOrder:"desc"};
+      // Always use the product search endpoint: it enriches each result with
+      // total/reserved/sold/available stock and the stockAvailabilityKnown flag.
+      const q:Record<string,any>={limit:100,page:1,sortBy:"createdAt",sortOrder:"desc"};
       if(scope==="nearby"&&coords)Object.assign(q,{lat:coords.lat,lng:coords.lng,radius});
-      if(scope==="nearby"||(scope==="all"&&(place.country||place.state||place.district||place.city)))Object.assign(q,{country:place.country||undefined,state:place.state||undefined,district:place.district||undefined,city:place.city||undefined});
-      if(params.search)q.query=params.search;if(category)q.category=category;
+      if(scope==="state"||scope==="national"||scope==="all"||scope==="nearby"){
+        Object.assign(q,{
+          country:place.country||undefined,
+          state:place.state||undefined,
+          district:place.district||undefined,
+          city:place.city||undefined,
+        });
+      }
+      if(params.search)q.query=params.search;
+      if(params.minPrice)q.minPrice=params.minPrice;
+      if(params.maxPrice)q.maxPrice=params.maxPrice;
       return api.get("/products/search",{params:q});
     }
   });
   const raw=scope==="state"&&!place.state?[]:(productsQuery.data?.data?.products||productsQuery.data?.products||[]);
   const products=useMemo(()=>{
-    let rows=raw.map((p:any)=>({...p,id:p._id||p.id,name:p.name||"Fresh Produce",price:Number(p.price)||0,unit:p.unit||"kg",images:p.images||(p.image?[p.image]:[]),farmerName:p.farmerName||p.farmName||p.farmer?.farmName||p.farmer?.name||"Local Farmer",rating:Number(p.ratings?.average||p.rating||0),category:p.category||"Others",quantity:p.availableQuantity??p.quantity??p.stock??0,farmDistanceKm:p.farmDistanceKm??p.distanceKm}));
+    let rows=raw.map((p:any)=>{
+      const availableValue=p.availableQuantity??p.availableStock;
+      const stockAvailabilityKnown=p.stockAvailabilityKnown===true||
+        (availableValue!==null&&availableValue!==undefined&&Number.isFinite(Number(availableValue)));
+      return {
+        ...p,
+        id:p._id||p.id,
+        name:p.name||"Fresh Produce",
+        price:Number(p.price)||0,
+        unit:p.unit||p.stockUnit||"kg",
+        images:p.images||(p.image?[p.image]:[]),
+        farmerName:p.farmerName||p.farmName||p.farmer?.farmName||p.farmer?.name||"Local Farmer",
+        rating:Number(p.ratings?.average||p.rating||0),
+        category:p.category||"Others",
+        quantity:stockAvailabilityKnown?Math.max(0,Number(availableValue)||0):0,
+        availableQuantity:stockAvailabilityKnown?Math.max(0,Number(availableValue)||0):null,
+        availableStock:stockAvailabilityKnown?Math.max(0,Number(availableValue)||0):null,
+        stockAvailabilityKnown,
+        isOutOfStock:stockAvailabilityKnown?Number(availableValue)<=0:true,
+        farmDistanceKm:p.farmDistanceKm??p.distanceKm,
+      };
+    });
     const term=(params.search||"").trim().toLowerCase();
     if(term)rows=rows.filter((p:any)=>[p.name,p.category,p.farmerName].some(v=>String(v||"").toLowerCase().includes(term)));
     if(category)rows=rows.filter((p:any)=>String(p.category).toLowerCase()===category.toLowerCase());
