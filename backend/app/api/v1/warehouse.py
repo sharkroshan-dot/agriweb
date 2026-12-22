@@ -15338,7 +15338,8 @@ async def release_my_cold_storage(
     try:
         storage = await WarehouseService.change_cold_storage_quantity(
             storage_id, str(warehouse["_id"]), data.quantity, "release",
-            str(current_user["_id"]), data.notes, data.destination
+            str(current_user["_id"]), data.notes, data.destination,
+            data.urgentRelease, data.safetyConfirmed
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
