@@ -1024,9 +1024,16 @@ export default function FarmerBulkOrdersPage() {
                           </Button>
                         )}
                         {o.status === "ready_for_pickup" && (
-                          <p className="rounded-md bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-                            Ready for pickup · Waiting for warehouse pickup-team assignment. The farmer cannot mark this order picked up.
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {o.qualityCheck === "passed" && (
+                              <Button size="sm" variant="outline" onClick={() => setB2bPrintLabelData(o)}>
+                                <Printer className="mr-1.5 h-4 w-4" /> Reprint B2B Label
+                              </Button>
+                            )}
+                            <p className="rounded-md bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                              Ready for pickup · Waiting for warehouse pickup-team assignment. The farmer cannot mark this order picked up.
+                            </p>
+                          </div>
                         )}
                         {["picked_up", "warehouse_received", "in_transit"].includes(o.status) && (
                           <p className="rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
