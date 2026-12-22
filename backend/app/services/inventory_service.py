@@ -15,26 +15,37 @@ logger = logging.getLogger(__name__)
 RESERVATION_TTL_MINUTES = 15
 
 active_stock_connections: dict[str, list] = {}
+active_stock_feed_connections: list = []
 
 
 async def broadcast_stock_update(product_id: str, stock: StockResponse):
-    """Broadcast stock update to all connected WebSocket clients for a product."""
-    if product_id not in active_stock_connections:
-        return
-    message = {
-        "type": "stock_update",
-        "data": stock.dict(),
-    }
-    dead_connections = []
-    for ws in active_stock_connections[product_id]:
+    """Broadcast a committed stock snapshot to product and listing subscribers."""
+    message = {"type": "stock_update", "data": stock.dict()}
+
+    product_connections = active_stock_connections.get(product_id, [])
+    dead_product_connections = []
+    for ws in list(product_connections):
         try:
             await ws.send_json(message)
         except Exception:
-            dead_connections.append(ws)
-    for ws in dead_connections:
-        active_stock_connections[product_id].remove(ws)
-    if not active_stock_connections[product_id]:
-        del active_stock_connections[product_id]
+            dead_product_connections.append(ws)
+
+    for ws in dead_product_connections:
+        if ws in product_connections:
+            product_connections.remove(ws)
+    if not product_connections:
+        active_stock_connections.pop(product_id, None)
+
+    dead_feed_connections = []
+    for ws in list(active_stock_feed_connections):
+        try:
+            await ws.send_json(message)
+        except Exception:
+            dead_feed_connections.append(ws)
+
+    for ws in dead_feed_connections:
+        if ws in active_stock_feed_connections:
+            active_stock_feed_connections.remove(ws)
 
 
 class InventoryService:
@@ -57,8 +68,29 @@ class InventoryService:
         return summary.get("available_stock", 0)
 
     @staticmethod
-    async def get_stock(product_id: str) -> Optional[StockResponse]:
-        """Get full stock details for a product."""
+    async def get_stock(
+        product_id: str,
+        variant_id: Optional[str] = None,
+    ) -> Optional[StockResponse]:
+        """Get authoritative stock details for a product or an inventory variant."""
+        if variant_id:
+            variant = await inventory_repository.get_by_id(variant_id)
+            if not variant or str(variant.get("product_id")) != str(product_id):
+                return None
+            total = float(variant.get("total_stock", variant.get("quantity", 0)) or 0)
+            reserved = float(variant.get("reserved_stock", 0) or 0)
+            sold = float(variant.get("sold_stock", 0) or 0)
+            available = max(0.0, total - reserved - sold)
+            return StockResponse(
+                product_id=str(product_id),
+                total_stock=total,
+                reserved_stock=reserved,
+                sold_stock=sold,
+                available_stock=available,
+                unit=variant.get("unit", "kg"),
+                is_out_of_stock=available <= 0,
+            )
+
         summary = await inventory_repository.get_stock_summary(product_id)
         if summary:
             return StockResponse(**summary)

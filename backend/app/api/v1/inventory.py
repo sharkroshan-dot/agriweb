@@ -5,7 +5,11 @@ import json
 import logging
 
 from app.api.v1.auth import get_current_user
-from app.services.inventory_service import inventory_service, active_stock_connections
+from app.services.inventory_service import (
+    inventory_service,
+    active_stock_connections,
+    active_stock_feed_connections,
+)
 from app.schemas.inventory import (
     ReserveRequest,
     ReserveResponse,
@@ -158,6 +162,23 @@ async def get_admin_inventory_analytics(
 
     analytics = await inventory_service.get_admin_inventory_analytics()
     return {"success": True, "data": analytics}
+
+
+@router.websocket("/ws/stock-feed")
+async def stock_feed_websocket(websocket: WebSocket):
+    """Stream product stock changes to Marketplace and Nearby subscribers."""
+    await websocket.accept()
+    active_stock_feed_connections.append(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.warning("Stock feed WebSocket disconnected: %s", exc)
+    finally:
+        if websocket in active_stock_feed_connections:
+            active_stock_feed_connections.remove(websocket)
 
 
 @router.websocket("/ws/stock/{product_id}")

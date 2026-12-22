@@ -7,6 +7,7 @@ import { useParamField } from "../../lib/hooks/use-param-field";
 import { api } from "../../lib/api/client";
 import { PlaceSelector, type PlaceSelection } from "../../components/customer/place-selector";
 import { ProductCard } from "../../components/customer/product-card";
+import { useStockFeed } from "../../lib/hooks/use-stock-feed";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { MapPin, Globe2, Map, Search, Store, Navigation, Loader2, SlidersHorizontal, ChevronDown, Leaf, Sprout, LayoutGrid, List, X } from "lucide-react";
@@ -15,6 +16,7 @@ type Scope = "nearby" | "state" | "national" | "all";
 const RADII = [2, 5, 10, 20, 50];
 
 function MarketplaceInner() {
+  useStockFeed();
   const { params, update } = usePageParams();
   const legacyScope = params.view === "state" ? "state" : params.view === "national" ? "national" : params.view === "all" ? "all" : "nearby";
   const scope: Scope = (["nearby","state","national","all"].includes(params.scope) ? params.scope : legacyScope) as Scope;

@@ -20,6 +20,7 @@ import {
   Globe,
 } from "lucide-react";
 import { api } from "../../lib/api/client";
+import { useStockFeed } from "../../lib/hooks/use-stock-feed";
 import { formatPrice, cn } from "../../lib/utils";
 import { Card, CardContent } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
@@ -81,6 +82,7 @@ function farmerNameOf(product: any) {
 }
 
 function NearbyInner() {
+  useStockFeed();
   const router = useRouter();
   const { params, update } = usePageParams();
   const addItem = useCartStore((s) => s.addItem);

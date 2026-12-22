@@ -277,9 +277,10 @@ class OrderRepository(BaseRepository):
         status: str,
         changed_by: str,
         note: Optional[str] = None,
-        location: Optional[Dict[str, Any]] = None
+        location: Optional[Dict[str, Any]] = None,
+        expected_status: Optional[str] = None,
     ) -> bool:
-        """Update order status with history."""
+        """Update order status with history, optionally guarded by its prior state."""
         try:
             obj_id = ObjectId(order_id)
             
@@ -309,8 +310,15 @@ class OrderRepository(BaseRepository):
                 update_data["deliveredAt"] = datetime.utcnow()
             
             # Update using push
+            status_filter: Dict[str, Any] = {"_id": obj_id}
+            if expected_status is not None:
+                status_filter["$or"] = [
+                    {"status": expected_status},
+                    {"orderStatus": expected_status},
+                ]
+
             result = await self.collection.update_one(
-                {"_id": obj_id},
+                status_filter,
                 {
                     "$set": update_data,
                     "$push": {"statusHistory": status_entry}

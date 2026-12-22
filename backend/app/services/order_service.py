@@ -772,6 +772,8 @@ class OrderService:
             "paymentMethod": data.paymentMethod.value,
             "paymentStatus": PaymentStatus.PENDING.value,
             "orderStatus": OrderStatus.PENDING.value,
+            "inventoryCommitted": False,
+            "inventoryReleased": False,
             "deliveryAddress": delivery_address,
             "deliveryAddressId": ObjectId(data.deliveryAddressId) if data.deliveryAddressId and ObjectId.is_valid(str(data.deliveryAddressId)) else None,
             "specialInstructions": data.specialInstructions,
@@ -855,6 +857,16 @@ class OrderService:
                     logger.exception("Failed to release checkout reservation for %s", product_id)
             raise OrderCreationError("Failed to save order to database")
 
+        # Publish the stock decrease only after the order has been persisted.
+        # This keeps product detail pages and listing cards synchronized.
+        for product_id, _quantity, inventory_id in reserved_items:
+            try:
+                stock = await InventoryService.get_stock(product_id, inventory_id)
+                if stock:
+                    await broadcast_stock_update(product_id, stock)
+            except Exception:
+                logger.exception("Failed to broadcast reserved stock for %s", product_id)
+
         if selected_delivery_slot:
             # Link the confirmed checkout record to the published delivery batch.
             # Booking rows are tied to the order, so repeated checkout retries do not
@@ -902,11 +914,16 @@ class OrderService:
                     )
                 except Exception:
                     logger.exception("Could not cancel order after AgriPoints redemption failure: %s", order_id)
-                for product_id, quantity, inventory_id in reserved_items:
-                    try:
-                        await inventory_repository.atomic_release(product_id, quantity, inventory_id=inventory_id)
-                    except Exception:
-                        logger.exception("Could not release inventory after AgriPoints redemption failure: %s", product_id)
+                try:
+                    await OrderService.release_inventory(
+                        order_id,
+                        inventory_was_committed=False,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not release reserved inventory after AgriPoints redemption failure for order %s",
+                        order_id,
+                    )
                 try:
                     from app.api.v1.loyalty import refund_order_points
                     await refund_order_points(customer_id, order_id)
@@ -1417,12 +1434,16 @@ class OrderService:
                 raise
 
         # Update status
+        expected_status = str(
+            current_status.value if hasattr(current_status, "value") else current_status
+        )
         success = await order_repository.update_order_status(
             order_id,
             new_status,
             user_id,
             data.note,
-            data.location
+            data.location,
+            expected_status=expected_status,
         )
         
         if success:
@@ -1451,6 +1472,10 @@ class OrderService:
             return None
 
         if role == "farmer" and new_status == OrderStatus.CONFIRMED and committed_inventory:
+            await order_repository.update(
+                {"_id": ObjectId(order_id)},
+                {"inventoryCommitted": True, "inventoryCommittedAt": datetime.utcnow()},
+            )
             for product_id, quantity, _inventory_id in committed_inventory:
                 try:
                     await product_repository.decrement_quantity(product_id, quantity)
@@ -1679,9 +1704,23 @@ class OrderService:
                 logger.warning(f"Failed to send completed notification: {e}")
         elif new_status == OrderStatus.CANCELLED:
             try:
-                await OrderService.release_inventory(order_id)
+                old_status = str(
+                    current_status.value if hasattr(current_status, "value") else current_status
+                ).lower()
+                # A confirmed/processing order has already moved its stock
+                # from reserved to sold, even if a legacy write missed the marker.
+                inventory_was_committed = (
+                    bool(order.get("inventoryCommitted"))
+                    or old_status != OrderStatus.PENDING.value
+                )
+                released = await OrderService.release_inventory(
+                    order_id,
+                    inventory_was_committed=inventory_was_committed,
+                )
+                if not released:
+                    logger.error("Inventory release is incomplete for cancelled order %s", order_id)
             except Exception as e:
-                logger.warning(f"Failed to release inventory: {e}")
+                logger.exception("Failed to release inventory for cancelled order %s: %s", order_id, e)
             if order.get("preorderId"):
                 try:
                     await harvest_preorder_repository.update(
@@ -3799,26 +3838,89 @@ class OrderService:
         return True
     
     @staticmethod
-    async def release_inventory(order_id: str) -> bool:
-        """Release reserved stock for pending orders or refund sold stock for confirmed orders."""
+    async def release_inventory(
+        order_id: str,
+        inventory_was_committed: Optional[bool] = None,
+    ) -> bool:
+        """Release only this cancelled order's reserved or sold inventory."""
         order = await order_repository.get_by_id(order_id)
         if not order:
             return False
 
+        # Pre-orders do not reserve normal inventory during order creation.
+        if order.get("preorderId"):
+            return True
+        if order.get("inventoryReleased"):
+            return True
+
+        if inventory_was_committed is None:
+            if "inventoryCommitted" in order:
+                inventory_was_committed = bool(order.get("inventoryCommitted"))
+            else:
+                history = order.get("statusHistory") or []
+                previous_status = (
+                    str(history[-2].get("status") or "").lower()
+                    if len(history) >= 2
+                    else str(order.get("orderStatus") or order.get("status") or "").lower()
+                )
+                inventory_was_committed = previous_status != OrderStatus.PENDING.value
+
         all_ok = True
-        for item in order.get("items", []):
+        for index, item in enumerate(order.get("items", [])):
+            if item.get("inventoryReleasedAt"):
+                continue
+
             product_id = str(item["productId"])
             quantity = float(item.get("quantity", 0) or 0)
             inventory_id = str(item.get("variantId")) if item.get("variantId") else None
-            released = await inventory_repository.atomic_release(
-                product_id, quantity, inventory_id=inventory_id
-            )
-            if not released:
+
+            # Never fall back between reserved and sold buckets: doing so can
+            # decrement another customer's reservation.
+            if inventory_was_committed:
                 released = await inventory_repository.atomic_refund(
                     product_id, quantity, inventory_id=inventory_id
                 )
-            all_ok = all_ok and released
+                release_type = "sold_refund"
+            else:
+                released = await inventory_repository.atomic_release(
+                    product_id, quantity, inventory_id=inventory_id
+                )
+                release_type = "reservation_release"
 
+            if not released:
+                all_ok = False
+                logger.error(
+                    "Could not release %s stock for cancelled order %s product %s",
+                    release_type,
+                    order_id,
+                    product_id,
+                )
+                continue
+
+            await order_repository.update(
+                {"_id": ObjectId(order_id)},
+                {
+                    f"items.{index}.inventoryReleasedAt": datetime.utcnow(),
+                    f"items.{index}.inventoryReleaseType": release_type,
+                },
+            )
+
+            try:
+                stock = await InventoryService.get_stock(product_id, inventory_id)
+                if stock:
+                    await broadcast_stock_update(product_id, stock)
+            except Exception:
+                logger.exception(
+                    "Failed to broadcast stock after cancelled order %s product %s",
+                    order_id,
+                    product_id,
+                )
+
+        if all_ok:
+            await order_repository.update(
+                {"_id": ObjectId(order_id)},
+                {"inventoryReleased": True, "inventoryReleasedAt": datetime.utcnow()},
+            )
         return all_ok
     
     @staticmethod
