@@ -177,7 +177,7 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							aria-label={!hasStockValue ? `Checking stock for ${product.name}` : isAvailable ? `Add ${product.name} to cart` : `Notify me when ${product.name} is available`}
 						>
 							<ShoppingCart className="mr-2 h-4 w-4" />
-							{!hasStockValue ? "Checking availability" : isAvailable ? "Add to Cart" : "Notify Me"
+							{!hasStockValue ? "Checking availability" : isAvailable ? "Add to Cart" : "Notify Me"}
 						</Button>
 					</div>
 				</div>
