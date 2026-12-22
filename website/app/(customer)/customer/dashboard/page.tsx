@@ -7,16 +7,16 @@ import { useSession } from "next-auth/react";
 import {
   ArrowRight, Bell, CalendarDays, CheckCircle2, Clock3, CreditCard,
   Gift, Leaf, Loader2, MapPin, MessageCircle, Package,
-  PackageCheck, RotateCcw, ShoppingBasket, ShoppingCart, Star,
+  PackageCheck, RotateCcw, ShoppingBasket,
   Truck, WalletCards
 } from "lucide-react";
 import { Card, CardContent } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
+import { ProductCard } from "../../../components/customer/product-card";
 import { formatPrice } from "../../../lib/utils";
 import { api } from "../../../lib/api/client";
-import { useCartStore } from "../../../lib/store/cart-store";
-import toast from "react-hot-toast";
+import { useStockFeed } from "../../../lib/hooks/use-stock-feed";
 
 const statusColors: Record<string, string> = {
   pending: "bg-amber-50 text-amber-700 border-amber-200",
@@ -40,7 +40,7 @@ const pickArray = (value: any, ...paths: string[]) => {
 };
 
 export default function CustomerDashboardPage() {
-  const addItem = useCartStore((s: any) => s.addItem);
+  useStockFeed();
   const { data: session } = useSession();
   const customerId = String((session?.user as any)?.id || "");
   const userName = String((session?.user as any)?.name || "there").split(" ")[0];
@@ -54,8 +54,10 @@ export default function CustomerDashboardPage() {
     queryFn: () => api.get("/inventory/customer/reservations"),
   });
   const { data: productsData } = useQuery({
-    queryKey: ["customerProducts", "featured"],
-    queryFn: () => api.get("/products/search", { params: { limit: 12, sortBy: "createdAt", sortOrder: "desc" } }),
+    queryKey: ["unified-marketplace-stock-v2", "customer-dashboard"],
+    queryFn: () => api.get("/products/search", {
+      params: { limit: 100, page: 1, sortBy: "createdAt", sortOrder: "desc" },
+    }),
   });
   const { data: walletData } = useQuery({
     queryKey: ["customerWalletDashboard"],
@@ -81,7 +83,30 @@ export default function CustomerDashboardPage() {
     name: r.product_name || r.productName || r.name || "Farm Basket",
   })), [reservationsData]);
 
-  const products = useMemo(() => pickArray(productsData, "data.products", "products").slice(0, 6), [productsData]);
+  const products = useMemo(() => pickArray(productsData, "data.products", "products").map((product: any) => {
+    const availableValue = product.availableQuantity ?? product.availableStock;
+    const stockAvailabilityKnown = product.stockAvailabilityKnown === true ||
+      (availableValue !== null && availableValue !== undefined && Number.isFinite(Number(availableValue)));
+    const availableQuantity = stockAvailabilityKnown ? Math.max(0, Number(availableValue) || 0) : null;
+    return {
+      ...product,
+      id: product._id || product.id,
+      name: product.name || "Fresh Produce",
+      price: Number(product.price) || 0,
+      unit: product.unit || product.stockUnit || "kg",
+      stockUnit: product.stockUnit || product.unit || "kg",
+      images: product.images || (product.image ? [product.image] : []),
+      farmerName: product.farmerName || product.farmName || product.farmer?.farmName || product.farmer?.name || "Local Farmer",
+      rating: Number(product.ratings?.average || product.rating || 0),
+      category: product.category || "Others",
+      availableQuantity,
+      availableStock: availableQuantity,
+      quantity: availableQuantity ?? 0,
+      stockAvailabilityKnown,
+      isOutOfStock: stockAvailabilityKnown ? Number(availableQuantity) <= 0 : true,
+      farmDistanceKm: product.farmDistanceKm ?? product.distanceKm,
+    };
+  }).slice(0, 6), [productsData]);
   const activeOrders = orders.filter((o: any) => !["delivered", "cancelled", "refunded", "completed"].includes(o.status));
   const deliveredOrders = orders.filter((o: any) => ["delivered", "completed"].includes(o.status));
   const inTransitOrders = orders.filter((o: any) => ["shipped", "in_transit", "out_for_delivery"].includes(o.status));
@@ -97,22 +122,6 @@ export default function CustomerDashboardPage() {
   const stepLabels = ["Confirmed", "Preparing", "Dispatched", "In Transit", "Delivered"];
   const stepIndex = currentOrder ? Math.max(0, steps.indexOf(currentOrder.status === "shipped" ? "in_transit" : currentOrder.status)) : -1;
   const dateLabel = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "short", year: "numeric" }).format(new Date());
-  const handleAddToCart = (product: any) => {
-    const id = product?._id || product?.id;
-    if (!id) { toast.error("This product is not available to add right now"); return; }
-    addItem({
-      id,
-      name: product.name || product.productName || "Fresh Produce",
-      price: Number(product.price || 0),
-      quantity: 1,
-      image: product.images?.[0] || product.image || "/images/placeholder-product.jpg",
-      unit: product.unit || "kg",
-      pickupAvailable: product.pickupAvailable ?? false,
-      farmAddress: product.farmAddress || "",
-    });
-    toast.success("Added to your cart");
-  };
-
   if (ordersLoading) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-emerald-600" /></div>;
 
   return (
@@ -193,58 +202,10 @@ export default function CustomerDashboardPage() {
             <CardContent className="p-4">
               <div className="mb-3 flex items-center justify-between"><h2 className="flex items-center gap-2 text-lg font-bold text-slate-900"><Leaf className="h-5 w-5 text-emerald-700" />Recommended for You</h2><Button asChild variant="ghost" size="sm" className="text-emerald-700"><Link href="/marketplace">View More <ArrowRight className="ml-1 h-4 w-4" /></Link></Button></div>
               {products.length ? (
-                <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {products.map((product: any) => {
-                    const id = product._id || product.id;
-                    const name = product.name || product.productName || "Fresh Produce";
-                    const image = product.images?.[0] || product.image || "/images/placeholder-product.jpg";
-                    const location = [product.city, product.district, product.state || product.originState].filter(Boolean).join(", ");
-                    const farmerName = product.farmerName || product.farmer?.name || "Local Farmer";
-                    const category = product.category || "General";
-                    const rating = Number(product.ratings?.average || product.rating || 0);
-                    return (
-                      <Card key={id} className="group overflow-hidden border-slate-200 transition-all hover:shadow-lg">
-                        <Link href={`/product/${id}`}>
-                          <div className="relative aspect-[4/3] overflow-hidden bg-slate-100">
-                            <img
-                              src={image}
-                              alt={name}
-                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-110"
-                              onError={(event) => {
-                                (event.target as HTMLImageElement).src = "/images/placeholder-product.jpg";
-                              }}
-                            />
-                            {product.isOrganic && <Badge variant="success" className="absolute left-3 top-3">Organic</Badge>}
-                          </div>
-                        </Link>
-                        <CardContent className="space-y-3 p-4">
-                          <Link href={`/product/${id}`}>
-                            <h3 className="truncate text-sm font-semibold text-slate-900 group-hover:text-emerald-600">{name}</h3>
-                          </Link>
-                          <div className="flex items-center gap-1 text-xs text-slate-500">
-                            <MapPin className="h-3 w-3" />
-                            {location || "Location not available"}
-                          </div>
-                          <p className="text-xs text-slate-500">{farmerName}</p>
-                          <Badge variant="secondary" className="w-fit text-xs">{category}</Badge>
-                          <div className="flex items-center justify-between">
-                            <span className="text-lg font-bold text-emerald-700">
-                              {money(product.price)}
-                              <span className="ml-0.5 text-xs font-normal text-slate-400">/{product.unit || "kg"}</span>
-                            </span>
-                            <div className="flex items-center gap-1 text-xs">
-                              <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-400" />
-                              <span className="font-medium text-slate-600">{rating.toFixed(1)}</span>
-                            </div>
-                          </div>
-                          <Button className="w-full rounded-full" size="sm" onClick={() => handleAddToCart(product)}>
-                            <ShoppingCart className="mr-2 h-4 w-4" />
-                            Add to Cart
-                          </Button>
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
+                  {products.map((product: any) => (
+                    <ProductCard key={product.id} product={product} compact />
+                  ))}
                 </div>
               ) : <div className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">Fresh products will appear here when available.</div>}
             </CardContent>
