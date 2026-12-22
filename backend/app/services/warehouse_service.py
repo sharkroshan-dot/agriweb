@@ -1722,6 +1722,51 @@ class WarehouseService:
         if not update_data:
             return storage
         now = datetime.utcnow()
+        linked_stock_id = None
+        if "productId" in update_data:
+            if storage.get("inventoryHoldApplied"):
+                if str(update_data.get("productId") or "") != str(storage.get("productId") or ""):
+                    raise ValueError("The inventory link cannot be changed after stock has been held. Release the entry first.")
+            else:
+                product_ref = str(update_data.get("productId") or "").strip()
+                if not ObjectId.is_valid(product_ref):
+                    raise ValueError("Enter a valid catalogue product ID to link this entry to warehouse stock.")
+                stock_rows = await warehouse_stock_repository.get_by_warehouse_id(
+                    str(storage.get("warehouseId")), skip=0, limit=100000
+                )
+                candidates = [
+                    row for row in stock_rows
+                    if str(row.get("productId") or "") == product_ref
+                    and str(row.get("variantId") or "") == str(update_data.get("variantId") or storage.get("variantId") or "")
+                    and row.get("_id") is not None
+                ]
+                for row in candidates:
+                    available = float(row.get("quantity") or 0) - float(row.get("reservedQuantity") or 0)
+                    if available + 1e-9 < float(storage.get("quantity") or 0):
+                        continue
+                    reserved = await warehouse_stock_repository.reserve_stock(
+                        product_ref,
+                        float(storage.get("quantity") or 0),
+                        str(storage.get("warehouseId")),
+                        str(update_data.get("variantId") or storage.get("variantId") or "") or None,
+                        str(row["_id"]),
+                    )
+                    if reserved:
+                        linked_stock_id = row["_id"]
+                        break
+                if candidates and not linked_stock_id:
+                    raise ValueError("The matching warehouse stock does not have enough unreserved quantity.")
+                if not linked_stock_id:
+                    raise ValueError("No matching warehouse stock row was found. Verify the product ID and variant.")
+                update_data["productId"] = ObjectId(product_ref)
+                update_data["warehouseStockId"] = linked_stock_id
+                update_data["inventoryHoldApplied"] = True
+                update_data["inventoryHoldStatus"] = "held"
+                update_data["inventoryHoldReason"] = None
+        for key in ("variantId",):
+            value = update_data.get(key)
+            if value and ObjectId.is_valid(str(value)):
+                update_data[key] = ObjectId(str(value))
         if "inspectionStatus" in update_data:
             update_data["lastInspectionAt"] = now
         history = list(storage.get("history") or [])
@@ -1738,6 +1783,10 @@ class WarehouseService:
             query["warehouseId"] = ObjectId(warehouse_id)
         success = await cold_storage_repository.update(query, update_data)
         if not success:
+            if linked_stock_id:
+                await warehouse_stock_repository.change_cold_storage_hold(
+                    str(linked_stock_id), float(storage.get("quantity") or 0), "release"
+                )
             return None
         return await cold_storage_repository.get_by_id(storage_id)
 
