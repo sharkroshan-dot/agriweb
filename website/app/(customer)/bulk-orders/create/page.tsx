@@ -113,7 +113,7 @@ export default function CreateBulkOrderPage() {
   }, [deliveryDate, deliveryTime]);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div className="mx-auto w-full max-w-[1600px] space-y-5 pb-8">
       <div className="flex items-center gap-2">
         <Sparkles className="h-6 w-6 text-violet-600" />
         <h1 className="text-2xl font-bold">Create Event / Bulk Order</h1>
@@ -128,7 +128,7 @@ export default function CreateBulkOrderPage() {
             <p className="font-semibold text-slate-900">Who is placing this order?</p>
             <p className="text-xs text-slate-500">Choose the buyer type so the request follows the correct event or B2B sourcing workflow.</p>
           </div>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {([
               ["individual", "Individual / Household", "Large one-time household or group purchase"],
               ["event_organizer", "Event Organizer", "Wedding, birthday, festival or function"],
