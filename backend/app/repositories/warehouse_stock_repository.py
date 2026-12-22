@@ -88,7 +88,7 @@ class WarehouseStockRepository(BaseRepository):
     async def reserve_stock(
         self,
         product_id: str,
-        quantity: int,
+        quantity: float,
         warehouse_id: Optional[str] = None,
         variant_id: Optional[str] = None,
         stock_id: Optional[str] = None,
@@ -191,6 +191,60 @@ class WarehouseStockRepository(BaseRepository):
             return result.modified_count > 0
         except Exception as e:
             logger.error(f"Error releasing stock: {str(e)}")
+            return False
+
+    async def change_cold_storage_hold(
+        self,
+        stock_id: str,
+        quantity: float,
+        action: str,
+    ) -> bool:
+        """Release a cold-storage hold, or remove disposed units from physical stock."""
+        try:
+            stock_ref = ObjectId(stock_id)
+            safe_quantity = float(quantity)
+            if safe_quantity <= 0 or action not in {"release", "dispose"}:
+                return False
+            expression = [
+                {"$gte": [{"$ifNull": ["$reservedQuantity", 0]}, safe_quantity]}
+            ]
+            increments = {"reservedQuantity": -safe_quantity}
+            if action == "dispose":
+                expression.append({"$gte": [{"$ifNull": ["$quantity", 0]}, safe_quantity]})
+                increments["quantity"] = -safe_quantity
+            result = await self.collection.update_one(
+                {
+                    "_id": stock_ref,
+                    "deletedAt": None,
+                    "$expr": {"$and": expression},
+                },
+                {"$inc": increments, "$set": {"updatedAt": datetime.utcnow()}},
+            )
+            return result.modified_count > 0
+        except Exception as e:
+            logger.error("Error processing cold-storage inventory hold: %s", str(e), exc_info=True)
+            return False
+
+    async def restore_cold_storage_disposal(
+        self,
+        stock_id: str,
+        quantity: float,
+    ) -> bool:
+        """Compensate if a cold-storage record update fails after disposal."""
+        try:
+            result = await self.collection.update_one(
+                {"_id": ObjectId(stock_id), "deletedAt": None},
+                {
+                    "$inc": {
+                        "quantity": float(quantity),
+                        "reservedQuantity": float(quantity),
+                    },
+                    "$set": {"updatedAt": datetime.utcnow()},
+                },
+            )
+            return result.modified_count > 0
+        except Exception as e:
+            logger.error("Error restoring disposed cold-storage stock: %s", str(e), exc_info=True)
             return False
 
     async def get_low_stock_items(
