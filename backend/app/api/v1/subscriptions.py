@@ -238,6 +238,7 @@ async def generate_due_basket_orders() -> Dict[str, Any]:
                         "requestedDeliveryDate": requested_date,
                         "requestedDeliveryTime": sub.get("deliveryTime"),
                         "deliveryCity": sub.get("deliveryCity"),
+                        "preferSameFarmers": bool(sub.get("preferSameFarmers", False)),
                         "deliveryAddress": sub.get("deliveryAddress") or {},
                         "items": [
                             {
@@ -695,6 +696,7 @@ async def get_my_subscriptions(current_user: dict = Depends(get_current_user)):
             "familySize": s.get("familySize"),
             "deliveryTime": s.get("deliveryTime"),
             "deliveryCity": s.get("deliveryCity"),
+            "preferSameFarmers": bool(s.get("preferSameFarmers", False)),
             "latestWeeklyRequest": latest_weekly_request,
             "weeklyRequests": weekly_requests,
             "customerId": str(s.get("customerId")),
@@ -879,6 +881,7 @@ async def create_custom_basket_subscription(
         "farmerId": None,
         "farmerName": "Nearby farmers (smart-sourced)",
         "deliveryMode": "delivery",
+        "preferSameFarmers": bool(data.preferSameFarmers),
         "deliveryTime": data.deliveryTime,
         "deliveryAddress": delivery_address,
         "deliveryAddressId": data.deliveryAddressId,
@@ -908,6 +911,7 @@ async def create_custom_basket_subscription(
             "farmerId": None,
             "farmerName": sub["farmerName"],
             "deliveryMode": "delivery",
+            "preferSameFarmers": bool(data.preferSameFarmers),
             "deliveryTime": data.deliveryTime,
             "status": sub["status"],
             "nextDelivery": sub["nextDelivery"],
