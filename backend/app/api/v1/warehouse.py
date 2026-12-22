@@ -15288,7 +15288,10 @@ async def add_cold_storage(
             detail="Warehouse not found"
         )
     data.warehouseId = str(warehouse["_id"])
-    storage = await WarehouseService.add_cold_storage(data, str(current_user["_id"]))
+    try:
+        storage = await WarehouseService.add_cold_storage(data, str(current_user["_id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if not storage:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -15309,9 +15312,12 @@ async def update_my_cold_storage(
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     if not warehouse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found")
-    storage = await WarehouseService.update_cold_storage(
-        storage_id, data, str(warehouse["_id"]), str(current_user["_id"])
-    )
+    try:
+        storage = await WarehouseService.update_cold_storage(
+            storage_id, data, str(warehouse["_id"]), str(current_user["_id"])
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if not storage:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cold-storage entry not found")
     storage["id"] = str(storage["_id"])
