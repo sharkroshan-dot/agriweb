@@ -720,13 +720,6 @@ export default function CustomerSubscriptionsPage() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-green-50 to-lime-50 px-5 py-5 sm:px-7">
-        <div className="flex items-center gap-4">
-          <span className="hidden text-4xl sm:block">🌱</span>
-          <div><h2 className="text-lg font-bold text-emerald-950">Farm to Home, Regularly</h2><p className="mt-1 text-sm text-emerald-900/75">Subscribe to a farm basket and enjoy fresh, seasonal produce from local farmers on a schedule that works for you.</p></div>
-          <span className="ml-auto hidden text-4xl sm:block">🏡</span>
-        </div>
-      </div>
     </div>
   );
 }
