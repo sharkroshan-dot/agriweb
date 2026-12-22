@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { CheckCircle2, Heart, MapPin, Package, ShoppingCart, Star } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Heart, MapPin, Package, ShoppingCart, Star, XCircle } from "lucide-react";
 import { Button } from "../ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "../ui/card";
 import { cn, formatPrice } from "../../lib/utils";
@@ -33,10 +33,25 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 	const stockLabel = !hasStockValue ? "Checking availability" :
 		!isAvailable ? "Out of Stock" :
 		isLowStock ? "Low Stock" : "In Stock";
-	const stockDescription = !hasStockValue ? "Stock is being checked" :
-		!isAvailable ? "0 available" :
+	const stockDescription = !hasStockValue ? "Live quantity is being checked" :
+		!isAvailable ? `0 ${stockUnit} available` :
 		isLowStock ? `Only ${formattedQuantity} ${stockUnit} left` :
 		`${formattedQuantity} ${stockUnit} available`;
+	const StockStatusIcon = !hasStockValue ? Package : !isAvailable ? XCircle : isLowStock ? AlertTriangle : CheckCircle2;
+	const stockStatusClass = !hasStockValue
+		? "border-slate-200 bg-slate-100 text-slate-700"
+		: !isAvailable
+			? "border-rose-200 bg-rose-600 text-white"
+			: isLowStock
+				? "border-amber-200 bg-amber-400 text-amber-950"
+				: "border-emerald-200 bg-emerald-600 text-white";
+	const stockQuantityClass = !hasStockValue
+		? "border-slate-200 bg-slate-50 text-slate-700"
+		: !isAvailable
+			? "border-rose-200 bg-rose-50 text-rose-800"
+			: isLowStock
+				? "border-amber-200 bg-amber-50 text-amber-900"
+				: "border-emerald-200 bg-emerald-50 text-emerald-900";
 
 	const handleAddToCart = (e: React.MouseEvent) => {
 		e.preventDefault();
@@ -72,6 +87,9 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 			<div className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:border-emerald-200 hover:shadow-md sm:flex-row">
 				<Link href={`/product/${productId}`} className="relative block aspect-[4/3] w-full shrink-0 overflow-hidden bg-slate-100 sm:aspect-square sm:w-40 md:w-44">
 					<Image src={image} alt={product.name || "Fresh produce"} fill sizes="(max-width: 640px) 100vw, 176px" className="object-cover transition-transform duration-300 group-hover:scale-105" />
+					<span className={cn("absolute right-2 top-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[10px] font-extrabold shadow-sm",stockStatusClass)}>
+						<StockStatusIcon className="h-3.5 w-3.5" />{stockLabel}
+					</span>
 				</Link>
 				<div className="flex min-w-0 flex-1 flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
 					<div className="min-w-0">
@@ -83,12 +101,18 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 						<p className="mt-1 truncate text-sm text-slate-500">{product.farmerName || "Local Farmer"}</p>
 						<div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
 							<span className="inline-flex items-center gap-1"><Star className="h-3 w-3 text-yellow-500"/>{product.rating || 4.5}</span>
-							<span className={cn("font-semibold",!hasStockValue?"text-slate-500":!isAvailable?"text-red-600":isLowStock?"text-amber-700":"text-emerald-700")}>{stockLabel} · {stockDescription}</span>
+						</div>
+						<div className={cn("mt-3 flex items-center gap-2 rounded-xl border px-3 py-2.5 text-xs",stockQuantityClass)}>
+							<Package className="h-4 w-4 shrink-0" />
+							<span className="font-semibold">Available quantity</span>
+							<span className="ml-auto text-right font-extrabold">{stockDescription}</span>
 						</div>
 					</div>
 					<div className="flex shrink-0 items-center justify-between gap-4 sm:flex-col sm:items-end">
 						<div className="text-right"><p className="text-lg font-bold text-emerald-700">{formatPrice(product.price) ?? "N/A"}</p><p className="text-xs text-slate-500">per {product.unit || "kg"}</p></div>
-						<Button size="sm" className="rounded-full bg-emerald-700 hover:bg-emerald-800" onClick={handleAddToCart} disabled={!isAvailable}><ShoppingCart className="mr-1.5 h-4 w-4"/>Add to Cart</Button>
+						<Button size="sm" className="rounded-full bg-emerald-700 hover:bg-emerald-800" onClick={handleAddToCart} disabled={!isAvailable}>
+							<ShoppingCart className="mr-1.5 h-4 w-4"/>{!hasStockValue?"Checking…":isAvailable?"Add to Cart":"Out of Stock"}
+						</Button>
 					</div>
 				</div>
 			</div>
@@ -106,6 +130,9 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							fill
 							className="object-cover transition-transform group-hover:scale-105"
 						/>
+						<span className={cn("absolute right-2 top-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[10px] font-extrabold shadow-sm",stockStatusClass)}>
+							<StockStatusIcon className="h-3.5 w-3.5" />{stockLabel}
+						</span>
 					</div>
 					<div className="p-3">
 						<div className="mb-2 flex items-start justify-between gap-2">
@@ -121,12 +148,10 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 							<Star className="h-3 w-3 fill-yellow-400 text-yellow-500" />
 							<span>{product.rating || 4.5}</span>
 						</div>
-						<div className={cn(
-							"mt-3 flex min-h-10 items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold",
-							isAvailable ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"
-						)}>
+						<div className={cn("mt-3 flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2.5 text-xs",stockQuantityClass)}>
 							<Package className="h-4 w-4 shrink-0" />
-							<span className={cn("font-semibold",!hasStockValue?"text-slate-500":!isAvailable?"text-red-600":isLowStock?"text-amber-700":"text-emerald-700")}>{stockLabel} · {stockDescription}</span>
+							<span className="font-semibold">Available quantity</span>
+							<span className="ml-auto text-right font-extrabold">{stockDescription}</span>
 						</div>
 						<Button
 							size="sm"
@@ -161,6 +186,9 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 								<CheckCircle2 className="h-3 w-3" /> {product.isOrganic ? "Organic" : "Verified"}
 							</span>
 						)}
+						<span className={cn("absolute right-3 bottom-3 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[10px] font-extrabold shadow-sm",stockStatusClass)}>
+							<StockStatusIcon className="h-3.5 w-3.5" />{stockLabel}
+						</span>
 						<Button
 							variant="ghost"
 							className={cn(
@@ -187,14 +215,13 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 					<div className="mt-3 flex items-end justify-between gap-2">
 						<div>
 							<span className="text-lg font-bold text-slate-900">{formatPrice(product.price) ?? "N/A"}</span>
-							<span className="ml-1 text-xs text-gray-500">/{product.unit}</span>
+							<span className="ml-1 text-xs text-gray-500">/{product.unit || stockUnit}</span>
 						</div>
-						<div className={cn(
-							"text-right text-xs font-medium",
-							isAvailable ? "text-emerald-700" : "text-red-600"
-						)}>
-							{stockLabel} · {stockDescription}
-						</div>
+					</div>
+					<div className={cn("mt-3 flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2.5 text-xs",stockQuantityClass)}>
+						<Package className="h-4 w-4 shrink-0" />
+						<span className="font-semibold">Available quantity</span>
+						<span className="ml-auto text-right font-extrabold">{stockDescription}</span>
 					</div>
 				</CardContent>
 			<CardFooter className="mt-auto p-4 pt-0">
@@ -202,7 +229,7 @@ export function ProductCard({ product, compact = false, list = false }: ProductC
 					{product.farmDistanceKm && <p className="flex items-center gap-1 text-xs text-slate-500"><MapPin className="h-3.5 w-3.5 text-emerald-600" />{Number(product.farmDistanceKm).toFixed(1)} km away</p>}
 				<Button className="w-full" onClick={handleAddToCart} disabled={!isAvailable}>
 					<ShoppingCart className="mr-2 h-4 w-4" />
-					Add to Cart
+					{!hasStockValue?"Checking availability":isAvailable?"Add to Cart":"Out of Stock"}
 				</Button>
 				</div>
 				</CardFooter>

@@ -6,6 +6,10 @@ import Link from "next/link";
 import {
   MapPin,
   Star,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Package,
   Loader2,
   ShoppingCart,
   Navigation,
@@ -395,8 +399,23 @@ function NearbyInner() {
                           Organic
                         </Badge>
                       )}
+                      <span className={cn(
+                        "absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[10px] font-extrabold shadow-sm",
+                        !product.stockAvailabilityKnown ? "border-slate-200 bg-slate-100 text-slate-700" :
+                          Number(product.availableQuantity) <= 0 ? "border-rose-200 bg-rose-600 text-white" :
+                          Number(product.availableQuantity) <= 5 ? "border-amber-200 bg-amber-400 text-amber-950" :
+                          "border-emerald-200 bg-emerald-600 text-white"
+                      )}>
+                        {!product.stockAvailabilityKnown ? <Package className="h-3.5 w-3.5" /> :
+                          Number(product.availableQuantity) <= 0 ? <XCircle className="h-3.5 w-3.5" /> :
+                          Number(product.availableQuantity) <= 5 ? <AlertTriangle className="h-3.5 w-3.5" /> :
+                          <CheckCircle2 className="h-3.5 w-3.5" />}
+                        {!product.stockAvailabilityKnown ? "Checking availability" :
+                          Number(product.availableQuantity) <= 0 ? "Out of Stock" :
+                          Number(product.availableQuantity) <= 5 ? "Low Stock" : "In Stock"}
+                      </span>
                       {product.distance != null && (
-                        <Badge variant="secondary" className="absolute right-3 top-3 bg-white/90">
+                        <Badge variant="secondary" className="absolute bottom-3 right-3 bg-white/90">
                           <MapPin className="mr-1 h-3 w-3 text-emerald-600" />
                           {product.distance.toFixed(1)} km
                         </Badge>
@@ -416,22 +435,24 @@ function NearbyInner() {
                         {product.rating > 0 ? product.rating.toFixed(1) : "New"}
                       </span>
                     </div>
+                    <div className={cn(
+                      "flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2.5 text-xs",
+                      !product.stockAvailabilityKnown ? "border-slate-200 bg-slate-50 text-slate-700" :
+                        Number(product.availableQuantity) <= 0 ? "border-rose-200 bg-rose-50 text-rose-800" :
+                        Number(product.availableQuantity) <= 5 ? "border-amber-200 bg-amber-50 text-amber-900" :
+                        "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    )}>
+                      <Package className="h-4 w-4 shrink-0" />
+                      <span className="font-semibold">Available quantity</span>
+                      <span className="ml-auto text-right font-extrabold">
+                        {!product.stockAvailabilityKnown ? "Being checked" :
+                          `${Math.max(0,Number(product.availableQuantity)||0)} ${product.stockUnit} available`}
+                      </span>
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <span className="text-lg font-bold text-emerald-700">
                         {formatPrice(product.price)}
                         <span className="ml-0.5 text-xs font-normal text-slate-400">/{product.unit}</span>
-                      </span>
-                      <span className={cn(
-                        "rounded-full px-2.5 py-1 text-[11px] font-bold",
-                        !product.stockAvailabilityKnown ? "bg-slate-100 text-slate-600" :
-                          Number(product.availableQuantity) <= 0 ? "bg-rose-100 text-rose-700" :
-                          Number(product.availableQuantity) <= 5 ? "bg-amber-100 text-amber-800" :
-                          "bg-emerald-100 text-emerald-800"
-                      )}>
-                        {!product.stockAvailabilityKnown ? "Checking availability" :
-                          Number(product.availableQuantity) <= 0 ? "Out of Stock" :
-                          Number(product.availableQuantity) <= 5 ? `Low Stock · Only ${product.availableQuantity} ${product.stockUnit} left` :
-                          `In Stock · ${product.availableQuantity} ${product.stockUnit} available`}
                       </span>
                       <Button
                         className="rounded-full"
