@@ -2243,7 +2243,42 @@ export default function DeliveryPickupRoutesPage() {
                 </div>
                 <div className="space-y-2 border-t pt-3">
                   {activeOperationInTransit.length>0 ? (
-                    <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
+                    <div className="space-y-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full border-blue-300 bg-white py-5 text-base font-bold text-blue-800 hover:bg-blue-50"
+                        onClick={() => {
+                          const originStop = previousCompletedStop?.stop || selectedSourceWarehouse;
+                          const originKind = previousCompletedStop ? "destination" : "source";
+                          const originPoint = getMapPointForWarehouse(originStop, originKind);
+                          const destinationPoint = getMapPointForWarehouse(activeOperationStop?.stop, "destination");
+                          const originAddress = getWarehouseAddressText(
+                            previousCompletedStop
+                              ? originStop?.destinationWarehouseAddress || originStop?.destinationWarehouse?.address
+                              : originStop?.sourceWarehouseAddress || originStop?.sourceWarehouse?.address || originStop?.warehouseAddress
+                          );
+                          const destinationAddress = getWarehouseAddressText(
+                            activeOperationStop?.stop?.destinationWarehouseAddress ||
+                            activeOperationStop?.stop?.destinationWarehouse?.address
+                          );
+                          const origin = originPoint
+                            ? originPoint.lat + "," + originPoint.lng
+                            : originAddress || getWarehouseDisplayName(originStop, originKind);
+                          const destination = destinationPoint
+                            ? destinationPoint.lat + "," + destinationPoint.lng
+                            : destinationAddress || getWarehouseDisplayName(activeOperationStop?.stop, "destination");
+                          const url = "https://www.google.com/maps/dir/?api=1&origin=" +
+                            encodeURIComponent(origin) + "&destination=" +
+                            encodeURIComponent(destination) + "&travelmode=driving";
+                          window.open(url, "_blank", "noopener,noreferrer");
+                        }}
+                      >
+                        <Navigation className="mr-2 h-5 w-5"/>
+                        Navigate to {getWarehouseDisplayName(activeOperationStop?.stop, "destination")}
+                      </Button>
+                      <Button variant="outline" className="w-full border-emerald-300 py-5 text-base font-bold text-emerald-800 hover:bg-emerald-50" disabled={!!warehouseBulkBusy} onClick={()=>void actOnWarehouseGroup(activeOperationTransfers,"arrived_at_destination",selectedWarehouseRoute!.key)}><MapPin className="mr-2 h-5 w-5"/>{warehouseBulkBusy.endsWith(":arrived_at_destination")?"Recording arrival…":`Mark Arrived at Stop ${operationStopRows.findIndex((x:any)=>x.stopId===activeOperationStop?.stopId)+1} · ${getWarehouseDisplayName(activeOperationStop?.stop,"destination")} · ${activeOperationInTransit.length} orders`}</Button>
+                    </div>
                   ) : sourceCollectionPending ? (
                     <div className="space-y-2">
                       <Button
