@@ -159,7 +159,7 @@ function ItemsSummary({ items }: { items: any[] }) {
     .map((item) => {
       const quantity = Number(item.quantityKg ?? item.quantity ?? 0);
       const unit = item.unit || "kg";
-      return `${item.name} – ${quantity ? `${quantity:g}` : ""} ${unit}`.trim();
+      return `${item.name} – ${quantity ? Number(quantity.toFixed(2)).toString() : ""} ${unit}`.trim();
     });
   return <p className="text-sm leading-5 text-slate-700">{summary.join(", ") || "Product details not available"}</p>;
 }
