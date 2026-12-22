@@ -246,7 +246,11 @@ class ColdStorageBase(BaseModel):
 
 
 class ColdStorageCreate(ColdStorageBase):
-    pass
+    productName: str = Field(min_length=2, max_length=120)
+    farmerName: str = Field(min_length=2, max_length=120)
+    # Use the actual order number, or a unique MANUAL-... reference when
+    # the goods were not received against a customer/farmer order.
+    orderId: str = Field(min_length=4, max_length=120)
 
 
 class ColdStorageUpdate(BaseModel):
