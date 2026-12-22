@@ -1607,21 +1607,36 @@ class WarehouseService:
         return outgoing, total
 
     @staticmethod
-    async def add_cold_storage(data: ColdStorageCreate) -> Optional[Dict[str, Any]]:
-        existing = await cold_storage_repository.find_one({
-            "warehouseId": ObjectId(data.warehouseId),
-            "productId": ObjectId(data.productId),
-            "variantId": ObjectId(data.variantId) if data.variantId else None,
-            "deletedAt": None
-        })
-        if existing:
-            new_quantity = existing.get("quantity", 0) + data.quantity
-            await cold_storage_repository.update(
-                {"_id": existing["_id"]},
-                {"quantity": new_quantity}
-            )
-            return await cold_storage_repository.get_by_id(str(existing["_id"]))
-        storage_id = await cold_storage_repository.create_cold_storage(data.dict())
+    async def add_cold_storage(
+        data: ColdStorageCreate,
+        created_by: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        # Never merge by product: two orders from the same farmer may contain
+        # the same product but must remain independently traceable.
+        now = datetime.utcnow()
+        payload = data.dict(exclude_none=True)
+        if not payload.get("warehouseId"):
+            return None
+        for key in ("warehouseId", "productId", "variantId", "farmerId"):
+            value = payload.get(key)
+            if value and ObjectId.is_valid(str(value)):
+                payload[key] = ObjectId(str(value))
+        storage_token = str(ObjectId())[-6:].upper()
+        payload["storageCode"] = f"CS-{now:%Y%m%d}-{storage_token}"
+        payload["addedDate"] = now
+        payload["status"] = "in_storage"
+        payload["inspectionStatus"] = payload.get("inspectionStatus") or "pending"
+        payload["releasedQuantity"] = float(payload.get("releasedQuantity") or 0)
+        payload["disposedQuantity"] = float(payload.get("disposedQuantity") or 0)
+        payload["createdBy"] = created_by
+        payload["history"] = [{
+            "event": "created",
+            "quantity": float(payload.get("quantity") or 0),
+            "notes": "Manually added to cold storage",
+            "actorId": created_by,
+            "timestamp": now,
+        }]
+        storage_id = await cold_storage_repository.create_cold_storage(payload)
         if not storage_id:
             return None
         return await cold_storage_repository.get_by_id(storage_id)
@@ -1629,18 +1644,87 @@ class WarehouseService:
     @staticmethod
     async def update_cold_storage(
         storage_id: str,
-        data: ColdStorageUpdate
+        data: ColdStorageUpdate,
+        warehouse_id: Optional[str] = None,
+        actor_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         storage = await cold_storage_repository.get_by_id(storage_id)
-        if not storage:
+        if not storage or (warehouse_id and str(storage.get("warehouseId")) != str(warehouse_id)):
             return None
         update_data = data.dict(exclude_unset=True)
-        success = await cold_storage_repository.update(
-            {"_id": ObjectId(storage_id)},
-            update_data
-        )
+        if not update_data:
+            return storage
+        now = datetime.utcnow()
+        if "inspectionStatus" in update_data:
+            update_data["lastInspectionAt"] = now
+        history = list(storage.get("history") or [])
+        history.append({
+            "event": "inspection_updated" if "inspectionStatus" in update_data else "details_updated",
+            "inspectionStatus": update_data.get("inspectionStatus"),
+            "notes": update_data.get("inspectionNotes") or update_data.get("conditionNotes"),
+            "actorId": actor_id,
+            "timestamp": now,
+        })
+        update_data["history"] = history
+        query = {"_id": ObjectId(storage_id)}
+        if warehouse_id:
+            query["warehouseId"] = ObjectId(warehouse_id)
+        success = await cold_storage_repository.update(query, update_data)
         if not success:
             return None
+        return await cold_storage_repository.get_by_id(storage_id)
+
+    @staticmethod
+    async def change_cold_storage_quantity(
+        storage_id: str,
+        warehouse_id: str,
+        quantity: float,
+        action: str,
+        actor_id: Optional[str] = None,
+        notes: Optional[str] = None,
+        destination: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        storage = await cold_storage_repository.get_by_id(storage_id)
+        if not storage or str(storage.get("warehouseId")) != str(warehouse_id):
+            return None
+        current_quantity = float(storage.get("quantity") or 0)
+        action_quantity = float(quantity)
+        if action_quantity <= 0 or action_quantity > current_quantity:
+            raise ValueError("Quantity must be greater than zero and no more than the quantity currently in cold storage.")
+        if action == "release" and str(storage.get("inspectionStatus") or "pending") != "approved":
+            raise ValueError("Inspect and approve this product before releasing it from cold storage.")
+        if action not in {"release", "dispose"}:
+            raise ValueError("Unsupported cold-storage quantity action.")
+        remaining = round(current_quantity - action_quantity, 4)
+        now = datetime.utcnow()
+        history = list(storage.get("history") or [])
+        history.append({
+            "event": "released" if action == "release" else "disposed",
+            "quantity": action_quantity,
+            "remainingQuantity": remaining,
+            "notes": notes,
+            "destination": destination,
+            "actorId": actor_id,
+            "timestamp": now,
+        })
+        updates = {
+            "quantity": remaining,
+            "status": ("released" if action == "release" else "disposed") if remaining <= 0 else "in_storage",
+            "releasedQuantity": float(storage.get("releasedQuantity") or 0) + (action_quantity if action == "release" else 0),
+            "disposedQuantity": float(storage.get("disposedQuantity") or 0) + (action_quantity if action == "dispose" else 0),
+            "releaseDestination": destination if action == "release" else storage.get("releaseDestination"),
+            "history": history,
+        }
+        # Compare the current quantity in the update filter to avoid two staff
+        # members releasing or disposing of the same physical quantity.
+        query = {
+            "_id": ObjectId(storage_id),
+            "warehouseId": ObjectId(warehouse_id),
+            "quantity": storage.get("quantity"),
+        }
+        success = await cold_storage_repository.update(query, updates)
+        if not success:
+            raise ValueError("This entry changed while you were processing it. Refresh the page and try again.")
         return await cold_storage_repository.get_by_id(storage_id)
 
     @staticmethod
