@@ -152,6 +152,7 @@ export default function CustomerSubscriptionsPage() {
   const [customDeliveryTime, setCustomDeliveryTime] = useState("6:00 AM – 9:00 AM");
   const [customAddressId, setCustomAddressId] = useState("");
   const [customDeliveryCity, setCustomDeliveryCity] = useState("");
+  const [preferSameFarmers, setPreferSameFarmers] = useState(false);
 
   const { data: plansData, isLoading: plansLoading, isError: plansError } = useQuery({
     queryKey: ["availableBasketPlans"],
@@ -212,6 +213,7 @@ export default function CustomerSubscriptionsPage() {
       queryClient.invalidateQueries({ queryKey: ["customerSubscriptions"] });
       setShowCustomBuilder(false);
       setCustomItems([{ name: "", category: "", quantityKg: "", qualityGrade: "standard" }]);
+      setPreferSameFarmers(false);
       toast.success("Your recurring basket has been created. The first weekly sourcing request will appear on its scheduled date.");
     },
     onError: (err: any) => toast.error(err?.message || "Failed to create custom weekly basket"),
@@ -251,6 +253,7 @@ export default function CustomerSubscriptionsPage() {
       items,
       cadence: customCadence,
       day: customCadence === "monthly" ? "1st of month" : customDay,
+      preferSameFarmers,
       familySize: customFamilySize ? Number(customFamilySize) : undefined,
       deliveryTime: customDeliveryTime,
       deliveryAddressId: customAddressId || undefined,
@@ -360,6 +363,23 @@ export default function CustomerSubscriptionsPage() {
                   {["6:00 AM – 9:00 AM","9:00 AM – 12:00 PM","12:00 PM – 3:00 PM","3:00 PM – 6:00 PM","6:00 PM – 9:00 PM"].map((slot) => <option key={slot} value={slot}>{slot}</option>)}
                 </select>
               </div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3">
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 rounded border-emerald-300 text-emerald-700 focus:ring-emerald-600"
+                  checked={preferSameFarmers}
+                  onChange={(event) => setPreferSameFarmers(event.target.checked)}
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-slate-800">Prefer the same farmers every week</span>
+                  <span className="mt-1 block text-xs leading-5 text-slate-600">
+                    AgriConnect will check your previous week's farmers first for each product. If they do not have enough matching stock, other eligible farmers will cover the remaining quantity.
+                  </span>
+                </span>
+              </label>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -548,7 +568,7 @@ export default function CustomerSubscriptionsPage() {
                       <BasketProduceImage src={subscriptionArtwork(subscription, availablePlans).image} alt={`${subscription.planName || "Farm basket"} vegetables and produce`} className="h-14 w-14 shrink-0 rounded-xl" fallbackEmoji={subscriptionArtwork(subscription, availablePlans).emoji} />
                       <div className="min-w-0">
                         <p className="truncate text-[15px] font-extrabold text-slate-900">{subscription.planName || "Farm Basket"}</p>
-                        <p className="mt-1 text-xs text-slate-600">{subscription.isCustomBasket ? "Custom · Smart-sourced from nearby farmers" : subscription.farmerName || "Farmer plan"} · {subscription.cadence || "Recurring"} · {subscription.day || "Scheduled"} · {subscription.items?.length || 0} varieties</p>
+                        <p className="mt-1 text-xs text-slate-600">{subscription.isCustomBasket ? `Custom · Smart-sourced from nearby farmers${subscription.preferSameFarmers ? " · Same farmers preferred" : ""}` : subscription.farmerName || "Farmer plan"} · {subscription.cadence || "Recurring"} · {subscription.day || "Scheduled"} · {subscription.items?.length || 0} varieties</p>
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
