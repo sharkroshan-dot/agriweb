@@ -3,9 +3,9 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle, ArrowUpFromLine, CalendarDays, CheckCircle2, ClipboardCheck,
-  Clock3, Eye, Package, Plus, Search, Snowflake, Thermometer, Trash2,
-  Droplets, X, RefreshCw, PencilLine
+  AlertTriangle, ArrowUpFromLine, CalendarDays, ClipboardCheck,
+  Eye, Package, Plus, Search, Snowflake, Thermometer, Trash2,
+  Droplets, X, RefreshCw
 } from "lucide-react";
 import { api } from "../../lib/api/client";
 import { PageErrorState } from "../../components/common/page-state";
@@ -282,6 +282,7 @@ export default function ColdStoragePage() {
                     const isSelected = String(selected?.id || selected?._id || "") === id;
                     const itemStatus = String(item.status || "in_storage");
                     const inspectionPending = String(item.inspectionStatus || "pending") !== "approved";
+                    const inventoryLinked = item.inventoryHoldApplied === true;
                     return (
                       <tr key={id} onClick={() => setSelected(item)} className={"cursor-pointer align-top transition hover:bg-emerald-50/40 " + (isSelected ? "bg-emerald-50/70" : "")}>
                         <td className="px-4 py-4"><div className="inline-flex rounded-md border border-emerald-100 bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-800">{item.storageCode || id.slice(-8).toUpperCase()}</div><div className="mt-1 text-xs text-slate-500">{displayDate(item.addedDate || item.createdAt)}</div></td>
@@ -293,7 +294,7 @@ export default function ColdStoragePage() {
                         <td className="px-4 py-4"><div className="flex items-center gap-1.5">
                           <button type="button" title="View details" onClick={(event) => { event.stopPropagation(); setSelected(item); }} className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"><Eye className="h-4 w-4" /></button>
                           {itemStatus === "in_storage" ? <button type="button" title="Inspect product" onClick={(event) => { event.stopPropagation(); openInspect(item); }} className="rounded-lg border border-amber-200 p-2 text-amber-700 hover:bg-amber-50"><ClipboardCheck className="h-4 w-4" /></button> : null}
-                          {itemStatus === "in_storage" ? <button type="button" title="Release quantity" disabled={inspectionPending} onClick={(event) => { event.stopPropagation(); openQuantityAction(item, "release"); }} className="rounded-lg border border-emerald-200 p-2 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><ArrowUpFromLine className="h-4 w-4" /></button> : null}
+                          {itemStatus === "in_storage" ? <button type="button" title={inventoryLinked ? "Release quantity" : "Link inventory before release"} disabled={inspectionPending || !inventoryLinked} onClick={(event) => { event.stopPropagation(); openQuantityAction(item, "release"); }} className="rounded-lg border border-emerald-200 p-2 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><ArrowUpFromLine className="h-4 w-4" /></button> : null}
                           {itemStatus === "in_storage" ? <button type="button" title="Dispose quantity" onClick={(event) => { event.stopPropagation(); openQuantityAction(item, "dispose"); }} className="rounded-lg border border-rose-200 p-2 text-rose-700 hover:bg-rose-50"><Trash2 className="h-4 w-4" /></button> : null}
                         </div></td>
                       </tr>
@@ -322,6 +323,7 @@ export default function ColdStoragePage() {
                 ["Temperature", selected.temperature != null ? selected.temperature + "°C" : "—"],
                 ["Location", [selected.chamber, selected.storageLocation].filter(Boolean).join(" · ") || "—"],
                 ["Condition", conditionLabels[selected.condition] || selected.condition || "—"],
+                ["Inventory hold", selected.inventoryHoldApplied ? "Held from normal stock" : "Not linked to stock"],
                 ["Next inspection", displayDate(selected.reviewDate)],
                 ["Expected expiry", displayDate(selected.expectedExpiry)],
               ].map(([label, value]) => <div key={label} className="flex items-start justify-between gap-3 text-sm"><span className="text-slate-500">{label}</span><span className="max-w-[58%] break-words text-right font-medium text-slate-800">{value}</span></div>)}
@@ -332,8 +334,9 @@ export default function ColdStoragePage() {
               </div>
               {selectedStatus === "in_storage" ? <div className="space-y-2 border-t border-slate-100 pt-3">
                 <button type="button" onClick={() => openInspect(selected)} className={primaryButton + " w-full"}><ClipboardCheck className="h-4 w-4" /> Inspect Product</button>
-                <button type="button" disabled={selected.inspectionStatus !== "approved"} onClick={() => openQuantityAction(selected, "release")} className={secondaryButton + " w-full border-emerald-200 text-emerald-800 disabled:cursor-not-allowed"}><ArrowUpFromLine className="h-4 w-4" /> Release from Cold Storage</button>
+                <button type="button" disabled={selected.inspectionStatus !== "approved" || selected.inventoryHoldApplied !== true} onClick={() => openQuantityAction(selected, "release")} className={secondaryButton + " w-full border-emerald-200 text-emerald-800 disabled:cursor-not-allowed"}><ArrowUpFromLine className="h-4 w-4" /> Release from Cold Storage</button>
                 {selected.inspectionStatus !== "approved" ? <p className="text-xs text-amber-700">Approve the inspection before releasing this product.</p> : null}
+                {selected.inventoryHoldApplied !== true ? <p className="text-xs text-amber-700">This entry has no matching warehouse stock row. Link/reconcile inventory before releasing it to normal fulfillment.</p> : null}
                 <button type="button" onClick={() => openQuantityAction(selected, "dispose")} className={secondaryButton + " w-full border-rose-200 text-rose-700 hover:bg-rose-50"}><Trash2 className="h-4 w-4" /> Mark as Disposed</button>
               </div> : <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">This entry is {selectedStatus}. Its quantity and action history remain available for review.</div>}
             </div>
@@ -402,11 +405,12 @@ export default function ColdStoragePage() {
               <form onSubmit={submitQuantityAction} className="space-y-4 p-5">
                 <div className="rounded-lg bg-slate-50 p-3 text-sm"><div className="font-semibold text-slate-900">{selected?.productName || "Selected product"}</div><div className="text-xs text-slate-500">Remaining in cold storage: {numberValue(selected?.quantity)} {selected?.unit || "kg"}</div></div>
                 {mode === "release" && selected?.inspectionStatus !== "approved" ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Inspection approval is required before releasing this product.</p> : null}
+                {mode === "release" && selected?.inventoryHoldApplied !== true ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">This entry is not linked to warehouse inventory. Reconcile the product stock before release.</p> : null}
                 <Field label={"Quantity to " + (mode === "release" ? "release" : "dispose") + " *"}><input required type="number" min="0.01" max={numberValue(selected?.quantity)} step="0.01" value={actionForm.quantity} onChange={(e) => setActionForm({ ...actionForm, quantity: e.target.value })} className={inputClass} /></Field>
                 {mode === "release" ? <Field label="Next destination"><select value={actionForm.destination} onChange={(e) => setActionForm({ ...actionForm, destination: e.target.value })} className={inputClass}><option>Fulfillment & Dispatch</option><option>Warehouse Inventory</option><option>Further Quality Inspection</option><option>Other / Manual handover</option></select></Field> : null}
                 <Field label={mode === "release" ? "Release notes" : "Disposal reason"}><textarea rows={3} value={actionForm.notes} onChange={(e) => setActionForm({ ...actionForm, notes: e.target.value })} className={inputClass} placeholder={mode === "release" ? "Optional handover notes..." : "Why is this quantity being disposed?"} /></Field>
                 {errorMessage ? <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{errorMessage}</p> : null}
-                <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => setMode(null)} className={secondaryButton}>Cancel</button><button type="submit" disabled={quantityMutation.isPending || (mode === "release" && selected?.inspectionStatus !== "approved")} className={mode === "dispose" ? secondaryButton + " border-rose-200 text-rose-700" : primaryButton}>{mode === "release" ? <ArrowUpFromLine className="h-4 w-4" /> : <Trash2 className="h-4 w-4" />}{quantityMutation.isPending ? "Saving..." : mode === "release" ? "Confirm Release" : "Confirm Disposal"}</button></div>
+                <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => setMode(null)} className={secondaryButton}>Cancel</button><button type="submit" disabled={quantityMutation.isPending || (mode === "release" && (selected?.inspectionStatus !== "approved" || selected?.inventoryHoldApplied !== true))} className={mode === "dispose" ? secondaryButton + " border-rose-200 text-rose-700" : primaryButton}>{mode === "release" ? <ArrowUpFromLine className="h-4 w-4" /> : <Trash2 className="h-4 w-4" />}{quantityMutation.isPending ? "Saving..." : mode === "release" ? "Confirm Release" : "Confirm Disposal"}</button></div>
               </form>
             )}
             {mode === "add" && errorMessage ? <div className="px-5 pb-4"><p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{errorMessage}</p></div> : null}
