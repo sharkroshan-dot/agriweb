@@ -2548,7 +2548,7 @@ async def update_event_fulfillment_status(
         **({"inventoryReservedAt": fulfillment.get("inventoryReservedAt")} if fulfillment.get("inventoryReservedAt") else {}),
         **({"inventoryFinalizedAt": datetime.utcnow()} if new_status == "stored" and fulfillment.get("inventoryReservedAt") and not fulfillment.get("inventoryFinalizedAt") else {}),
         **({"inventoryReservedAt": None} if new_status in ("cancelled", "warehouse_rejected") else {}),
-        "packingStatus": "started" if new_status in ("packing", "packed", "ready_for_collection", "collected") else fulfillment.get("packingStatus", "not_started"),
+        "packingStatus": "started" if new_status == "packing" else "completed" if new_status in ("packed", "ready_for_collection", "collected") else fulfillment.get("packingStatus", "not_started"),
         "collectionStatus": "ready" if new_status == "ready_for_collection" else ("collected" if new_status == "collected" else fulfillment.get("collectionStatus", "pending")),
         "warehouseStatus": (
             "received" if new_status == "warehouse_received"
