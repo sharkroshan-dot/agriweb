@@ -246,11 +246,8 @@ class ColdStorageBase(BaseModel):
 
 
 class ColdStorageCreate(ColdStorageBase):
+    # Standalone manual register: no catalogue, farmer or order lookup required.
     productName: str = Field(min_length=2, max_length=120)
-    farmerName: str = Field(min_length=2, max_length=120)
-    # Use the actual order number, or a unique MANUAL-... reference when
-    # the goods were not received against a customer/farmer order.
-    orderId: str = Field(min_length=4, max_length=120)
 
 
 class ColdStorageUpdate(BaseModel):
@@ -283,6 +280,8 @@ class ColdStorageQuantityAction(BaseModel):
     quantity: float = Field(gt=0)
     notes: Optional[str] = None
     destination: Optional[str] = None
+    urgentRelease: bool = False
+    safetyConfirmed: bool = False
 
 
 class ColdStorageResponse(ColdStorageBase):
