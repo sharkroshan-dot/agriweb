@@ -6,9 +6,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import {
   ArrowRight, Bell, CalendarDays, CheckCircle2, Clock3, CreditCard,
-  Gift, Heart, Leaf, Loader2, MapPin, MessageCircle, Package,
-  PackageCheck, Plus, RotateCcw, Search, ShoppingBasket, ShoppingCart,
-  Tag, Truck, WalletCards
+  Gift, Leaf, Loader2, MapPin, MessageCircle, Package,
+  PackageCheck, RotateCcw, ShoppingBasket, ShoppingCart, Star,
+  Truck, WalletCards
 } from "lucide-react";
 import { Card, CardContent } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
@@ -100,7 +100,16 @@ export default function CustomerDashboardPage() {
   const handleAddToCart = (product: any) => {
     const id = product?._id || product?.id;
     if (!id) { toast.error("This product is not available to add right now"); return; }
-    addItem({ id, name: product.name || product.productName || "Fresh Produce", price: Number(product.price || 0), quantity: 1, image: product.images?.[0] || product.image || "/images/placeholder-product.jpg", originalPrice: Number(product.price || 0) });
+    addItem({
+      id,
+      name: product.name || product.productName || "Fresh Produce",
+      price: Number(product.price || 0),
+      quantity: 1,
+      image: product.images?.[0] || product.image || "/images/placeholder-product.jpg",
+      unit: product.unit || "kg",
+      pickupAvailable: product.pickupAvailable ?? false,
+      farmAddress: product.farmAddress || "",
+    });
     toast.success("Added to your cart");
   };
 
@@ -183,12 +192,61 @@ export default function CustomerDashboardPage() {
           <Card className="border-slate-200 shadow-sm">
             <CardContent className="p-4">
               <div className="mb-3 flex items-center justify-between"><h2 className="flex items-center gap-2 text-lg font-bold text-slate-900"><Leaf className="h-5 w-5 text-emerald-700" />Recommended for You</h2><Button asChild variant="ghost" size="sm" className="text-emerald-700"><Link href="/marketplace">View More <ArrowRight className="ml-1 h-4 w-4" /></Link></Button></div>
-              {products.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">{products.map((product: any) => {
-                const id = product._id || product.id;
-                const name = product.name || product.productName || "Fresh Produce";
-                const image = product.images?.[0] || product.image || "/images/placeholder-product.jpg";
-                return <div key={id} className="group overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:-translate-y-0.5 hover:shadow-md"><Link href={`/product/${id}`}><div className="h-24 overflow-hidden bg-emerald-50 sm:h-28 2xl:h-24"><img src={image} alt={name} className="h-full w-full object-contain p-1 transition group-hover:scale-[1.03]" onError={(e) => { (e.target as HTMLImageElement).src = "/images/placeholder-product.jpg"; }} /></div><div className="p-2.5"><p className="line-clamp-1 text-sm font-semibold text-slate-900">{name}</p><p className="mt-1 text-xs text-slate-500">{product.farmerName || product.farmer?.name || "Local Farmer"}</p><p className="mt-1 font-bold text-emerald-700">{money(product.price)}<span className="font-normal text-slate-500">/{product.unit || "kg"}</span></p></div></Link><div className="px-2.5 pb-2.5"><Button size="sm" className="w-full rounded-full bg-emerald-700 hover:bg-emerald-800" onClick={() => handleAddToCart(product)}><Plus className="mr-1 h-3.5 w-3.5" /> Add</Button></div></div>;
-              })}</div> : <div className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">Fresh products will appear here when available.</div>}
+              {products.length ? (
+                <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {products.map((product: any) => {
+                    const id = product._id || product.id;
+                    const name = product.name || product.productName || "Fresh Produce";
+                    const image = product.images?.[0] || product.image || "/images/placeholder-product.jpg";
+                    const location = [product.city, product.district, product.state || product.originState].filter(Boolean).join(", ");
+                    const farmerName = product.farmerName || product.farmer?.name || "Local Farmer";
+                    const category = product.category || "General";
+                    const rating = Number(product.ratings?.average || product.rating || 0);
+                    return (
+                      <Card key={id} className="group overflow-hidden border-slate-200 transition-all hover:shadow-lg">
+                        <Link href={`/product/${id}`}>
+                          <div className="relative aspect-[4/3] overflow-hidden bg-slate-100">
+                            <img
+                              src={image}
+                              alt={name}
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-110"
+                              onError={(event) => {
+                                (event.target as HTMLImageElement).src = "/images/placeholder-product.jpg";
+                              }}
+                            />
+                            {product.isOrganic && <Badge variant="success" className="absolute left-3 top-3">Organic</Badge>}
+                          </div>
+                        </Link>
+                        <CardContent className="space-y-3 p-4">
+                          <Link href={`/product/${id}`}>
+                            <h3 className="truncate text-sm font-semibold text-slate-900 group-hover:text-emerald-600">{name}</h3>
+                          </Link>
+                          <div className="flex items-center gap-1 text-xs text-slate-500">
+                            <MapPin className="h-3 w-3" />
+                            {location || "Location not available"}
+                          </div>
+                          <p className="text-xs text-slate-500">{farmerName}</p>
+                          <Badge variant="secondary" className="w-fit text-xs">{category}</Badge>
+                          <div className="flex items-center justify-between">
+                            <span className="text-lg font-bold text-emerald-700">
+                              {money(product.price)}
+                              <span className="ml-0.5 text-xs font-normal text-slate-400">/{product.unit || "kg"}</span>
+                            </span>
+                            <div className="flex items-center gap-1 text-xs">
+                              <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-400" />
+                              <span className="font-medium text-slate-600">{rating.toFixed(1)}</span>
+                            </div>
+                          </div>
+                          <Button className="w-full rounded-full" size="sm" onClick={() => handleAddToCart(product)}>
+                            <ShoppingCart className="mr-2 h-4 w-4" />
+                            Add to Cart
+                          </Button>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              ) : <div className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">Fresh products will appear here when available.</div>}
             </CardContent>
           </Card>
         </div>
@@ -198,11 +256,10 @@ export default function CustomerDashboardPage() {
 
           <Card className="border-emerald-100 bg-gradient-to-br from-lime-50 to-white shadow-sm"><CardContent className="flex items-center gap-3 p-4"><span className="rounded-xl bg-white p-3 text-emerald-700 shadow-sm"><Leaf className="h-6 w-6" /></span><div className="min-w-0 flex-1"><p className="text-sm font-semibold text-slate-700">AgriPoints</p><p className="text-2xl font-extrabold text-slate-900">{loyaltyBalance.toLocaleString("en-IN")} <span className="text-sm font-semibold">Points</span></p><p className="text-xs text-emerald-700">≈ {money(loyaltyValue)} reward value</p></div><Button asChild size="sm" variant="outline" className="rounded-full"><Link href="/agripoints">Redeem Now <ArrowRight className="ml-1 h-3.5 w-3.5" /></Link></Button></CardContent></Card>
 
-          <Card className="overflow-hidden border-emerald-100 bg-gradient-to-r from-lime-100 via-emerald-50 to-green-100 shadow-sm"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-wider text-emerald-700">Seasonal offers</p><h2 className="mt-1 text-lg font-extrabold text-emerald-950">Fresh deals from local farms</h2><p className="mt-1 text-xs text-emerald-800">Browse current coupons and savings.</p></div><Tag className="h-10 w-10 text-emerald-700" /></div><Button asChild size="sm" className="mt-3 rounded-full bg-emerald-700 hover:bg-emerald-800"><Link href="/coupons">View Offers <ArrowRight className="ml-1 h-4 w-4" /></Link></Button></CardContent></Card>
 
-          <Card className="border-slate-200 shadow-sm"><CardContent className="p-4"><h2 className="mb-3 flex items-center gap-2 font-bold text-slate-900"><Gift className="h-5 w-5 text-emerald-700" />Quick Actions</h2><div className="grid grid-cols-2 gap-2">{[{label:"Schedule Delivery",href:"/delivery-slots",icon:CalendarDays},{label:"Saved Addresses",href:"/profile/addresses",icon:MapPin},{label:"My Offers",href:"/coupons",icon:Tag},{label:"Help & Support",href:"/support",icon:MessageCircle}].map((item) => <Link key={item.label} href={item.href} className="flex items-center gap-2 rounded-lg border border-slate-200 p-2 text-xs font-semibold text-slate-700 hover:border-emerald-200 hover:bg-emerald-50"><item.icon className="h-4 w-4 text-emerald-700" />{item.label}</Link>)}</div></CardContent></Card>
+          <Card className="border-slate-200 shadow-sm"><CardContent className="p-4"><h2 className="mb-3 flex items-center gap-2 font-bold text-slate-900"><Gift className="h-5 w-5 text-emerald-700" />Quick Actions</h2><div className="grid grid-cols-2 gap-2">{[{label:"Schedule Delivery",href:"/delivery-slots",icon:CalendarDays},{label:"Saved Addresses",href:"/profile/addresses",icon:MapPin},{label:"Help & Support",href:"/support",icon:MessageCircle}].map((item) => <Link key={item.label} href={item.href} className="flex items-center gap-2 rounded-lg border border-slate-200 p-2 text-xs font-semibold text-slate-700 hover:border-emerald-200 hover:bg-emerald-50"><item.icon className="h-4 w-4 text-emerald-700" />{item.label}</Link>)}</div></CardContent></Card>
 
-          <Card className="border-slate-200 shadow-sm"><CardContent className="p-4"><div className="mb-3 flex items-center justify-between"><h2 className="flex items-center gap-2 font-bold text-slate-900"><Clock3 className="h-5 w-5 text-emerald-700" />Recent Activity</h2><Button asChild size="sm" variant="ghost" className="text-emerald-700"><Link href="/orders">View All</Link></Button></div>{recentOrders.length ? <div className="space-y-3">{recentOrders.map((order: any) => <div key={order.id} className="flex items-start gap-2 border-b border-slate-100 pb-3 last:border-0 last:pb-0"><span className="rounded-lg bg-emerald-50 p-2 text-emerald-700"><Package className="h-4 w-4" /></span><div className="min-w-0 flex-1"><p className="text-sm font-semibold text-slate-800">{order.status.replace(/_/g, " ").replace(/^./, (c: string) => c.toUpperCase())}</p><p className="truncate text-xs text-slate-500">{order.orderNumber || order.id}</p><p className="text-[11px] text-slate-400">{order.created ? new Date(order.created).toLocaleString() : "Date not available"}</p></div><Badge className={statusColors[order.status] || statusColors.pending}>{order.status.replace(/_/g, " ")}</Badge></div>)}</div> : <p className="py-4 text-center text-sm text-slate-500">Your recent orders and updates will appear here.</p>}</CardContent></Card>
+          <Card className="border-slate-200 shadow-sm"><CardContent className="p-4"><div className="mb-3 flex items-center justify-between"><h2 className="flex items-center gap-2 font-bold text-slate-900"><Clock3 className="h-5 w-5 text-emerald-700" />Recent Activity</h2><Button asChild size="sm" variant="ghost" className="text-emerald-700"><Link href="/orders">View All</Link></Button></div>{recentOrders.length ? <div className="space-y-3">{recentOrders.map((order: any) => <div key={order.id} className="flex items-start gap-2 border-b border-slate-100 pb-3 last:border-0 last:pb-0"><span className="rounded-lg bg-emerald-50 p-2 text-emerald-700"><Package className="h-4 w-4" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-slate-800">Order ID: {order.orderNumber || order.id}</p><p className="text-[11px] text-slate-400">{order.created ? new Date(order.created).toLocaleString() : "Date not available"}</p></div><Badge className={statusColors[order.status] || statusColors.pending}>{order.status.replace(/_/g, " ")}</Badge></div>)}</div> : <p className="py-4 text-center text-sm text-slate-500">Your recent orders and updates will appear here.</p>}</CardContent></Card>
         </aside>
       </div>
     </div>
