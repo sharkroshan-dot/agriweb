@@ -22,7 +22,7 @@ from app.schemas.warehouse import (
     WarehouseStockResponse, WarehouseStockCreate, WarehouseStockUpdate,
     IncomingStockResponse, IncomingStockCreate,
     OutgoingStockResponse, OutgoingStockCreate, OutgoingStockUpdate,
-    ColdStorageResponse, ColdStorageCreate, ColdStorageUpdate,
+    ColdStorageResponse, ColdStorageCreate, ColdStorageUpdate, ColdStorageQuantityAction,
     WarehouseTransferResponse, WarehouseTransferCreate,
     WarehouseDashboardResponse
 )
@@ -15261,7 +15261,7 @@ async def get_my_cold_storage(
     return {
         "success": True,
         "data": {
-            "coldStorage": storage,
+            "coldStorage": _make_json_safe(storage),
             "pagination": {
                 "page": page,
                 "limit": limit,
@@ -15271,7 +15271,7 @@ async def get_my_cold_storage(
         }
     }
 
-@router.post("/me/cold-storage", response_model=ColdStorageResponse)
+@router.post("/me/cold-storage", response_model=dict)
 async def add_cold_storage(
     data: ColdStorageCreate,
     current_user: dict = Depends(get_current_user)
@@ -15279,7 +15279,7 @@ async def add_cold_storage(
     if current_user.get("role") != "warehouse":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only warehouse managers can add to cold storage"
+            detail="Only warehouse staff can add to cold storage"
         )
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     if not warehouse:
@@ -15288,14 +15288,82 @@ async def add_cold_storage(
             detail="Warehouse not found"
         )
     data.warehouseId = str(warehouse["_id"])
-    storage = await WarehouseService.add_cold_storage(data)
+    storage = await WarehouseService.add_cold_storage(data, str(current_user["_id"]))
     if not storage:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Failed to add cold storage item"
         )
     storage["id"] = str(storage["_id"])
-    return storage
+    return _make_json_safe(storage)
+
+
+@router.patch("/me/cold-storage/{storage_id}", response_model=dict)
+async def update_my_cold_storage(
+    storage_id: str,
+    data: ColdStorageUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only warehouse staff can update cold storage")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found")
+    storage = await WarehouseService.update_cold_storage(
+        storage_id, data, str(warehouse["_id"]), str(current_user["_id"])
+    )
+    if not storage:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cold-storage entry not found")
+    storage["id"] = str(storage["_id"])
+    return _make_json_safe(storage)
+
+
+@router.post("/me/cold-storage/{storage_id}/release", response_model=dict)
+async def release_my_cold_storage(
+    storage_id: str,
+    data: ColdStorageQuantityAction,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only warehouse staff can release cold storage")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found")
+    try:
+        storage = await WarehouseService.change_cold_storage_quantity(
+            storage_id, str(warehouse["_id"]), data.quantity, "release",
+            str(current_user["_id"]), data.notes, data.destination
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if not storage:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cold-storage entry not found")
+    storage["id"] = str(storage["_id"])
+    return _make_json_safe(storage)
+
+
+@router.post("/me/cold-storage/{storage_id}/dispose", response_model=dict)
+async def dispose_my_cold_storage(
+    storage_id: str,
+    data: ColdStorageQuantityAction,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only warehouse staff can dispose cold storage")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found")
+    try:
+        storage = await WarehouseService.change_cold_storage_quantity(
+            storage_id, str(warehouse["_id"]), data.quantity, "dispose",
+            str(current_user["_id"]), data.notes, data.destination
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if not storage:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cold-storage entry not found")
+    storage["id"] = str(storage["_id"])
+    return _make_json_safe(storage)
 
 @router.get("/me/transfers", response_model=dict)
 async def get_my_transfers(
