@@ -16,7 +16,6 @@ import {
   Package,
   CreditCard,
   ArrowUpLeft,
-  Ticket,
   MessageSquare,
   Truck,
   Leaf,
@@ -61,7 +60,6 @@ const navGroups = [
     items: [
       { name: "Farm Basket Subscriptions", href: "/subscriptions", icon: CalendarClock },
       { name: "AgriPoints", href: "/agripoints", icon: Leaf },
-      { name: "Coupons", href: "/coupons", icon: Ticket },
       { name: "Payments & Wallet", href: "/payments", icon: CreditCard },
       { name: "Refunds & Returns", href: "/refunds", icon: ArrowUpLeft },
     ],
