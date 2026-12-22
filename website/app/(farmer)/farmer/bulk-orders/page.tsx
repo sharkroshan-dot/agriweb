@@ -266,6 +266,9 @@ export default function FarmerBulkOrdersPage() {
   const [rateFor, setRateFor] = useState<any>(null);
   const [b2bPackedKg, setB2bPackedKg] = useState<Record<string, string>>({});
   const [b2bQualityNotes, setB2bQualityNotes] = useState<Record<string, string>>({});
+  const [eventPackedKg, setEventPackedKg] = useState<Record<string, string>>({});
+  const [eventQualityNotes, setEventQualityNotes] = useState<Record<string, string>>({});
+  const [eventQualityChecks, setEventQualityChecks] = useState<Record<string, { freshness: boolean; sorting: boolean; packaging: boolean }>>({});
 
   const { data: bulkData, isLoading: bulkLoading } = useQuery({
     queryKey: ["farmer", "bulk-orders"],
@@ -290,10 +293,24 @@ export default function FarmerBulkOrdersPage() {
     return { ...order, status: allCancelled ? "cancelled" : completed ? "delivered" : "active", title: "Customer event order", subtitle: order.portions.map((p: any) => `${p.productName || "Product"} ${p.allocatedQuantityKg} kg`).join(" • ") };
   });
   const updateEventFulfillment = useMutation({
-    mutationFn: async (payload: { id?: string; ids?: string[]; status: string }) => {
+    mutationFn: async (payload: {
+      id?: string;
+      ids?: string[];
+      status: string;
+      packedQuantityKg?: number;
+      qualityCheck?: string;
+      qualityNotes?: string;
+      qualityChecklist?: { freshness: boolean; sorting: boolean; packaging: boolean };
+    }) => {
       const ids = payload.ids || (payload.id ? [payload.id] : []);
       if (!ids.length) throw new Error("No eligible product portions to update");
-      return Promise.all(ids.map((id) => api.put("/bulk-orders/event-orders/fulfillments/" + id + "/status", { status: payload.status })));
+      return Promise.all(ids.map((id) => api.put("/bulk-orders/event-orders/fulfillments/" + id + "/status", {
+        status: payload.status,
+        ...(payload.packedQuantityKg !== undefined ? { packedQuantityKg: payload.packedQuantityKg } : {}),
+        ...(payload.qualityCheck ? { qualityCheck: payload.qualityCheck } : {}),
+        ...(payload.qualityNotes ? { qualityNotes: payload.qualityNotes } : {}),
+        ...(payload.qualityChecklist ? { qualityChecklist: payload.qualityChecklist } : {}),
+      })));
     },
     onSuccess: () => {
       toast.success("Event portion status updated");
@@ -504,14 +521,12 @@ export default function FarmerBulkOrdersPage() {
                         <Badge variant={order.status === "cancelled" ? "destructive" : order.status === "delivered" ? "success" : "secondary"}>{order.status === "delivered" ? "completed" : order.status}</Badge>
                         {(() => {
                           const pending = order.portions.filter((p: any) => String(p.status || "pending_farmer_confirmation") === "pending_farmer_confirmation");
-                          const accepted = order.portions.filter((p: any) => String(p.status) === "accepted");
-                          const ids = pending.length ? pending.map((p: any) => p.id) : accepted.map((p: any) => p.id);
-                          const status = pending.length ? "accepted" : accepted.length ? "ready_for_collection" : null;
+                          const ids = pending.map((p: any) => p.id);
                           const label = pending.length
-                            ? (pending.length === order.portions.length ? "Confirm Order" : "Confirm Remaining Products")
-                            : accepted.length ? "Ready for Pickup" : null;
-                          return status ? (
-                            <Button size="sm" disabled={updateEventFulfillment.isPending} onClick={() => updateEventFulfillment.mutate({ ids, status })}>{label}</Button>
+                            ? (pending.length === order.portions.length ? "Confirm All Products" : `Confirm ${pending.length} Remaining Product(s)`)
+                            : null;
+                          return label ? (
+                            <Button size="sm" disabled={updateEventFulfillment.isPending} onClick={() => updateEventFulfillment.mutate({ ids, status: "accepted" })}>{label}</Button>
                           ) : null;
                         })()}
                       </div>
@@ -519,18 +534,118 @@ export default function FarmerBulkOrdersPage() {
                     <div className="space-y-2">
                       {order.portions.map((portion: any) => {
                         const status = String(portion.status || "pending_farmer_confirmation");
-                        const next = status === "pending_farmer_confirmation" ? "accepted" : status === "accepted" ? "ready_for_collection" : null;
-                        return <div key={portion.id} className="flex flex-col gap-3 rounded-xl border bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{portion.productName || "Product"}</span><span className="text-sm text-slate-600">{portion.allocatedQuantityKg} kg</span><Badge variant={status === "cancelled" || status === "warehouse_rejected" ? "destructive" : ["collected", "warehouse_received", "stored"].includes(status) ? "success" : "secondary"}>{status.replace(/_/g, " ")}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{portion.farmName || "Your farm"}</p></div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {next && <Button size="sm" disabled={updateEventFulfillment.isPending} onClick={() => updateEventFulfillment.mutate({ id: portion.id, status: next })}>{next === "accepted" ? "Confirm Order" : "Ready for Pickup"}</Button>}
-                            {status === "ready_for_collection" && <Badge variant="success">Awaiting pickup team</Badge>}
-                            {status === "collected" && <Badge variant="secondary">Collected by pickup team</Badge>}
+                        const allocatedKg = Number(portion.allocatedQuantityKg || 0);
+                        const packedInput = eventPackedKg[portion.id] ?? String(portion.packedQuantityKg ?? allocatedKg);
+                        const packedKg = Number(packedInput);
+                        const quantityMatches = packedKg > 0 && Math.abs(packedKg - allocatedKg) <= 0.01;
+                        const checks = eventQualityChecks[portion.id] || { freshness: false, sorting: false, packaging: false };
+                        const qualityPassed = checks.freshness && checks.sorting && checks.packaging;
+                        const updateCheck = (key: "freshness" | "sorting" | "packaging", checked: boolean) => {
+                          setEventQualityChecks((previous) => ({
+                            ...previous,
+                            [portion.id]: {
+                              ...(previous[portion.id] || { freshness: false, sorting: false, packaging: false }),
+                              [key]: checked,
+                            },
+                          }));
+                        };
+                        return (
+                          <div key={portion.id} className="flex flex-col gap-3 rounded-xl border bg-slate-50/70 p-3">
+                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-medium">{portion.productName || "Product"}</span>
+                                  <span className="text-sm text-slate-600">{allocatedKg} kg allocated</span>
+                                  <Badge variant={status === "cancelled" || status === "warehouse_rejected" ? "destructive" : ["ready_for_collection", "collected", "warehouse_received", "stored"].includes(status) ? "success" : "secondary"}>{status.replace(/_/g, " ")}</Badge>
+                                </div>
+                                <p className="mt-1 text-xs text-muted-foreground">{portion.farmName || "Your farm"}</p>
+                                {portion.packedQuantityKg != null && (
+                                  <p className="mt-1 text-xs text-slate-500">Packed: {portion.packedQuantityKg} kg · Farmer quality check: {portion.qualityCheck || "not recorded"}</p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {status === "accepted" && (
+                                  <Button size="sm" disabled={updateEventFulfillment.isPending} onClick={() => updateEventFulfillment.mutate({ id: portion.id, status: "packing" })}>Start Packing</Button>
+                                )}
+                                {status === "packed" && (
+                                  <Button size="sm" disabled={updateEventFulfillment.isPending} onClick={() => updateEventFulfillment.mutate({ id: portion.id, status: "ready_for_collection" })}>Ready for Pickup</Button>
+                                )}
+                                {status === "ready_for_collection" && <Badge variant="success">Awaiting pickup team</Badge>}
+                                {status === "collected" && <Badge variant="secondary">Collected by pickup team</Badge>}
+                                {status === "warehouse_received" && <Badge variant="secondary">Received at warehouse</Badge>}
+                                {status === "stored" && <Badge variant="success">Quality approved and stored</Badge>}
+                              </div>
+                            </div>
+
+                            {status === "packing" && (
+                              <div className="space-y-3 rounded-lg border border-amber-200 bg-white p-3">
+                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-600">Actual packed quantity (kg)</label>
+                                    <Input
+                                      type="number"
+                                      min="0.01"
+                                      step="0.01"
+                                      value={packedInput}
+                                      onChange={(e) => setEventPackedKg((previous) => ({ ...previous, [portion.id]: e.target.value }))}
+                                      placeholder="Enter packed kg"
+                                    />
+                                    <p className="mt-1 text-xs text-slate-500">Required allocation: {allocatedKg} kg</p>
+                                  </div>
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-600">Packing / quality notes (optional)</label>
+                                    <Input
+                                      value={eventQualityNotes[portion.id] ?? portion.qualityNotes ?? ""}
+                                      onChange={(e) => setEventQualityNotes((previous) => ({ ...previous, [portion.id]: e.target.value }))}
+                                      placeholder="Record any observations"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="space-y-2">
+                                  <p className="text-xs font-semibold text-slate-700">Farmer quality checklist</p>
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                    <label className="flex items-center gap-2 text-xs text-slate-700">
+                                      <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-emerald-600" checked={checks.freshness} onChange={(e) => updateCheck("freshness", e.target.checked)} />
+                                      Freshness and damage checked
+                                    </label>
+                                    <label className="flex items-center gap-2 text-xs text-slate-700">
+                                      <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-emerald-600" checked={checks.sorting} onChange={(e) => updateCheck("sorting", e.target.checked)} />
+                                      Products sorted and cleaned
+                                    </label>
+                                    <label className="flex items-center gap-2 text-xs text-slate-700">
+                                      <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-emerald-600" checked={checks.packaging} onChange={(e) => updateCheck("packaging", e.target.checked)} />
+                                      Correct weight and packaging sealed
+                                    </label>
+                                  </div>
+                                </div>
+                                {!quantityMatches && (
+                                  <p className="text-xs font-medium text-amber-700">Packed quantity must match the allocated quantity ({allocatedKg} kg). Correct the weight before completing packing.</p>
+                                )}
+                                {!qualityPassed && (
+                                  <p className="text-xs text-slate-500">Complete all three quality checks before finishing packing.</p>
+                                )}
+                                <div className="flex justify-end">
+                                  <Button
+                                    size="sm"
+                                    disabled={!quantityMatches || !qualityPassed || updateEventFulfillment.isPending}
+                                    onClick={() => updateEventFulfillment.mutate({
+                                      id: portion.id,
+                                      status: "packed",
+                                      packedQuantityKg: packedKg,
+                                      qualityCheck: "passed",
+                                      qualityNotes: eventQualityNotes[portion.id] || undefined,
+                                      qualityChecklist: checks,
+                                    })}
+                                  >
+                                    <CheckCircle2 className="mr-1.5 h-4 w-4" /> Complete Packing &amp; Quality Check
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        </div>;
+                        );
                       })}
                     </div>
-
                   </CardContent>
                 </Card>
               ))}
