@@ -53,6 +53,12 @@ import { api } from "../../lib/api/client";
 
 const navGroups = [
   {
+    label: "Overview",
+    items: [
+      { name: "Dashboard", href: "/farmer/dashboard", icon: LayoutDashboard },
+    ],
+  },
+  {
     label: "Products & Inventory",
     items: [
       { name: "Products & Inventory", href: "/farmer/products", icon: Package },
@@ -93,7 +99,6 @@ const navGroups = [
   {
     label: "Insights & Planning",
     items: [
-      { name: "Dashboard", href: "/farmer/dashboard", icon: LayoutDashboard },
       { name: "Analytics", href: "/farmer/analytics", icon: BarChart },
       { name: "AI Farm Assistant", href: "/farmer/ai-farm-assistant", icon: Bot },
       { name: "Demand Heatmap", href: "/farmer/demand-heatmap", icon: Flame },
