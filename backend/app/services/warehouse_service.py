@@ -1780,7 +1780,8 @@ class WarehouseService:
         update_data["history"] = history
         query = {"_id": ObjectId(storage_id)}
         if warehouse_id:
-            query["warehouseId"] = ObjectId(warehouse_id)
+            warehouse_ref = ObjectId(warehouse_id)
+            query["warehouseId"] = {"$in": [warehouse_ref, warehouse_id]}
         success = await cold_storage_repository.update(query, update_data)
         if not success:
             if linked_stock_id:
@@ -1881,7 +1882,7 @@ class WarehouseService:
             warehouse_id, skip, limit
         )
         total = await cold_storage_repository.count({
-            "warehouseId": ObjectId(warehouse_id),
+            "warehouseId": {"$in": [ObjectId(warehouse_id), warehouse_id]},
             "deletedAt": None
         })
         return storage, total
