@@ -1615,12 +1615,74 @@ class WarehouseService:
         # the same product but must remain independently traceable.
         now = datetime.utcnow()
         payload = data.dict(exclude_none=True)
-        if not payload.get("warehouseId"):
+        warehouse_id = str(payload.get("warehouseId") or "")
+        quantity = float(payload.get("quantity") or 0)
+        if not warehouse_id or quantity <= 0:
             return None
+
+        warehouse = await warehouse_repository.get_by_id(warehouse_id)
+        if not warehouse:
+            return None
+        capacity = float(warehouse.get("coldStorageCapacity") or 0)
+        current_cold_used = float(warehouse.get("coldStorageUsed") or 0)
+        if capacity > 0 and current_cold_used + quantity > capacity:
+            raise ValueError(
+                f"Cold-storage capacity exceeded. Available: {max(0, capacity - current_cold_used):g}, requested: {quantity:g}."
+            )
+
         for key in ("warehouseId", "productId", "variantId", "farmerId"):
             value = payload.get(key)
             if value and ObjectId.is_valid(str(value)):
                 payload[key] = ObjectId(str(value))
+
+        # If this product already exists in the warehouse stock ledger, hold
+        # the exact quantity from normal allocation. If it does not exist yet,
+        # retain a manual-only record and clearly require inventory reconciliation
+        # before the product can be released into normal fulfillment.
+        inventory_hold_applied = False
+        inventory_hold_reason = "No matching catalogue stock row; inventory reconciliation required before release."
+        held_stock_id = None
+        product_id = payload.get("productId")
+        variant_id = payload.get("variantId")
+        if isinstance(product_id, ObjectId):
+            stock_rows = await warehouse_stock_repository.get_by_warehouse_id(
+                warehouse_id, skip=0, limit=100000
+            )
+            candidates = [
+                row for row in stock_rows
+                if str(row.get("productId") or "") == str(product_id)
+                and str(row.get("variantId") or "") == str(variant_id or "")
+                and row.get("_id") is not None
+            ]
+            for row in candidates:
+                available = float(row.get("quantity") or 0) - float(row.get("reservedQuantity") or 0)
+                if available + 1e-9 < quantity:
+                    continue
+                reserved = await warehouse_stock_repository.reserve_stock(
+                    str(product_id),
+                    quantity,
+                    warehouse_id,
+                    str(variant_id) if variant_id else None,
+                    str(row["_id"]),
+                )
+                if reserved:
+                    inventory_hold_applied = True
+                    held_stock_id = row["_id"]
+                    inventory_hold_reason = None
+                    break
+            if candidates and not inventory_hold_applied:
+                raise ValueError(
+                    "The matching warehouse stock does not have enough unreserved quantity. "
+                    "Refresh inventory and verify the product, variant and quantity before adding it to cold storage."
+                )
+
+        payload["inventoryHoldApplied"] = inventory_hold_applied
+        payload["inventoryHoldStatus"] = "held" if inventory_hold_applied else "unlinked"
+        if inventory_hold_reason:
+            payload["inventoryHoldReason"] = inventory_hold_reason
+        if held_stock_id:
+            payload["warehouseStockId"] = held_stock_id
+
         storage_token = str(ObjectId())[-6:].upper()
         payload["storageCode"] = f"CS-{now:%Y%m%d}-{storage_token}"
         payload["addedDate"] = now
@@ -1631,13 +1693,18 @@ class WarehouseService:
         payload["createdBy"] = created_by
         payload["history"] = [{
             "event": "created",
-            "quantity": float(payload.get("quantity") or 0),
+            "quantity": quantity,
+            "inventoryHoldApplied": inventory_hold_applied,
             "notes": "Manually added to cold storage",
             "actorId": created_by,
             "timestamp": now,
         }]
         storage_id = await cold_storage_repository.create_cold_storage(payload)
         if not storage_id:
+            if inventory_hold_applied and held_stock_id:
+                await warehouse_stock_repository.change_cold_storage_hold(
+                    str(held_stock_id), quantity, "release"
+                )
             return None
         return await cold_storage_repository.get_by_id(storage_id)
 
@@ -1695,6 +1762,21 @@ class WarehouseService:
             raise ValueError("Inspect and approve this product before releasing it from cold storage.")
         if action not in {"release", "dispose"}:
             raise ValueError("Unsupported cold-storage quantity action.")
+        if action == "release" and not storage.get("inventoryHoldApplied"):
+            raise ValueError(
+                "This manual entry is not linked to a warehouse stock row. Reconcile its product and inventory first; it cannot be released to normal fulfillment yet."
+            )
+        held_stock_id = storage.get("warehouseStockId")
+        if storage.get("inventoryHoldApplied") and not held_stock_id:
+            raise ValueError("The inventory hold reference is missing. Contact the warehouse administrator before processing this entry.")
+        if storage.get("inventoryHoldApplied"):
+            stock_updated = await warehouse_stock_repository.change_cold_storage_hold(
+                str(held_stock_id), action_quantity, action
+            )
+            if not stock_updated:
+                raise ValueError(
+                    "The linked warehouse stock hold could not be updated. Refresh inventory and verify available quantity before continuing."
+                )
         remaining = round(current_quantity - action_quantity, 4)
         now = datetime.utcnow()
         history = list(storage.get("history") or [])
@@ -1724,6 +1806,19 @@ class WarehouseService:
         }
         success = await cold_storage_repository.update(query, updates)
         if not success:
+            if storage.get("inventoryHoldApplied") and held_stock_id:
+                if action == "release":
+                    await warehouse_stock_repository.reserve_stock(
+                        str(storage.get("productId")),
+                        action_quantity,
+                        warehouse_id,
+                        str(storage.get("variantId")) if storage.get("variantId") else None,
+                        str(held_stock_id),
+                    )
+                else:
+                    await warehouse_stock_repository.restore_cold_storage_disposal(
+                        str(held_stock_id), action_quantity
+                    )
             raise ValueError("This entry changed while you were processing it. Refresh the page and try again.")
         return await cold_storage_repository.get_by_id(storage_id)
 
