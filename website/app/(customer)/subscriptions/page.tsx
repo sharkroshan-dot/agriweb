@@ -525,7 +525,7 @@ export default function CustomerSubscriptionsPage() {
                   <BasketProduceImage src={subscriptionArtwork(activeSubscription, availablePlans).image} alt={`${activeSubscription.planName || "Farm basket"} vegetables and produce`} className="h-16 w-16 shrink-0 rounded-xl" fallbackEmoji={subscriptionArtwork(activeSubscription, availablePlans).emoji} />
                   <div className="min-w-0 flex-1">
                     <p className="font-bold text-slate-900">{activeSubscription.planName || "Farm Basket"}</p>
-                    {activeSubscription.nextDelivery && <p className="mt-1 text-xs text-slate-600">Next delivery: {new Date(activeSubscription.nextDelivery).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p>}
+                    {activeSubscription.status === "paused" ? <p className="mt-1 text-xs font-medium text-amber-700">No upcoming delivery while paused</p> : activeSubscription.nextDelivery ? <p className="mt-1 text-xs text-slate-600">Next delivery: {new Date(activeSubscription.nextDelivery).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p> : null}
                     <p className="mt-1 text-xs text-slate-500">Plan: {activeSubscription.cadence || "Recurring"} · {activeSubscription.farmerName || "Local farmer"}</p>
                   </div>
                 </div>
