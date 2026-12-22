@@ -68,11 +68,6 @@ const navGroups = [
       { name: "Packing & Checking", href: "/farmer/packing", icon: PackageCheck },
       { name: "Batches & Traceability", href: "/farmer/batches", icon: Layers },
       { name: "Warehouse Returns", href: "/farmer/warehouse-returns", icon: PackageCheck },
-      { name: "Order Map", href: "/farmer/order-map", icon: MapPin },
-      { name: "Smart Route Planner", href: "/farmer/smart-route", icon: Map },
-      { name: "My Delivery Route", href: "/farmer/route", icon: Truck },
-      { name: "Supply & Delivery Calendar", href: "/farmer/supply-delivery-calendar", icon: Calendar },
-      { name: "Delivery Slots", href: "/farmer/delivery-slots", icon: CalendarClock },
     ],
   },
   {
@@ -83,6 +78,16 @@ const navGroups = [
       { name: "B2B Supply Contracts", href: "/farmer/b2b/contracts", icon: FileSignature },
       { name: "B2B Fulfillment Orders", href: "/farmer/bulk-orders", icon: Truck },
       { name: "Farmer Cooperative", href: "/farmer/cooperative", icon: Users2 },
+    ],
+  },
+  {
+    label: "Delivery & Routes",
+    items: [
+      { name: "Order Map", href: "/farmer/order-map", icon: MapPin },
+      { name: "Smart Route Planner", href: "/farmer/smart-route", icon: Map },
+      { name: "My Delivery Route", href: "/farmer/route", icon: Truck },
+      { name: "Supply & Delivery Calendar", href: "/farmer/supply-delivery-calendar", icon: Calendar },
+      { name: "Delivery Slots", href: "/farmer/delivery-slots", icon: CalendarClock },
     ],
   },
   {
@@ -124,7 +129,7 @@ const navGroups = [
       { name: "Security", href: "/farmer/security", icon: ShieldCheck },
     ],
   },
-];;
+];
 
 export function FarmerSidebar() {
   const pathname = usePathname();
