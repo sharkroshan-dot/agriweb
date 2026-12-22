@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2,
@@ -15,6 +15,7 @@ import {
   FileText,
   Star as StarIcon,
   MapPin,
+  Printer,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -24,6 +25,7 @@ import { Input } from "../../../components/ui/input";
 import { CameraCapture } from "../../../components/farmer/camera-capture";
 import { formatPrice } from "../../../lib/utils";
 import toast from "react-hot-toast";
+import { QRCodeSVG } from "qrcode.react";
 
 const bulkStatusVariant: Record<string, any> = {
   confirmed: "secondary",
@@ -266,6 +268,8 @@ export default function FarmerBulkOrdersPage() {
   const [rateFor, setRateFor] = useState<any>(null);
   const [b2bPackedKg, setB2bPackedKg] = useState<Record<string, string>>({});
   const [b2bQualityNotes, setB2bQualityNotes] = useState<Record<string, string>>({});
+  const [b2bPrintLabelData, setB2bPrintLabelData] = useState<any | null>(null);
+  const b2bPrintQrRef = useRef<HTMLDivElement | null>(null);
   const [eventPackedKg, setEventPackedKg] = useState<Record<string, string>>({});
   const [eventQualityNotes, setEventQualityNotes] = useState<Record<string, string>>({});
   const [eventQualityChecks, setEventQualityChecks] = useState<Record<string, { freshness: boolean; sorting: boolean; packaging: boolean }>>({});
@@ -362,6 +366,101 @@ export default function FarmerBulkOrdersPage() {
   });
 
   useEffect(() => {
+    if (!b2bPrintLabelData) return;
+    const timer = window.setTimeout(() => {
+      const order = b2bPrintLabelData;
+      const esc = (value: unknown) =>
+        String(value ?? "—").replace(/[&<>"']/g, (character) =>
+          ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character] as string)
+        );
+      const orderId = String(order.id || order._id || order.orderId || "");
+      const orderNumber = String(order.orderNumber || orderId || "B2B order");
+      const businessName = String(order.businessInfo?.businessName || order.businessName || "Business buyer");
+      const farmerName = String(order.farmerInfo?.farmName || order.farmName || order.farmerName || "Farm supplier");
+      const productName = String(order.productName || "Produce");
+      const orderedQuantity = Number(order.quantityKg || 0);
+      const packedQuantity = Number(order.packedQuantityKg ?? order.quantityKg ?? 0);
+      const deliveryAddress = order.deliveryAddress;
+      const addressText = typeof deliveryAddress === "string"
+        ? deliveryAddress
+        : [
+            deliveryAddress?.addressLine1,
+            deliveryAddress?.addressLine2,
+            deliveryAddress?.locality,
+            deliveryAddress?.city,
+            deliveryAddress?.district,
+            deliveryAddress?.state,
+            deliveryAddress?.postalCode,
+          ].filter(Boolean).join(", ");
+      const destination = [addressText, order.deliveryCity, order.deliveryDistrict].filter(Boolean).join(", ");
+      const qr = b2bPrintQrRef.current?.querySelector("svg")?.outerHTML || "";
+      const printWindow = window.open("", "_blank", "width=720,height=900");
+      if (!printWindow) {
+        toast.error("Please allow pop-ups to print the B2B package label.");
+        setB2bPrintLabelData(null);
+        return;
+      }
+
+      printWindow.document.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>AgriConnect B2B Label ${esc(orderNumber)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 12px; color: #111827; font-family: Arial, sans-serif; }
+    .label { width: 100%; max-width: 390px; margin: 0 auto; padding: 14px; border: 1.5px solid #111827; border-radius: 8px; }
+    .brand { color: #047857; font-size: 18px; font-weight: 800; text-align: center; letter-spacing: .4px; }
+    .subtitle { margin-top: 3px; color: #475569; font-size: 9px; text-align: center; letter-spacing: .7px; }
+    .rule { margin: 12px 0; border-top: 1px solid #cbd5e1; }
+    .eyebrow { margin: 9px 0 3px; color: #64748b; font-size: 8px; font-weight: 700; letter-spacing: .7px; }
+    .order { font-size: 17px; font-weight: 800; }
+    .value { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+    .product { margin-top: 10px; padding: 10px; border: 1px solid #d1fae5; border-radius: 7px; background: #ecfdf5; }
+    .product-name { font-size: 16px; font-weight: 800; }
+    .qty { margin-top: 5px; font-size: 13px; font-weight: 700; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .qr { margin-top: 14px; padding-top: 10px; border-top: 1px solid #cbd5e1; text-align: center; }
+    .qr svg { width: 104px; height: 104px; }
+    .muted { margin-top: 4px; color: #64748b; font-size: 8px; line-height: 1.4; }
+    @media print { body { padding: 0; } .label { max-width: 390px; } }
+  </style>
+</head>
+<body>
+  <main class="label">
+    <div class="brand">AGRICONNECT</div>
+    <div class="subtitle">BUSINESS ORDER · FARM PICKUP LABEL</div>
+    <div class="rule"></div>
+    <div class="eyebrow">B2B ORDER NUMBER</div>
+    <div class="order">${esc(orderNumber)}</div>
+    <div class="grid">
+      <div><div class="eyebrow">BUSINESS</div><div class="value">${esc(businessName)}</div></div>
+      <div><div class="eyebrow">FARM / SUPPLIER</div><div class="value">${esc(farmerName)}</div></div>
+    </div>
+    <div class="product">
+      <div class="product-name">${esc(productName)}</div>
+      <div class="qty">Packed: ${esc(packedQuantity)} kg</div>
+      <div class="muted">Ordered quantity: ${esc(orderedQuantity)} kg · Quality: ${esc(order.qualityGrade || "As agreed")}</div>
+    </div>
+    ${destination ? '<div class="eyebrow">DELIVERY DESTINATION</div><div class="value">' + esc(destination) + '</div>' : ""}
+    ${order.requiredDate || order.scheduledDeliveryDate ? '<div class="eyebrow">REQUIRED DELIVERY DATE</div><div class="value">' + esc(order.requiredDate || String(order.scheduledDeliveryDate).slice(0, 10)) + '</div>' : ""}
+    <div class="qr">
+      ${qr}
+      <div class="value"><b>ORDER PICKUP QR</b></div>
+      <div class="muted">Scan to open the delivery workspace. Authorized login and order assignment are required for pickup actions.</div>
+      <div class="muted">Verify the B2B order number and packed quantity before collection.</div>
+    </div>
+  </main>
+  <script>window.onload = () => window.print();</script>
+</body>
+</html>`);
+      printWindow.document.close();
+      setB2bPrintLabelData(null);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [b2bPrintLabelData]);
+
+  useEffect(() => {
     if (!targetB2bOrderId) return;
     setTab("b2b");
     // A deep-linked order must never be hidden by a previously selected filter.
@@ -439,6 +538,20 @@ export default function FarmerBulkOrdersPage() {
   const countClass = "text-sm text-slate-500";
 
   return (
+    <>
+      {b2bPrintLabelData && (
+        <div aria-hidden="true" style={{ position: "fixed", left: "-10000px", top: 0 }}>
+          <div ref={b2bPrintQrRef}>
+            <QRCodeSVG
+              value={typeof window !== "undefined"
+                ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(b2bPrintLabelData.id || b2bPrintLabelData._id || b2bPrintLabelData.orderId || ""))
+                : ""}
+              size={160}
+              level="M"
+            />
+          </div>
+        </div>
+      )}
     <div className="space-y-6">
       <div className="flex items-center gap-2">
         <ShoppingCart className="h-6 w-6 text-emerald-600" />
@@ -893,10 +1006,19 @@ export default function FarmerBulkOrdersPage() {
                             <Button size="sm" variant="outline" className="text-red-600" disabled={updateB2bMutation.isPending} onClick={() => updateB2bMutation.mutate({ id: o.id, payload: { status: "quality_check", qualityCheck: "failed", qualityNotes: b2bQualityNotes[o.id] || o.qualityNotes } })}>
                               Mark Quality Failed
                             </Button>
-                            {o.qualityCheck === "passed" && <Button size="sm" disabled={updateB2bMutation.isPending} onClick={() => updateB2bMutation.mutate({ id: o.id, payload: { status: "ready_for_pickup" } })}>Ready for Pickup</Button>}
+                            {o.qualityCheck === "passed" && (
+                              <>
+                                <Button size="sm" variant="outline" onClick={() => setB2bPrintLabelData(o)}>
+                                  <Printer className="mr-1.5 h-4 w-4" /> Print / Reprint B2B Label
+                                </Button>
+                                <Button size="sm" disabled={updateB2bMutation.isPending} onClick={() => updateB2bMutation.mutate({ id: o.id, payload: { status: "ready_for_pickup" } })}>
+                                  Ready for Pickup
+                                </Button>
+                              </>
+                            )}
                           </div>
                         )}
-                        {next && ["confirmed", "preparing"].includes(o.status) && (
+                        {next && o.status === "confirmed" && (
                           <Button size="sm" onClick={() => updateB2bMutation.mutate({ id: o.id, payload: { status: next } })}>
                             Mark {next.replace(/_/g, " ")}
                           </Button>
@@ -958,5 +1080,6 @@ export default function FarmerBulkOrdersPage() {
       {invoiceFor && <InvoiceModal order={invoiceFor} onClose={() => setInvoiceFor(null)} />}
       {rateFor && <RateBusinessModal order={rateFor} onClose={() => setRateFor(null)} />}
     </div>
+    </>
   );
 }
