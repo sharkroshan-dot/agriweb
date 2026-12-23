@@ -10,6 +10,7 @@ from bson import ObjectId
 from app.core.config import settings
 from app.repositories.communication_repository import communication_repository
 from app.repositories.user_repository import user_repository
+from app.services.notification_service import NotificationService
 from app.utils.helpers import normalize_phone_number
 
 
@@ -42,8 +43,11 @@ class CommunicationService:
         recipient_phone: Optional[str] = None,
         consent_granted: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        if not settings.WHATSAPP_MANUAL_ENABLED:
-            raise CommunicationError("Manual WhatsApp communication is disabled.")
+        automatic_enabled = bool(settings.WHATSAPP_CLOUD_API_ENABLED)
+        if not automatic_enabled and not settings.WHATSAPP_MANUAL_ENABLED:
+            raise CommunicationError("WhatsApp communication is disabled.")
+        if automatic_enabled and not (settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
+            raise CommunicationError("Automatic WhatsApp is enabled but Meta access token or phone number ID is missing.")
         if not ObjectId.is_valid(recipient_id):
             raise CommunicationError("Recipient account is invalid.")
         if not message or not message.strip():
@@ -66,6 +70,7 @@ class CommunicationService:
         if not opted_in:
             raise CommunicationError("Recipient has not opted in to WhatsApp updates.")
 
+        provider = "meta_whatsapp_cloud_api" if automatic_enabled else "whatsapp_click_to_chat"
         record = await communication_repository.create_once({
             "eventId": event_id,
             "orderId": order_id,
@@ -73,14 +78,47 @@ class CommunicationService:
             "recipientId": recipient_id,
             "recipientRole": recipient_role,
             "channel": "whatsapp",
-            "provider": "whatsapp_click_to_chat",
+            "provider": provider,
             "eventType": event_type,
             "message": message.strip(),
             "status": "pending",
             "createdBy": actor_id,
             "metadata": metadata or {},
         })
-        # WhatsApp click-to-chat requires the international number without '+'.
+
+        if automatic_enabled:
+            if record.get("status") in {"provider_accepted", "delivered", "read"}:
+                return {
+                    "communication": CommunicationService._safe_record(record),
+                    "sendMode": "automatic_cloud_api",
+                    "providerAccepted": True,
+                    "deliveryTracking": False,
+                    "duplicateSuppressed": True,
+                }
+            claimed = await communication_repository.claim_for_send(str(record["_id"]))
+            if not claimed:
+                latest = await communication_repository.get_by_id(str(record["_id"]))
+                current = latest or record
+                return {
+                    "communication": CommunicationService._safe_record(current),
+                    "sendMode": "automatic_cloud_api",
+                    "providerAccepted": current.get("status") in {"provider_accepted", "delivered", "read"},
+                    "deliveryTracking": False,
+                    "duplicateSuppressed": True,
+                }
+            sent = await NotificationService.send_whatsapp(normalized_phone, message.strip())
+            final_status = "provider_accepted" if sent else "failed"
+            await communication_repository.set_send_result(str(record["_id"]), final_status)
+            if not sent:
+                raise CommunicationError("Meta WhatsApp Cloud API did not accept the message. Check credentials, approved template, recipient opt-in and backend logs.")
+            updated = await communication_repository.get_by_id(str(record["_id"]))
+            return {
+                "communication": CommunicationService._safe_record(updated or {**record, "status": final_status}),
+                "sendMode": "automatic_cloud_api",
+                "providerAccepted": True,
+                "deliveryTracking": False,
+            }
+
         url = "https://wa.me/{}?text={}".format(
             normalized_phone.lstrip("+"),
             quote(message.strip(), safe=""),
@@ -89,6 +127,7 @@ class CommunicationService:
             "communication": CommunicationService._safe_record(record),
             "whatsappUrl": url,
             "sendMode": "manual_user_confirmation",
+            "providerAccepted": False,
             "deliveryTracking": False,
         }
 
