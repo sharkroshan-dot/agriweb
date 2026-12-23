@@ -44,6 +44,14 @@ class CommunicationRepository(BaseRepository):
                 return existing
             raise exc
 
+    async def get_for_order(self, order_id: str, skip: int = 0, limit: int = 50) -> List[Dict[str, Any]]:
+        return await self.find_many(
+            {"orderId": order_id, "deletedAt": None},
+            skip=skip,
+            limit=limit,
+            sort=[("createdAt", DESCENDING)],
+        )
+
     async def get_for_recipient(
         self, recipient_id: str, skip: int = 0, limit: int = 50
     ) -> List[Dict[str, Any]]:
