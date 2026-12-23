@@ -48,6 +48,7 @@ from app.services.inventory_service import InventoryService
 from app.services.payment_service import PaymentService
 from app.services.order_service import geocode_address
 from app.services.notification_service import NotificationService
+from app.services.communication_service import communication_service, CommunicationError
 from app.repositories.warehouse_pickup_team_repository import warehouse_pickup_team_repository
 from app.repositories.warehouse_pickup_route_repository import warehouse_pickup_route_repository
 from app.repositories.warehouse_collection_repository import warehouse_collection_repository
@@ -6983,7 +6984,7 @@ async def send_b2b_buyer_schedule_whatsapp(
     payload: Dict[str, Any] = Body(default={}),
     current_user: dict = Depends(get_current_user),
 ):
-    """Send a buyer schedule-confirmation request through the configured WhatsApp Cloud API."""
+    """Prepare a verified buyer WhatsApp chat; the warehouse user reviews and sends it."""
     role = str(current_user.get("role") or "").lower()
     if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Only authorized warehouse staff can contact the B2B buyer")
@@ -7005,8 +7006,9 @@ async def send_b2b_buyer_schedule_whatsapp(
 
     proposed_date = str(payload.get("newDeliveryDeadline") or "").strip()
     proposed_slot = str(payload.get("newDeliveryTimeSlot") or "").strip()
+    reason = str(payload.get("rescheduleReason") or "").strip()
     if not proposed_date or not proposed_slot:
-        raise HTTPException(status_code=400, detail="Select the proposed delivery date and time slot before sending WhatsApp")
+        raise HTTPException(status_code=400, detail="Select the proposed delivery date and time slot before preparing WhatsApp")
     proposed_deadline = _parse_b2b_delivery_deadline({
         "requiredDate": proposed_date,
         "deliveryTimeSlot": proposed_slot,
@@ -7033,45 +7035,78 @@ async def send_b2b_buyer_schedule_whatsapp(
         or (buyer_user or {}).get("mobile") or (buyer_user or {}).get("contactNumber")
     )
     if not phone:
-        raise HTTPException(status_code=409, detail="The business buyer has no registered phone number. Update the buyer profile before sending WhatsApp.")
+        raise HTTPException(status_code=409, detail="The business buyer has no registered phone number.")
 
+    # Require affirmative opt-in stored on the business profile or buyer account.
+    whatsapp_opt_in = (profile or {}).get("whatsappOptIn") is True or (buyer_user or {}).get("whatsappOptIn") is True
+    if not whatsapp_opt_in:
+        raise HTTPException(status_code=409, detail="The business buyer has not opted in to WhatsApp updates.")
     buyer_name = (profile or {}).get("businessName") or (profile or {}).get("companyName") or (buyer_user or {}).get("name") or "Business buyer"
     order_number = str(order.get("orderNumber") or f"B2B-{str(order['_id'])[-6:]}")
-    reason = str(payload.get("rescheduleReason") or "").strip()
     message = (
-        f"Hello {buyer_name}, AgriConnect Warehouse Team here. The scheduled delivery deadline for "
-        f"B2B order {order_number} has passed. Please confirm this revised delivery schedule: "
-        f"{proposed_date}, {proposed_slot}. "
+        f"Hello {buyer_name}, AgriConnect Warehouse Team here. We request your confirmation for "
+        f"B2B order {order_number}: revised delivery date {proposed_date}, time slot {proposed_slot}. "
         + (f"Reason: {reason}. " if reason else "")
-        + "Please reply YES to confirm or contact the warehouse to request another time. Thank you."
+        + "Please review this schedule and reply to the warehouse if you need a change. Thank you."
     )
-    sent = await NotificationService.send_whatsapp(str(phone), message)
-    if not sent:
-        raise HTTPException(
-            status_code=503,
-            detail="WhatsApp message was not sent. Check WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, recipient opt-in and the approved template configuration. No delivery confirmation has been recorded.",
+    event_id = f"b2b-schedule:{order_id}:{proposed_date}:{proposed_slot}"
+    try:
+        result = await communication_service.prepare_whatsapp(
+            event_id=event_id,
+            order_id=order_id,
+            order_number=order_number,
+            recipient_id=buyer_id,
+            recipient_role="business",
+            event_type="delivery_schedule_confirmation",
+            message=message,
+            actor_id=str(current_user.get("_id") or ""),
+            recipient_phone=str(phone),
+            consent_granted=whatsapp_opt_in,
+            metadata={"proposedDate": proposed_date, "proposedSlot": proposed_slot, "reason": reason},
         )
+    except CommunicationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    now = datetime.utcnow()
-    history = list(order.get("statusHistory") or [])
-    history.append({
-        "status": str(order.get("status") or "updated"),
-        "previousStatus": order.get("status"),
-        "action": "buyer_schedule_whatsapp_sent",
-        "actorRole": role,
-        "actorId": str(current_user.get("_id") or ""),
-        "details": f"WhatsApp schedule-confirmation request sent to buyer for {proposed_date} ({proposed_slot}).",
-        "timestamp": now,
-    })
-    await order_repo.update({"_id": order["_id"]}, {
-        "statusHistory": history,
-        "lastBuyerWhatsAppSentAt": now,
-        "lastBuyerWhatsAppSentBy": str(current_user.get("_id") or ""),
-        "lastBuyerWhatsAppProposedDate": proposed_date,
-        "lastBuyerWhatsAppProposedSlot": proposed_slot,
-        "updatedAt": now,
-    })
-    return {"success": True, "message": f"WhatsApp schedule-confirmation request sent to {phone}", "orderId": order_id, "sentAt": now.isoformat()}
+    return {
+        "success": True,
+        "message": "WhatsApp message prepared. Review it in WhatsApp and press Send; no message has been sent yet.",
+        "data": result,
+    }
+
+
+@router.get("/warehouse/fulfillment/{order_id}/communications")
+async def get_b2b_order_communications(
+    order_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    role = str(current_user.get("role") or "").lower()
+    if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only authorized warehouse staff can view this communication history")
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid B2B order ID")
+    order = await order_repo.find_one({"_id": ObjectId(order_id), "deletedAt": None})
+    if not order:
+        raise HTTPException(status_code=404, detail="B2B order not found")
+    if role not in ("admin", "super_admin"):
+        warehouse_id = await _resolve_b2b_current_warehouse_id(current_user)
+        order_warehouses = {
+            str(order.get(key) or "")
+            for key in ("sourceWarehouseId", "assignedWarehouseId", "warehouseId",
+                        "receivingWarehouseId", "destinationWarehouseId", "pickupWarehouseId")
+        }
+        if not warehouse_id or warehouse_id not in order_warehouses:
+            raise HTTPException(status_code=403, detail="This B2B order is not assigned to your warehouse")
+    from app.repositories.communication_repository import communication_repository
+    rows = await communication_repository.get_for_order(order_id, limit=50)
+    safe_rows = []
+    for row in rows:
+        item = dict(row)
+        item["id"] = str(item.pop("_id"))
+        for key in ("recipientId", "createdBy"):
+            if isinstance(item.get(key), ObjectId):
+                item[key] = str(item[key])
+        safe_rows.append(item)
+    return {"success": True, "data": {"communications": safe_rows}}
 
 
 @router.get("/orders/{order_id}/invoice")
