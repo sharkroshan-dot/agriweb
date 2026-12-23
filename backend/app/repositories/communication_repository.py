@@ -44,6 +44,39 @@ class CommunicationRepository(BaseRepository):
                 return existing
             raise exc
 
+    async def claim_for_send(self, communication_id: str) -> bool:
+        """Atomically claim a pending communication before calling a provider."""
+        from bson import ObjectId
+        from bson.errors import InvalidId
+        from pymongo import ReturnDocument
+
+        try:
+            oid = ObjectId(communication_id)
+        except (InvalidId, TypeError):
+            return False
+        claimed = await self.collection.find_one_and_update(
+            {"_id": oid, "status": "pending", "deletedAt": None},
+            {"$set": {"status": "sending", "updatedAt": datetime.utcnow()}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return claimed is not None
+
+    async def set_send_result(self, communication_id: str, status: str) -> bool:
+        from bson import ObjectId
+        from bson.errors import InvalidId
+
+        if status not in {"provider_accepted", "failed"}:
+            return False
+        try:
+            oid = ObjectId(communication_id)
+        except (InvalidId, TypeError):
+            return False
+        now = datetime.utcnow()
+        return await self.update(
+            {"_id": oid, "deletedAt": None},
+            {"status": status, "providerAcceptedAt": now if status == "provider_accepted" else None, "updatedAt": now},
+        )
+
     async def get_for_order(self, order_id: str, skip: int = 0, limit: int = 50) -> List[Dict[str, Any]]:
         return await self.find_many(
             {"orderId": order_id, "deletedAt": None},
