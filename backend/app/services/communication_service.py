@@ -39,6 +39,8 @@ class CommunicationService:
         order_id: Optional[str] = None,
         order_number: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        recipient_phone: Optional[str] = None,
+        consent_granted: Optional[bool] = None,
     ) -> Dict[str, Any]:
         if not settings.WHATSAPP_MANUAL_ENABLED:
             raise CommunicationError("Manual WhatsApp communication is disabled.")
@@ -50,7 +52,7 @@ class CommunicationService:
         recipient = await user_repository.get_by_id(recipient_id)
         if not recipient:
             raise CommunicationError("Recipient account was not found.")
-        phone = recipient.get("phone") or recipient.get("mobile") or recipient.get("phoneNumber")
+        phone = recipient_phone or recipient.get("phone") or recipient.get("mobile") or recipient.get("phoneNumber")
         if not phone:
             raise CommunicationError("Recipient has no registered phone number.")
         try:
@@ -60,7 +62,8 @@ class CommunicationService:
 
         # Consent is explicit: a missing/false opt-in must not trigger a
         # WhatsApp contact action. The profile UI must expose this preference.
-        if recipient.get("whatsappOptIn") is not True:
+        opted_in = consent_granted if consent_granted is not None else recipient.get("whatsappOptIn") is True
+        if not opted_in:
             raise CommunicationError("Recipient has not opted in to WhatsApp updates.")
 
         record = await communication_repository.create_once({
