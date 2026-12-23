@@ -123,10 +123,20 @@ export default function B2BFulfillmentPage() {
     },
     onSuccess: (result: any, variables: any) => {
       const url = result?.whatsappUrl;
-      if (url) setPreparedWhatsAppLinks((previous) => ({ ...previous, [variables.order.id]: url }));
-      else toast.error("The server did not return a WhatsApp link.");
+      if (result?.sendMode === "automatic_cloud_api" && result?.providerAccepted) {
+        setPreparedWhatsAppLinks((previous) => {
+          const next = { ...previous };
+          delete next[variables.order.id];
+          return next;
+        });
+        toast.success("WhatsApp message accepted by Meta and sent automatically.");
+      } else if (url) {
+        setPreparedWhatsAppLinks((previous) => ({ ...previous, [variables.order.id]: url }));
+        toast.success("WhatsApp message prepared. Open WhatsApp and press Send.");
+      } else {
+        toast.error("The communication provider did not confirm message acceptance.");
+      }
       qc.invalidateQueries({ queryKey: ["b2b", "buyer-communications", variables.order.id] });
-      toast.success("WhatsApp chat prepared. Review the message and press Send in WhatsApp.");
     },
     onError: (e: any) => toast.error(e?.response?.data?.detail || e?.message || "Could not prepare WhatsApp message"),
   });
@@ -292,7 +302,7 @@ export default function B2BFulfillmentPage() {
               disabled={prepareBuyerWhatsApp.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot}
               onClick={() => prepareBuyerWhatsApp.mutate({ order: o })}
             >
-              {prepareBuyerWhatsApp.isPending ? "Preparing WhatsApp…" : "Prepare WhatsApp message"}
+              {prepareBuyerWhatsApp.isPending ? "Sending WhatsApp…" : "Send WhatsApp message"}
             </Button>
             {preparedWhatsAppLinks[o.id] && (
               <a
