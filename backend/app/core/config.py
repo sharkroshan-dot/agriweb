@@ -147,13 +147,15 @@ class Settings(BaseSettings):
     MSG91_ROUTE: str = "4"
     MSG91_COUNTRY: str = "91"
 
-    # AgriConnect communication modes. Production defaults to free manual
-    # WhatsApp click-to-chat; automated Cloud API is explicitly opt-in.
+    # AgriConnect central communication engine. Automatic WhatsApp is enabled
+    # only when Meta credentials are configured; manual mode remains fallback.
     COMMUNICATION_ENV: str = "development"
-    COMMUNICATION_PRIMARY_CHANNEL: str = "whatsapp_manual"
-    COMMUNICATION_ZERO_COST_MODE: bool = True
+    COMMUNICATION_PRIMARY_CHANNEL: str = "whatsapp_cloud_api"
+    COMMUNICATION_ZERO_COST_MODE: bool = False
     WHATSAPP_MANUAL_ENABLED: bool = True
     WHATSAPP_CLOUD_API_ENABLED: bool = False
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: Optional[str] = None
+    WHATSAPP_APP_SECRET: Optional[str] = None
 
     # Textbee is permitted only in development/test environments.
     TEXTBEE_ENABLED: bool = False
