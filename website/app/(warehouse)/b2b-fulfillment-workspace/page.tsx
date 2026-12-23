@@ -19,6 +19,8 @@ export default function B2BFulfillmentPage() {
   const [destinationOrderId, setDestinationOrderId] = useState<string>("");
   const [view, setView] = useState<"active" | "completed">("active");
   const [routingMode, setRoutingMode] = useState<Record<string, "automatic" | "manual">>({});
+  const [communicationOrderId, setCommunicationOrderId] = useState<string>("");
+  const [communicationMessage, setCommunicationMessage] = useState<Record<string, string>>({});
   const query = useQuery({ queryKey: ["b2b", "warehouse-fulfillment"], queryFn: () => api.get("/b2b/warehouse/fulfillment"), refetchInterval: 10000 });
   const teamsQuery = useQuery({ queryKey: ["b2b", "approved-pickup-teams"], queryFn: () => api.get("/warehouse/me/pickup-team/members"), refetchInterval: 30000 });
   const orders = (query.data?.data?.orders || query.data?.orders || []).map((o: any) => ({ ...o, id: String(o.id || o._id || "") }));
@@ -106,6 +108,35 @@ export default function B2BFulfillmentPage() {
     },
     onError: (e: any) => toast.error(e?.message || "Could not update B2B fulfillment"),
   });
+  const prepareBuyerWhatsApp = useMutation({
+    mutationFn: async ({ order, message }: { order: any; message: string }) => {
+      const f = form(order.id);
+      const response = await api.post(
+        `/b2b/warehouse/fulfillment/${encodeURIComponent(order.id)}/send-buyer-whatsapp`,
+        {
+          newDeliveryDeadline: f.newDeliveryDeadline,
+          newDeliveryTimeSlot: f.newDeliveryTimeSlot,
+          rescheduleReason: f.rescheduleReason || "",
+        }
+      );
+      return response?.data?.data || response?.data || {};
+    },
+    onSuccess: (result: any, variables: any) => {
+      const url = result?.whatsappUrl;
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      else toast.error("The server did not return a WhatsApp link.");
+      qc.invalidateQueries({ queryKey: ["b2b", "buyer-communications", variables.order.id] });
+      toast.success("WhatsApp chat prepared. Review the message and press Send in WhatsApp.");
+    },
+    onError: (e: any) => toast.error(e?.response?.data?.detail || e?.message || "Could not prepare WhatsApp message"),
+  });
+  const communicationHistoryQuery = useQuery({
+    queryKey: ["b2b", "buyer-communications", communicationOrderId],
+    queryFn: () => api.get(`/b2b/warehouse/fulfillment/${encodeURIComponent(communicationOrderId)}/communications`),
+    enabled: Boolean(communicationOrderId),
+    refetchInterval: communicationOrderId ? 15000 : false,
+  });
+  const communicationRows = communicationHistoryQuery.data?.data?.communications || communicationHistoryQuery.data?.communications || [];
   const form = (id: string) => forms[id] || {};
   const setForm = (id: string, patch: any) => setForms((old) => ({ ...old, [id]: { ...old[id], ...patch } }));
   const act = (id: string, payload: any) => mutation.mutate({ id, payload });
@@ -254,7 +285,32 @@ export default function B2BFulfillmentPage() {
 
         {o.status === "in_transit" && <section className="space-y-3 rounded-xl border bg-slate-50 p-4"><h3 className="font-medium"><Truck className="mr-2 inline h-4 w-4"/>Delivery to business</h3><p className="text-sm text-slate-600">Assigned delivery partner: {o.finalDeliveryPartnerName || o.finalDeliveryPartner || "Not recorded"}</p><Input value={f.notes || ""} onChange={e => setForm(o.id, { notes: e.target.value })} placeholder="Required proof of delivery / handoff notes"/><Button disabled={mutation.isPending || !String(f.notes || "").trim()} onClick={() => act(o.id, { action: "confirm_delivery", notes: f.notes })}><CheckCircle2 className="mr-2 h-4 w-4"/>Confirm Delivered to Business</Button></section>}
 
-        {["at_risk", "needs_review"].includes(routeRecommendations[o.id]?.schedulePlan?.status) && !["delivered", "completed", "cancelled"].includes(o.status) && <section className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4"><h3 className="font-semibold text-amber-950">Delivery deadline recovery</h3><p className="text-sm text-amber-900">This order needs an operational decision before dispatch. Confirm a new feasible business delivery date and morning time slot with the buyer, then record the agreed change here. Saving notifies the business buyer.</p><div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-1 block text-sm font-medium">New delivery date</label><Input type="date" min={new Date().toISOString().slice(0, 10)} value={f.newDeliveryDeadline || ""} onChange={e => setForm(o.id, { newDeliveryDeadline: e.target.value })}/></div><div><label className="mb-1 block text-sm font-medium">New morning time slot</label><select className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={f.newDeliveryTimeSlot || ""} onChange={e => setForm(o.id, { newDeliveryTimeSlot: e.target.value })}><option value="">Select agreed slot</option><option value="06:00-08:00">6:00–8:00 AM</option><option value="07:00-09:00">7:00–9:00 AM</option><option value="08:00-10:00">8:00–10:00 AM</option><option value="09:00-11:00">9:00–11:00 AM</option></select></div></div><div><label className="mb-1 block text-sm font-medium">Reason agreed with business</label><Input value={f.rescheduleReason || ""} onChange={e => setForm(o.id, { rescheduleReason: e.target.value })} placeholder="Explain the cutoff, transfer, or capacity issue"/></div><Button disabled={mutation.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot || !String(f.rescheduleReason || "").trim()} onClick={() => act(o.id, { action: "reschedule_delivery", newDeliveryDeadline: f.newDeliveryDeadline, newDeliveryTimeSlot: f.newDeliveryTimeSlot, rescheduleReason: f.rescheduleReason })}>Save agreed schedule &amp; notify business</Button></section>}
+        {["at_risk", "needs_review"].includes(routeRecommendations[o.id]?.schedulePlan?.status) && !["delivered", "completed", "cancelled"].includes(o.status) && <section className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4"><h3 className="font-semibold text-amber-950">Delivery deadline recovery</h3><p className="text-sm text-amber-900">This order needs an operational decision before dispatch. Confirm a new feasible business delivery date and morning time slot with the buyer, then record the agreed change here. Saving notifies the business buyer.</p><div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-1 block text-sm font-medium">New delivery date</label><Input type="date" min={new Date().toISOString().slice(0, 10)} value={f.newDeliveryDeadline || ""} onChange={e => setForm(o.id, { newDeliveryDeadline: e.target.value })}/></div><div><label className="mb-1 block text-sm font-medium">New morning time slot</label><select className="h-10 w-full rounded-md border bg-white px-3 text-sm" value={f.newDeliveryTimeSlot || ""} onChange={e => setForm(o.id, { newDeliveryTimeSlot: e.target.value })}><option value="">Select agreed slot</option><option value="06:00-08:00">6:00–8:00 AM</option><option value="07:00-09:00">7:00–9:00 AM</option><option value="08:00-10:00">8:00–10:00 AM</option><option value="09:00-11:00">9:00–11:00 AM</option></select></div></div><div><label className="mb-1 block text-sm font-medium">Reason agreed with business</label><Input value={f.rescheduleReason || ""} onChange={e => setForm(o.id, { rescheduleReason: e.target.value })} placeholder="Explain the cutoff, transfer, or capacity issue"/></div><Button disabled={mutation.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot || !String(f.rescheduleReason || "").trim()} onClick={() => act(o.id, { action: "reschedule_delivery", newDeliveryDeadline: f.newDeliveryDeadline, newDeliveryTimeSlot: f.newDeliveryTimeSlot, rescheduleReason: f.rescheduleReason })}>Save agreed schedule &amp; notify business</Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={prepareBuyerWhatsApp.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot}
+              onClick={() => prepareBuyerWhatsApp.mutate({ order: o, message: "" })}
+            >
+              {prepareBuyerWhatsApp.isPending ? "Preparing WhatsApp…" : "Prepare WhatsApp message"}
+            </Button>
+            <Button variant="ghost" onClick={() => setCommunicationOrderId(communicationOrderId === o.id ? "" : o.id)}>
+              {communicationOrderId === o.id ? "Hide communication history" : "View communication history"}
+            </Button>
+          </div>
+          {communicationOrderId === o.id && (
+            <div className="rounded-lg border border-slate-200 bg-white p-3">
+              <p className="mb-2 text-sm font-semibold text-slate-800">Buyer communication history</p>
+              {communicationHistoryQuery.isLoading ? <p className="text-xs text-slate-500">Loading history…</p> :
+                communicationHistoryQuery.isError ? <p className="text-xs text-red-600">Could not load communication history.</p> :
+                communicationRows.length ? <div className="space-y-2">{communicationRows.map((entry: any) => (
+                  <div key={entry.id} className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-slate-50 p-2 text-xs">
+                    <div><p className="font-medium text-slate-800">{label(entry.eventType)} · WhatsApp</p><p className="mt-1 text-slate-600">{entry.message}</p><p className="mt-1 text-slate-500">{entry.createdAt ? new Date(entry.createdAt).toLocaleString("en-IN") : "Time unavailable"}</p></div>
+                    <Badge variant="outline">{label(entry.status)}</Badge>
+                  </div>
+                ))}</div> : <p className="text-xs text-slate-500">No WhatsApp messages prepared for this order yet.</p>}
+            </div>
+          )}</section>}
          {["delivered", "completed"].includes(o.status) && <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">Business delivery recorded. Final status: {label(o.status)}.</p>}
         </>}
       </CardContent></Card>;
