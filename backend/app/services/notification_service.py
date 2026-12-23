@@ -482,6 +482,44 @@ class NotificationService:
             logger.error(f"WhatsApp send error for {normalized_to}: {str(e)}")
         return False
 
+
+    @staticmethod
+    async def send_textbee_test_sms(to: str, message: str) -> bool:
+        """Development-only Textbee adapter; never used as production fallback."""
+        if settings.ENVIRONMENT.lower() not in {"development", "dev", "test"}:
+            logger.error("Textbee SMS blocked outside development/test")
+            return False
+        if not settings.DEBUG or not settings.TEXTBEE_ENABLED:
+            logger.warning("Textbee test SMS is disabled")
+            return False
+        if aiohttp is None or not settings.TEXTBEE_API_KEY:
+            logger.error("Textbee requires aiohttp and TEXTBEE_API_KEY")
+            return False
+        try:
+            normalized_to = normalize_phone_number(to)
+            url = settings.TEXTBEE_BASE_URL.rstrip("/") + "/gateway/send-sms"
+            headers = {
+                "x-api-key": settings.TEXTBEE_API_KEY,
+                "Content-Type": "application/json",
+            }
+            payload = {"recipients": [normalized_to], "message": message}
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=20),
+                ) as response:
+                    body = await response.text()
+                    if response.status in (200, 201, 202):
+                        logger.info("Textbee accepted a development test SMS")
+                        return True
+                    logger.warning("Textbee test SMS failed with HTTP %s", response.status)
+                    return False
+        except Exception:
+            logger.exception("Textbee development SMS request failed")
+            return False
+
     @staticmethod
     async def send_sms(to: str, message: str) -> bool:
         normalized_to = normalize_phone_number(to)
