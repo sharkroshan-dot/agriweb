@@ -95,6 +95,8 @@ async def lifespan(app: FastAPI):
         await seed_master_crops()
         from app.repositories.audit_log_repository import audit_log_repository
         await audit_log_repository.ensure_ttl_index()
+        from app.repositories.communication_repository import communication_repository
+        await communication_repository.ensure_indexes()
         expiry_task = asyncio.create_task(reservation_expiry_loop())
         from app.api.v1 import subscriptions as _subscriptions
         basket_task = asyncio.create_task(_subscriptions.basket_scheduler_loop())
