@@ -6984,7 +6984,7 @@ async def send_b2b_buyer_schedule_whatsapp(
     payload: Dict[str, Any] = Body(default={}),
     current_user: dict = Depends(get_current_user),
 ):
-    """Prepare a verified buyer WhatsApp chat; the warehouse user reviews and sends it."""
+    """Send the buyer schedule update through the configured WhatsApp channel."""
     role = str(current_user.get("role") or "").lower()
     if role not in ("warehouse", "warehouse_manager", "warehouse_staff", "admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Only authorized warehouse staff can contact the B2B buyer")
@@ -7067,9 +7067,10 @@ async def send_b2b_buyer_schedule_whatsapp(
     except CommunicationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    automatic_sent = result.get("sendMode") == "automatic_cloud_api" and result.get("providerAccepted") is True
     return {
         "success": True,
-        "message": "WhatsApp message prepared. Review it in WhatsApp and press Send; no message has been sent yet.",
+        "message": "WhatsApp message accepted by Meta for automatic delivery." if automatic_sent else "WhatsApp message prepared. Open WhatsApp and press Send.",
         "data": result,
     }
 
