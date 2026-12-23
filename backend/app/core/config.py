@@ -147,8 +147,20 @@ class Settings(BaseSettings):
     MSG91_ROUTE: str = "4"
     MSG91_COUNTRY: str = "91"
 
-    # WhatsApp Cloud API (Meta) - free tier: 1,000 service conversations/month.
-    # Used as the primary delivery channel; SMS providers are the fallback.
+    # AgriConnect communication modes. Production defaults to free manual
+    # WhatsApp click-to-chat; automated Cloud API is explicitly opt-in.
+    COMMUNICATION_ENV: str = "development"
+    COMMUNICATION_PRIMARY_CHANNEL: str = "whatsapp_manual"
+    COMMUNICATION_ZERO_COST_MODE: bool = True
+    WHATSAPP_MANUAL_ENABLED: bool = True
+    WHATSAPP_CLOUD_API_ENABLED: bool = False
+
+    # Textbee is permitted only in development/test environments.
+    TEXTBEE_ENABLED: bool = False
+    TEXTBEE_API_KEY: Optional[str] = None
+    TEXTBEE_BASE_URL: str = "https://api.textbee.dev/api/v1"
+
+    # WhatsApp Cloud API (Meta) - optional automated paid channel.
     WHATSAPP_ACCESS_TOKEN: Optional[str] = None
     WHATSAPP_PHONE_NUMBER_ID: Optional[str] = None
     # Optional approved template for business-initiated messages. When set, the
