@@ -20,7 +20,7 @@ export default function B2BFulfillmentPage() {
   const [view, setView] = useState<"active" | "completed">("active");
   const [routingMode, setRoutingMode] = useState<Record<string, "automatic" | "manual">>({});
   const [communicationOrderId, setCommunicationOrderId] = useState<string>("");
-  const [communicationMessage, setCommunicationMessage] = useState<Record<string, string>>({});
+  const [preparedWhatsAppLinks, setPreparedWhatsAppLinks] = useState<Record<string, string>>({});
   const query = useQuery({ queryKey: ["b2b", "warehouse-fulfillment"], queryFn: () => api.get("/b2b/warehouse/fulfillment"), refetchInterval: 10000 });
   const teamsQuery = useQuery({ queryKey: ["b2b", "approved-pickup-teams"], queryFn: () => api.get("/warehouse/me/pickup-team/members"), refetchInterval: 30000 });
   const orders = (query.data?.data?.orders || query.data?.orders || []).map((o: any) => ({ ...o, id: String(o.id || o._id || "") }));
@@ -109,7 +109,7 @@ export default function B2BFulfillmentPage() {
     onError: (e: any) => toast.error(e?.message || "Could not update B2B fulfillment"),
   });
   const prepareBuyerWhatsApp = useMutation({
-    mutationFn: async ({ order, message }: { order: any; message: string }) => {
+    mutationFn: async ({ order }: { order: any }) => {
       const f = form(order.id);
       const response = await api.post(
         `/b2b/warehouse/fulfillment/${encodeURIComponent(order.id)}/send-buyer-whatsapp`,
@@ -123,7 +123,7 @@ export default function B2BFulfillmentPage() {
     },
     onSuccess: (result: any, variables: any) => {
       const url = result?.whatsappUrl;
-      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      if (url) setPreparedWhatsAppLinks((previous) => ({ ...previous, [variables.order.id]: url }));
       else toast.error("The server did not return a WhatsApp link.");
       qc.invalidateQueries({ queryKey: ["b2b", "buyer-communications", variables.order.id] });
       toast.success("WhatsApp chat prepared. Review the message and press Send in WhatsApp.");
@@ -290,10 +290,20 @@ export default function B2BFulfillmentPage() {
             <Button
               variant="outline"
               disabled={prepareBuyerWhatsApp.isPending || !f.newDeliveryDeadline || !f.newDeliveryTimeSlot}
-              onClick={() => prepareBuyerWhatsApp.mutate({ order: o, message: "" })}
+              onClick={() => prepareBuyerWhatsApp.mutate({ order: o })}
             >
               {prepareBuyerWhatsApp.isPending ? "Preparing WhatsApp…" : "Prepare WhatsApp message"}
             </Button>
+            {preparedWhatsAppLinks[o.id] && (
+              <a
+                href={preparedWhatsAppLinks[o.id]}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-9 items-center rounded-md bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800"
+              >
+                Open WhatsApp &amp; review message
+              </a>
+            )}
             <Button variant="ghost" onClick={() => setCommunicationOrderId(communicationOrderId === o.id ? "" : o.id)}>
               {communicationOrderId === o.id ? "Hide communication history" : "View communication history"}
             </Button>
