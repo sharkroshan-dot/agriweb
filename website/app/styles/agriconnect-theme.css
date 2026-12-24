@@ -934,3 +934,158 @@
 .dark .cooperative-workspace .coop-status-tile {
   border-color: color-mix(in srgb, currentColor 26%, var(--border)) !important;
 }
+
+
+/* --------------------------------------------------------------------------
+   Global site header theme fix.
+   The header used to be explicitly locked to white in globals.css. Override
+   that legacy exception here (this stylesheet loads last) so the selected
+   next-themes .dark class controls the complete header on every role.
+   -------------------------------------------------------------------------- */
+:root {
+  --agri-header-background: #ffffff;
+  --agri-header-foreground: #0f172a;
+  --agri-header-muted: #64748b;
+  --agri-header-border: #e2e8f0;
+  --agri-header-control: #f8fafc;
+  --agri-header-hover: #f1f5f9;
+}
+.dark {
+  --agri-header-background: #111c2d;
+  --agri-header-foreground: #e5edf7;
+  --agri-header-muted: #a8b8cc;
+  --agri-header-border: #34445a;
+  --agri-header-control: #142136;
+  --agri-header-hover: #1b2a40;
+}
+
+/* Header frame and brand copy. */
+.dark .agri-site-header {
+  color: var(--agri-header-foreground) !important;
+  background: var(--agri-header-background) !important;
+  background-color: var(--agri-header-background) !important;
+  border-color: var(--agri-header-border) !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.24) !important;
+}
+.dark .agri-site-header .agri-header-brand-name {
+  color: #f1f5f9 !important;
+}
+.dark .agri-site-header .agri-header-brand-tagline {
+  color: var(--agri-header-muted) !important;
+}
+.dark .agri-site-header .agri-header-brand-mark {
+  color: #ffffff !important;
+}
+
+/* Primary navigation tray and non-selected links. */
+.dark .agri-site-header .agri-header-navigation {
+  color: var(--agri-header-foreground) !important;
+  background: var(--agri-header-control) !important;
+  background-color: var(--agri-header-control) !important;
+  border-color: var(--agri-header-border) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
+  color: #cbd5e1 !important;
+  background: transparent !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]):hover {
+  color: #f8fafc !important;
+  background: var(--agri-header-hover) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link.is-active,
+.dark .agri-site-header[data-role] .agri-header-nav-link[aria-current="page"] {
+  color: #ffffff !important;
+  background: #059669 !important;
+  border-color: #059669 !important;
+  box-shadow: 0 2px 8px rgba(5, 150, 105, 0.28) !important;
+}
+
+/* Search bar, icon, placeholder and submit action. */
+.dark .agri-site-header .agri-header-search-form {
+  color: var(--agri-header-foreground) !important;
+  background: var(--agri-header-control) !important;
+  border-color: var(--agri-header-border) !important;
+}
+.dark .agri-site-header .agri-header-search-leading-icon {
+  color: var(--agri-header-muted) !important;
+}
+.dark .agri-site-header .agri-header-search-form input {
+  color: #f1f5f9 !important;
+  background: transparent !important;
+  border-color: var(--agri-header-border) !important;
+  caret-color: #34d399;
+}
+.dark .agri-site-header .agri-header-search-form input::placeholder {
+  color: #8193aa !important;
+  opacity: 1 !important;
+}
+.dark .agri-site-header .agri-header-search-form button {
+  color: #ffffff !important;
+  background: #059669 !important;
+  border-color: #059669 !important;
+}
+.dark .agri-site-header .agri-header-search-form button:hover {
+  background: #047857 !important;
+}
+
+/* Workspace shortcut, action icons, utilities and account control. */
+.dark .agri-site-header .agri-header-action-divider {
+  background: var(--agri-header-border) !important;
+}
+.dark .agri-site-header .agri-header-workspace {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border: 1px solid #24594b !important;
+}
+.dark .agri-site-header .agri-header-workspace:hover {
+  color: #ffffff !important;
+  background: #17483c !important;
+}
+.dark .agri-site-header .agri-header-icon-link,
+.dark .agri-site-header .agri-header-profile-trigger,
+.dark .agri-site-header .agri-header-utility > button,
+.dark .agri-site-header .agri-header-utility > div > button {
+  color: #cbd5e1 !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+}
+.dark .agri-site-header .agri-header-icon-link:hover,
+.dark .agri-site-header .agri-header-profile-trigger:hover,
+.dark .agri-site-header .agri-header-utility > button:hover,
+.dark .agri-site-header .agri-header-utility > div > button:hover {
+  color: #ffffff !important;
+  background-color: var(--agri-header-hover) !important;
+}
+.dark .agri-site-header .agri-header-icon-link svg,
+.dark .agri-site-header .agri-header-utility svg {
+  color: currentColor;
+}
+.dark .agri-site-header .agri-header-avatar {
+  color: #ffffff !important;
+  background: linear-gradient(145deg, #10a875 0%, #047857 100%) !important;
+  border-color: #24594b !important;
+}
+.dark .agri-site-header .agri-header-sign-in {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+
+/* Search feedback and header-owned dropdowns remain readable in dark mode. */
+.dark .agri-site-header .agri-header-search-feedback {
+  color: #fda4af !important;
+  background: #3b2029 !important;
+  border-color: #713344 !important;
+}
+.dark .agri-site-header [role="menu"],
+.dark .agri-site-header [data-radix-popper-content-wrapper] > * {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+
+/* Keep focus visible against both navy and green header surfaces. */
+.dark .agri-site-header :is(a, button, input):focus-visible {
+  outline: 2px solid #34d399 !important;
+  outline-offset: 2px !important;
+}
