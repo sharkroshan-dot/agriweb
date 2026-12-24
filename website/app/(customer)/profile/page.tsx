@@ -178,13 +178,16 @@ export default function CustomerProfilePage() {
       if (savedAvatar) {
         window.dispatchEvent(new CustomEvent("avatar-updated", { detail: savedAvatar }));
       }
-      if (savedAvatar || savedPhone) {
-        void updateSession({
+      try {
+        await updateSession({
+          name: [savedFirstName, savedLastName].filter(Boolean).join(" "),
           ...(savedAvatar ? { image: savedAvatar } : {}),
           phone: savedPhone,
-        }).catch((sessionError) => {
-          console.warn("Profile saved, but session refresh failed:", sessionError);
         });
+      } catch (sessionError) {
+        // Database is already updated. Keep the page correct from the API and
+        // log the session refresh failure for diagnosis.
+        console.warn("Profile saved, but shared session refresh failed:", sessionError);
       }
 
       setEditing(false);
