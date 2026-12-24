@@ -12,6 +12,7 @@ import { Progress } from "../../../components/ui/progress";
 import { WarehousePageHeader } from "../../../components/warehouse/warehouse-page-header";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
+import { WorkspacePreferencesCard } from "../../../components/settings/workspace-preferences-card";
 
 function SettingsToggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
   return (
@@ -296,6 +297,8 @@ export default function WarehouseSettingsPage() {
           </div>
         }
       />
+
+      <WorkspacePreferencesCard />
 
       <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <form id="warehouse-settings-form" className="min-w-0 space-y-5" onSubmit={handleSave}>
