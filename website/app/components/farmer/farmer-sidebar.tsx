@@ -13,7 +13,6 @@ import {
   ShoppingCart,
   Truck,
   BarChart,
-  Settings,
   Users,
   Leaf,
   Plus,
@@ -129,7 +128,6 @@ const navGroups = [
     label: "Account & Security",
     items: [
       { name: "AgriConnect Score", href: "/farmer/agri-score", icon: BadgeCheck },
-      { name: "Settings", href: "/farmer/settings", icon: Settings },
     ],
   },
 ];
