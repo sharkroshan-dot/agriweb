@@ -11,6 +11,7 @@ from app.services.auth_service import AuthService
 from app.services.order_service import _convert_objectids
 from app.repositories.user_repository import user_repository
 from app.core.security import Security
+from app.utils.helpers import normalize_phone_number
 import logging
 from datetime import datetime
 
@@ -113,14 +114,26 @@ async def update_my_profile(
     """
     user_id = str(current_user["_id"])
     
-    # If updating phone, check if it's already taken
+    # Do not reject the customer's own existing phone number. Compare
+    # normalized values so +91, spaces and punctuation do not look like a change.
     if update_data.phone:
-        existing_user = await UserService.get_user_by_phone(update_data.phone)
-        if existing_user and str(existing_user["_id"]) != user_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Phone number already in use"
+        requested_phone = normalize_phone_number(update_data.phone)
+        current_phone = ""
+        if current_user.get("phone"):
+            try:
+                current_phone = normalize_phone_number(current_user["phone"])
+            except ValueError:
+                current_phone = str(current_user.get("phone") or "").strip()
+
+        if requested_phone != current_phone:
+            existing_user = await UserService.get_user_by_phone_excluding_user(
+                requested_phone, user_id
             )
+            if existing_user:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This phone number is already associated with another account"
+                )
     
     updated_user = await UserService.update_user(user_id, update_data)
     if not updated_user:
