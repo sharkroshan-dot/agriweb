@@ -162,7 +162,11 @@ export default function CustomerProfilePage() {
 
       setFirstName(savedFirstName);
       setLastName(savedLastName);
-      setPhone(String(getField(savedUser, "phone")));
+      const savedPhone = String(getField(savedUser, "phone") || "");
+      if (comparablePhone(phone) !== comparablePhone(savedPhone)) {
+        throw new Error("The phone number was not saved. The server returned the previous number; check whether the new number is already registered to another account.");
+      }
+      setPhone(savedPhone);
       const savedAvatar = String(getField(savedUser, "avatar_url", "avatarUrl") || "");
       if (savedAvatar) setAvatarUrl(savedAvatar);
 
@@ -173,8 +177,13 @@ export default function CustomerProfilePage() {
 
       if (savedAvatar) {
         window.dispatchEvent(new CustomEvent("avatar-updated", { detail: savedAvatar }));
-        void updateSession({ image: savedAvatar }).catch((sessionError) => {
-          console.warn("Profile saved, but session image refresh failed:", sessionError);
+      }
+      if (savedAvatar || savedPhone) {
+        void updateSession({
+          ...(savedAvatar ? { image: savedAvatar } : {}),
+          phone: savedPhone,
+        }).catch((sessionError) => {
+          console.warn("Profile saved, but session refresh failed:", sessionError);
         });
       }
 
@@ -277,7 +286,7 @@ export default function CustomerProfilePage() {
             <div><p className="mb-1.5 text-xs font-semibold">First Name *</p>{editing ? <Input value={firstName} onChange={e => setFirstName(e.target.value)} /> : <div className="rounded-lg border bg-slate-50 px-3 py-2.5 text-sm font-medium">{firstName || "Not provided"}</div>}</div>
             <div><p className="mb-1.5 text-xs font-semibold">Last Name *</p>{editing ? <Input value={lastName} onChange={e => setLastName(e.target.value)} /> : <div className="rounded-lg border bg-slate-50 px-3 py-2.5 text-sm font-medium">{lastName || "Not provided"}</div>}</div>
             <div><p className="mb-1.5 flex items-center gap-2 text-xs font-semibold"><Mail className="h-4 w-4" />Email Address *</p><div className="flex items-center justify-between gap-2 rounded-lg border bg-slate-50 px-3 py-2.5"><span className="truncate text-sm font-medium">{email || "Not provided"}</span><Badge className={isVerified ? "border-0 bg-emerald-100 text-emerald-800" : "border-0 bg-amber-100 text-amber-800"}>{isVerified ? "✓ Verified" : "Unverified"}</Badge></div></div>
-            <div><p className="mb-1.5 flex items-center gap-2 text-xs font-semibold"><Phone className="h-4 w-4" />Phone Number *</p>{editing ? <Input value={phone} onChange={e => setPhone(e.target.value)} /> : <div className="flex items-center justify-between gap-2 rounded-lg border bg-slate-50 px-3 py-2.5"><span className="truncate text-sm font-medium">{phone || "Not provided"}</span><Badge className={phoneVerified ? "border-0 bg-emerald-100 text-emerald-800" : "border-0 bg-slate-100 text-slate-700"}>{phoneVerified ? "✓ Verified" : "On file"}</Badge></div>}</div>
+            <div><p className="mb-1.5 flex items-center gap-2 text-xs font-semibold"><Phone className="h-4 w-4" />Phone Number *</p>{editing ? <Input type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} /> : <div className="flex items-center justify-between gap-2 rounded-lg border bg-slate-50 px-3 py-2.5"><span className="truncate text-sm font-medium">{phone || "Not provided"}</span><Badge className={phoneVerified ? "border-0 bg-emerald-100 text-emerald-800" : "border-0 bg-slate-100 text-slate-700"}>{phoneVerified ? "✓ Verified" : "On file"}</Badge></div>}</div>
           </CardContent></Card>
 
           <Card className="rounded-2xl border-slate-200 shadow-sm"><CardHeader className="pb-2"><CardTitle className="flex items-center gap-3 text-lg"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"><MapPin className="h-5 w-5" /></span>Saved Addresses</CardTitle><CardDescription className="ml-[52px]">Manage your delivery addresses for a faster checkout.</CardDescription></CardHeader><CardContent className="px-4 pb-4 sm:px-5"><AddressesPage embedded /></CardContent></Card>
