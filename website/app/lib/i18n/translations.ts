@@ -330,13 +330,7 @@ const uiTranslations: Record<string, TranslationRow> = {
   "Search products": { ta: "பொருட்களைத் தேடுங்கள்", hi: "उत्पाद खोजें" },
   "Your workflow": { ta: "உங்கள் பணிச்சுற்று", hi: "आपका कार्यप्रवाह" },
   "Current status": { ta: "தற்போதைய நிலை", hi: "वर्तमान स्थिति" },
-  "Next step": { ta: "அடுத்த படி", hi: "अगला चरण" },
-};
-
-const reverseMaps: Record<Exclude<AppLanguage, "en">, Map<string, string>> = {
-  ta: new Map(Object.entries(uiTranslations).map(([english, row]) => [row.ta, english])),
-  hi: new Map(Object.entries(uiTranslations).map(([english, row]) => [row.hi, english])),,
-  "Account settings": { ta: "கணக்கு அமைப்புகள்", hi: "खाता सेटिंग्स" },
+  "Next step": { ta: "அடுத்த படி", hi: "अगला चरण" },  "Account settings": { ta: "கணக்கு அமைப்புகள்", hi: "खाता सेटिंग्स" },
   "Add New Product": { ta: "புதிய பொருளைச் சேர்", hi: "नया उत्पाद जोड़ें" },
   "Add Product": { ta: "பொருளைச் சேர்", hi: "उत्पाद जोड़ें" },
   "Additional fee / km (₹)": { ta: "கூடுதல் கட்டணம் / கிமீ (₹)", hi: "अतिरिक्त शुल्क / किमी (₹)" },
@@ -476,7 +470,7 @@ const reverseMaps: Record<Exclude<AppLanguage, "en">, Map<string, string>> = {
   "Truck": { ta: "லாரி", hi: "ट्रक" },
   "UPI ID": { ta: "UPI ID", hi: "UPI ID" },
   "Van": { ta: "வேன்", hi: "वैन" },
-  "Verified Business": { ta: "சரிபார்க்கப்பட்ட வணிகம்", hi: "सत्यापित व्यवसाय" },,
+  "Verified Business": { ta: "சரிபார்க்கப்பட்ட வணிகம்", hi: "सत्यापित व्यवसाय" },
   "Account & Support": { ta: "கணக்கு மற்றும் உதவி", hi: "खाता और सहायता" },
   "Active B2B Orders": { ta: "செயலில் உள்ள B2B ஆர்டர்கள்", hi: "सक्रिय B2B ऑर्डर" },
   "Active Delivery Routes": { ta: "செயலில் உள்ள விநியோக வழித்தடங்கள்", hi: "सक्रिय डिलीवरी मार्ग" },
@@ -735,6 +729,11 @@ const reverseMaps: Record<Exclude<AppLanguage, "en">, Map<string, string>> = {
   "Delivery Partner Workspace": { ta: "விநியோக கூட்டாளர் பணியிடம்", hi: "डिलीवरी पार्टनर कार्यस्थान" },
   "Customer Delivery": { ta: "வாடிக்கையாளர் விநியோகம்", hi: "ग्राहक डिलीवरी" },
   "Farmer Fulfillment (Existing)": { ta: "விவசாயி நிறைவேற்றம் (ஏற்கனவே உள்ளது)", hi: "किसान पूर्ति (मौजूदा)" },
+};
+
+const reverseMaps: Record<Exclude<AppLanguage, "en">, Map<string, string>> = {
+  ta: new Map(Object.entries(uiTranslations).map(([english, row]) => [row.ta, english])),
+  hi: new Map(Object.entries(uiTranslations).map(([english, row]) => [row.hi, english])),
 };
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
