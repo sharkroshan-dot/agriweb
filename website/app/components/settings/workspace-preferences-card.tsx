@@ -7,6 +7,7 @@ import { useTheme } from "next-themes";
 import { Check, Globe, Loader2, Monitor, Moon, Sun } from "lucide-react";
 import toast from "react-hot-toast";
 import { api } from "../../lib/api/client";
+import { useAppLanguage } from "../i18n/app-language-provider";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card";
 
 type Language = "en" | "ta" | "hi";
@@ -58,21 +59,14 @@ const copy = {
   },
 };
 
-function applyLanguage(language: Language) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem("agriconnect-language", language);
-  document.documentElement.lang = language;
-  window.dispatchEvent(new CustomEvent("agriconnect-language-change", { detail: language }));
-}
-
 export function WorkspacePreferencesCard() {
   const { data: session } = useSession();
   const { theme, setTheme } = useTheme();
   const queryClient = useQueryClient();
+  const { language, setLanguage } = useAppLanguage();
   const accessToken = (session as any)?.accessToken;
   const role = String((session?.user as any)?.role || "account").toLowerCase();
   const userKey = String((session?.user as any)?.id || session?.user?.email || "current");
-  const [language, setLanguage] = useState<Language>("en");
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>("system");
   const [saving, setSaving] = useState<PreferenceKey | null>(null);
 
@@ -84,16 +78,11 @@ export function WorkspacePreferencesCard() {
   });
 
   useEffect(() => {
-    const stored = typeof window !== "undefined"
-      ? window.localStorage.getItem("agriconnect-language")
-      : null;
     const savedLanguage = data?.data?.preferences?.language;
     const nextLanguage: Language =
       savedLanguage === "ta" || savedLanguage === "hi" || savedLanguage === "en"
         ? savedLanguage
-        : stored === "ta" || stored === "hi" || stored === "en"
-          ? stored
-          : "en";
+        : language;
     const savedTheme = data?.data?.preferences?.theme;
     const nextTheme: ThemeChoice =
       savedTheme === "light" || savedTheme === "dark" || savedTheme === "system"
@@ -102,11 +91,10 @@ export function WorkspacePreferencesCard() {
           ? theme
           : "system";
 
-    setLanguage(nextLanguage);
+    if (nextLanguage !== language) setLanguage(nextLanguage);
     setThemeChoice(nextTheme);
-    applyLanguage(nextLanguage);
     if (theme !== nextTheme) setTheme(nextTheme);
-  }, [data?.data?.preferences, setTheme, theme]);
+  }, [data?.data?.preferences, language, setLanguage, setTheme, theme]);
 
   const updatePreference = async (key: PreferenceKey, value: Language | ThemeChoice) => {
     if (saving) return;
@@ -116,7 +104,6 @@ export function WorkspacePreferencesCard() {
     if (key === "language") {
       const nextLanguage = value as Language;
       setLanguage(nextLanguage);
-      applyLanguage(nextLanguage);
     } else {
       const nextTheme = value as ThemeChoice;
       setThemeChoice(nextTheme);
@@ -131,7 +118,6 @@ export function WorkspacePreferencesCard() {
     } catch (error: any) {
       if (key === "language") {
         setLanguage(previousLanguage);
-        applyLanguage(previousLanguage);
       } else {
         setThemeChoice(previousTheme);
         setTheme(previousTheme);
