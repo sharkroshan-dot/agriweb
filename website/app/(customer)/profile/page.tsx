@@ -102,45 +102,96 @@ export default function CustomerProfilePage() {
   };
 
   const handleSave = async () => {
+    if (!user) {
+      setMessage({ type: "error", text: "Profile data is not loaded. Refresh the page and try again." });
+      return;
+    }
+
+    const submittedFirstName = firstName.trim();
+    const submittedLastName = lastName.trim();
+    if (!submittedFirstName || !submittedLastName) {
+      setMessage({ type: "error", text: "First name and last name are required." });
+      return;
+    }
+
     setSaving(true);
     setMessage(null);
     try {
       let newAvatarUrl: string | undefined;
       if (avatarFile) {
         newAvatarUrl = await uploadAvatar();
+        if (!newAvatarUrl) {
+          throw new Error("The profile photo could not be uploaded. Please try again.");
+        }
       }
-      const body: Record<string, any> = {};
-      const origFirstName = getField(user, "first_name", "firstName");
-      const origLastName = getField(user, "last_name", "lastName");
-      const origPhone = getField(user, "phone");
-      if (firstName !== origFirstName) body.first_name = firstName;
-      if (lastName !== origLastName) body.last_name = lastName;
-      if (comparablePhone(phone) !== comparablePhone(origPhone)) body.phone = phone;
-      if (newAvatarUrl) body.avatar_url = newAvatarUrl;
-      let saveResponse: any = null;
-      if (Object.keys(body).length > 0) {
-        saveResponse = await api.put("/users/me", body);
+
+      const originalPhone = getField(user, "phone");
+      const body: Record<string, any> = {
+        // Always send the text fields so Save always performs a database
+        // update and does not report success merely because change detection
+        // found an empty payload.
+        first_name: submittedFirstName,
+        last_name: submittedLastName,
+      };
+
+      if (comparablePhone(phone) !== comparablePhone(originalPhone)) {
+        body.phone = phone.trim();
       }
-      const url = newAvatarUrl || avatarUrl || getField(user, "avatar_url", "avatarUrl");
-      if (url) {
-        setAvatarUrl(url);
-        window.dispatchEvent(new CustomEvent("avatar-updated", { detail: url }));
-        // Session refresh is secondary to the database save; do not report a
-        // failed profile save if a session refresh is temporarily unavailable.
-        void updateSession({ image: url }).catch((sessionError) => {
+      if (newAvatarUrl) {
+        body.avatar_url = newAvatarUrl;
+      }
+
+      const saveResponse: any = await api.put("/users/me", body);
+      if (!saveResponse || typeof saveResponse !== "object") {
+        throw new Error("The server did not return the saved profile. Please refresh and try again.");
+      }
+
+      // Read the profile again from the API so the visible page reflects the
+      // persisted database values, not just the values typed into the form.
+      const refreshed = await refetch();
+      const savedUser = refreshed.data?.user;
+      if (!savedUser) {
+        throw new Error("The profile update was sent, but the latest profile could not be reloaded. Refresh the page to verify the saved values.");
+      }
+
+      const savedFirstName = String(getField(savedUser, "first_name", "firstName")).trim();
+      const savedLastName = String(getField(savedUser, "last_name", "lastName")).trim();
+      if (savedFirstName !== submittedFirstName || savedLastName !== submittedLastName) {
+        throw new Error("The server did not return the updated name values. The changes have not been confirmed in the database.");
+      }
+
+      setFirstName(savedFirstName);
+      setLastName(savedLastName);
+      setPhone(String(getField(savedUser, "phone")));
+      const savedAvatar = String(getField(savedUser, "avatar_url", "avatarUrl") || "");
+      if (savedAvatar) setAvatarUrl(savedAvatar);
+
+      const warning = typeof saveResponse.warning === "string" ? saveResponse.warning : "";
+      if (newAvatarUrl && savedAvatar !== newAvatarUrl) {
+        throw new Error("Your name was saved, but the profile photo was not confirmed by the database. Please retry the photo upload.");
+      }
+
+      if (savedAvatar) {
+        window.dispatchEvent(new CustomEvent("avatar-updated", { detail: savedAvatar }));
+        void updateSession({ image: savedAvatar }).catch((sessionError) => {
           console.warn("Profile saved, but session image refresh failed:", sessionError);
         });
       }
-      await refetch();
+
       setEditing(false);
       setMessage({
         type: "success",
-        text: saveResponse?.warning || "Profile saved successfully",
+        text: warning || "Profile details saved and verified from the database.",
       });
     } catch (err: any) {
-      let text = "Failed to save";
-      try { const j = JSON.parse(err.message); text = j.detail || j.message || text; } catch {}
-      setMessage({ type: "error", text });
+      const responseData = err?.responseData || err?.response?.data || {};
+      const detail =
+        responseData?.error?.message ||
+        responseData?.detail ||
+        err?.detail ||
+        err?.message ||
+        "Failed to save profile details.";
+      setMessage({ type: "error", text: String(detail) });
     } finally {
       setSaving(false);
     }
