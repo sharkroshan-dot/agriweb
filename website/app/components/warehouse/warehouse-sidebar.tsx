@@ -6,7 +6,7 @@ import { useSession } from "next-auth/react";
 import { PrefetchLink as Link } from "../shared/prefetch-link";
 import {
   LayoutDashboard, Package, PackageCheck, ArrowDown, ArrowUp, Truck, Warehouse,
-  Snowflake, ArrowLeftRight, BarChart, CreditCard, Settings, AlertTriangle, Gauge,
+  Snowflake, ArrowLeftRight, BarChart, CreditCard, AlertTriangle, Gauge,
   ClipboardCheck, MessageSquare, Boxes, Route, Users, ChevronDown, ChevronRight,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -72,7 +72,6 @@ const navSections = [
       { name: "Transfers", href: "/transfers", icon: ArrowLeftRight },
       { name: "Analytics", href: "/warehouse/analytics", icon: BarChart },
       { name: "Payments", href: "/warehouse/payments", icon: CreditCard },
-      { name: "Settings", href: "/warehouse/settings", icon: Settings },
     ],
   },
 ];
