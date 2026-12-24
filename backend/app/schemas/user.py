@@ -45,6 +45,15 @@ class UserUpdate(BaseModel):
                 values[field_name] = values.pop(legacy_name)
         return values
     
+    @validator("first_name", "last_name")
+    def normalize_profile_name(cls, value):
+        if value is None:
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Name cannot be empty")
+        return cleaned
+
     @validator('phone')
     def validate_phone(cls, v):
         if v:
