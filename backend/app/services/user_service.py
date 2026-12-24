@@ -27,6 +27,13 @@ class UserService:
     async def get_user_by_phone(phone: str) -> Optional[Dict[str, Any]]:
         """Get user by phone."""
         return await user_repository.get_by_phone(phone)
+
+    @staticmethod
+    async def get_user_by_phone_excluding_user(
+        phone: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Check whether a different account already owns this phone number."""
+        return await user_repository.get_by_phone_excluding_user(phone, user_id)
     
     @staticmethod
     async def update_user(user_id: str, update_data: UserUpdate) -> Optional[Dict[str, Any]]:
