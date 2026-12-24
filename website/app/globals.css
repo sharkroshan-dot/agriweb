@@ -1460,6 +1460,55 @@ button { -webkit-tap-highlight-color: transparent; }
 .dark .bg-fuchsia-100 {
   background-color: #302344 !important;
 }
+.dark .bg-emerald-200,
+.dark .bg-green-200,
+.dark .bg-teal-200 { background-color: #17483e !important; }
+.dark .bg-blue-200,
+.dark .bg-sky-200,
+.dark .bg-indigo-200 { background-color: #1e3a5f !important; }
+.dark .bg-amber-200,
+.dark .bg-yellow-200,
+.dark .bg-orange-200 { background-color: #4a3515 !important; }
+.dark .bg-red-200,
+.dark .bg-rose-200 { background-color: #512631 !important; }
+.dark .bg-purple-200,
+.dark .bg-violet-200,
+.dark .bg-fuchsia-200 { background-color: #3f2d57 !important; }
+
+/* Shared hand-authored surfaces also follow the active theme. */
+.dark .surface,
+.dark .form-section,
+.dark .page-toolbar,
+.dark .empty-state,
+.dark .warehouse-workspace .coop-stage-card,
+.dark .warehouse-workspace .coop-chat-card,
+.dark .cooperative-workspace .coop-stage-card,
+.dark .cooperative-workspace .coop-chat-card {
+  color: #e5edf7 !important;
+  background-color: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .warehouse-workspace {
+  --wh-ink: #e5edf7;
+  --wh-muted: #a8b8cc;
+  --wh-line: #34445a;
+}
+.dark .warehouse-workspace .coop-stage-card [class*="CardHeader"],
+.dark .cooperative-workspace .coop-stage-card [class*="CardHeader"],
+.dark .warehouse-workspace .coop-stage-card section > div:first-child,
+.dark .cooperative-workspace .coop-stage-card section > div:first-child {
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .warehouse-workspace .coop-stage-card [class*="CardTitle"],
+.dark .cooperative-workspace .coop-stage-card [class*="CardTitle"] {
+  color: #f1f5f9 !important;
+}
+.dark .cooperative-workspace .coop-quick-action {
+  background: #142136 !important;
+  border-color: #34445a !important;
+  color: #e5edf7 !important;
+}
 
 /* Light gradient stops were causing bright title banners in dark mode. */
 .dark .from-white {
@@ -1572,9 +1621,9 @@ button { -webkit-tap-highlight-color: transparent; }
   color: #e5edf7;
   background: #111c2d;
 }
-.dark .hover\\:bg-slate-50:hover,
-.dark .hover\\:bg-gray-50:hover,
-.dark .hover\\:bg-white:hover {
+[class~="dark"] .hover\:bg-slate-50:hover,
+[class~="dark"] .hover\:bg-gray-50:hover,
+[class~="dark"] .hover\:bg-white:hover {
   background-color: #1b2a40 !important;
 }
 
