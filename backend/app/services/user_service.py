@@ -36,10 +36,17 @@ class UserService:
         if not user:
             return None
         
-        # Prepare update data
+        # Prepare update data. MongoDB user documents use camelCase for
+        # firstName/lastName; keep avatar_url as stored by existing records.
         data = update_data.dict(exclude_unset=True)
         if not data:
             return user
+        field_map = {
+            "first_name": "firstName",
+            "last_name": "lastName",
+            "avatar_url": "avatar_url",
+        }
+        data = {field_map.get(key, key): value for key, value in data.items()}
         
         # Update user
         success = await user_repository.update_user(user_id, data)
