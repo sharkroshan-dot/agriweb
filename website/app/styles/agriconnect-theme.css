@@ -1064,3 +1064,82 @@
 .dark .agri-site-header[data-role] .agri-header-brand-tagline {
   color: #a8b8cc !important;
 }
+
+
+/* --------------------------------------------------------------------------
+   Consistent page heading and title banners in dark mode.
+   Legacy page titles often use Tailwind white/pale-green gradients directly
+   instead of the shared PageHeader component. Replace those rendered
+   backgrounds directly (not only gradient-stop variables) across all roles.
+   -------------------------------------------------------------------------- */
+
+/* Shared semantic page-header component and older page-header aliases. */
+.dark .role-workspace :is(
+  .agri-page-header,
+  .ag-page-header,
+  .page-header,
+  [data-page-header]
+) {
+  color: #e5edf7 !important;
+  background: linear-gradient(115deg, #172337 0%, #111c2d 72%, #142b2a 100%) !important;
+  background-color: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2) !important;
+}
+
+/* Legacy rounded page-title banners, including Business Settings' white /
+   pale-emerald gradient. Override background-image itself so Tailwind's
+   compiled --tw-gradient-stops cannot leave a pale strip behind. */
+.dark .role-workspace [class*="rounded-2xl"][class*="from-white"],
+.dark .role-workspace [class*="rounded-xl"][class*="from-white"] {
+  color: #e5edf7 !important;
+  background-color: #111c2d !important;
+  background-image: linear-gradient(115deg, #172337 0%, #111c2d 72%, #142b2a 100%) !important;
+  border-color: #34445a !important;
+}
+
+/* Image-backed page headers use a translucent navy overlay, preserving the
+   underlying photograph while keeping title text legible. */
+.dark .role-workspace [class*="from-white"][class*="via-white"] {
+  background-image: linear-gradient(
+    90deg,
+    rgba(11, 18, 32, 0.98) 0%,
+    rgba(11, 18, 32, 0.88) 48%,
+    rgba(11, 18, 32, 0.16) 100%
+  ) !important;
+}
+
+/* Force consistent heading hierarchy even where pages still use utilities. */
+.dark .role-workspace :is(
+  .agri-page-title,
+  .ag-page-title,
+  .page-title,
+  .page-header-title,
+  [data-page-title],
+  h1
+) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace :is(
+  .agri-page-description,
+  .ag-page-description,
+  .page-description,
+  .page-header-description,
+  [data-page-description]
+) {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace :is(
+  .agri-page-eyebrow,
+  .ag-page-eyebrow,
+  .page-eyebrow,
+  .page-header-eyebrow
+) {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace :is(
+  .agri-page-header-icon,
+  .ag-page-header-icon
+) {
+  color: #6ee7b7 !important;
+}
