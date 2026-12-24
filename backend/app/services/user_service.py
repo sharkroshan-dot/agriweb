@@ -54,6 +54,13 @@ class UserService:
             "avatar_url": "avatar_url",
         }
         data = {field_map.get(key, key): value for key, value in data.items()}
+
+        # A new phone number must be verified independently. Reset verification
+        # in the same MongoDB write as the phone change so the old number's
+        # verification can never carry over to the replacement.
+        if "phone" in data:
+            data["phoneVerified"] = False
+            data["phoneVerifiedAt"] = None
         
         # Update user
         success = await user_repository.update_user(user_id, data)
