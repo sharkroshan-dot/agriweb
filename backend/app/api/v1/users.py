@@ -106,6 +106,42 @@ async def update_my_profile(
     
     return updated_user
 
+@router.put("/me/whatsapp-consent")
+async def update_my_whatsapp_consent(
+    payload: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Save the customer's explicit WhatsApp notification opt-in."""
+    if (current_user.get("role") or "").lower() != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="WhatsApp customer consent is only available for customer accounts",
+        )
+    if not isinstance(payload.get("whatsappOptIn"), bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="whatsappOptIn must be true or false",
+        )
+
+    user_id = str(current_user["_id"])
+    consent = payload["whatsappOptIn"]
+    updated = await user_repository.update_user(user_id, {
+        "whatsappOptIn": consent,
+        "whatsappOptInUpdatedAt": __import__("datetime").datetime.utcnow(),
+        "whatsappOptInSource": "customer_settings",
+    })
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save WhatsApp consent",
+        )
+    return {
+        "success": True,
+        "data": {"whatsappOptIn": consent},
+        "message": "WhatsApp preference saved",
+    }
+
+
 @router.post("/me/change-password")
 async def change_password(
     request: ChangePasswordRequest,
