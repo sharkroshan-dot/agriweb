@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 
 
 class UserSettingsRepository(BaseRepository):
-    """Per-user role settings (customer, farmer, business, delivery, warehouse)."""
+    """Per-user role settings (customer, farmer, business, delivery, warehouse, admin)."""
 
     def __init__(self):
         super().__init__("user_settings")
