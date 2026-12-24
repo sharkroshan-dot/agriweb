@@ -3,28 +3,50 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+
+  /* Brand */
   --brand-emerald: #059669;
   --brand-emerald-dark: #047857;
   --brand-emerald-soft: #ecfdf5;
   --brand-amber: #f59e0b;
   --brand-danger: #dc2626;
+
+  /* Semantic surfaces and text */
+  --background: #f8fafc;
   --surface: #ffffff;
-  --surface-muted: #f8fafc;
-  --border: #e2e8f0;
+  --surface-raised: #ffffff;
+  --surface-muted: #f1f5f9;
+  --surface-subtle: #f8fafc;
   --foreground: #0f172a;
   --muted-foreground: #64748b;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  /* shadcn-compatible component tokens */
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --input: #ffffff;
+  --input-foreground: #0f172a;
+  --ring: #059669;
+
+  /* Status surfaces */
+  --success-surface: #ecfdf5;
+  --success-foreground: #047857;
+  --info-surface: #eff6ff;
+  --info-foreground: #1d4ed8;
+  --warning-surface: #fffbeb;
+  --warning-foreground: #b45309;
+  --danger-surface: #fef2f2;
+  --danger-foreground: #b91c1c;
+  --purple-surface: #faf5ff;
+  --purple-foreground: #7e22ce;
+
   --radius-control: 0.75rem;
   --radius-card: 1rem;
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.08);
-
-  color-scheme: light;
-  --brand-emerald: #059669;
-  --brand-emerald-dark: #047857;
-  --brand-emerald-soft: #ecfdf5;
-  --background: #f7faf8;
-  --foreground: #0f172a;
-  --border: #e2e8f0;
-  --muted: #64748b;
 }
 
 html { scroll-behavior: smooth; }
@@ -1305,238 +1327,193 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 
-/* Global appearance preference: next-themes applies .dark to the html element. */
+/* ==========================================================================
+   AG RICONNECT GLOBAL DESIGN SYSTEM
+   One shared palette for Customer, Business, Farmer, Warehouse, Delivery and Admin.
+   next-themes toggles the .dark class on <html>.
+   ========================================================================== */
+
 .dark {
   color-scheme: dark;
+
+  /* Brand remains recognizably AgriConnect in both themes. */
+  --brand-emerald: #059669;
+  --brand-emerald-dark: #047857;
+  --brand-emerald-soft: #12352f;
+  --brand-amber: #fbbf24;
+  --brand-danger: #f87171;
+
+  /* Semantic surfaces and text. */
   --background: #0b1220;
   --surface: #111c2d;
+  --surface-raised: #172337;
   --surface-muted: #172337;
+  --surface-subtle: #142136;
   --foreground: #e5edf7;
-  --muted-foreground: #9aabc0;
-  --border: #29384d;
-  --muted: #9aabc0;
+  --muted-foreground: #a8b8cc;
+  --border: #34445a;
+  --border-strong: #45566e;
+
+  /* Shared component tokens. */
+  --card: #111c2d;
+  --card-foreground: #e5edf7;
+  --popover: #111c2d;
+  --popover-foreground: #e5edf7;
+  --input: #111c2d;
+  --input-foreground: #f1f5f9;
+  --ring: #34d399;
+
+  /* Status surfaces retain their meaning, with dark-safe contrast. */
+  --success-surface: #12352f;
+  --success-foreground: #6ee7b7;
+  --info-surface: #172d49;
+  --info-foreground: #93c5fd;
+  --warning-surface: #3a2b13;
+  --warning-foreground: #fcd34d;
+  --danger-surface: #3b2029;
+  --danger-foreground: #fda4af;
+  --purple-surface: #302344;
+  --purple-foreground: #d8b4fe;
+
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
-.dark body {
-  background: #0b1220 !important;
-  color: #e5edf7;
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--foreground);
 }
+
+body {
+  background: var(--background) !important;
+  color: var(--foreground) !important;
+}
+
+/* Neutral page and card surfaces. Keep the fixed brand header white. */
 .dark .bg-white,
-.dark .bg-card {
-  background-color: #111c2d !important;
+.dark .bg-card,
+.dark [class*="bg-white/"] {
+  background-color: var(--surface) !important;
 }
 .dark .bg-slate-50,
-.dark .bg-gray-50 {
-  background-color: #0f1a2b !important;
+.dark .bg-gray-50,
+.dark .bg-zinc-50,
+.dark .bg-neutral-50 {
+  background-color: var(--surface-subtle) !important;
 }
 .dark .bg-slate-100,
-.dark .bg-gray-100 {
-  background-color: #172337 !important;
+.dark .bg-gray-100,
+.dark .bg-zinc-100,
+.dark .bg-neutral-100,
+.dark .bg-slate-200,
+.dark .bg-gray-200,
+.dark .bg-zinc-200,
+.dark .bg-neutral-200,
+.dark .bg-slate-300,
+.dark .bg-gray-300,
+.dark .bg-zinc-300,
+.dark .bg-neutral-300 {
+  background-color: var(--surface-raised) !important;
 }
+.dark [class*="bg-slate-50/"],
+.dark [class*="bg-slate-100/"],
+.dark [class*="bg-gray-50/"],
+.dark [class*="bg-gray-100/"] {
+  background-color: var(--surface-subtle) !important;
+}
+
+/* Status and helper surfaces. */
+.dark .bg-emerald-50,
+.dark .bg-emerald-100,
+.dark .bg-emerald-200,
+.dark .bg-green-50,
+.dark .bg-green-100,
+.dark .bg-green-200,
+.dark .bg-teal-50,
+.dark .bg-teal-100,
+.dark .bg-teal-200,
+.dark [class*="bg-emerald-50/"],
+.dark [class*="bg-emerald-100/"],
+.dark [class*="bg-green-50/"],
+.dark [class*="bg-green-100/"] {
+  background-color: var(--success-surface) !important;
+}
+.dark .bg-blue-50,
+.dark .bg-blue-100,
+.dark .bg-blue-200,
+.dark .bg-sky-50,
+.dark .bg-sky-100,
+.dark .bg-sky-200,
+.dark .bg-indigo-50,
+.dark .bg-indigo-100,
+.dark .bg-indigo-200,
+.dark [class*="bg-blue-50/"],
+.dark [class*="bg-indigo-50/"] {
+  background-color: var(--info-surface) !important;
+}
+.dark .bg-amber-50,
+.dark .bg-amber-100,
+.dark .bg-amber-200,
+.dark .bg-yellow-50,
+.dark .bg-yellow-100,
+.dark .bg-yellow-200,
+.dark .bg-orange-50,
+.dark .bg-orange-100,
+.dark .bg-orange-200,
+.dark [class*="bg-amber-50/"],
+.dark [class*="bg-yellow-50/"] {
+  background-color: var(--warning-surface) !important;
+}
+.dark .bg-red-50,
+.dark .bg-red-100,
+.dark .bg-red-200,
+.dark .bg-rose-50,
+.dark .bg-rose-100,
+.dark .bg-rose-200,
+.dark [class*="bg-red-50/"],
+.dark [class*="bg-rose-50/"] {
+  background-color: var(--danger-surface) !important;
+}
+.dark .bg-purple-50,
+.dark .bg-purple-100,
+.dark .bg-purple-200,
+.dark .bg-violet-50,
+.dark .bg-violet-100,
+.dark .bg-violet-200,
+.dark .bg-fuchsia-50,
+.dark .bg-fuchsia-100,
+.dark [class*="bg-purple-50/"],
+.dark [class*="bg-violet-50/"] {
+  background-color: var(--purple-surface) !important;
+}
+
+/* Neutral text hierarchy. */
 .dark .text-slate-950,
 .dark .text-slate-900,
-.dark .text-gray-900,
 .dark .text-slate-800,
-.dark .text-gray-800 {
-  color: #e5edf7 !important;
+.dark .text-gray-950,
+.dark .text-gray-900,
+.dark .text-gray-800,
+.dark .text-zinc-900,
+.dark .text-neutral-900 {
+  color: #f1f5f9 !important;
 }
 .dark .text-slate-700,
 .dark .text-slate-600,
 .dark .text-slate-500,
+.dark .text-slate-400,
 .dark .text-gray-700,
 .dark .text-gray-600,
-.dark .text-gray-500 {
-  color: #a8b8cc !important;
-}
-.dark .border-slate-100,
-.dark .border-slate-200,
-.dark .border-gray-100,
-.dark .border-gray-200 {
-  border-color: #29384d !important;
-}
-.dark input,
-.dark textarea,
-.dark select {
-  background-color: #111c2d;
-  color: #e5edf7;
-  border-color: #3a4a60;
-}
-.dark input::placeholder,
-.dark textarea::placeholder {
-  color: #8193aa;
-}
-.dark .shadow-sm,
-.dark .shadow,
-.dark .shadow-md {
-  box-shadow: 0 1px 3px rgba(0,0,0,.25);
+.dark .text-gray-500,
+.dark .text-gray-400,
+.dark .text-zinc-700,
+.dark .text-zinc-600,
+.dark .text-neutral-700,
+.dark .text-neutral-600 {
+  color: var(--muted-foreground) !important;
 }
 
-/*
- * Complete dark surfaces and readable semantic colours.
- * These overrides are global so every authenticated role and route uses the
- * same contrast-safe dark palette, including utility classes with opacity.
- */
-.dark {
-  color-scheme: dark;
-  --background: #0b1220;
-  --surface: #111c2d;
-  --surface-muted: #172337;
-  --foreground: #e5edf7;
-  --muted-foreground: #a8b8cc;
-  --border: #34445a;
-  --muted: #a8b8cc;
-  --card: #111c2d;
-  --popover: #111c2d;
-  --input: #172337;
-  --ring: #34d399;
-}
-
-/* Neutral light surfaces, including the slate-200/gray-200 headers seen in the UI. */
-.dark .bg-slate-200,
-.dark .bg-slate-300,
-.dark .bg-slate-400,
-.dark .bg-gray-200,
-.dark .bg-gray-300,
-.dark .bg-gray-400,
-.dark .bg-zinc-100,
-.dark .bg-zinc-200,
-.dark .bg-neutral-100,
-.dark .bg-neutral-200 {
-  background-color: #172337 !important;
-}
-
-/* Opacity variants used by shared CardHeader and page section components. */
-.dark [class~="bg-white/50"],
-.dark [class~="bg-white/60"],
-.dark [class~="bg-white/70"],
-.dark [class~="bg-white/80"],
-.dark [class~="bg-white/90"],
-.dark [class~="bg-slate-50/40"],
-.dark [class~="bg-slate-50/50"],
-.dark [class~="bg-slate-50/60"],
-.dark [class~="bg-slate-50/70"],
-.dark [class~="bg-slate-100/50"],
-.dark [class~="bg-slate-100/70"],
-.dark [class~="bg-gray-50/50"],
-.dark [class~="bg-gray-100/70"] {
-  background-color: #142136 !important;
-}
-
-/* Soft status and helper panels keep their meaning without becoming pale blocks. */
-.dark .bg-emerald-50,
-.dark .bg-emerald-100,
-.dark .bg-green-50,
-.dark .bg-green-100,
-.dark .bg-teal-50,
-.dark .bg-teal-100 {
-  background-color: #12352f !important;
-}
-.dark .bg-blue-50,
-.dark .bg-blue-100,
-.dark .bg-sky-50,
-.dark .bg-sky-100,
-.dark .bg-indigo-50,
-.dark .bg-indigo-100 {
-  background-color: #172d49 !important;
-}
-.dark .bg-amber-50,
-.dark .bg-amber-100,
-.dark .bg-yellow-50,
-.dark .bg-yellow-100,
-.dark .bg-orange-50,
-.dark .bg-orange-100 {
-  background-color: #3a2b13 !important;
-}
-.dark .bg-red-50,
-.dark .bg-red-100,
-.dark .bg-rose-50,
-.dark .bg-rose-100 {
-  background-color: #3b2029 !important;
-}
-.dark .bg-purple-50,
-.dark .bg-purple-100,
-.dark .bg-violet-50,
-.dark .bg-violet-100,
-.dark .bg-fuchsia-50,
-.dark .bg-fuchsia-100 {
-  background-color: #302344 !important;
-}
-.dark .bg-emerald-200,
-.dark .bg-green-200,
-.dark .bg-teal-200 { background-color: #17483e !important; }
-.dark .bg-blue-200,
-.dark .bg-sky-200,
-.dark .bg-indigo-200 { background-color: #1e3a5f !important; }
-.dark .bg-amber-200,
-.dark .bg-yellow-200,
-.dark .bg-orange-200 { background-color: #4a3515 !important; }
-.dark .bg-red-200,
-.dark .bg-rose-200 { background-color: #512631 !important; }
-.dark .bg-purple-200,
-.dark .bg-violet-200,
-.dark .bg-fuchsia-200 { background-color: #3f2d57 !important; }
-
-/* Shared hand-authored surfaces also follow the active theme. */
-.dark .surface,
-.dark .form-section,
-.dark .page-toolbar,
-.dark .empty-state,
-.dark .warehouse-workspace .coop-stage-card,
-.dark .warehouse-workspace .coop-chat-card,
-.dark .cooperative-workspace .coop-stage-card,
-.dark .cooperative-workspace .coop-chat-card {
-  color: #e5edf7 !important;
-  background-color: #111c2d !important;
-  border-color: #34445a !important;
-}
-.dark .warehouse-workspace {
-  --wh-ink: #e5edf7;
-  --wh-muted: #a8b8cc;
-  --wh-line: #34445a;
-}
-.dark .warehouse-workspace .coop-stage-card [class*="CardHeader"],
-.dark .cooperative-workspace .coop-stage-card [class*="CardHeader"],
-.dark .warehouse-workspace .coop-stage-card section > div:first-child,
-.dark .cooperative-workspace .coop-stage-card section > div:first-child {
-  background: #172337 !important;
-  border-color: #34445a !important;
-}
-.dark .warehouse-workspace .coop-stage-card [class*="CardTitle"],
-.dark .cooperative-workspace .coop-stage-card [class*="CardTitle"] {
-  color: #f1f5f9 !important;
-}
-.dark .cooperative-workspace .coop-quick-action {
-  background: #142136 !important;
-  border-color: #34445a !important;
-  color: #e5edf7 !important;
-}
-
-/* Light gradient stops were causing bright title banners in dark mode. */
-.dark .from-white {
-  --tw-gradient-from: #111c2d var(--tw-gradient-from-position) !important;
-  --tw-gradient-to: rgb(17 28 45 / 0) var(--tw-gradient-to-position) !important;
-}
-.dark .to-white {
-  --tw-gradient-to: #111c2d var(--tw-gradient-to-position) !important;
-}
-.dark .via-white {
-  --tw-gradient-via: #142136 var(--tw-gradient-via-position) !important;
-}
-.dark .from-emerald-50,
-.dark .via-emerald-50,
-.dark .to-emerald-50 {
-  --tw-gradient-from: #12352f var(--tw-gradient-from-position) !important;
-  --tw-gradient-to: rgb(18 53 47 / 0) var(--tw-gradient-to-position) !important;
-  --tw-gradient-via: #173d36 var(--tw-gradient-via-position) !important;
-}
-.dark .from-slate-50,
-.dark .via-slate-50,
-.dark .to-slate-50 {
-  --tw-gradient-from: #142136 var(--tw-gradient-from-position) !important;
-  --tw-gradient-to: rgb(20 33 54 / 0) var(--tw-gradient-to-position) !important;
-  --tw-gradient-via: #172337 var(--tw-gradient-via-position) !important;
-}
-
-/* Keep emerald/blue/amber/red labels readable on dark tinted surfaces. */
+/* Semantic text and icon colours. */
 .dark .text-emerald-700,
 .dark .text-emerald-800,
 .dark .text-emerald-900,
@@ -1546,7 +1523,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .dark .text-teal-700,
 .dark .text-teal-800,
 .dark .text-teal-900 {
-  color: #6ee7b7 !important;
+  color: var(--success-foreground) !important;
 }
 .dark .text-blue-700,
 .dark .text-blue-800,
@@ -1555,7 +1532,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .dark .text-sky-800,
 .dark .text-indigo-700,
 .dark .text-indigo-800 {
-  color: #93c5fd !important;
+  color: var(--info-foreground) !important;
 }
 .dark .text-amber-700,
 .dark .text-amber-800,
@@ -1564,7 +1541,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .dark .text-orange-800,
 .dark .text-yellow-700,
 .dark .text-yellow-800 {
-  color: #fcd34d !important;
+  color: var(--warning-foreground) !important;
 }
 .dark .text-red-700,
 .dark .text-red-800,
@@ -1572,24 +1549,101 @@ button { -webkit-tap-highlight-color: transparent; }
 .dark .text-rose-700,
 .dark .text-rose-800,
 .dark .text-rose-900 {
-  color: #fda4af !important;
+  color: var(--danger-foreground) !important;
 }
 .dark .text-purple-700,
 .dark .text-purple-800,
 .dark .text-violet-700,
 .dark .text-violet-800 {
-  color: #d8b4fe !important;
+  color: var(--purple-foreground) !important;
 }
 
-/* Card headers and panels use a unified dark surface and a clear divider. */
+/* Borders, separators, and outlines. */
+.dark .border-slate-50,
+.dark .border-slate-100,
+.dark .border-slate-200,
+.dark .border-slate-300,
+.dark .border-gray-100,
+.dark .border-gray-200,
+.dark .border-gray-300,
+.dark .border-zinc-100,
+.dark .border-zinc-200,
+.dark .border-neutral-200,
+.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-gray-100 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--border) !important;
+}
+
+/* Light gradient banners become matching dark surfaces, including opacity variants. */
+.dark [class*="from-white"] {
+  --tw-gradient-from: var(--surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-to: rgb(17 28 45 / 0) var(--tw-gradient-to-position) !important;
+}
+.dark [class*="via-white"] {
+  --tw-gradient-via: var(--surface-subtle) var(--tw-gradient-via-position) !important;
+}
+.dark [class*="to-white"] {
+  --tw-gradient-to: var(--surface) var(--tw-gradient-to-position) !important;
+}
+.dark [class*="from-slate-50"],
+.dark [class*="via-slate-50"],
+.dark [class*="to-slate-50"] {
+  --tw-gradient-from: var(--surface-subtle) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: var(--surface-raised) var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--surface-subtle) var(--tw-gradient-to-position) !important;
+}
+.dark [class*="from-emerald-50"],
+.dark [class*="via-emerald-50"],
+.dark [class*="to-emerald-50"],
+.dark [class*="from-green-50"],
+.dark [class*="via-green-50"],
+.dark [class*="to-green-50"] {
+  --tw-gradient-from: var(--success-surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: #173d36 var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--success-surface) var(--tw-gradient-to-position) !important;
+}
+
+/* Shared role sidebars use the same dark surface and readable navigation. */
+.dark .role-sidebar {
+  color: var(--foreground) !important;
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-sidebar [class*="bg-emerald-50"],
+.dark .role-sidebar [class*="bg-emerald-100"],
+.dark .role-sidebar [class*="bg-green-50"] {
+  background-color: var(--success-surface) !important;
+}
+.dark .role-sidebar a:not([class*="bg-emerald-700"]):not([class*="bg-emerald-600"]),
+.dark .role-sidebar button {
+  color: var(--muted-foreground);
+}
+.dark .role-sidebar a:hover,
+.dark .role-sidebar button:hover {
+  background-color: var(--surface-raised);
+  color: var(--foreground);
+}
+
+/* Cards, dialog surfaces, popovers and dropdowns. */
 .dark [class*="CardHeader"],
 .dark [data-slot="card-header"] {
-  border-color: #34445a !important;
+  border-color: var(--border) !important;
 }
 .dark [class*="CardDescription"],
 .dark .helper-text,
 .dark .page-subtitle {
-  color: #a8b8cc !important;
+  color: var(--muted-foreground) !important;
+}
+.dark [role="dialog"],
+.dark [role="alertdialog"],
+.dark [data-radix-popper-content-wrapper] > *,
+.dark [data-slot="popover-content"],
+.dark [data-slot="dropdown-menu-content"] {
+  color: var(--foreground);
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
 }
 .dark .page-title,
 .dark .section-title,
@@ -1598,37 +1652,141 @@ button { -webkit-tap-highlight-color: transparent; }
   color: #f1f5f9 !important;
 }
 
-/* Tables, separators and form controls retain visible boundaries. */
-.dark table thead,
-.dark thead,
-.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
-.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
-  border-color: #34445a !important;
+/* Tables and data grids. */
+.dark table {
+  color: var(--foreground);
+  border-color: var(--border);
 }
-.dark input,
+.dark table thead,
+.dark table thead tr,
+.dark table th {
+  background-color: var(--surface-raised);
+  color: var(--muted-foreground);
+  border-color: var(--border);
+}
+.dark table tbody tr {
+  border-color: var(--border);
+}
+.dark table tbody tr:hover {
+  background-color: #1b2a40;
+}
+.dark table td {
+  color: var(--foreground);
+}
+
+/* Form controls: retain contrast and a visible focus ring. */
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 .dark textarea,
 .dark select {
-  background-color: #111c2d !important;
-  color: #f1f5f9 !important;
-  border-color: #45566e !important;
+  background-color: var(--input) !important;
+  color: var(--input-foreground) !important;
+  border-color: var(--border-strong) !important;
 }
 .dark input::placeholder,
-.dark textarea::placeholder,
-.dark select:invalid {
+.dark textarea::placeholder {
   color: #9aabc0 !important;
+  opacity: 1;
 }
 .dark option {
-  color: #e5edf7;
-  background: #111c2d;
+  color: var(--foreground);
+  background-color: var(--surface);
 }
-[class~="dark"] .hover\:bg-slate-50:hover,
-[class~="dark"] .hover\:bg-gray-50:hover,
-[class~="dark"] .hover\:bg-white:hover {
-  background-color: #1b2a40 !important;
+.dark input:focus,
+.dark textarea:focus,
+.dark select:focus {
+  border-color: #34d399 !important;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18) !important;
 }
 
-/* Do not recolour the intentionally white brand header; keep it crisp in both themes. */
+/* Preserve the high-contrast brand header while darkening its popup surfaces. */
+.dark .agri-site-header {
+  color: #0f172a;
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+}
+.dark .agri-site-header .agri-header-navigation,
+.dark .agri-site-header .agri-header-nav-link {
+  color: #334155;
+}
+.dark .agri-site-header .agri-header-nav-link.is-active {
+  color: #ffffff !important;
+}
+.dark .agri-site-header [class*="bg-white"] {
+  background-color: var(--surface) !important;
+}
+.dark .agri-site-header .agri-header-brand-name,
+.dark .agri-site-header .agri-header-brand-tagline {
+  color: #0f172a;
+}
 
+/* Keep the warehouse and cooperative bespoke workspaces inside the same system. */
+.dark .warehouse-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  color: var(--foreground);
+}
+.dark .warehouse-workspace .coop-stage-card,
+.dark .warehouse-workspace .coop-chat-card,
+.dark .cooperative-workspace .coop-stage-card,
+.dark .cooperative-workspace .coop-chat-card,
+.dark .surface,
+.dark .form-section,
+.dark .page-toolbar,
+.dark .empty-state {
+  color: var(--foreground) !important;
+  background-color: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace .coop-stage-card [class*="CardHeader"],
+.dark .cooperative-workspace .coop-stage-card [class*="CardHeader"],
+.dark .warehouse-workspace .coop-stage-card section > div:first-child,
+.dark .cooperative-workspace .coop-stage-card section > div:first-child {
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace .coop-stage-card [class*="CardTitle"],
+.dark .cooperative-workspace .coop-stage-card [class*="CardTitle"] {
+  color: #f1f5f9 !important;
+}
+.dark .cooperative-workspace .coop-quick-action {
+  background: var(--surface-subtle) !important;
+  border-color: var(--border) !important;
+  color: var(--foreground) !important;
+}
+
+/* Hover surfaces and focus indicators. */
+.dark .hover\\:bg-slate-50:hover,
+.dark .hover\\:bg-gray-50:hover,
+.dark .hover\\:bg-white:hover {
+  background-color: var(--surface-raised) !important;
+}
+.dark :focus-visible {
+  outline-color: #34d399;
+}
+
+/* Scrollbars match the active theme. */
+.dark ::-webkit-scrollbar-thumb {
+  background: #45566e;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+/* Shared components can use these classes instead of hard-coded light colours. */
+.agri-surface {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.agri-surface-muted {
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.agri-muted-text {
+  color: var(--muted-foreground);
+}
 
 /* AgriConnect header: restore comfortable desktop spacing and readable control sizes. */
 .agri-site-header {
