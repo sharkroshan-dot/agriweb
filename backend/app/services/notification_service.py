@@ -264,7 +264,7 @@ class NotificationService:
     ) -> bool:
         try:
             msg = MIMEMultipart("alternative")
-            msg["From"] = f"AgriConnect AI <{settings.SMTP_USER}>"
+            msg["From"] = f"AgriConnect AI <{settings.EMAIL_FROM or settings.SMTP_USER}>"
             msg["To"] = to
             msg["Subject"] = subject
             msg["Reply-To"] = settings.SMTP_USER
