@@ -152,7 +152,7 @@ const roleLabels: Record<string, string> = {
 const roleSettingsHref: Record<string, string> = {
   customer: "/settings",
   farmer: "/farmer/settings",
-  business: "/business/profile",
+  business: "/business/settings",
   warehouse: "/warehouse/settings",
   delivery: "/delivery/settings",
   admin: "/admin/settings",
