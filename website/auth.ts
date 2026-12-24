@@ -178,6 +178,7 @@ async authorize(credentials) {
             email: backendUser?.email || credentials?.email?.toString() || "",
             name: [backendUser?.first_name || backendUser?.firstName, backendUser?.last_name || backendUser?.lastName].filter(Boolean).join(" ") || "",
             image: backendUser?.avatar_url || backendUser?.avatarUrl || null,
+            phone: backendUser?.phone || "",
             role: normalizeRole(backendUser?.role),
             facilityType: backendUser?.facilityType || backendUser?.facility_type || backendUser?.user?.facilityType || null,
             accessToken,
@@ -194,6 +195,8 @@ async authorize(credentials) {
     async jwt({ token, user, trigger, session }) {
       if (user) {
         token.id = user.id;
+        token.name = user.name;
+        token.email = user.email;
         token.role = user.role;
         (token as any).facilityType = (user as any).facilityType || null;
         token.picture = user.image;
@@ -214,12 +217,15 @@ async authorize(credentials) {
       if (trigger === "update" && session) {
         if (typeof (session as any).image === "string") token.picture = (session as any).image;
         if (typeof (session as any).phone === "string") (token as any).phone = (session as any).phone;
+        if (typeof (session as any).name === "string") token.name = (session as any).name;
       }
       return token;
     },
     async session({ session, token }) {
       if (session.user) {
         session.user.id = token.id as string;
+        session.user.name = (token.name as string) || session.user.name;
+        session.user.email = (token.email as string) || session.user.email;
         session.user.role = token.role as AppRole;
         (session.user as any).facilityType = (token as any).facilityType as string | null;
         session.user.image = token.picture as string;
