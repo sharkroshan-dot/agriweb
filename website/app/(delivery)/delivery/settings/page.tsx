@@ -13,6 +13,7 @@ import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 import { useRef } from "react";
 import { VerificationStatusCard } from "../../../components/security/verification-status";
+import { WorkspacePreferencesCard } from "../../../components/settings/workspace-preferences-card";
 
 const WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const inr = (v: number) => `Rs ${Number(v || 0).toLocaleString("en-IN")}`;
@@ -276,6 +277,8 @@ export default function DeliverySettingsPage() {
         </div>
         <div className="relative z-10 ml-auto hidden items-center gap-2 sm:flex">{lastSaved&&<span className="text-xs text-emerald-800">Saved at {lastSaved}</span>}<Button size="sm" className="bg-emerald-700 hover:bg-emerald-800" onClick={handleSavePrefs} disabled={savingPrefs}>{savingPrefs?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<Save className="mr-2 h-4 w-4"/>}Save preferences</Button></div>
       </header>
+
+      <WorkspacePreferencesCard />
 
       <div className="grid items-start gap-5 xl:grid-cols-[0.95fr_1.25fr]">
         <div className="space-y-5">
