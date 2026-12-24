@@ -964,12 +964,12 @@
 /* Light-theme values are explicit too, so customer-only legacy rules cannot
    introduce a different menu or active colour from the other roles. */
 .agri-site-header {
-  color: var(--agri-header-foreground);
+  color: var(--foreground);
 }
 .agri-site-header .agri-header-navigation {
-  color: var(--agri-header-foreground);
+  color: var(--foreground);
   background: var(--agri-header-nav-bg) !important;
-  border-color: var(--agri-header-border) !important;
+  border-color: var(--border) !important;
 }
 .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
   color: var(--agri-header-nav-text) !important;
@@ -1005,7 +1005,7 @@
    overrides; active green, search action, logo and avatar remain branded. */
 .dark .agri-site-header .agri-header-navigation {
   background: var(--agri-header-nav-bg) !important;
-  border-color: var(--agri-header-border) !important;
+  border-color: var(--border) !important;
 }
 .dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
   color: var(--agri-header-nav-text) !important;
@@ -1039,10 +1039,10 @@
 .agri-site-header[data-role] .agri-header-navigation {
   background: var(--agri-header-nav-bg) !important;
   background-color: var(--agri-header-nav-bg) !important;
-  border-color: var(--agri-header-border) !important;
+  border-color: var(--border) !important;
 }
 .dark .agri-site-header[data-role] .agri-header-navigation {
   background: var(--agri-header-nav-bg) !important;
   background-color: var(--agri-header-nav-bg) !important;
-  border-color: var(--agri-header-border) !important;
+  border-color: var(--border) !important;
 }
