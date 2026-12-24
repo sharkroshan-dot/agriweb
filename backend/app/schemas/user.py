@@ -25,8 +25,8 @@ class UserResponse(BaseModel):
 
 class UserUpdate(BaseModel):
     """Update user profile using the API's canonical snake_case fields."""
-    first_name: Optional[str] = Field(None, min_length=2, max_length=50)
-    last_name: Optional[str] = Field(None, min_length=2, max_length=50)
+    first_name: Optional[str] = Field(None, min_length=1, max_length=50)
+    last_name: Optional[str] = Field(None, min_length=1, max_length=50)
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
 
