@@ -117,18 +117,37 @@ async def create_order(
                 actor_id=str(current_user["_id"]),
                 metadata={"source": "customer_order_creation"},
             )
+            provider_accepted = bool(result.get("providerAccepted"))
+            send_mode = result.get("sendMode")
             communication_result = {
-                "status": "provider_accepted" if result.get("providerAccepted") else result.get("sendMode", "prepared"),
-                "sendMode": result.get("sendMode"),
+                "status": (
+                    "provider_accepted"
+                    if provider_accepted
+                    else "manual_confirmation_required"
+                    if send_mode == "manual_user_confirmation"
+                    else "not_sent"
+                ),
+                "sendMode": send_mode,
+                "providerAccepted": provider_accepted,
+                "deliveryTracking": bool(result.get("deliveryTracking", False)),
             }
+            # In manual mode the service only prepares a wa.me link. Returning
+            # that link is essential: no WhatsApp message is sent automatically.
+            if result.get("whatsappUrl"):
+                communication_result["whatsappUrl"] = result["whatsappUrl"]
+            logger.info(
+                "Order WhatsApp result order_id=%s mode=%s provider_accepted=%s",
+                str(order["_id"]), send_mode, provider_accepted,
+            )
     except CommunicationError as exc:
         # Consent, missing phone, or provider configuration should be visible in
         # server logs while preserving the successful order response.
         logger.info("Order %s WhatsApp confirmation skipped: %s", order.get("orderNumber"), str(exc))
         communication_result = {"status": "skipped", "reason": str(exc)}
+        logger.warning("Order WhatsApp skipped order_id=%s reason=%s", str(order["_id"]), str(exc))
     except Exception:
         logger.exception("Unexpected WhatsApp confirmation error for order %s", order.get("orderNumber"))
-        communication_result = {"status": "failed"}
+        communication_result = {"status": "failed", "reason": "Unexpected server error; check backend logs."}
 
     return {
         "id": str(order["_id"]),
