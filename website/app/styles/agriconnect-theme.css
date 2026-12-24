@@ -1046,3 +1046,21 @@
   background-color: var(--agri-header-nav-bg) !important;
   border-color: var(--border) !important;
 }
+
+
+/* Dark theme for the original global navigation header only.
+   The legacy globals.css rule forces this header white; override that rule
+   here without changing the header layout or its existing control styles. */
+.dark .agri-site-header[data-role] {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  background-color: #111c2d !important;
+  border-bottom-color: #34445a !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-brand-name {
+  color: #f1f5f9 !important;
+}
+.dark .agri-site-header[data-role] .agri-header-brand-tagline {
+  color: #a8b8cc !important;
+}
