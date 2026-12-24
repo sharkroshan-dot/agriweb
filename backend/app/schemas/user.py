@@ -1,5 +1,5 @@
 # backend/app/schemas/user.py
-from pydantic import BaseModel, EmailStr, Field, validator
+from pydantic import BaseModel, EmailStr, Field, root_validator, validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from app.utils.helpers import normalize_phone_number
@@ -29,6 +29,21 @@ class UserUpdate(BaseModel):
     last_name: Optional[str] = Field(None, min_length=2, max_length=50)
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
+
+    @root_validator(pre=True)
+    def accept_legacy_camel_case(cls, values):
+        """Accept legacy camelCase profile payloads without Pydantic field aliases."""
+        if not isinstance(values, dict):
+            return values
+        values = dict(values)
+        for legacy_name, field_name in (
+            ("firstName", "first_name"),
+            ("lastName", "last_name"),
+            ("avatarUrl", "avatar_url"),
+        ):
+            if field_name not in values and legacy_name in values:
+                values[field_name] = values.pop(legacy_name)
+        return values
     
     @validator('phone')
     def validate_phone(cls, v):
