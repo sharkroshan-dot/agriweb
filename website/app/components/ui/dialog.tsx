@@ -33,13 +33,13 @@ export function Dialog({ open = false, onOpenChange, wide = false, contentClassN
         if (event.target === event.currentTarget) onOpenChange?.(false);
       }}
     >
-      <div className={cn(`relative max-h-[calc(100vh-2rem)] w-full ${wide ? "max-w-2xl" : "max-w-lg"} overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7`, contentClassName)}>
+      <div className={cn(`relative max-h-[calc(100vh-2rem)] w-full ${wide ? "max-w-2xl" : "max-w-lg"} overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl sm:p-7 dark:border-[var(--border)] dark:bg-[var(--surface)] dark:text-[var(--foreground)]`, contentClassName)}>
         {onOpenChange && (
           <button
             type="button"
             aria-label="Close"
             onClick={() => onOpenChange(false)}
-            className="absolute right-4 top-4 rounded-full p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            className="absolute right-4 top-4 rounded-full p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-[var(--muted-foreground)] dark:hover:bg-[var(--surface-raised)] dark:hover:text-[var(--foreground)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -65,7 +65,7 @@ export function DialogTitle({ className, children }: React.HTMLAttributes<HTMLHe
 }
 
 export function DialogDescription({ className, children }: React.HTMLAttributes<HTMLParagraphElement>) {
-  return <p className={cn("text-sm text-slate-500", className)}>{children}</p>;
+  return <p className={cn("text-sm text-slate-500 dark:text-[var(--muted-foreground)]", className)}>{children}</p>;
 }
 export function DialogFooter({ className, children }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}>{children}</div>;
