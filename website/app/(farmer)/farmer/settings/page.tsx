@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../../lib/api/client";
@@ -10,8 +11,6 @@ import { Input } from "../../../components/ui/input";
 import { Select, SelectContent, SelectItem } from "../../../components/ui/select";
 import { Badge } from "../../../components/ui/badge";
 import { Bot, CreditCard, Loader2, Package, Save, Shield, ShoppingBag, Store, Truck, Settings2, CheckCircle2, Camera, UploadCloud } from "lucide-react";
-import { VerificationStatusCard } from "../../../components/security/verification-status";
-import { SecurityCenter } from "../../../components/security/security-center";
 import toast from "react-hot-toast";
 
 function SettingsToggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
@@ -363,21 +362,25 @@ export default function FarmerSettingsPage() {
         </Card>
 
         <Card className="min-w-0 overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-          <CardHeader className="border-b border-emerald-100 bg-emerald-50/50 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Shield className="h-5 w-5 text-emerald-700" />Alerts & security</CardTitle><CardDescription>How you hear about orders and account safety.</CardDescription></CardHeader>
+          <CardHeader className="border-b border-emerald-100 bg-emerald-50/50 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Shield className="h-5 w-5 text-emerald-700" />Alerts & security</CardTitle><CardDescription>Manage order notifications and open your dedicated account security page.</CardDescription></CardHeader>
           <CardContent className="divide-y divide-slate-100 px-5 py-2">
             {toggleRow("New order alert", "newOrderAlert")}{toggleRow("Order cancelled alert", "orderCancelled")}{toggleRow("Payment received alert", "paymentReceived")}{toggleRow("Low stock alerts", "lowStockAlerts")}{toggleRow("Auto-accept small orders", "autoAcceptSmallOrders")}
-            <div className="my-2 rounded-lg bg-slate-50 p-3"><Badge variant="outline">Account protection</Badge><p className="mt-2 text-xs text-slate-500">Manage two-factor authentication, password, recovery contacts, active devices and security activity below.</p></div>
+            <div className="my-3 flex flex-col gap-3 rounded-xl border border-emerald-100 bg-emerald-50/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-800">Account protection</p>
+                <p className="mt-1 text-xs text-slate-600">Manage your password, two-factor authentication, recovery contacts and active devices.</p>
+              </div>
+              <Link
+                href="/farmer/security"
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+              >
+                Manage Account Security
+              </Link>
+            </div>
           </CardContent>
         </Card>
       </div>
 
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">Account security & devices</h2>
-          <p className="mt-1 text-sm text-slate-600">Protect your farmer account and manage where you are signed in.</p>
-        </div>
-        <SecurityCenter />
-      </section>
     </div>
   );
 }
