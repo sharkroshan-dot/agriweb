@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem } from "../../../components/ui/select
 import { Badge } from "../../../components/ui/badge";
 import { Bell, Bot, ChevronRight, CreditCard, Loader2, Package, Save, ShieldCheck, ShoppingBag, Store, Truck, Settings2, CheckCircle2, Camera, UploadCloud } from "lucide-react";
 import toast from "react-hot-toast";
+import { WorkspacePreferencesCard } from "../../../components/settings/workspace-preferences-card";
 
 function SettingsToggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
   return (
@@ -368,6 +369,8 @@ export default function FarmerSettingsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <WorkspacePreferencesCard />
 
       <section className="space-y-3">
         <div>
