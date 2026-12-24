@@ -149,13 +149,15 @@ async def update_my_profile(
                 # only this conflicting phone number, return a clear validation error.
                 other_updates = update_data.dict(exclude_unset=True)
                 other_updates.pop("phone", None)
-                if not other_updates:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="This phone number belongs to another account. Your other profile details were not changed."
-                    )
-                update_data = UserUpdate(**other_updates)
                 phone_update_skipped = True
+                if not other_updates:
+                    response_payload = _serialize_user_response(stored_user, current_user)
+                    response_payload["warning"] = (
+                        "The phone number was not changed because another account already uses it. "
+                        "All other profile information remains unchanged."
+                    )
+                    return response_payload
+                update_data = UserUpdate(**other_updates)
             else:
                 # Persist the canonical phone format only when it is genuinely new.
                 update_data.phone = requested_phone
