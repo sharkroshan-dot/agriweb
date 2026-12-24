@@ -12,9 +12,34 @@ from app.services.order_service import _convert_objectids
 from app.repositories.user_repository import user_repository
 from app.core.security import Security
 import logging
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _serialize_user_response(user: dict, fallback_user: Optional[dict] = None) -> dict:
+    """Normalize MongoDB user documents for the public UserResponse schema.
+
+    Database user documents use _id and a mix of camelCase/snake_case fields.
+    This explicit allow-list also prevents passwordHash and other private
+    account fields from being included in the API response.
+    """
+    source = user or {}
+    fallback = fallback_user or {}
+    return {
+        "id": str(source.get("_id") or source.get("id") or fallback.get("_id") or ""),
+        "email": source.get("email") or fallback.get("email") or "",
+        "phone": str(source.get("phone") or fallback.get("phone") or ""),
+        "first_name": source.get("firstName") or source.get("first_name") or fallback.get("firstName") or fallback.get("first_name") or "",
+        "last_name": source.get("lastName") or source.get("last_name") or fallback.get("lastName") or fallback.get("last_name") or "",
+        "role": source.get("role") or fallback.get("role") or "customer",
+        "avatar_url": source.get("avatar_url") or source.get("avatarUrl") or fallback.get("avatar_url") or fallback.get("avatarUrl"),
+        "is_verified": bool(source.get("isVerified", source.get("is_verified", fallback.get("isVerified", fallback.get("is_verified", False))))),
+        "is_active": bool(source.get("isActive", source.get("is_active", fallback.get("isActive", fallback.get("is_active", True))))),
+        "created_at": source.get("createdAt") or source.get("created_at") or fallback.get("createdAt") or fallback.get("created_at") or datetime.utcnow(),
+        "updated_at": source.get("updatedAt") or source.get("updated_at") or fallback.get("updatedAt") or fallback.get("updated_at"),
+    }
 
 
 def _has_valid_address_coordinates(location) -> bool:
@@ -104,7 +129,7 @@ async def update_my_profile(
             detail="User not found"
         )
     
-    return updated_user
+    return _serialize_user_response(updated_user, current_user)
 
 @router.post("/me/change-password")
 async def change_password(
