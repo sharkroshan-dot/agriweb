@@ -17,7 +17,6 @@ import {
   BarChart,
   Brain,
   GraduationCap,
-  Settings,
   Shield,
   ShieldAlert,
   Bell,
@@ -114,10 +113,6 @@ export function AdminSidebar() {
         { name: "COD Settlement", href: "/admin/settlements", icon: Banknote },
         { name: "Reports", href: "/admin/reports", icon: FileText },
       ],
-    },
-    {
-      label: "System",
-      items: [{ name: "Settings", href: "/admin/settings", icon: Settings }],
     },
   ];
 
