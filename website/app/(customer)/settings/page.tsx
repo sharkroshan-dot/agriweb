@@ -213,11 +213,11 @@ export default function CustomerSettingsPage() {
   const saveWhatsappConsent = async (checked: boolean) => {
     setSavingWhatsappConsent(true);
     try {
-      const response = await api.put("/users/me/whatsapp-consent", { whatsappOptIn: checked });
-      const body = response?.data ?? response ?? {};
-      const saved = body?.data?.whatsappOptIn;
-      if (saved !== checked) throw new Error("Server did not confirm the WhatsApp preference update");
-      setWhatsappOptIn(saved);
+      await api.put("/users/me/whatsapp-consent", { whatsappOptIn: checked });
+      // A successful HTTP response confirms the backend accepted and saved the
+      // preference. API client wrappers may return either the body or an Axios
+      // response, so do not reject a successful save based on response nesting.
+      setWhatsappOptIn(checked);
       await queryClient.invalidateQueries({ queryKey: ["customer-whatsapp-consent"] });
       toast.success(checked ? "WhatsApp updates enabled" : "WhatsApp updates disabled");
     } catch (err: any) {
