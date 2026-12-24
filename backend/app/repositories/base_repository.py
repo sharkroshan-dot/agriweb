@@ -82,7 +82,7 @@ class BaseRepository(Generic[T]):
                 {"$set": data},
                 upsert=upsert
             )
-            return result.modified_count > 0 or result.upserted_id is not None
+            return result.matched_count > 0 or result.upserted_id is not None
         except Exception as e:
             logger.error(f"Error updating document: {str(e)}")
             return False
