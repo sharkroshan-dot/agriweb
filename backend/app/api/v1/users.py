@@ -123,7 +123,7 @@ async def update_my_profile(
             detail="User not found"
         )
 
-    phone_update_skipped = False
+    update_data_extra = {}
     if update_data.phone:
         requested_phone = normalize_phone_number(update_data.phone)
         stored_phone = ""
@@ -144,25 +144,29 @@ async def update_my_profile(
                 requested_phone, user_id
             )
             if existing_user:
-                # Do not let a phone-number conflict prevent independent profile
-                # fields (name/avatar) from being saved. If the user submitted
-                # only this conflicting phone number, return a clear validation error.
-                other_updates = update_data.dict(exclude_unset=True)
-                other_updates.pop("phone", None)
-                phone_update_skipped = True
-                if not other_updates:
-                    response_payload = _serialize_user_response(stored_user, current_user)
-                    response_payload["warning"] = (
-                        "The phone number was not changed because another account already uses it. "
-                        "All other profile information remains unchanged."
-                    )
-                    return response_payload
-                update_data = UserUpdate(**other_updates)
-            else:
-                # Persist the canonical phone format only when it is genuinely new.
-                update_data.phone = requested_phone
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This phone number is already assigned to another account. Enter a different number that you own."
+                )
+            # Save a canonical international format only after the duplicate check passes.
+            update_data.phone = requested_phone
+            # The new number must be verified again; verification of the old
+            # phone must never carry over to a replacement number.
+            update_data_extra = {"phoneVerified": False, "phoneVerifiedAt": None}
+        else:
+            update_data_extra = {}
 
-    updated_user = await UserService.update_user(user_id, update_data)
+    try:
+        updated_user = await UserService.update_user(user_id, update_data)
+        if update_data_extra:
+            updated_user = await UserService.update_user(
+                user_id, UserUpdate(**update_data_extra)
+            )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc)
+        ) from exc
     if not updated_user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -170,11 +174,7 @@ async def update_my_profile(
         )
     
     response_payload = _serialize_user_response(updated_user, current_user)
-    if phone_update_skipped:
-        response_payload["warning"] = (
-            "Your other profile details were saved, but the phone number was not changed "
-            "because another account already uses it."
-        )
+    response_payload["phone_updated"] = bool(update_data_extra)
     return response_payload
 
 @router.post("/me/change-password")
