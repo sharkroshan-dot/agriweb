@@ -424,26 +424,21 @@ class NotificationService:
                 return False
 
     @staticmethod
-    async def send_whatsapp(to: str, message: str) -> bool:
-        """Send a message via the Meta WhatsApp Cloud API (free tier).
-
-        Prefers an approved template when WHATSAPP_TEMPLATE_NAME is configured
-        (required for business-initiated messages outside the 24h window),
-        otherwise sends a plain text message.
-        """
+    async def send_whatsapp_result(to: str, message: str) -> Dict[str, Any]:
+        """Send via Meta Cloud API and return a sanitized provider diagnostic."""
         if aiohttp is None:
-            return False
+            return {"accepted": False, "error": "aiohttp is not installed"}
         token = settings.WHATSAPP_ACCESS_TOKEN
         phone_id = settings.WHATSAPP_PHONE_NUMBER_ID
         if not (token and phone_id):
-            return False
-        normalized_to = normalize_phone_number(to)
+            return {"accepted": False, "error": "Meta access token or phone number ID is missing"}
+        try:
+            normalized_to = normalize_phone_number(to)
+        except Exception:
+            return {"accepted": False, "error": "Recipient phone number is invalid"}
         wa_number = normalized_to.lstrip("+")
         url = f"https://graph.facebook.com/{settings.WHATSAPP_GRAPH_VERSION}/{phone_id}/messages"
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         if settings.WHATSAPP_TEMPLATE_NAME:
             payload = {
                 "messaging_product": "whatsapp",
@@ -453,9 +448,6 @@ class NotificationService:
                 "template": {
                     "name": settings.WHATSAPP_TEMPLATE_NAME,
                     "language": {"code": settings.WHATSAPP_TEMPLATE_LANGUAGE},
-                    "components": [
-                        {"type": "body", "parameters": [{"type": "text", "text": message}]}
-                    ],
                 },
             }
         else:
@@ -469,18 +461,30 @@ class NotificationService:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as response:
-                    text = await response.text()
+                    body = await response.text()
                     try:
-                        response_data = json.loads(text)
+                        data = json.loads(body)
                     except (json.JSONDecodeError, ValueError):
-                        response_data = text
+                        data = {}
                     if response.status in (200, 201):
-                        logger.info(f"WhatsApp message sent to {normalized_to}: {response_data.get('messages', [{}])[0].get('id')}")
-                        return True
-                    logger.warning(f"WhatsApp send failed for {normalized_to}: {response.status} {response_data}")
-        except Exception as e:
-            logger.error(f"WhatsApp send error for {normalized_to}: {str(e)}")
-        return False
+                        message_id = (data.get("messages") or [{}])[0].get("id")
+                        logger.info("Meta WhatsApp accepted message_id=%s", message_id)
+                        return {"accepted": True, "messageId": message_id}
+                    error = data.get("error", {}) if isinstance(data, dict) else {}
+                    code = error.get("code")
+                    subcode = error.get("error_subcode")
+                    message_text = error.get("message") or "Meta rejected the request"
+                    logger.warning("Meta WhatsApp rejected request HTTP=%s code=%s subcode=%s message=%s", response.status, code, subcode, message_text)
+                    return {"accepted": False, "error": message_text, "code": code, "subcode": subcode, "httpStatus": response.status}
+        except Exception as exc:
+            logger.exception("Meta WhatsApp request failed")
+            return {"accepted": False, "error": str(exc)[:300]}
+
+    @staticmethod
+    async def send_whatsapp(to: str, message: str) -> bool:
+        """Backward-compatible boolean wrapper for existing callers."""
+        result = await NotificationService.send_whatsapp_result(to, message)
+        return bool(result.get("accepted"))
 
 
     @staticmethod
