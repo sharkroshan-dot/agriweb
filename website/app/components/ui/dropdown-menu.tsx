@@ -51,7 +51,7 @@ export function DropdownMenu({ children }: DropdownMenuProps) {
       {React.cloneElement(trigger as React.ReactElement<any>, {
         onClick: () => setOpen((prev) => !prev),
       })}
-      {open ? <div className="absolute right-0 z-50 mt-2 min-w-[180px] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">{content}</div> : null}
+      {open ? <div className="absolute right-0 z-50 mt-2 min-w-[180px] rounded-xl border border-slate-200 bg-white p-1.5 text-slate-900 shadow-xl dark:border-[var(--border)] dark:bg-[var(--popover)] dark:text-[var(--popover-foreground)]">{content}</div> : null}
     </div>
   );
 }
@@ -84,16 +84,16 @@ export function DropdownMenuItem({
   const Comp = asChild ? Slot : "button";
 
   return (
-    <Comp className={cn("flex w-full items-center rounded-lg px-3 py-2 text-sm text-slate-700 transition-colors hover:bg-emerald-50 hover:text-emerald-700", className)} {...props}>
+    <Comp className={cn("flex w-full items-center rounded-lg px-3 py-2 text-sm text-slate-700 transition-colors hover:bg-emerald-50 hover:text-emerald-700 dark:text-[var(--muted-foreground)] dark:hover:bg-[var(--surface-raised)] dark:hover:text-[var(--foreground)]", className)} {...props}>
       {children}
     </Comp>
   );
 }
 
 export function DropdownMenuLabel({ children, className }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500", className)}>{children}</div>;
+  return <div className={cn("px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-[var(--muted-foreground)]", className)}>{children}</div>;
 }
 
 export function DropdownMenuSeparator() {
-  return <div className="my-1 h-px bg-slate-200" />;
+  return <div className="my-1 h-px bg-slate-200 dark:bg-[var(--border)]" />;
 }
