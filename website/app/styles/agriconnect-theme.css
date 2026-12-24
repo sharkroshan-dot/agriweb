@@ -1187,3 +1187,17 @@
 .dark .agri-site-header .agri-header-utility > div > button {
   color: var(--agri-header-icon) !important;
 }
+
+
+/* High-specificity navigation-tray token binding. The legacy customer and
+   role selectors use [data-role] plus !important, so mirror that specificity. */
+.agri-site-header[data-role] .agri-header-navigation {
+  background: var(--agri-header-nav-bg) !important;
+  background-color: var(--agri-header-nav-bg) !important;
+  border-color: var(--agri-header-border) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-navigation {
+  background: var(--agri-header-nav-bg) !important;
+  background-color: var(--agri-header-nav-bg) !important;
+  border-color: var(--agri-header-border) !important;
+}
