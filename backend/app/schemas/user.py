@@ -24,11 +24,14 @@ class UserResponse(BaseModel):
         from_attributes = True
 
 class UserUpdate(BaseModel):
-    """Update user schema."""
-    first_name: Optional[str] = Field(None, min_length=2, max_length=50)
-    last_name: Optional[str] = Field(None, min_length=2, max_length=50)
+    """Update user schema; accept both API snake_case and UI camelCase."""
+    first_name: Optional[str] = Field(None, alias="firstName", min_length=2, max_length=50)
+    last_name: Optional[str] = Field(None, alias="lastName", min_length=2, max_length=50)
     phone: Optional[str] = None
-    avatar_url: Optional[str] = None
+    avatar_url: Optional[str] = Field(None, alias="avatarUrl")
+
+    class Config:
+        allow_population_by_field_name = True
     
     @validator('phone')
     def validate_phone(cls, v):
