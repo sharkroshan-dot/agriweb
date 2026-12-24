@@ -40,6 +40,12 @@ def normalize_phone_number(phone: str, default_country_code: str = "+91") -> str
 
     digits = re.sub(r"\D", "", cleaned)
 
+    # Normalize common Indian domestic trunk prefixes (0XXXXXXXXXX)
+    # before applying the default +91 country code.
+    country_digits = re.sub(r"\D", "", default_country_code)
+    if country_digits == "91" and len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+
     if len(digits) == 10:
         return f"{default_country_code}{digits}"
 
