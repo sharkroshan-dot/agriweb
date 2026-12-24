@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell, ShieldCheck, LockKeyhole, SlidersHorizontal, CreditCard, User,
   ChevronRight, Loader2, Save, KeyRound, Package, Truck, WalletCards,
