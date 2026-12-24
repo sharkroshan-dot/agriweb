@@ -1089,3 +1089,101 @@
   outline: 2px solid #34d399 !important;
   outline-offset: 2px !important;
 }
+
+
+/* Final light-header alignment: use one light palette across Customer and
+   authenticated role headers, matching the already-defined dark palette. */
+:root {
+  --agri-header-nav-bg: #f8fafc;
+  --agri-header-nav-text: #334155;
+  --agri-header-nav-hover: #ecfdf5;
+  --agri-header-nav-hover-text: #047857;
+  --agri-header-active: #059669;
+  --agri-header-search-bg: #f8fbf9;
+  --agri-header-search-border: #dce9e0;
+  --agri-header-search-text: #21392e;
+  --agri-header-icon: #53665c;
+}
+.dark {
+  --agri-header-nav-bg: #142136;
+  --agri-header-nav-text: #cbd5e1;
+  --agri-header-nav-hover: #1b2a40;
+  --agri-header-nav-hover-text: #f8fafc;
+  --agri-header-active: #059669;
+  --agri-header-search-bg: #142136;
+  --agri-header-search-border: #34445a;
+  --agri-header-search-text: #f1f5f9;
+  --agri-header-icon: #cbd5e1;
+}
+
+/* Light-theme values are explicit too, so customer-only legacy rules cannot
+   introduce a different menu or active colour from the other roles. */
+.agri-site-header {
+  color: var(--agri-header-foreground);
+}
+.agri-site-header .agri-header-navigation {
+  color: var(--agri-header-foreground);
+  background: var(--agri-header-nav-bg) !important;
+  border-color: var(--agri-header-border) !important;
+}
+.agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
+  color: var(--agri-header-nav-text) !important;
+  background: transparent !important;
+}
+.agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]):hover {
+  color: var(--agri-header-nav-hover-text) !important;
+  background: var(--agri-header-nav-hover) !important;
+}
+.agri-site-header[data-role] .agri-header-nav-link.is-active,
+.agri-site-header[data-role] .agri-header-nav-link[aria-current="page"] {
+  color: #ffffff !important;
+  background: var(--agri-header-active) !important;
+  border-color: var(--agri-header-active) !important;
+  box-shadow: 0 2px 7px rgba(5, 150, 105, 0.2) !important;
+}
+.agri-site-header .agri-header-search-form {
+  color: var(--agri-header-search-text);
+  background: var(--agri-header-search-bg);
+  border-color: var(--agri-header-search-border);
+}
+.agri-site-header .agri-header-search-form input {
+  color: var(--agri-header-search-text);
+}
+.agri-site-header .agri-header-icon-link,
+.agri-site-header .agri-header-profile-trigger,
+.agri-site-header .agri-header-utility > button,
+.agri-site-header .agri-header-utility > div > button {
+  color: var(--agri-header-icon);
+}
+
+/* Reuse the same variable values for dark mode rather than role-specific
+   overrides; active green, search action, logo and avatar remain branded. */
+.dark .agri-site-header .agri-header-navigation {
+  background: var(--agri-header-nav-bg) !important;
+  border-color: var(--agri-header-border) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
+  color: var(--agri-header-nav-text) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]):hover {
+  color: var(--agri-header-nav-hover-text) !important;
+  background: var(--agri-header-nav-hover) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link.is-active,
+.dark .agri-site-header[data-role] .agri-header-nav-link[aria-current="page"] {
+  background: var(--agri-header-active) !important;
+  border-color: var(--agri-header-active) !important;
+}
+.dark .agri-site-header .agri-header-search-form {
+  background: var(--agri-header-search-bg) !important;
+  border-color: var(--agri-header-search-border) !important;
+}
+.dark .agri-site-header .agri-header-search-form input {
+  color: var(--agri-header-search-text) !important;
+}
+.dark .agri-site-header .agri-header-icon-link,
+.dark .agri-site-header .agri-header-profile-trigger,
+.dark .agri-site-header .agri-header-utility > button,
+.dark .agri-site-header .agri-header-utility > div > button {
+  color: var(--agri-header-icon) !important;
+}
