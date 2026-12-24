@@ -59,6 +59,7 @@ async function authenticateWithBackend(identifier: string, password: string, isD
     email: user.email || identifier,
     name: [user.firstName, user.lastName].filter(Boolean).join(" ") || identifier,
     image: user.avatar_url || user.avatarUrl,
+    phone: user.phone || "",
     role: normalizeRole(user.role),
     facilityType,
     accessToken: payload.access_token,
@@ -196,6 +197,7 @@ async authorize(credentials) {
         token.role = user.role;
         (token as any).facilityType = (user as any).facilityType || null;
         token.picture = user.image;
+        (token as any).phone = (user as any).phone || "";
         token.accessToken = (user as any).accessToken;
         token.refreshToken = (user as any).refreshToken;
         token.accessTokenExpires = Date.now() + ((user as any).expiresIn || 3600) * 1000;
@@ -210,7 +212,8 @@ async authorize(credentials) {
         }
       }
       if (trigger === "update" && session) {
-        token.picture = (session as any).image;
+        if (typeof (session as any).image === "string") token.picture = (session as any).image;
+        if (typeof (session as any).phone === "string") (token as any).phone = (session as any).phone;
       }
       return token;
     },
@@ -220,6 +223,7 @@ async authorize(credentials) {
         session.user.role = token.role as AppRole;
         (session.user as any).facilityType = (token as any).facilityType as string | null;
         session.user.image = token.picture as string;
+        (session.user as any).phone = (token as any).phone || "";
       }
       (session as any).accessToken = token.accessToken;
       (session as any).refreshToken = token.refreshToken;
