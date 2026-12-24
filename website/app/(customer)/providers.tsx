@@ -9,6 +9,7 @@ import { useState } from "react";
 import { useScrollRestore } from "../lib/hooks/use-scroll-restore";
 import { ListingLocationTracker } from "../lib/components/listing-location-tracker";
 import { VoiceAssistant } from "../components/shared/voice-assistant";
+import { AppLanguageProvider } from "../components/i18n/app-language-provider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   useScrollRestore();
@@ -43,10 +44,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
           enableSystem
           disableTransitionOnChange
         >
-          <ListingLocationTracker />
-          {children}
-          <VoiceAssistant />
-          <ReactQueryDevtools initialIsOpen={false} />
+          <AppLanguageProvider>
+            <ListingLocationTracker />
+            {children}
+            <VoiceAssistant />
+            <ReactQueryDevtools initialIsOpen={false} />
+          </AppLanguageProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </SessionProvider>
