@@ -79,22 +79,16 @@ export function WorkspacePreferencesCard() {
 
   useEffect(() => {
     const savedLanguage = data?.data?.preferences?.language;
-    const nextLanguage: Language =
-      savedLanguage === "ta" || savedLanguage === "hi" || savedLanguage === "en"
-        ? savedLanguage
-        : language;
-    const savedTheme = data?.data?.preferences?.theme;
-    const nextTheme: ThemeChoice =
-      savedTheme === "light" || savedTheme === "dark" || savedTheme === "system"
-        ? savedTheme
-        : theme === "light" || theme === "dark" || theme === "system"
-          ? theme
-          : "system";
+    if (savedLanguage === "ta" || savedLanguage === "hi" || savedLanguage === "en") {
+      if (savedLanguage !== language) setLanguage(savedLanguage);
+    }
 
-    if (nextLanguage !== language) setLanguage(nextLanguage);
-    setThemeChoice(nextTheme);
-    setTheme(nextTheme);
-  }, [data?.data?.preferences, setLanguage, setTheme]);
+    const savedTheme = data?.data?.preferences?.theme;
+    if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") {
+      setThemeChoice(savedTheme);
+      setTheme(savedTheme);
+    }
+  }, [data?.data?.preferences?.language, data?.data?.preferences?.theme, setLanguage, setTheme]);
 
   const updatePreference = async (key: PreferenceKey, value: Language | ThemeChoice) => {
     if (saving) return;
