@@ -986,7 +986,7 @@ class OrderService:
                 from app.services.communication_service import communication_service
                 customer_message = (
                     f"Hello! We received your AgriConnect order "
-                    f"{order_number or order_id}. "
+                    f"{order_id}. "
                     f"Order total: Rs. {total_amount:.2f}. "
                     "We will notify you when its status changes."
                 )
@@ -998,7 +998,6 @@ class OrderService:
                     message=customer_message,
                     actor_id=customer_id,
                     order_id=order_id,
-                    order_number=order_number,
                     metadata={"orderStatus": "pending"},
                 )
         except Exception:
