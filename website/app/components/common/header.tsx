@@ -342,8 +342,18 @@ export function Header() {
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuItem asChild>
-                    <Link href={role === "customer" ? "/settings" : "/profile/addresses"} className="flex items-center gap-2">
-                      <Settings className="h-4 w-4" /> {role === "customer" ? "Settings" : "Addresses"}
+                    <Link
+                      href={
+                        role === "customer"
+                          ? "/settings"
+                          : role === "farmer"
+                            ? "/farmer/settings"
+                            : "/profile/addresses"
+                      }
+                      className="flex items-center gap-2"
+                    >
+                      <Settings className="h-4 w-4" />
+                      {role === "customer" || role === "farmer" ? "Settings" : "Addresses"}
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
