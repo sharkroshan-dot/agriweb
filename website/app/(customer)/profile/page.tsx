@@ -115,15 +115,25 @@ export default function CustomerProfilePage() {
       if (firstName !== origFirstName) body.first_name = firstName;
       if (lastName !== origLastName) body.last_name = lastName;
       if (comparablePhone(phone) !== comparablePhone(origPhone)) body.phone = phone;
+      let saveResponse: any = null;
       if (Object.keys(body).length > 0) {
-        await api.put("/users/me", body);
+        saveResponse = await api.put("/users/me", body);
       }
       const url = newAvatarUrl || avatarUrl || getField(user, "avatar_url", "avatarUrl");
-      updateSession({ image: url });
-      if (url) window.dispatchEvent(new CustomEvent("avatar-updated", { detail: url }));
+      if (url) {
+        window.dispatchEvent(new CustomEvent("avatar-updated", { detail: url }));
+        // Session refresh is secondary to the database save; do not report a
+        // failed profile save if a session refresh is temporarily unavailable.
+        void updateSession({ image: url }).catch((sessionError) => {
+          console.warn("Profile saved, but session image refresh failed:", sessionError);
+        });
+      }
       await refetch();
       setEditing(false);
-      setMessage({ type: "success", text: "Profile saved" });
+      setMessage({
+        type: "success",
+        text: saveResponse?.warning || "Profile saved successfully",
+      });
     } catch (err: any) {
       let text = "Failed to save";
       try { const j = JSON.parse(err.message); text = j.detail || j.message || text; } catch {}
