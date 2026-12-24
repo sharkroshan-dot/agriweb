@@ -28,11 +28,11 @@ import { api } from "../../../lib/api/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
+import { WorkspacePreferencesCard } from "../../../components/settings/workspace-preferences-card";
 
 type BusinessSettings = {
   notifications: Record<string, boolean>;
   channels: Record<string, boolean>;
-  preferences: { language: string; theme: string };
 };
 
 const defaultSettings: BusinessSettings = {
@@ -48,10 +48,6 @@ const defaultSettings: BusinessSettings = {
     email: true,
     sms: true,
     push: true,
-  },
-  preferences: {
-    language: "en",
-    theme: "system",
   },
 };
 
@@ -130,7 +126,6 @@ export default function BusinessSettingsPage() {
     return {
       notifications: { ...defaultSettings.notifications, ...(raw.notifications || {}) },
       channels: { ...defaultSettings.channels, ...(raw.channels || {}) },
-      preferences: { ...defaultSettings.preferences, ...(raw.preferences || {}) },
     } as BusinessSettings;
   }, [data]);
 
@@ -212,24 +207,7 @@ export default function BusinessSettingsPage() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,.8fr)]">
         <div className="space-y-5">
-          <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70">
-              <CardTitle className="flex items-center gap-2 text-base"><Bell className="h-5 w-5 text-emerald-700" />Business notifications</CardTitle>
-              <CardDescription>Choose which procurement, order and payment events should notify your team.</CardDescription>
-            </CardHeader>
-            <CardContent className="divide-y divide-slate-100 px-5 py-1">
-              {notificationOptions.map(({ key, label, description, icon: Icon }) => (
-                <div key={key} className="flex items-center gap-3 py-4">
-                  <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700"><Icon className="h-5 w-5" /></div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-slate-900">{label}</p>
-                    <p className="mt-0.5 text-xs leading-5 text-slate-500">{description}</p>
-                  </div>
-                  <Toggle checked={Boolean(settings.notifications[key])} onChange={(value) => setNotification(key, value)} label={label} />
-                </div>
-              ))}
-            </CardContent>
-          </Card>
+          <WorkspacePreferencesCard />
 
           <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
             <CardHeader className="border-b border-slate-100 bg-slate-50/70">
