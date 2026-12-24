@@ -11,7 +11,6 @@ import {
   Truck,
   MapPinned,
   PackageCheck,
-  Settings,
   History,
   CheckCircle,
   Wallet,
@@ -101,7 +100,6 @@ export function DeliverySidebar() {
       label: "Account & Support",
       items: [
         { name: "Support", href: "/delivery/support", icon: LifeBuoy },
-        { name: "Settings", href: "/delivery/settings", icon: Settings },
       ],
     },
   ];
