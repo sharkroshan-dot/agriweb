@@ -113,28 +113,43 @@ async def update_my_profile(
     - **phone**: Updated phone number
     """
     user_id = str(current_user["_id"])
-    
-    # Do not reject the customer's own existing phone number. Compare
-    # normalized values so +91, spaces and punctuation do not look like a change.
+
+    # Compare against the persisted user record, not just the token dependency
+    # snapshot. This also handles legacy phone formatting and stale auth data.
+    stored_user = await UserService.get_user_by_id(user_id)
+    if not stored_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+
     if update_data.phone:
         requested_phone = normalize_phone_number(update_data.phone)
-        current_phone = ""
-        if current_user.get("phone"):
+        stored_phone = ""
+        if stored_user.get("phone"):
             try:
-                current_phone = normalize_phone_number(current_user["phone"])
+                stored_phone = normalize_phone_number(str(stored_user["phone"]))
             except ValueError:
-                current_phone = str(current_user.get("phone") or "").strip()
+                stored_phone = str(stored_user.get("phone") or "").strip()
 
-        if requested_phone != current_phone:
+        if requested_phone == stored_phone:
+            # The customer retained their own number. Do not write the phone
+            # field again or let a legacy duplicate block unrelated profile edits.
+            safe_payload = update_data.dict(exclude_unset=True)
+            safe_payload.pop("phone", None)
+            update_data = UserUpdate(**safe_payload)
+        else:
             existing_user = await UserService.get_user_by_phone_excluding_user(
                 requested_phone, user_id
             )
             if existing_user:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="This phone number is already associated with another account"
+                    detail="This phone number belongs to another account. Keep your current number or enter a different number."
                 )
-    
+            # Persist the canonical phone format only when the customer changes it.
+            update_data.phone = requested_phone
+
     updated_user = await UserService.update_user(user_id, update_data)
     if not updated_user:
         raise HTTPException(
