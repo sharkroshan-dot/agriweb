@@ -637,6 +637,34 @@ class NotificationService:
         return await NotificationService.send_sms(phone, message)
 
     @staticmethod
+    async def send_user_email(user_id: str, subject: str, message: str, details: Optional[Dict[str, Any]] = None) -> bool:
+        """Send operational communication to a user's registered email address."""
+        if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
+            logger.info("Email not sent: SMTP is not configured")
+            return False
+        try:
+            from app.services.user_service import UserService
+            user = await UserService.get_user_by_id(str(user_id))
+            email = (user or {}).get("email") or (user or {}).get("emailAddress")
+            if not email:
+                logger.info("Email not sent: user has no registered email")
+                return False
+            safe_message = str(message).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            detail_html = "".join(
+                f"<li><strong>{str(k).replace('<','').replace('>','')}:</strong> {str(v).replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')}</li>"
+                for k, v in (details or {}).items() if v is not None
+            )
+            body = f"""<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937">
+            <h2 style="color:#26743b">AgriConnect Update</h2><p>{safe_message}</p>
+            {f'<ul>{detail_html}</ul>' if detail_html else ''}
+            <p>Sign in to AgriConnect to view the latest details.</p>
+            </body></html>"""
+            return await NotificationService.send_email(str(email), subject, body, plain_text=message)
+        except Exception:
+            logger.exception("Failed to send AgriConnect email for user %s", str(user_id))
+            return False
+
+    @staticmethod
     async def send_order_workflow_update(
         order: Dict[str, Any],
         status: Optional[str] = None,
@@ -731,7 +759,11 @@ class NotificationService:
                 push_sent = await NotificationService.send_push_notification(
                     recipient_id, heading, text, data
                 )
-                sent = sent or bool(created) or push_sent
+                email_sent = await NotificationService.send_user_email(
+                    recipient_id, heading, text,
+                    {"Order": order_number, "Status": status_text, "Stage": stage_text or None}
+                )
+                sent = sent or bool(created) or push_sent or email_sent
             except Exception:
                 logger.exception(
                     "Failed workflow notification for order %s to %s",
