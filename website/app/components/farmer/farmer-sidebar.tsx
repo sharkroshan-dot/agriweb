@@ -14,7 +14,6 @@ import {
   Truck,
   BarChart,
   Settings,
-  ShieldCheck,
   Users,
   Leaf,
   Plus,
@@ -131,7 +130,6 @@ const navGroups = [
     items: [
       { name: "AgriConnect Score", href: "/farmer/agri-score", icon: BadgeCheck },
       { name: "Settings", href: "/farmer/settings", icon: Settings },
-      { name: "Security", href: "/farmer/security", icon: ShieldCheck },
     ],
   },
 ];
