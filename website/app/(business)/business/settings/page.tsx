@@ -11,15 +11,11 @@ import {
   ChevronRight,
   CreditCard,
   FileText,
-  Globe,
   Mail,
   MessageSquare,
-  Monitor,
-  Moon,
   Save,
   Smartphone,
   Store,
-  Sun,
   Truck,
   Users,
 } from "lucide-react";
@@ -207,7 +203,24 @@ export default function BusinessSettingsPage() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,.8fr)]">
         <div className="space-y-5">
-          <WorkspacePreferencesCard />
+          <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
+            <CardHeader className="border-b border-slate-100 bg-slate-50/70">
+              <CardTitle className="flex items-center gap-2 text-base"><Bell className="h-5 w-5 text-emerald-700" />Business notifications</CardTitle>
+              <CardDescription>Choose which procurement, order and payment events should notify your team.</CardDescription>
+            </CardHeader>
+            <CardContent className="divide-y divide-slate-100 px-5 py-1">
+              {notificationOptions.map(({ key, label, description, icon: Icon }) => (
+                <div key={key} className="flex items-center gap-3 py-4">
+                  <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700"><Icon className="h-5 w-5" /></div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-slate-900">{label}</p>
+                    <p className="mt-0.5 text-xs leading-5 text-slate-500">{description}</p>
+                  </div>
+                  <Toggle checked={Boolean(settings.notifications[key])} onChange={(value) => setNotification(key, value)} label={label} />
+                </div>
+              ))}
+            </CardContent>
+          </Card>
 
           <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
             <CardHeader className="border-b border-slate-100 bg-slate-50/70">
@@ -231,42 +244,7 @@ export default function BusinessSettingsPage() {
         </div>
 
         <div className="space-y-5">
-          <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70">
-              <CardTitle className="flex items-center gap-2 text-base"><Globe className="h-5 w-5 text-emerald-700" />Workspace preferences</CardTitle>
-              <CardDescription>Choose your preferred language and appearance.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 p-5">
-              <div>
-                <p className="mb-2 text-sm font-semibold text-slate-900">Language</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { value: "en", label: "English" },
-                    { value: "ta", label: "தமிழ்" },
-                    { value: "hi", label: "हिन्दी" },
-                  ].map((option) => (
-                    <button key={option.value} type="button" onClick={() => setSettings((current) => ({ ...current, preferences: { ...current.preferences, language: option.value } }))} className={`rounded-lg border px-2 py-2 text-xs font-semibold transition ${settings.preferences.language === option.value ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}>
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="mb-2 text-sm font-semibold text-slate-900">Appearance</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { value: "system", label: "System", icon: Monitor },
-                    { value: "light", label: "Light", icon: Sun },
-                    { value: "dark", label: "Dark", icon: Moon },
-                  ].map(({ value, label, icon: Icon }) => (
-                    <button key={value} type="button" onClick={() => setSettings((current) => ({ ...current, preferences: { ...current.preferences, theme: value } }))} className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2.5 text-xs font-semibold transition ${settings.preferences.theme === value ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}>
-                      <Icon className="h-4 w-4" />{label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <WorkspacePreferencesCard />
 
           <Card className="overflow-hidden rounded-2xl border-slate-200 shadow-sm">
             <CardHeader className="border-b border-slate-100 bg-slate-50/70">
