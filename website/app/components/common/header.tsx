@@ -147,6 +147,17 @@ const roleLabels: Record<string, string> = {
   admin: "Admin",
 };
 
+// The account menu always says "Settings", while each role opens its own
+// existing account-settings or account-configuration page.
+const roleSettingsHref: Record<string, string> = {
+  customer: "/settings",
+  farmer: "/farmer/settings",
+  business: "/business/profile",
+  warehouse: "/warehouse/settings",
+  delivery: "/delivery/settings",
+  admin: "/admin/settings",
+};
+
 export function Header() {
   const { data: session } = useSession();
   const pathname = usePathname();
@@ -343,17 +354,11 @@ export function Header() {
                   </DropdownMenuItem>
                   <DropdownMenuItem asChild>
                     <Link
-                      href={
-                        role === "customer"
-                          ? "/settings"
-                          : role === "farmer"
-                            ? "/farmer/settings"
-                            : "/profile/addresses"
-                      }
+                      href={roleSettingsHref[role || ""] || "/settings"}
                       className="flex items-center gap-2"
                     >
                       <Settings className="h-4 w-4" />
-                      {role === "customer" || role === "farmer" ? "Settings" : "Addresses"}
+                      Settings
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
