@@ -9,6 +9,7 @@ import { Input } from "../../../components/ui/input";
 import { Switch } from "../../../components/ui/switch";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
+import { WorkspacePreferencesCard } from "../../../components/settings/workspace-preferences-card";
 
 const emptyGeneral = {
   platformName: "",
@@ -331,6 +332,7 @@ export default function AdminSettingsPage() {
           </Button>
         </div>
       </form>
+      <WorkspacePreferencesCard />
     </div>
   );
 }
