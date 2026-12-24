@@ -24,6 +24,22 @@ class UserRepository(BaseRepository):
         except ValueError:
             normalized_phone = phone
         return await self.find_one({"phone": normalized_phone, "deletedAt": None})
+
+    async def get_by_phone_excluding_user(
+        self, phone: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Find another active account using this phone, excluding the current user."""
+        normalized_phone = normalize_phone_number(phone)
+        try:
+            current_user_id = ObjectId(user_id)
+        except Exception:
+            # Fail closed: without a valid current user ID, do not skip duplicate checks.
+            return await self.find_one({"phone": normalized_phone, "deletedAt": None})
+        return await self.find_one({
+            "phone": normalized_phone,
+            "deletedAt": None,
+            "_id": {"$ne": current_user_id},
+        })
     
     async def get_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Get user by ID."""
