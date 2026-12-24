@@ -20,7 +20,7 @@ export function Switch({ checked, onCheckedChange, disabled, className, ...props
       onClick={() => onCheckedChange(!checked)}
       className={cn(
         "relative h-6 w-11 shrink-0 rounded-full transition",
-        checked ? "bg-emerald-600" : "bg-slate-200",
+        checked ? "bg-emerald-600" : "bg-slate-200 dark:bg-slate-600",
         disabled && "cursor-not-allowed opacity-50",
         className
       )}
