@@ -95,6 +95,7 @@ export default function CustomerProfilePage() {
       return json.data.avatarUrl;
     } catch (err: any) {
       setMessage({ type: "error", text: err.message || "Upload failed" });
+      throw err;
     } finally {
       setUploading(false);
     }
@@ -115,12 +116,14 @@ export default function CustomerProfilePage() {
       if (firstName !== origFirstName) body.first_name = firstName;
       if (lastName !== origLastName) body.last_name = lastName;
       if (comparablePhone(phone) !== comparablePhone(origPhone)) body.phone = phone;
+      if (newAvatarUrl) body.avatar_url = newAvatarUrl;
       let saveResponse: any = null;
       if (Object.keys(body).length > 0) {
         saveResponse = await api.put("/users/me", body);
       }
       const url = newAvatarUrl || avatarUrl || getField(user, "avatar_url", "avatarUrl");
       if (url) {
+        setAvatarUrl(url);
         window.dispatchEvent(new CustomEvent("avatar-updated", { detail: url }));
         // Session refresh is secondary to the database save; do not report a
         // failed profile save if a session refresh is temporarily unavailable.
