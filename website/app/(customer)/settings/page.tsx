@@ -5,16 +5,16 @@ import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Bell, ShieldCheck, LockKeyhole, SlidersHorizontal, CreditCard, User,
+  Bell, ShieldCheck, LockKeyhole, CreditCard, User,
   ChevronRight, Loader2, Save, KeyRound, Package, Truck, WalletCards,
-  RotateCcw, Tag, MessageSquare, Mail, Smartphone, Sun, Moon, Monitor,
+  RotateCcw, Tag, MessageSquare, Mail, Smartphone,
   Send, Database, Eye, Download, PauseCircle, Trash2, Settings, CheckCircle2,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { api } from "../../lib/api/client";
 import toast from "react-hot-toast";
-import { useTheme } from "next-themes";
+import { WorkspacePreferencesCard } from "../../components/settings/workspace-preferences-card";
 
 const NOTIFICATION_ITEMS = [
   { key: "orderUpdates", label: "Order Updates", description: "Order confirmation, preparation and dispatch updates.", icon: Package },
@@ -87,7 +87,6 @@ const iconBubble = "flex h-10 w-10 shrink-0 items-center justify-center rounded-
 export default function CustomerSettingsPage() {
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken as string | undefined;
-  const { theme, setTheme } = useTheme();
   const [notifications, setNotifications] = useState<Record<string, boolean>>(initialNotifications);
   const [language, setLanguage] = useState("en");
   const [saving, setSaving] = useState(false);
@@ -111,21 +110,24 @@ export default function CustomerSettingsPage() {
   useEffect(() => {
     const saved = settingsData?.data;
     if (saved?.notifications) setNotifications((current) => ({ ...current, ...saved.notifications }));
-    if (saved?.preferences) {
-      const savedLanguage = saved.preferences.language || "en";
-      const savedTheme = saved.preferences.theme || "system";
+    if (saved?.preferences?.language) {
+      const savedLanguage = saved.preferences.language;
       setLanguage(savedLanguage);
-      setTheme(savedTheme);
       document.documentElement.lang = savedLanguage;
       window.localStorage.setItem("agriconnect-language", savedLanguage);
     }
   }, [settingsData?.data]);
 
-  const chooseLanguage = (value: string) => {
-    setLanguage(value);
-    document.documentElement.lang = value;
-    window.localStorage.setItem("agriconnect-language", value);
-  };
+  useEffect(() => {
+    const handleLanguageChange = (event: Event) => {
+      const nextLanguage = (event as CustomEvent<string>).detail;
+      if (nextLanguage === "en" || nextLanguage === "ta" || nextLanguage === "hi") {
+        setLanguage(nextLanguage);
+      }
+    };
+    window.addEventListener("agriconnect-language-change", handleLanguageChange);
+    return () => window.removeEventListener("agriconnect-language-change", handleLanguageChange);
+  }, []);
 
   const translations: Record<string, Record<string, string>> = {
     ta: {
@@ -184,7 +186,7 @@ export default function CustomerSettingsPage() {
   const saveSettings = async () => {
     setSaving(true);
     try {
-      await api.put("/settings/mine", { notifications, preferences: { language, theme } });
+      await api.put("/settings/mine", { notifications });
       toast.success("Settings saved successfully");
     } catch (err: any) {
       toast.error(err?.message || "Failed to save settings");
@@ -282,17 +284,7 @@ export default function CustomerSettingsPage() {
             ))}
           </section>
 
-          <section id="preferences" className={panelClass + " scroll-mt-5 p-4"}>
-            <div className="mb-3 flex items-center gap-3 border-b border-slate-100 pb-3"><div className={iconBubble}><SlidersHorizontal className="h-5 w-5" /></div><h2 className="text-lg font-bold text-slate-950">{t("Preferences")}</h2></div>
-            <div className="space-y-3">
-              <div><p className="mb-2 text-sm font-bold text-slate-900">{t("Language")}</p><div className="grid grid-cols-3 gap-2">
-                {[["en","English"],["ta","தமிழ் (Tamil)"],["hi","हिंदी (Hindi)"]].map(([value,label]) => <button key={value} type="button" onClick={() => chooseLanguage(value)} className={`rounded-lg border px-2 py-2 text-xs font-semibold ${language === value ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}>{language === value ? "● " : "○ "}{t(label)}</button>)}
-              </div></div>
-              <div><p className="mb-2 text-sm font-bold text-slate-900">{t("Appearance")}</p><div className="grid grid-cols-3 gap-2">
-                {[["system","System",Monitor],["light","Light",Sun],["dark","Dark",Moon]].map(([value,label,Icon]: any) => <button key={value} type="button" onClick={() => setTheme(value)} className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold ${theme === value ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}><Icon className="h-4 w-4" />{label}</button>)}
-              </div></div>
-            </div>
-          </section>
+          <WorkspacePreferencesCard />
         </div>
       </div>
 
