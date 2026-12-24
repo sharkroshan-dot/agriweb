@@ -93,8 +93,8 @@ export function WorkspacePreferencesCard() {
 
     if (nextLanguage !== language) setLanguage(nextLanguage);
     setThemeChoice(nextTheme);
-    if (theme !== nextTheme) setTheme(nextTheme);
-  }, [data?.data?.preferences, language, setLanguage, setTheme, theme]);
+    setTheme(nextTheme);
+  }, [data?.data?.preferences, setLanguage, setTheme]);
 
   const updatePreference = async (key: PreferenceKey, value: Language | ThemeChoice) => {
     if (saving) return;
