@@ -548,3 +548,389 @@
   color: var(--foreground) !important;
   border-color: var(--border) !important;
 }
+
+
+/* --------------------------------------------------------------------------
+   Final shared component standard for both themes.
+   Includes bespoke Warehouse and Cooperative components that have their own
+   legacy CSS instead of using the shared Card primitives.
+   -------------------------------------------------------------------------- */
+
+/* Light theme defaults: align the six role workspaces to the same palette. */
+:root {
+  --agri-panel-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 22px rgba(15, 23, 42, 0.035);
+  --agri-control-bg: #ffffff;
+  --agri-table-head: #f1f5f9;
+  --agri-row-hover: #f8fafc;
+}
+.role-workspace,
+.agri-role-page {
+  color: var(--foreground);
+}
+.role-workspace :is(
+  .ui-card,
+  .ag-panel,
+  .ag-kpi,
+  [data-slot="card"],
+  .surface,
+  .form-section,
+  .page-toolbar,
+  .ag-toolbar,
+  .agri-page-toolbar,
+  .agri-page-form-section,
+  .marketplace-mode-card,
+  .marketplace-product-card
+) {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--agri-panel-shadow);
+}
+.role-workspace :is(h1, h2, h3, h4, .page-title, .section-title, .ag-page-title, .agri-page-title, .ag-panel-title) {
+  color: var(--foreground);
+}
+.role-workspace :is(.page-subtitle, .ag-page-description, .ag-panel-description, .ag-help, .ag-muted-text, .helper-text) {
+  color: var(--muted-foreground);
+}
+.role-workspace :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea) {
+  color: var(--input-foreground);
+  background-color: var(--input);
+  border-color: var(--border-strong);
+}
+.role-workspace :is(input, textarea, select)::placeholder {
+  color: #94a3b8;
+  opacity: 1;
+}
+.role-workspace table {
+  color: var(--foreground);
+  border-color: var(--border);
+}
+.role-workspace table :is(thead, thead tr, th) {
+  color: #475569;
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.role-workspace table :is(td, tbody tr) {
+  border-color: var(--border);
+}
+.role-workspace table tbody tr:hover {
+  background: var(--row-hover);
+}
+
+/* Warehouse: remove its standalone canvas and bind custom surfaces to tokens. */
+.warehouse-main {
+  background: var(--background) !important;
+}
+.warehouse-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  color: var(--foreground);
+}
+.warehouse-sidebar {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.warehouse-identity {
+  background: linear-gradient(140deg, var(--success-surface), var(--surface)) !important;
+  border-color: var(--border);
+}
+.warehouse-dashboard-page .wh-dashboard-kpi,
+.warehouse-dashboard-page .wh-dashboard-panel {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--agri-panel-shadow);
+}
+.warehouse-dashboard-page .wh-dashboard-kpi p:first-child,
+.warehouse-b2b-page .wh-dashboard-kpi p:first-child {
+  color: var(--muted-foreground);
+}
+.warehouse-dashboard-page .wh-dashboard-kpi p:nth-child(2) {
+  color: var(--foreground);
+}
+.warehouse-workspace table thead {
+  background: var(--surface-muted);
+}
+.warehouse-workspace tbody tr:hover {
+  background: var(--row-hover);
+}
+
+/* Cooperative: keep its green identity, but use shared surface/text tokens. */
+.cooperative-workspace {
+  --coop-ink: var(--foreground);
+  --coop-muted: var(--muted-foreground);
+  --coop-line: var(--border);
+  --coop-soft: var(--success-surface);
+  color: var(--foreground);
+}
+.cooperative-workspace .coop-hero {
+  color: var(--foreground);
+  border-color: var(--border);
+  background: linear-gradient(112deg, var(--success-surface), var(--surface) 72%);
+}
+.cooperative-workspace .coop-hero h1,
+.cooperative-workspace .coop-overview [class*="CardTitle"] {
+  color: var(--foreground);
+}
+.cooperative-workspace .coop-hero > div:last-child {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+.cooperative-workspace .coop-nav {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-nav button:not([aria-current="page"]) {
+  color: var(--muted-foreground);
+}
+.cooperative-workspace .coop-nav button[aria-current="page"] {
+  background: var(--brand-emerald);
+  border-color: var(--brand-emerald);
+  color: #ffffff;
+}
+.cooperative-workspace .coop-metric,
+.cooperative-workspace .coop-stage-card,
+.cooperative-workspace .coop-chat-card,
+.cooperative-workspace .coop-quick-action {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--agri-panel-shadow);
+}
+.cooperative-workspace .coop-metric > div > p,
+.cooperative-workspace .coop-overview [class*="CardDescription"] {
+  color: var(--muted-foreground);
+}
+.cooperative-workspace .coop-metric > p,
+.cooperative-workspace .coop-stage-card [class*="CardTitle"] {
+  color: var(--foreground);
+}
+.cooperative-workspace .coop-stage-card [class*="CardHeader"] {
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-stage-card section {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-stage-card section > div:first-child,
+.cooperative-workspace .coop-overview [class*="CardHeader"] {
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-chat-card [class*="CardContent"] {
+  color: var(--foreground);
+  background: var(--surface-subtle);
+}
+.cooperative-workspace .coop-chat-card [class*="CardContent"] > div:last-child {
+  border-color: var(--border);
+}
+.cooperative-workspace :is(input, select, textarea) {
+  color: var(--input-foreground);
+  background: var(--input);
+  border-color: var(--border-strong);
+}
+.cooperative-workspace .coop-overview table th {
+  color: var(--muted-foreground);
+  background: var(--surface-muted);
+}
+.cooperative-workspace .coop-overview table td {
+  color: var(--foreground);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-overview table tbody tr:hover {
+  background: var(--row-hover);
+}
+.cooperative-workspace .coop-quick-action:hover {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
+}
+
+/* Dark palette for every shared surface and the two bespoke workspaces. */
+.dark {
+  --agri-panel-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  --agri-control-bg: #111c2d;
+  --agri-table-head: #172337;
+  --agri-row-hover: #1b2a40;
+}
+.dark .warehouse-main {
+  background: var(--background) !important;
+}
+.dark .warehouse-workspace,
+.dark .cooperative-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  --coop-ink: var(--foreground);
+  --coop-muted: var(--muted-foreground);
+  --coop-line: var(--border);
+  --coop-soft: var(--success-surface);
+  color: var(--foreground) !important;
+}
+.dark .warehouse-sidebar {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-identity {
+  color: var(--foreground) !important;
+  background: linear-gradient(140deg, var(--success-surface), var(--surface)) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-nav section > div:first-child h2 {
+  color: var(--muted-foreground) !important;
+}
+.dark .warehouse-nav-link:not([aria-current="page"]) {
+  color: var(--muted-foreground) !important;
+}
+.dark .warehouse-nav-link:not([aria-current="page"]):hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+}
+.dark .warehouse-nav-link[aria-current="page"] {
+  color: #ffffff !important;
+  background: linear-gradient(105deg, #087f5b, #09976a) !important;
+}
+.dark .warehouse-dashboard-page .wh-dashboard-kpi,
+.dark .warehouse-dashboard-page .wh-dashboard-panel,
+.dark .warehouse-b2b-page .wh-dashboard-kpi {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--agri-panel-shadow) !important;
+}
+.dark .warehouse-dashboard-page .wh-dashboard-kpi p:first-child,
+.dark .warehouse-b2b-page .wh-dashboard-kpi p:first-child {
+  color: var(--muted-foreground) !important;
+}
+.dark .warehouse-dashboard-page .wh-dashboard-kpi p:nth-child(2) {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-workspace table thead,
+.dark .warehouse-workspace table th {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace table td {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace tbody tr:hover {
+  background: var(--row-hover) !important;
+}
+
+/* Cooperative hero, tabs, metrics, cards and table headings. */
+.dark .cooperative-workspace .coop-hero {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+  background: linear-gradient(112deg, #12352f 0%, #111c2d 68%, #142136 100%) !important;
+}
+.dark .cooperative-workspace .coop-hero h1 {
+  color: #f1f5f9 !important;
+}
+.dark .cooperative-workspace .coop-hero > div:first-child {
+  border-bottom-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-hero > div:last-child {
+  color: var(--muted-foreground) !important;
+  background: rgba(17, 28, 45, 0.82) !important;
+}
+.dark .cooperative-workspace .coop-hero > div:first-child > div:first-child > div:first-child {
+  background: var(--success-surface) !important;
+  color: var(--success-foreground) !important;
+}
+.dark .cooperative-workspace .coop-nav {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--agri-panel-shadow) !important;
+}
+.dark .cooperative-workspace .coop-nav button:not([aria-current="page"]) {
+  color: var(--muted-foreground) !important;
+}
+.dark .cooperative-workspace .coop-nav button:not([aria-current="page"]):hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-nav button[aria-current="page"] {
+  color: #ffffff !important;
+  background: #087a55 !important;
+  border-color: #087a55 !important;
+}
+.dark .cooperative-workspace .coop-metric,
+.dark .cooperative-workspace .coop-stage-card,
+.dark .cooperative-workspace .coop-chat-card,
+.dark .cooperative-workspace .coop-quick-action {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--agri-panel-shadow) !important;
+}
+.dark .cooperative-workspace .coop-metric > div > p,
+.dark .cooperative-workspace .coop-overview [class*="CardDescription"] {
+  color: var(--muted-foreground) !important;
+}
+.dark .cooperative-workspace .coop-metric > p,
+.dark .cooperative-workspace .coop-stage-card [class*="CardTitle"],
+.dark .cooperative-workspace .coop-overview [class*="CardTitle"] {
+  color: #f1f5f9 !important;
+}
+.dark .cooperative-workspace .coop-stage-card [class*="CardHeader"],
+.dark .cooperative-workspace .coop-overview [class*="CardHeader"] {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-stage-card section {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-stage-card section > div:first-child {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-chat-card [class*="CardContent"] {
+  color: var(--foreground) !important;
+  background: var(--surface-subtle) !important;
+}
+.dark .cooperative-workspace .coop-chat-card [class*="CardContent"] > div:last-child {
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-overview table th {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-overview table td {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-overview table tbody tr:hover {
+  background: var(--row-hover) !important;
+}
+.dark .cooperative-workspace .coop-quick-action:hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .cooperative-workspace :is(input, select, textarea) {
+  color: var(--input-foreground) !important;
+  background: var(--input) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .cooperative-workspace :is(input, select, textarea)::placeholder {
+  color: #8193aa !important;
+}
+
+/* Keep status tiles and status badges colour-coded in both themes. */
+.dark .cooperative-workspace .coop-status-tile {
+  border-color: color-mix(in srgb, currentColor 26%, var(--border)) !important;
+}
