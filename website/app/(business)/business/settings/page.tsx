@@ -24,10 +24,10 @@ import {
   Users,
 } from "lucide-react";
 import toast from "react-hot-toast";
-import { api } from "../../../../lib/api/client";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../../components/ui/card";
-import { Button } from "../../../../components/ui/button";
-import { Badge } from "../../../../components/ui/badge";
+import { api } from "../../../lib/api/client";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
+import { Button } from "../../../components/ui/button";
+import { Badge } from "../../../components/ui/badge";
 
 type BusinessSettings = {
   notifications: Record<string, boolean>;
