@@ -1370,6 +1370,216 @@ button { -webkit-tap-highlight-color: transparent; }
   box-shadow: 0 1px 3px rgba(0,0,0,.25);
 }
 
+/*
+ * Complete dark surfaces and readable semantic colours.
+ * These overrides are global so every authenticated role and route uses the
+ * same contrast-safe dark palette, including utility classes with opacity.
+ */
+.dark {
+  color-scheme: dark;
+  --background: #0b1220;
+  --surface: #111c2d;
+  --surface-muted: #172337;
+  --foreground: #e5edf7;
+  --muted-foreground: #a8b8cc;
+  --border: #34445a;
+  --muted: #a8b8cc;
+  --card: #111c2d;
+  --popover: #111c2d;
+  --input: #172337;
+  --ring: #34d399;
+}
+
+/* Neutral light surfaces, including the slate-200/gray-200 headers seen in the UI. */
+.dark .bg-slate-200,
+.dark .bg-slate-300,
+.dark .bg-slate-400,
+.dark .bg-gray-200,
+.dark .bg-gray-300,
+.dark .bg-gray-400,
+.dark .bg-zinc-100,
+.dark .bg-zinc-200,
+.dark .bg-neutral-100,
+.dark .bg-neutral-200 {
+  background-color: #172337 !important;
+}
+
+/* Opacity variants used by shared CardHeader and page section components. */
+.dark [class~="bg-white/50"],
+.dark [class~="bg-white/60"],
+.dark [class~="bg-white/70"],
+.dark [class~="bg-white/80"],
+.dark [class~="bg-white/90"],
+.dark [class~="bg-slate-50/40"],
+.dark [class~="bg-slate-50/50"],
+.dark [class~="bg-slate-50/60"],
+.dark [class~="bg-slate-50/70"],
+.dark [class~="bg-slate-100/50"],
+.dark [class~="bg-slate-100/70"],
+.dark [class~="bg-gray-50/50"],
+.dark [class~="bg-gray-100/70"] {
+  background-color: #142136 !important;
+}
+
+/* Soft status and helper panels keep their meaning without becoming pale blocks. */
+.dark .bg-emerald-50,
+.dark .bg-emerald-100,
+.dark .bg-green-50,
+.dark .bg-green-100,
+.dark .bg-teal-50,
+.dark .bg-teal-100 {
+  background-color: #12352f !important;
+}
+.dark .bg-blue-50,
+.dark .bg-blue-100,
+.dark .bg-sky-50,
+.dark .bg-sky-100,
+.dark .bg-indigo-50,
+.dark .bg-indigo-100 {
+  background-color: #172d49 !important;
+}
+.dark .bg-amber-50,
+.dark .bg-amber-100,
+.dark .bg-yellow-50,
+.dark .bg-yellow-100,
+.dark .bg-orange-50,
+.dark .bg-orange-100 {
+  background-color: #3a2b13 !important;
+}
+.dark .bg-red-50,
+.dark .bg-red-100,
+.dark .bg-rose-50,
+.dark .bg-rose-100 {
+  background-color: #3b2029 !important;
+}
+.dark .bg-purple-50,
+.dark .bg-purple-100,
+.dark .bg-violet-50,
+.dark .bg-violet-100,
+.dark .bg-fuchsia-50,
+.dark .bg-fuchsia-100 {
+  background-color: #302344 !important;
+}
+
+/* Light gradient stops were causing bright title banners in dark mode. */
+.dark .from-white {
+  --tw-gradient-from: #111c2d var(--tw-gradient-from-position) !important;
+  --tw-gradient-to: rgb(17 28 45 / 0) var(--tw-gradient-to-position) !important;
+}
+.dark .to-white {
+  --tw-gradient-to: #111c2d var(--tw-gradient-to-position) !important;
+}
+.dark .via-white {
+  --tw-gradient-via: #142136 var(--tw-gradient-via-position) !important;
+}
+.dark .from-emerald-50,
+.dark .via-emerald-50,
+.dark .to-emerald-50 {
+  --tw-gradient-from: #12352f var(--tw-gradient-from-position) !important;
+  --tw-gradient-to: rgb(18 53 47 / 0) var(--tw-gradient-to-position) !important;
+  --tw-gradient-via: #173d36 var(--tw-gradient-via-position) !important;
+}
+.dark .from-slate-50,
+.dark .via-slate-50,
+.dark .to-slate-50 {
+  --tw-gradient-from: #142136 var(--tw-gradient-from-position) !important;
+  --tw-gradient-to: rgb(20 33 54 / 0) var(--tw-gradient-to-position) !important;
+  --tw-gradient-via: #172337 var(--tw-gradient-via-position) !important;
+}
+
+/* Keep emerald/blue/amber/red labels readable on dark tinted surfaces. */
+.dark .text-emerald-700,
+.dark .text-emerald-800,
+.dark .text-emerald-900,
+.dark .text-green-700,
+.dark .text-green-800,
+.dark .text-green-900,
+.dark .text-teal-700,
+.dark .text-teal-800,
+.dark .text-teal-900 {
+  color: #6ee7b7 !important;
+}
+.dark .text-blue-700,
+.dark .text-blue-800,
+.dark .text-blue-900,
+.dark .text-sky-700,
+.dark .text-sky-800,
+.dark .text-indigo-700,
+.dark .text-indigo-800 {
+  color: #93c5fd !important;
+}
+.dark .text-amber-700,
+.dark .text-amber-800,
+.dark .text-amber-900,
+.dark .text-orange-700,
+.dark .text-orange-800,
+.dark .text-yellow-700,
+.dark .text-yellow-800 {
+  color: #fcd34d !important;
+}
+.dark .text-red-700,
+.dark .text-red-800,
+.dark .text-red-900,
+.dark .text-rose-700,
+.dark .text-rose-800,
+.dark .text-rose-900 {
+  color: #fda4af !important;
+}
+.dark .text-purple-700,
+.dark .text-purple-800,
+.dark .text-violet-700,
+.dark .text-violet-800 {
+  color: #d8b4fe !important;
+}
+
+/* Card headers and panels use a unified dark surface and a clear divider. */
+.dark [class*="CardHeader"],
+.dark [data-slot="card-header"] {
+  border-color: #34445a !important;
+}
+.dark [class*="CardDescription"],
+.dark .helper-text,
+.dark .page-subtitle {
+  color: #a8b8cc !important;
+}
+.dark .page-title,
+.dark .section-title,
+.dark .site-content h1,
+.dark .site-content h2 {
+  color: #f1f5f9 !important;
+}
+
+/* Tables, separators and form controls retain visible boundaries. */
+.dark table thead,
+.dark thead,
+.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #34445a !important;
+}
+.dark input,
+.dark textarea,
+.dark select {
+  background-color: #111c2d !important;
+  color: #f1f5f9 !important;
+  border-color: #45566e !important;
+}
+.dark input::placeholder,
+.dark textarea::placeholder,
+.dark select:invalid {
+  color: #9aabc0 !important;
+}
+.dark option {
+  color: #e5edf7;
+  background: #111c2d;
+}
+.dark .hover\\:bg-slate-50:hover,
+.dark .hover\\:bg-gray-50:hover,
+.dark .hover\\:bg-white:hover {
+  background-color: #1b2a40 !important;
+}
+
+/* Do not recolour the intentionally white brand header; keep it crisp in both themes. */
+
 
 /* AgriConnect header: restore comfortable desktop spacing and readable control sizes. */
 .agri-site-header {
