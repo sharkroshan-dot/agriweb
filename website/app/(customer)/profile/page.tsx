@@ -19,6 +19,13 @@ function getField(obj: any, ...keys: string[]) {
   return "";
 }
 
+function comparablePhone(value: string) {
+  const digits = String(value || "").replace(/\\D/g, "");
+  if (!digits) return "";
+  // Treat a local 10-digit Indian number and its +91 form as the same number.
+  return digits.length === 10 ? "91" + digits : digits;
+}
+
 export default function CustomerProfilePage() {
   const { data: session, update: updateSession } = useSession();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -107,7 +114,7 @@ export default function CustomerProfilePage() {
       const origPhone = getField(user, "phone");
       if (firstName !== origFirstName) body.first_name = firstName;
       if (lastName !== origLastName) body.last_name = lastName;
-      if (phone !== origPhone) body.phone = phone;
+      if (comparablePhone(phone) !== comparablePhone(origPhone)) body.phone = phone;
       if (Object.keys(body).length > 0) {
         await api.put("/users/me", body);
       }
@@ -127,7 +134,7 @@ export default function CustomerProfilePage() {
 
   const hasChanges = firstName !== getField(user, "first_name", "firstName") ||
     lastName !== getField(user, "last_name", "lastName") ||
-    phone !== getField(user, "phone") ||
+    comparablePhone(phone) !== comparablePhone(getField(user, "phone")) ||
     avatarFile !== null;
 
   const handleCancel = () => {
