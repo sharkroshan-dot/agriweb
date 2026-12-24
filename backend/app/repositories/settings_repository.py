@@ -25,16 +25,33 @@ class UserSettingsRepository(BaseRepository):
             return None
 
     async def upsert(self, user_id: str, role: str, data: Dict[str, Any]) -> bool:
+        """Merge submitted role settings into the existing user's settings document.
+
+        Nested objects are flattened to dotted MongoDB paths so saving one
+        workspace preference does not overwrite notification, delivery,
+        warehouse or payout settings stored alongside it.
+        """
         try:
+            def flatten(value: Any, prefix: str = "data") -> Dict[str, Any]:
+                updates: Dict[str, Any] = {}
+                if isinstance(value, dict) and value:
+                    for key, nested in value.items():
+                        safe_key = str(key).replace(".", "_")
+                        updates.update(flatten(nested, f"{prefix}.{safe_key}"))
+                else:
+                    updates[prefix] = value
+                return updates
+
+            set_fields: Dict[str, Any] = {
+                "userId": ObjectId(user_id),
+                "role": role,
+                "updatedAt": datetime.utcnow(),
+            }
+            set_fields.update(flatten(data))
             result = await self.collection.update_one(
                 {"userId": ObjectId(user_id), "role": role},
                 {
-                    "$set": {
-                        "userId": ObjectId(user_id),
-                        "role": role,
-                        "data": data,
-                        "updatedAt": datetime.utcnow()
-                    },
+                    "$set": set_fields,
                     "$setOnInsert": {"createdAt": datetime.utcnow()}
                 },
                 upsert=True
