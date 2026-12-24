@@ -86,6 +86,7 @@ const iconBubble = "flex h-10 w-10 shrink-0 items-center justify-center rounded-
 
 export default function CustomerSettingsPage() {
   const { data: session } = useSession();
+  const queryClient = useQueryClient();
   const accessToken = (session as any)?.accessToken as string | undefined;
   const { theme, setTheme } = useTheme();
   const [notifications, setNotifications] = useState<Record<string, boolean>>(initialNotifications);
@@ -98,7 +99,7 @@ export default function CustomerSettingsPage() {
 
   const { data: customerProfileData } = useQuery({
     queryKey: ["customer-whatsapp-consent"],
-    queryFn: () => api.get("/users/me"),
+    queryFn: () => api.get("/users/me/whatsapp-consent"),
     enabled: Boolean(accessToken),
   });
 
@@ -117,9 +118,11 @@ export default function CustomerSettingsPage() {
   }, []);
 
   useEffect(() => {
-    const profilePayload = customerProfileData?.data ?? customerProfileData ?? {};
-    const profileUser = profilePayload?.user ?? profilePayload?.profile ?? profilePayload;
-    setWhatsappOptIn(profileUser?.whatsappOptIn === true);
+    const consentPayload = customerProfileData?.data ?? customerProfileData ?? {};
+    const consentData = consentPayload?.data ?? consentPayload;
+    if (typeof consentData?.whatsappOptIn === "boolean") {
+      setWhatsappOptIn(consentData.whatsappOptIn);
+    }
   }, [customerProfileData]);
 
   useEffect(() => {
@@ -210,8 +213,12 @@ export default function CustomerSettingsPage() {
   const saveWhatsappConsent = async (checked: boolean) => {
     setSavingWhatsappConsent(true);
     try {
-      await api.put("/users/me/whatsapp-consent", { whatsappOptIn: checked });
-      setWhatsappOptIn(checked);
+      const response = await api.put("/users/me/whatsapp-consent", { whatsappOptIn: checked });
+      const body = response?.data ?? response ?? {};
+      const saved = body?.data?.whatsappOptIn;
+      if (saved !== checked) throw new Error("Server did not confirm the WhatsApp preference update");
+      setWhatsappOptIn(saved);
+      await queryClient.invalidateQueries({ queryKey: ["customer-whatsapp-consent"] });
       toast.success(checked ? "WhatsApp updates enabled" : "WhatsApp updates disabled");
     } catch (err: any) {
       toast.error(err?.message || "Could not save WhatsApp preference");
