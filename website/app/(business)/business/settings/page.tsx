@@ -64,15 +64,7 @@ const notificationOptions = [
   { key: "supplierMessages", label: "Supplier messages", description: "Messages from farmers and AgriConnect operations.", icon: MessageSquare },
 ];
 
-function Toggle({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  label: string;
-}) {
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
   return (
     <button
       type="button"
@@ -80,9 +72,41 @@ function Toggle({
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 ${checked ? "bg-emerald-700" : "bg-slate-300"}`}
+      className="settings-modern-switch focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: checked ? "flex-end" : "flex-start",
+        width: 44,
+        minWidth: 44,
+        maxWidth: 44,
+        height: 24,
+        minHeight: 24,
+        maxHeight: 24,
+        flexShrink: 0,
+        padding: 2,
+        boxSizing: "border-box",
+        border: 0,
+        borderRadius: 9999,
+        backgroundColor: checked ? "#059669" : "#cbd5e1",
+        cursor: "pointer",
+        transition: "background-color 180ms ease",
+        verticalAlign: "middle",
+      }}
     >
-      <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-6" : "translate-x-1"}`} />
+      <span
+        aria-hidden="true"
+        style={{
+          display: "block",
+          width: 20,
+          minWidth: 20,
+          height: 20,
+          borderRadius: "50%",
+          backgroundColor: "#ffffff",
+          boxShadow: "0 1px 3px rgba(15, 23, 42, 0.25)",
+          transition: "transform 180ms ease",
+        }}
+      />
     </button>
   );
 }
