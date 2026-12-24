@@ -101,6 +101,9 @@ class NotificationService:
 
         notification_id = await notification_repository.create_notification(notification_data)
         if notification_id:
+            # Email is the platform-wide external communication channel.
+            # Keep notification creation successful even if SMTP is unavailable.
+            await NotificationService.send_user_email(user_id, title, message, data or {})
             return await notification_repository.get_by_id(notification_id)
         return None
 
@@ -759,11 +762,7 @@ class NotificationService:
                 push_sent = await NotificationService.send_push_notification(
                     recipient_id, heading, text, data
                 )
-                email_sent = await NotificationService.send_user_email(
-                    recipient_id, heading, text,
-                    {"Order": order_number, "Status": status_text, "Stage": stage_text or None}
-                )
-                sent = sent or bool(created) or push_sent or email_sent
+                sent = sent or bool(created) or push_sent
             except Exception:
                 logger.exception(
                     "Failed workflow notification for order %s to %s",
