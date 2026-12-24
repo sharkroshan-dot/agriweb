@@ -10,7 +10,7 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Select, SelectContent, SelectItem } from "../../../components/ui/select";
 import { Badge } from "../../../components/ui/badge";
-import { Bot, CreditCard, Loader2, Package, Save, Shield, ShoppingBag, Store, Truck, Settings2, CheckCircle2, Camera, UploadCloud } from "lucide-react";
+import { Bell, Bot, ChevronRight, CreditCard, Loader2, Package, Save, ShieldCheck, ShoppingBag, Store, Truck, Settings2, CheckCircle2, Camera, UploadCloud } from "lucide-react";
 import toast from "react-hot-toast";
 
 function SettingsToggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
@@ -362,24 +362,32 @@ export default function FarmerSettingsPage() {
         </Card>
 
         <Card className="min-w-0 overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-          <CardHeader className="border-b border-emerald-100 bg-emerald-50/50 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Shield className="h-5 w-5 text-emerald-700" />Alerts & security</CardTitle><CardDescription>Manage order notifications and open your dedicated account security page.</CardDescription></CardHeader>
+          <CardHeader className="border-b border-emerald-100 bg-emerald-50/50 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Bell className="h-5 w-5 text-emerald-700" />Alerts & notifications</CardTitle><CardDescription>Choose which farm and order notifications you receive.</CardDescription></CardHeader>
           <CardContent className="divide-y divide-slate-100 px-5 py-2">
             {toggleRow("New order alert", "newOrderAlert")}{toggleRow("Order cancelled alert", "orderCancelled")}{toggleRow("Payment received alert", "paymentReceived")}{toggleRow("Low stock alerts", "lowStockAlerts")}{toggleRow("Auto-accept small orders", "autoAcceptSmallOrders")}
-            <div className="my-3 flex flex-col gap-3 rounded-xl border border-emerald-100 bg-emerald-50/50 p-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-800">Account protection</p>
-                <p className="mt-1 text-xs text-slate-600">Manage your password, two-factor authentication, recovery contacts and active devices.</p>
-              </div>
-              <Link
-                href="/farmer/security"
-                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
-              >
-                Manage Account Security
-              </Link>
-            </div>
           </CardContent>
         </Card>
       </div>
+
+      <section className="space-y-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Account & Security</h2>
+          <p className="mt-1 text-sm text-slate-600">Manage your farmer account protection in a dedicated workspace.</p>
+        </div>
+        <Link
+          href="/farmer/security"
+          className="group flex w-full items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 sm:p-5"
+        >
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+            <ShieldCheck className="h-6 w-6" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-bold text-slate-900">Security</span>
+            <span className="mt-1 block text-xs text-slate-600">Password, two-factor authentication, recovery contacts, active devices and security activity.</span>
+          </span>
+          <ChevronRight className="h-5 w-5 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-emerald-700" />
+        </Link>
+      </section>
 
     </div>
   );
