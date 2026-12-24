@@ -18,7 +18,6 @@ import {
   Users,
   BarChart3,
   Store,
-  Settings,
   FileSignature,
   MapPin,
   ShieldCheck,
@@ -63,12 +62,6 @@ const navGroups = [
       { name: "My Suppliers", href: "/business/suppliers", icon: Users },
       { name: "Analytics", href: "/business/analytics", icon: BarChart3 },
       { name: "Business Profile", href: "/business/profile", icon: Store },
-    ],
-  },
-  {
-    label: "Account",
-    items: [
-      { name: "Settings", href: "/business/settings", icon: Settings },
     ],
   },
 ];
