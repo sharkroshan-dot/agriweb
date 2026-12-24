@@ -1,0 +1,475 @@
+/*
+ * AgriConnect final theme layer.
+ * Loaded after every page stylesheet so the theme tokens win over legacy
+ * page-level white backgrounds and hard-coded light text. Presentation only:
+ * no order, routing, validation, API, or permission behaviour is changed.
+ */
+
+:root {
+  --agri-ink: #0f172a;
+  --agri-muted: #64748b;
+  --agri-line: #e2e8f0;
+  --agri-surface: #ffffff;
+  --agri-canvas: #f8fafc;
+  --agri-page-ink: #0f172a;
+  --agri-page-muted: #64748b;
+  --agri-page-border: #e2e8f0;
+  --agri-page-surface: #ffffff;
+  --agri-page-canvas: #f8fafc;
+  --agri-page-focus: rgba(5, 150, 105, 0.22);
+}
+
+.dark {
+  color-scheme: dark;
+  --agri-ink: #e5edf7;
+  --agri-muted: #a8b8cc;
+  --agri-line: #34445a;
+  --agri-surface: #111c2d;
+  --agri-canvas: #0b1220;
+  --agri-page-ink: #e5edf7;
+  --agri-page-muted: #a8b8cc;
+  --agri-page-border: #34445a;
+  --agri-page-surface: #111c2d;
+  --agri-page-canvas: #0b1220;
+  --agri-page-focus: rgba(52, 211, 153, 0.28);
+}
+
+/* Role-specific accents remain identifiable; only their pale fills change. */
+.dark .role-customer,
+.dark .role-warehouse {
+  --agri-role-accent-soft: #12352f;
+}
+.dark .role-farmer {
+  --agri-role-accent-soft: #153629;
+}
+.dark .role-business,
+.dark .role-delivery {
+  --agri-role-accent-soft: #172d49;
+}
+.dark .role-admin {
+  --agri-role-accent-soft: #202b3b;
+}
+
+/* Every page inherits the same canvas and readable base text. */
+.dark html,
+.dark body {
+  background: #0b1220 !important;
+  color: #e5edf7 !important;
+}
+.dark .site-main,
+.dark .site-content {
+  color: var(--foreground);
+}
+.dark .role-workspace,
+.dark .agri-role-page,
+.dark .farmer-workspace,
+.dark .warehouse-workspace,
+.dark .cooperative-workspace,
+.dark .marketplace-hub-page {
+  color: var(--foreground) !important;
+}
+
+/* Shared cards, toolbars, sections, filters and form containers. */
+.dark .role-workspace :is(
+  .ui-card,
+  .ag-panel,
+  .ag-kpi,
+  [data-slot="card"],
+  .surface,
+  .form-section,
+  .page-toolbar,
+  .ag-toolbar,
+  .agri-page-toolbar,
+  .agri-page-form-section,
+  .agri-page-header,
+  .agri-page-section-content,
+  .empty-state,
+  .ag-empty-state,
+  .marketplace-mode-card,
+  .marketplace-product-card,
+  .customer-trust-strip,
+  .customer-trust-item,
+  .farmer-task-banner,
+  .business-task-banner,
+  .delivery-next-task,
+  .admin-action-banner
+) {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.dark .role-workspace :is(
+  .ui-card,
+  .ag-panel,
+  .ag-kpi,
+  [data-slot="card"],
+  .surface,
+  .form-section,
+  .page-toolbar,
+  .ag-toolbar,
+  .agri-page-toolbar,
+  .agri-page-form-section,
+  .empty-state,
+  .ag-empty-state,
+  .marketplace-mode-card,
+  .marketplace-product-card,
+  .customer-trust-item
+) {
+  background: var(--surface) !important;
+}
+
+.dark .role-workspace .agri-page-header {
+  background: linear-gradient(115deg, var(--surface-raised), var(--surface)) !important;
+  border-color: var(--border) !important;
+  border-inline-start-color: var(--agri-role-accent) !important;
+}
+
+.dark .role-workspace .agri-page-toolbar--bare {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.dark .role-workspace .agri-page-section,
+.dark .role-workspace .agri-page-section-content {
+  background: transparent;
+}
+
+.dark .role-workspace .customer-trust-strip {
+  background: linear-gradient(120deg, var(--surface-raised), var(--surface)) !important;
+}
+
+.dark .role-workspace .farmer-task-banner,
+.dark .role-workspace .delivery-next-task {
+  background: linear-gradient(120deg, #12352f, #142b2a) !important;
+  border-color: #24594b !important;
+}
+
+.dark .role-workspace .business-task-banner,
+.dark .role-workspace .admin-action-banner {
+  background: linear-gradient(120deg, #172d49, #142338) !important;
+  border-color: #345273 !important;
+}
+
+.dark .marketplace-hub-page .marketplace-hero {
+  background: linear-gradient(120deg, #12352f, #111c2d 60%, #142337) !important;
+  border-color: #24594b !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+}
+
+/* Titles, labels, descriptions and neutral text in role pages. */
+.dark .role-workspace :is(h1, h2, h3, h4, .page-title, .section-title, .ag-page-title, .ag-page-section-title, .agri-page-title, .agri-page-section-title, .ag-panel-title, .ag-kpi-value, .ag-empty-title) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace :is(
+  p,
+  .page-subtitle,
+  .ag-page-description,
+  .ag-page-description,
+  .ag-panel-description,
+  .ag-kpi-label,
+  .ag-kpi-hint,
+  .ag-page-meta,
+  .agri-page-description,
+  .agri-page-meta,
+  .agri-page-section-description,
+  .agri-page-form-section-header p,
+  .helper-text,
+  .ag-help,
+  .ag-muted-text
+) {
+  color: var(--muted-foreground);
+}
+.dark .role-workspace label,
+.dark .role-workspace .ag-label,
+.dark .role-workspace .field-label {
+  color: #d4deea !important;
+}
+.dark .role-workspace :is(
+  [class~="text-slate-950"],
+  [class~="text-slate-900"],
+  [class~="text-slate-800"],
+  [class~="text-gray-950"],
+  [class~="text-gray-900"],
+  [class~="text-gray-800"],
+  [class~="text-zinc-900"],
+  [class~="text-neutral-900"],
+  [class~="text-stone-900"]
+) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace :is(
+  [class~="text-slate-700"],
+  [class~="text-slate-600"],
+  [class~="text-slate-500"],
+  [class~="text-slate-400"],
+  [class~="text-gray-700"],
+  [class~="text-gray-600"],
+  [class~="text-gray-500"],
+  [class~="text-gray-400"],
+  [class~="text-zinc-700"],
+  [class~="text-zinc-600"],
+  [class~="text-neutral-700"],
+  [class~="text-neutral-600"],
+  [class~="text-stone-700"],
+  [class~="text-stone-600"]
+) {
+  color: var(--muted-foreground) !important;
+}
+
+/* Tables and operational grids remain readable without losing status colours. */
+.dark .role-workspace table,
+.dark .role-workspace .ag-table-wrap {
+  color: var(--foreground);
+  border-color: var(--border) !important;
+  background: var(--surface);
+}
+.dark .role-workspace table thead,
+.dark .role-workspace table thead tr,
+.dark .role-workspace table th,
+.dark .role-workspace .ag-table thead {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-workspace table td,
+.dark .role-workspace table tbody tr {
+  color: var(--foreground);
+  border-color: var(--border) !important;
+  background-color: transparent;
+}
+.dark .role-workspace table tbody tr:hover,
+.dark .role-workspace tbody tr:not([data-status]):hover {
+  background: #1b2a40 !important;
+}
+.dark .role-workspace table :is(small, span, p) {
+  color: inherit;
+}
+
+/* Inputs, selects, date controls, textareas, native options and placeholders. */
+.dark .role-workspace :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  textarea,
+  select,
+  [role="combobox"],
+  [data-slot="select-trigger"]
+) {
+  color: var(--input-foreground) !important;
+  background-color: var(--input) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .role-workspace :is(input, textarea, select)::placeholder {
+  color: #8193aa !important;
+  opacity: 1;
+}
+.dark .role-workspace option {
+  color: var(--foreground);
+  background: var(--surface);
+}
+.dark .role-workspace :is(input, textarea, select):disabled {
+  color: #9aabc0 !important;
+  background: #172337 !important;
+  border-color: var(--border) !important;
+}
+.dark .role-workspace :is(input, textarea, select):focus {
+  border-color: #34d399 !important;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.16) !important;
+}
+.dark .role-workspace input[type="checkbox"],
+.dark .role-workspace input[type="radio"] {
+  accent-color: #10b981;
+}
+
+/* Generic neutral utility colours used by older pages and custom cards. */
+.dark .role-workspace :is(
+  .bg-white,
+  .bg-slate-50,
+  .bg-gray-50,
+  .bg-zinc-50,
+  .bg-neutral-50,
+  .bg-stone-50
+) {
+  background-color: var(--surface) !important;
+}
+.dark .role-workspace :is(
+  .bg-slate-100,
+  .bg-slate-200,
+  .bg-gray-100,
+  .bg-gray-200,
+  .bg-zinc-100,
+  .bg-zinc-200,
+  .bg-neutral-100,
+  .bg-neutral-200,
+  .bg-stone-100,
+  .bg-stone-200
+) {
+  background-color: var(--surface-raised) !important;
+}
+.dark .role-workspace :is(
+  .border-slate-100,
+  .border-slate-200,
+  .border-slate-300,
+  .border-gray-100,
+  .border-gray-200,
+  .border-gray-300,
+  .border-zinc-100,
+  .border-zinc-200,
+  .border-neutral-200,
+  .border-stone-200
+) {
+  border-color: var(--border) !important;
+}
+
+/* Status panels retain their green, blue, amber, red and purple meanings. */
+.dark .role-workspace :is(.bg-emerald-50, .bg-emerald-100, .bg-green-50, .bg-green-100, .bg-teal-50, .bg-teal-100) {
+  background-color: var(--success-surface) !important;
+}
+.dark .role-workspace :is(.bg-blue-50, .bg-blue-100, .bg-sky-50, .bg-sky-100, .bg-indigo-50, .bg-indigo-100) {
+  background-color: var(--info-surface) !important;
+}
+.dark .role-workspace :is(.bg-amber-50, .bg-amber-100, .bg-yellow-50, .bg-yellow-100, .bg-orange-50, .bg-orange-100) {
+  background-color: var(--warning-surface) !important;
+}
+.dark .role-workspace :is(.bg-red-50, .bg-red-100, .bg-rose-50, .bg-rose-100) {
+  background-color: var(--danger-surface) !important;
+}
+.dark .role-workspace :is(.bg-purple-50, .bg-purple-100, .bg-violet-50, .bg-violet-100, .bg-fuchsia-50, .bg-fuchsia-100) {
+  background-color: var(--purple-surface) !important;
+}
+.dark .role-workspace :is(.text-emerald-700, .text-emerald-800, .text-green-700, .text-green-800, .text-teal-700, .text-teal-800) {
+  color: var(--success-foreground) !important;
+}
+.dark .role-workspace :is(.text-blue-700, .text-blue-800, .text-sky-700, .text-sky-800, .text-indigo-700, .text-indigo-800) {
+  color: var(--info-foreground) !important;
+}
+.dark .role-workspace :is(.text-amber-700, .text-amber-800, .text-yellow-700, .text-yellow-800, .text-orange-700, .text-orange-800) {
+  color: var(--warning-foreground) !important;
+}
+.dark .role-workspace :is(.text-red-700, .text-red-800, .text-rose-700, .text-rose-800) {
+  color: var(--danger-foreground) !important;
+}
+.dark .role-workspace :is(.text-purple-700, .text-purple-800, .text-violet-700, .text-violet-800) {
+  color: var(--purple-foreground) !important;
+}
+
+/* Replace legacy white gradients and page-specific pale gradient banners. */
+.dark .role-workspace [class*="from-white"],
+.dark .role-workspace [class*="via-white"],
+.dark .role-workspace [class*="to-white"] {
+  --tw-gradient-from: var(--surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: var(--surface-raised) var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--surface) var(--tw-gradient-to-position) !important;
+}
+.dark .role-workspace [class*="from-slate-50"],
+.dark .role-workspace [class*="via-slate-50"],
+.dark .role-workspace [class*="to-slate-50"] {
+  --tw-gradient-from: var(--surface-subtle) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: var(--surface-raised) var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--surface-subtle) var(--tw-gradient-to-position) !important;
+}
+.dark .role-workspace [class*="from-emerald-50"],
+.dark .role-workspace [class*="via-emerald-50"],
+.dark .role-workspace [class*="to-emerald-50"],
+.dark .role-workspace [class*="from-green-50"],
+.dark .role-workspace [class*="via-green-50"],
+.dark .role-workspace [class*="to-green-50"] {
+  --tw-gradient-from: var(--success-surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: #173d36 var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--success-surface) var(--tw-gradient-to-position) !important;
+}
+
+/* Shared role navigation, dropdowns, menus and dialogs. */
+.dark .role-sidebar,
+.dark .role-mobile-nav {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-sidebar nav a:not([aria-current="page"]),
+.dark .role-sidebar nav button {
+  color: var(--muted-foreground);
+}
+.dark .role-sidebar nav a[aria-current="page"],
+.dark .role-mobile-nav a[aria-current="page"] {
+  color: #ffffff !important;
+  background: linear-gradient(105deg, #087f5b, #09976a) !important;
+}
+.dark .role-sidebar nav a:not([aria-current="page"]):hover,
+.dark .role-sidebar nav button:hover,
+.dark .role-mobile-nav a:not([aria-current="page"]):hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+}
+.dark .role-workspace [role="dialog"],
+.dark .role-workspace [role="alertdialog"],
+.dark .role-workspace [role="menu"],
+.dark .role-workspace [role="listbox"],
+.dark .role-workspace [data-radix-popper-content-wrapper] > *,
+.dark .role-workspace [data-slot="popover-content"],
+.dark .role-workspace [data-slot="dropdown-menu-content"] {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-workspace [role="dialog"] :is(h1, h2, h3),
+.dark .role-workspace [role="alertdialog"] :is(h1, h2, h3) {
+  color: #f1f5f9 !important;
+}
+
+/* Keep the existing white global brand header, with crisp borders and text. */
+.dark .agri-site-header {
+  color: #0f172a !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  border-color: #e2e8f0 !important;
+}
+.dark .agri-site-header :is(.agri-header-navigation, .agri-header-nav-link) {
+  color: #334155 !important;
+}
+.dark .agri-site-header .agri-header-nav-link.is-active {
+  color: #ffffff !important;
+}
+
+/* Warehouse and cooperative custom workspaces share the same token values. */
+.dark .warehouse-workspace,
+.dark .cooperative-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  color: var(--foreground) !important;
+}
+.dark .warehouse-workspace :is(.coop-stage-card, .coop-chat-card),
+.dark .cooperative-workspace :is(.coop-stage-card, .coop-chat-card, .coop-quick-action) {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace :is(.coop-stage-card, .coop-chat-card) :is(h1, h2, h3, p, span),
+.dark .cooperative-workspace :is(.coop-stage-card, .coop-chat-card, .coop-quick-action) :is(h1, h2, h3, p, span) {
+  color: inherit;
+}
+.dark .warehouse-page-header-icon {
+  background: var(--success-surface) !important;
+  border-color: var(--border) !important;
+}
+
+/* Scrollbars, separators and keyboard focus. */
+.dark .role-workspace hr,
+.dark .role-workspace [role="separator"] {
+  border-color: var(--border) !important;
+  background-color: var(--border);
+}
+.dark :focus-visible {
+  outline-color: #34d399;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #45566e;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+/* Preserve logo, chart-series and intentional semantic button colours. */
+.dark .role-workspace svg[aria-hidden="true"] {
+  flex-shrink: 0;
+}
