@@ -99,7 +99,7 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
     
     return profile
 
-@router.put("/me", response_model=UserResponse)
+@router.put("/me", response_model=dict)
 async def update_my_profile(
     update_data: UserUpdate,
     current_user: dict = Depends(get_current_user)
@@ -123,6 +123,7 @@ async def update_my_profile(
             detail="User not found"
         )
 
+    phone_update_skipped = False
     if update_data.phone:
         requested_phone = normalize_phone_number(update_data.phone)
         stored_phone = ""
@@ -143,12 +144,21 @@ async def update_my_profile(
                 requested_phone, user_id
             )
             if existing_user:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="This phone number belongs to another account. Keep your current number or enter a different number."
-                )
-            # Persist the canonical phone format only when the customer changes it.
-            update_data.phone = requested_phone
+                # Do not let a phone-number conflict prevent independent profile
+                # fields (name/avatar) from being saved. If the user submitted
+                # only this conflicting phone number, return a clear validation error.
+                other_updates = update_data.dict(exclude_unset=True)
+                other_updates.pop("phone", None)
+                if not other_updates:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="This phone number belongs to another account. Your other profile details were not changed."
+                    )
+                update_data = UserUpdate(**other_updates)
+                phone_update_skipped = True
+            else:
+                # Persist the canonical phone format only when it is genuinely new.
+                update_data.phone = requested_phone
 
     updated_user = await UserService.update_user(user_id, update_data)
     if not updated_user:
@@ -157,7 +167,13 @@ async def update_my_profile(
             detail="User not found"
         )
     
-    return _serialize_user_response(updated_user, current_user)
+    response_payload = _serialize_user_response(updated_user, current_user)
+    if phone_update_skipped:
+        response_payload["warning"] = (
+            "Your other profile details were saved, but the phone number was not changed "
+            "because another account already uses it."
+        )
+    return response_payload
 
 @router.post("/me/change-password")
 async def change_password(
