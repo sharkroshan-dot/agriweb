@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { useSession } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api/client";
-import { AppLanguage, translateUiText } from "../../lib/i18n/translations";
+import { translateUiText, type AppLanguage } from "../../lib/i18n/translations";
 
 type LanguageContextValue = {
   language: AppLanguage;
@@ -18,8 +18,6 @@ const LanguageContext = createContext<LanguageContextValue>({
 
 const isAppLanguage = (value: unknown): value is AppLanguage =>
   value === "en" || value === "ta" || value === "hi";
-
-const TEXT_NODE_SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT", "CODE", "PRE"]);
 
 type OriginalValue = { source: string; applied: string };
 const textOriginals = new WeakMap<Text, OriginalValue>();
