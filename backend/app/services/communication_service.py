@@ -106,11 +106,15 @@ class CommunicationService:
                     "deliveryTracking": False,
                     "duplicateSuppressed": True,
                 }
-            sent = await NotificationService.send_whatsapp(normalized_phone, message.strip())
+            provider_result = await NotificationService.send_whatsapp_result(normalized_phone, message.strip())
+            sent = bool(provider_result.get("accepted"))
             final_status = "provider_accepted" if sent else "failed"
             await communication_repository.set_send_result(str(record["_id"]), final_status)
             if not sent:
-                raise CommunicationError("Meta WhatsApp Cloud API did not accept the message. Check credentials, approved template, recipient opt-in and backend logs.")
+                provider_message = str(provider_result.get("error") or "Meta rejected the request")[:300]
+                provider_code = provider_result.get("code")
+                suffix = f" (code {provider_code})" if provider_code is not None else ""
+                raise CommunicationError("Meta WhatsApp rejected the message: " + provider_message + suffix)
             updated = await communication_repository.get_by_id(str(record["_id"]))
             return {
                 "communication": CommunicationService._safe_record(updated or {**record, "status": final_status}),
