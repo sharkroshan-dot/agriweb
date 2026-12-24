@@ -89,10 +89,18 @@ export default function CustomerSettingsPage() {
   const accessToken = (session as any)?.accessToken as string | undefined;
   const { theme, setTheme } = useTheme();
   const [notifications, setNotifications] = useState<Record<string, boolean>>(initialNotifications);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  const [savingWhatsappConsent, setSavingWhatsappConsent] = useState(false);
   const [language, setLanguage] = useState("en");
   const [saving, setSaving] = useState(false);
   const [pwFields, setPwFields] = useState({ current: "", next: "", confirm: "" });
   const [changingPassword, setChangingPassword] = useState(false);
+
+  const { data: customerProfileData } = useQuery({
+    queryKey: ["customer-whatsapp-consent"],
+    queryFn: () => api.get("/users/me"),
+    enabled: Boolean(accessToken),
+  });
 
   const { data: settingsData, isLoading } = useQuery({
     queryKey: ["mySettings"],
@@ -107,6 +115,12 @@ export default function CustomerSettingsPage() {
       document.documentElement.lang = storedLanguage;
     }
   }, []);
+
+  useEffect(() => {
+    const profilePayload = customerProfileData?.data ?? customerProfileData ?? {};
+    const profileUser = profilePayload?.user ?? profilePayload?.profile ?? profilePayload;
+    setWhatsappOptIn(profileUser?.whatsappOptIn === true);
+  }, [customerProfileData]);
 
   useEffect(() => {
     const saved = settingsData?.data;
@@ -190,6 +204,19 @@ export default function CustomerSettingsPage() {
       toast.error(err?.message || "Failed to save settings");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveWhatsappConsent = async (checked: boolean) => {
+    setSavingWhatsappConsent(true);
+    try {
+      await api.put("/users/me/whatsapp-consent", { whatsappOptIn: checked });
+      setWhatsappOptIn(checked);
+      toast.success(checked ? "WhatsApp updates enabled" : "WhatsApp updates disabled");
+    } catch (err: any) {
+      toast.error(err?.message || "Could not save WhatsApp preference");
+    } finally {
+      setSavingWhatsappConsent(false);
     }
   };
 
@@ -280,6 +307,18 @@ export default function CustomerSettingsPage() {
                 <div className="min-w-0"><p className="text-sm font-bold text-slate-900">{t(label)}</p><p className="text-xs text-slate-600">{t(description)}</p></div>
               </div>
             ))}
+            <div className="mt-3 flex items-center gap-3 rounded-xl border border-emerald-100 bg-emerald-50/50 p-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"><Smartphone className="h-5 w-5" /></div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-slate-900">WhatsApp Updates</p>
+                <p className="text-xs leading-5 text-slate-600">Allow AgriConnect to send order confirmations and important delivery updates to your registered phone number. You can turn this off anytime.</p>
+                <p className="mt-1 text-[11px] text-slate-500">Your consent is saved to your customer account. Messages are sent only when WhatsApp Cloud API is configured.</p>
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                <SettingsToggle checked={whatsappOptIn} onChange={saveWhatsappConsent} label="Allow WhatsApp updates" />
+                <span className="text-[10px] font-semibold text-slate-500">{savingWhatsappConsent ? "Saving…" : whatsappOptIn ? "Enabled" : "Off"}</span>
+              </div>
+            </div>
           </section>
 
           <section id="preferences" className={panelClass + " scroll-mt-5 p-4"}>
