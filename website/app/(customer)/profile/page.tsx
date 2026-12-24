@@ -20,7 +20,7 @@ function getField(obj: any, ...keys: string[]) {
 }
 
 function comparablePhone(value: string) {
-  const digits = String(value || "").replace(/\\D/g, "");
+  const digits = String(value || "").replace(/[^\d]/g, "");
   if (!digits) return "";
   // Treat a local 10-digit Indian number and its +91 form as the same number.
   return digits.length === 10 ? "91" + digits : digits;
@@ -121,6 +121,7 @@ export default function CustomerProfilePage() {
       const url = newAvatarUrl || avatarUrl || getField(user, "avatar_url", "avatarUrl");
       updateSession({ image: url });
       if (url) window.dispatchEvent(new CustomEvent("avatar-updated", { detail: url }));
+      await refetch();
       setEditing(false);
       setMessage({ type: "success", text: "Profile saved" });
     } catch (err: any) {
