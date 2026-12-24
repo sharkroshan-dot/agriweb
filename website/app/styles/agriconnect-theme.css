@@ -473,3 +473,78 @@
 .dark .role-workspace svg[aria-hidden="true"] {
   flex-shrink: 0;
 }
+
+
+/* Wrapper aliases used by older and newer role routes. */
+.dark .agri-role-page,
+.dark .farmer-workspace,
+.dark .warehouse-workspace,
+.dark .cooperative-workspace,
+.dark .marketplace-hub-page {
+  color: var(--foreground) !important;
+}
+.dark .agri-role-page :is(
+  .ui-card, .ag-panel, .ag-kpi, [data-slot="card"], .surface,
+  .form-section, .page-toolbar, .ag-toolbar, .agri-page-toolbar,
+  .agri-page-form-section, .empty-state, .ag-empty-state
+),
+.dark .farmer-workspace :is(.surface, .form-section, .page-toolbar, .empty-state),
+.dark .warehouse-workspace :is(.surface, .form-section, .page-toolbar, .empty-state),
+.dark .cooperative-workspace :is(.surface, .form-section, .page-toolbar, .empty-state) {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-role-page :is(h1, h2, h3, h4, .page-title, .section-title, .ag-page-title, .agri-page-title) {
+  color: #f1f5f9 !important;
+}
+.dark .agri-role-page :is(p, label, small, .page-subtitle, .ag-page-description, .agri-page-description, .helper-text, .ag-help, .ag-muted-text) {
+  color: var(--muted-foreground);
+}
+.dark .agri-role-page :is(
+  .text-slate-950, .text-slate-900, .text-slate-800,
+  .text-gray-950, .text-gray-900, .text-gray-800,
+  .text-zinc-900, .text-neutral-900, .text-stone-900
+) {
+  color: #f1f5f9 !important;
+}
+.dark .agri-role-page :is(
+  .text-slate-700, .text-slate-600, .text-slate-500, .text-slate-400,
+  .text-gray-700, .text-gray-600, .text-gray-500, .text-gray-400,
+  .text-zinc-700, .text-zinc-600, .text-neutral-700, .text-neutral-600
+) {
+  color: var(--muted-foreground) !important;
+}
+.dark .agri-role-page :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select, textarea
+) {
+  color: var(--input-foreground) !important;
+  background: var(--input) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .agri-role-page table,
+.dark .farmer-workspace table {
+  color: var(--foreground);
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-role-page :is(th, thead, thead tr) {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-role-page tbody tr,
+.dark .agri-role-page td {
+  color: var(--foreground);
+  border-color: var(--border) !important;
+}
+.dark .farmer-workspace table th {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .farmer-workspace table td {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
