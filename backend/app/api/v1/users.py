@@ -114,8 +114,7 @@ async def update_my_profile(
     """
     user_id = str(current_user["_id"])
 
-    # Compare against the persisted user record, not just the token dependency
-    # snapshot. This also handles legacy phone formatting and stale auth data.
+    # Always compare the requested phone against the persisted value for this user.
     stored_user = await UserService.get_user_by_id(user_id)
     if not stored_user:
         raise HTTPException(
@@ -123,7 +122,7 @@ async def update_my_profile(
             detail="User not found"
         )
 
-    update_data_extra = {}
+    phone_updated = False
     if update_data.phone:
         requested_phone = normalize_phone_number(update_data.phone)
         stored_phone = ""
@@ -133,13 +132,7 @@ async def update_my_profile(
             except ValueError:
                 stored_phone = str(stored_user.get("phone") or "").strip()
 
-        if requested_phone == stored_phone:
-            # The customer retained their own number. Do not write the phone
-            # field again or let a legacy duplicate block unrelated profile edits.
-            safe_payload = update_data.dict(exclude_unset=True)
-            safe_payload.pop("phone", None)
-            update_data = UserUpdate(**safe_payload)
-        else:
+        if requested_phone != stored_phone:
             existing_user = await UserService.get_user_by_phone_excluding_user(
                 requested_phone, user_id
             )
@@ -148,33 +141,41 @@ async def update_my_profile(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="This phone number is already assigned to another account. Enter a different number that you own."
                 )
-            # Save a canonical international format only after the duplicate check passes.
             update_data.phone = requested_phone
-            # The new number must be verified again; verification of the old
-            # phone must never carry over to a replacement number.
-            update_data_extra = {"phoneVerified": False, "phoneVerifiedAt": None}
+            phone_updated = True
         else:
-            update_data_extra = {}
+            # Same number with different spaces/country-code formatting:
+            # leave the persisted canonical value untouched.
+            safe_payload = update_data.dict(exclude_unset=True)
+            safe_payload.pop("phone", None)
+            update_data = UserUpdate(**safe_payload)
 
     try:
         updated_user = await UserService.update_user(user_id, update_data)
-        if update_data_extra:
-            updated_user = await UserService.update_user(
-                user_id, UserUpdate(**update_data_extra)
-            )
     except ValueError as exc:
+        # A unique index may still reject a concurrent update after the
+        # pre-check. Return a clear conflict, never a false success.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc)
         ) from exc
+
     if not updated_user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
+            detail="User not found or no update could be saved"
         )
-    
-    response_payload = _serialize_user_response(updated_user, current_user)
-    response_payload["phone_updated"] = bool(update_data_extra)
+
+    # Read the latest persisted document so the response is authoritative.
+    persisted_user = await UserService.get_user_by_id(user_id)
+    if not persisted_user:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Profile was updated but could not be reloaded"
+        )
+
+    response_payload = _serialize_user_response(persisted_user, current_user)
+    response_payload["phone_updated"] = phone_updated
     return response_payload
 
 @router.post("/me/change-password")
