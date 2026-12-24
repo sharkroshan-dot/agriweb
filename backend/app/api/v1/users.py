@@ -106,6 +106,25 @@ async def update_my_profile(
     
     return updated_user
 
+@router.get("/me/whatsapp-consent")
+async def get_my_whatsapp_consent(
+    current_user: dict = Depends(get_current_user)
+):
+    """Read WhatsApp consent directly from the authenticated customer record."""
+    if (current_user.get("role") or "").lower() != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="WhatsApp customer consent is only available for customer accounts",
+        )
+    user = await user_repository.get_by_id(str(current_user["_id"]))
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return {
+        "success": True,
+        "data": {"whatsappOptIn": user.get("whatsappOptIn") is True},
+    }
+
+
 @router.put("/me/whatsapp-consent")
 async def update_my_whatsapp_consent(
     payload: dict,
