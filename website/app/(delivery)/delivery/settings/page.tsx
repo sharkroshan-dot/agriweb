@@ -9,7 +9,7 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Select, SelectContent, SelectItem } from "../../../components/ui/select";
 import { Badge } from "../../../components/ui/badge";
-import { Bike, Camera, CheckCircle2, Clock, FileText, Loader2, RotateCcw, Save, UploadCloud, Wallet, XCircle } from "lucide-react";
+import { Bike, Camera, CheckCircle2, Clock, FileText, Loader2, RotateCcw, Save, UploadCloud, Wallet } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 import { useRef } from "react";
@@ -299,7 +299,7 @@ export default function DeliverySettingsPage() {
   })();
 
   return (
-    <div className="delivery-settings-page space-y-5">
+    <div className="delivery-settings-page">
       <header className="delivery-settings-banner relative isolate flex min-h-[116px] items-center overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-[#effbe9] via-[#e9f8df] to-[#d5efc2] px-5 py-5 shadow-sm sm:px-7">
         <div aria-hidden="true" className="delivery-settings-banner-art pointer-events-none absolute inset-y-0 right-0 w-1/2 bg-gradient-to-l from-emerald-300/30 to-transparent">
           <div className="delivery-settings-banner-orbit absolute -right-8 -top-12 h-48 w-48 rounded-full border-[18px] border-emerald-500/20"/>
