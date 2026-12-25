@@ -169,7 +169,7 @@ export default function DeliveryProfilePage() {
   const totalEarnings = Number(earnings.totalEarnings ?? stats.totalEarnings ?? profile.totalEarnings ?? partner.totalEarnings ?? 0);
   const averageRating = Number(stats.averageRating ?? profile.rating ?? partner.rating ?? 0);
   const onTimeRate = Number(stats.onTimeDelivery ?? profile.onTimeDelivery ?? partner.onTimeDelivery ?? 0);
-  const partnerId = profile.id || profile.partnerId || partner.id || partner._id || "Not available";
+  const partnerDisplayId = String(profile.displayId || partner.displayId || "").trim();
   const joinedDate = partner.joinedDate || partner.createdAt || partner.created_at || "";
 
   useEffect(() => {
@@ -360,7 +360,7 @@ export default function DeliveryProfilePage() {
               <Badge className={isAvailable ? "border-emerald-200 bg-emerald-100 text-emerald-900" : "border-slate-300 bg-slate-200 text-slate-800"}>
                 {isAvailable ? "Available for deliveries" : "Currently offline"}
               </Badge>
-              <Badge className="border-white/25 bg-white/10 text-white">Partner ID: {String(partnerId)}</Badge>
+              <Badge className="border-white/25 bg-white/10 text-white">Delivery Partner ID: {partnerDisplayId || "Not assigned"}</Badge>
             </div>
           </div>
           <Button asChild variant="secondary" className="shrink-0">
