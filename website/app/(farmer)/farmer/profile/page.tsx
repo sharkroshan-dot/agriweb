@@ -150,7 +150,7 @@ export default function FarmerProfilePage() {
     if (form.profileImage.startsWith("/uploads/")) {
       const base = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000")
         .replace(/\/api\/v1\/?$/, "")
-        .replace(/\\/$/, "");
+        .replace(/\/$/, "");
       return `${base}${form.profileImage}`;
     }
     return form.profileImage;
