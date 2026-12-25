@@ -691,6 +691,10 @@ async def get_my_delivery_profile(current_user: dict = Depends(get_current_user)
         )
     profile["id"] = partner_id
     profile["partnerId"] = partner_id
+    display_id = await delivery_repository.ensure_display_id(partner_id)
+    if not display_id:
+        raise HTTPException(status_code=500, detail="Could not assign a delivery partner display ID")
+    profile["displayId"] = display_id
     # Normalize legacy MongoDB profile documents before response validation.
     # Older records store userId as ObjectId and createdAt instead of joinedDate.
     if profile.get("userId") is not None:
@@ -1080,6 +1084,10 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
         email = user.get("email") or ""
         phone = user.get("phone") or ""
 
+    display_id = await delivery_repository.ensure_display_id(partner_id)
+    if not display_id:
+        raise HTTPException(status_code=500, detail="Could not assign a delivery partner display ID")
+
     stats = await delivery_repository.get_partner_stats(partner_id)
     driving_license = profile.get("drivingLicense") or {}
     driving_license_status = str(driving_license.get("status") or "not_submitted")
@@ -1089,6 +1097,7 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
         "data": {
             "id": partner_id,
             "partnerId": partner_id,
+            "displayId": display_id,
             "name": name,
             "email": email,
             "phone": phone,
