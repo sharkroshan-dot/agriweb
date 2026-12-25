@@ -347,7 +347,7 @@ export default function FarmerProfilePage() {
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(300px,.9fr)]">
         <div className="min-w-0 space-y-4">
           <Card className="farmer-profile-details-card w-full overflow-hidden rounded-2xl border-slate-200 shadow-sm">
-            <CardHeader className="border-b border-emerald-100 bg-emerald-50/60 pb-4">
+            <CardHeader className="farmer-profile-details-header border-b border-emerald-100 bg-emerald-50/60 pb-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <CardTitle className="flex items-center gap-2 text-slate-900">
