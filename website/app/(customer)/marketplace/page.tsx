@@ -122,15 +122,15 @@ function MarketplaceInner() {
   </div>;
 
   return <div className="space-y-4 px-4 py-5 md:px-5 md:py-6">
-    <header className="flex items-center gap-3"><div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700"><Store className="h-6 w-6"/></div><div><h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Marketplace</h1><p className="text-sm text-slate-600">Discover fresh products from local farmers near you, across your state and from all over India.</p></div></header>
+    <header className="customer-marketplace-heading flex items-center gap-3"><div className="customer-marketplace-heading-icon flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700"><Store className="h-6 w-6"/></div><div><h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Marketplace</h1><p className="text-sm text-slate-600">Discover fresh products from local farmers near you, across your state and from all over India.</p></div></header>
 
-    <section className="relative isolate min-h-[165px] overflow-hidden rounded-2xl border border-emerald-100 bg-cover bg-center shadow-sm md:min-h-[185px]" style={{backgroundImage:"linear-gradient(90deg, rgba(248,252,222,.98) 0%, rgba(238,250,220,.94) 38%, rgba(231,247,224,.45) 62%, rgba(231,247,224,.08) 100%), url('https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1800&q=85')"}}>
-      <div className="absolute inset-0 bg-gradient-to-r from-lime-100/35 via-transparent to-emerald-900/5" aria-hidden="true"/>
+    <section className="customer-marketplace-hero relative isolate min-h-[165px] overflow-hidden rounded-2xl border border-emerald-100 bg-cover bg-center shadow-sm md:min-h-[185px]" style={{backgroundImage:"linear-gradient(90deg, rgba(248,252,222,.98) 0%, rgba(238,250,220,.94) 38%, rgba(231,247,224,.45) 62%, rgba(231,247,224,.08) 100%), url('https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1800&q=85')"}}>
+      <div className="customer-marketplace-hero-tint absolute inset-0 bg-gradient-to-r from-lime-100/35 via-transparent to-emerald-900/5" aria-hidden="true"/>
       <div className="relative z-10 flex min-h-[165px] items-center px-5 py-5 md:min-h-[185px] md:px-9">
-        <div className="max-w-[58%] md:max-w-[62%]">
-          <p className="mb-2 text-[10px] font-extrabold uppercase tracking-[0.22em] text-emerald-800">Fresh Daily · Farm to Home</p>
-          <h2 className="text-2xl font-black leading-tight tracking-tight text-slate-950 md:text-3xl">Fresh from<br className="hidden sm:block"/> Local Farmers to Your Home</h2>
-          <p className="mt-2 text-xs font-bold text-slate-800 md:text-sm">Fresh Produce <span className="mx-2 text-emerald-700">|</span> Verified Farmers <span className="mx-2 text-emerald-700">|</span> Safe &amp; Traceable</p>
+        <div className="customer-marketplace-hero-content max-w-[58%] md:max-w-[62%]">
+          <p className="customer-marketplace-hero-eyebrow mb-2 text-[10px] font-extrabold uppercase tracking-[0.22em] text-emerald-800">Fresh Daily · Farm to Home</p>
+          <h2 className="customer-marketplace-hero-title text-2xl font-black leading-tight tracking-tight text-slate-950 md:text-3xl">Fresh from<br className="hidden sm:block"/> Local Farmers to Your Home</h2>
+          <p className="customer-marketplace-hero-description mt-2 text-xs font-bold text-slate-800 md:text-sm">Fresh Produce <span className="mx-2 text-emerald-700">|</span> Verified Farmers <span className="mx-2 text-emerald-700">|</span> Safe &amp; Traceable</p>
           <a href="/nearby" className="mt-3 inline-flex items-center rounded-full bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-md transition hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2">Shop Fresh Now <span className="ml-2">→</span></a>
         </div>
         <div className="pointer-events-none absolute inset-y-0 right-0 hidden w-[43%] items-end justify-end md:flex" aria-hidden="true">
