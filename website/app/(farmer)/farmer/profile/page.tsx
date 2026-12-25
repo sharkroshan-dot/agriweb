@@ -216,7 +216,8 @@ export default function FarmerProfilePage() {
       const imageUrl = response?.data?.url;
       if (!imageUrl) throw new Error("The upload did not return an image URL.");
       updateField("profileImage", imageUrl);
-      toast.success("Photo uploaded. Save your profile to apply it.");
+      setEditing(true);
+      toast.success("Photo uploaded. Save Profile to apply it.");
     } catch (error: any) {
       toast.error(error?.message || "Unable to upload your profile photo.");
     } finally {
@@ -438,7 +439,7 @@ export default function FarmerProfilePage() {
                 ) : null}
               </div>
 
-              <div className="farmer-profile-photo-panel mx-auto flex w-full max-w-[300px] flex-col items-center justify-center self-start rounded-xl border border-emerald-200 bg-emerald-50/60 p-5 text-center">
+              <div className="farmer-profile-photo-panel mx-auto flex aspect-square w-full max-w-[300px] flex-col items-center justify-center self-center rounded-xl border border-emerald-200 bg-emerald-50/60 p-5 text-center">
                 <p className="mb-3 text-sm font-semibold text-slate-800">Profile Photo</p>
                 <div className="mb-3 flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-2 border-emerald-600 bg-emerald-100 text-3xl font-bold text-emerald-700 shadow-sm">
                   {profilePhotoUrl
@@ -446,22 +447,22 @@ export default function FarmerProfilePage() {
                     : (displayName || "F").trim().charAt(0).toUpperCase()}
                 </div>
                 <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoSelect} />
-                {editing ? (
-                  <>
-                    <Button type="button" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()} className="h-9 rounded-lg border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
-                      {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
-                      {uploading ? "Uploading..." : profilePhotoUrl ? "Change Photo" : "Upload Photo"}
-                    </Button>
-                    {profilePhotoUrl ? (
-                      <button type="button" onClick={() => updateField("profileImage", "")} className="mt-2 text-xs font-medium text-rose-600 hover:underline">
-                        Remove photo
-                      </button>
-                    ) : null}
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-500">Select Edit Profile to change your photo.</p>
-                )}
-                <p className="mt-3 text-[11px] text-slate-500">PNG, JPG or WebP. Maximum file size: 5 MB.</p>
+                <Button type="button" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()} className="h-9 rounded-lg border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
+                  {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
+                  {uploading ? "Uploading..." : profilePhotoUrl ? "Change Photo" : "Upload Photo"}
+                </Button>
+                {profilePhotoUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateField("profileImage", "");
+                      setEditing(true);
+                    }}
+                    className="mt-2 text-xs font-medium text-rose-600 hover:underline"
+                  >
+                    Remove photo
+                  </button>
+                ) : null}
               </div>
             </CardContent>
           </Card>
