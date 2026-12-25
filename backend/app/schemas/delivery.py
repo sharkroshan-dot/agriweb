@@ -69,6 +69,7 @@ class DeliveryPartnerUpdate(BaseModel):
 class DeliveryPartnerResponse(DeliveryPartnerBase):
     id: str
     partnerId: Optional[str] = None
+    displayId: Optional[str] = None
     userId: str
     isAvailable: bool
     status: DeliveryPartnerStatus
