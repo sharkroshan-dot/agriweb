@@ -1755,3 +1755,38 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
   background: #1b2a40 !important;
   border-color: #34d399 !important;
 }
+
+
+/* Farmer AI Farm Assistant heading banner: retain its exact layout and
+   typography while translating the pale Light Theme surfaces to dark tokens. */
+.dark .role-workspace .farmer-ai-assistant-heading {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading > div > div > p:first-child {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading > div > div > p:last-child {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full {
+  background: #142136 !important;
+  color: #dbe5f1 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full.border-emerald-200 {
+  border-color: #24594b !important;
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full.border-blue-200 {
+  border-color: #345273 !important;
+  color: #93c5fd !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full.border-violet-200 {
+  border-color: #594477 !important;
+  color: #d8b4fe !important;
+}
