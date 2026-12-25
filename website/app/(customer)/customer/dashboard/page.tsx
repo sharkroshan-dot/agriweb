@@ -13,6 +13,7 @@ import {
 import { Card, CardContent } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
+import { CustomerPageHeader } from "../../../components/customer/customer-page-header";
 import { ProductCard } from "../../../components/customer/product-card";
 import { formatPrice } from "../../../lib/utils";
 import { api } from "../../../lib/api/client";
@@ -126,24 +127,29 @@ export default function CustomerDashboardPage() {
 
   return (
     <div className="space-y-4 bg-slate-50/70 p-3 sm:p-5 lg:p-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">Good morning, <span className="text-emerald-700">{userName}</span> <span aria-hidden="true">👋</span></h2>
-          <p className="mt-1 text-sm text-slate-600">Fresh, safe and local farm products delivered to your home.</p>
-        </div>
-        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 shadow-sm"><CalendarDays className="h-4 w-4 text-emerald-700" />{dateLabel}</div>
-      </div>
+      <CustomerPageHeader
+        className="customer-dashboard-page-header"
+        eyebrow="Customer dashboard"
+        title={`Good morning, ${userName} 👋`}
+        description="Fresh, safe and local farm products delivered to your home."
+        actions={
+          <div className="customer-dashboard-date">
+            <CalendarDays className="h-4 w-4" />
+            {dateLabel}
+          </div>
+        }
+      />
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-4">
-          <section className="relative isolate min-h-[178px] overflow-hidden rounded-2xl border border-emerald-100 bg-[#f1f9df] p-5 shadow-sm sm:min-h-[190px] sm:p-6">
-            <div className="absolute inset-0 -z-20 bg-[linear-gradient(90deg,#f2f9df_0%,rgba(242,249,223,.98)_30%,rgba(242,249,223,.88)_43%,rgba(242,249,223,.08)_68%,rgba(242,249,223,0)_100%)]" />
-            <div className="absolute inset-y-0 right-0 -z-30 w-[62%] bg-cover bg-[center_54%]" style={{backgroundImage:"url('https://lafermedeyoyo.com/_assets/media/0987b14bc5fbc68bbfe655b88e86bd90.jpg')"}} />
-            <div className="absolute inset-y-0 right-0 -z-10 w-[66%] bg-gradient-to-l from-transparent via-lime-100/5 to-[#f2f9df]" />
-            <div className="relative z-10 max-w-[68%]">
-              <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-700">Fresh daily · Farm to home</p>
-              <h2 className="max-w-lg text-2xl font-extrabold leading-tight text-slate-950 sm:text-3xl">Fresh from local farmers to your home</h2>
-              <p className="mt-2 text-xs font-semibold text-slate-700 sm:text-sm">Fresh Produce <span className="mx-1.5 text-emerald-600">|</span> Verified Farmers <span className="mx-1.5 text-emerald-600">|</span> Safe & Traceable</p>
+          <section className="customer-dashboard-hero relative isolate min-h-[178px] overflow-hidden rounded-2xl border border-emerald-100 bg-[#f1f9df] p-5 shadow-sm sm:min-h-[190px] sm:p-6">
+            <div className="customer-dashboard-hero-base absolute inset-0 -z-20 bg-[linear-gradient(90deg,#f2f9df_0%,rgba(242,249,223,.98)_30%,rgba(242,249,223,.88)_43%,rgba(242,249,223,.08)_68%,rgba(242,249,223,0)_100%)]" />
+            <div className="customer-dashboard-hero-image absolute inset-y-0 right-0 -z-30 w-[62%] bg-cover bg-[center_54%]" style={{backgroundImage:"url('https://lafermedeyoyo.com/_assets/media/0987b14bc5fbc68bbfe655b88e86bd90.jpg')"}} />
+            <div className="customer-dashboard-hero-photo-fade absolute inset-y-0 right-0 -z-10 w-[66%] bg-gradient-to-l from-transparent via-lime-100/5 to-[#f2f9df]" />
+            <div className="customer-dashboard-hero-content relative z-10 max-w-[68%]">
+              <p className="customer-dashboard-hero-eyebrow mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-700">Fresh daily · Farm to home</p>
+              <h2 className="customer-dashboard-hero-title max-w-lg text-2xl font-extrabold leading-tight text-slate-950 sm:text-3xl">Fresh from local farmers to your home</h2>
+              <p className="customer-dashboard-hero-description mt-2 text-xs font-semibold text-slate-700 sm:text-sm">Fresh Produce <span className="mx-1.5 text-emerald-600">|</span> Verified Farmers <span className="mx-1.5 text-emerald-600">|</span> Safe & Traceable</p>
               <Button asChild size="sm" className="mt-3 rounded-full bg-emerald-700 px-5 font-semibold hover:bg-emerald-800"><Link href="/marketplace">Shop Now <ArrowRight className="ml-1.5 h-3.5 w-3.5" /></Link></Button>
             </div>
           </section>
