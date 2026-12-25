@@ -112,6 +112,7 @@ class MongoDB:
         await cls.db.products.create_index([("location", "2dsphere")])
         await cls.db.orders.create_index([("deliveryAddress.location", "2dsphere")])
         await cls.db.delivery_profiles.create_index([("currentLocation", "2dsphere")])
+        await cls.db.delivery_profiles.create_index("displayId", unique=True, sparse=True, name="delivery_partner_display_id_unique")
         await cls.db.delivery_jobs.create_index([("pickupLocation", "2dsphere")])
         await cls.db.delivery_jobs.create_index([("status", 1), ("expiresAt", 1)])
         try:

@@ -5,7 +5,11 @@ import json
 import logging
 
 from app.api.v1.auth import get_current_user
-from app.services.inventory_service import inventory_service, active_stock_connections
+from app.services.inventory_service import (
+    inventory_service,
+    active_stock_connections,
+    active_stock_feed_connections,
+)
 from app.schemas.inventory import (
     ReserveRequest,
     ReserveResponse,
@@ -16,6 +20,7 @@ from app.schemas.inventory import (
     StockResponse,
     FarmerStockSummary,
     InventoryAnalytics,
+    BulkStockCheckRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,6 +101,30 @@ async def get_product_stock(product_id: str):
     return stock
 
 
+@router.post("/stock/bulk")
+async def get_bulk_product_stock(data: BulkStockCheckRequest):
+    """Return live availability for cart/checkout lines, including variants."""
+    results = []
+    for item in data.items:
+        stock = await inventory_service.get_stock(item.productId, item.variantId)
+        found = stock is not None
+        results.append({
+            "productId": item.productId,
+            "variantId": item.variantId,
+            "requestedQuantity": item.quantity,
+            "found": found,
+            "totalQuantity": stock.total_stock if stock else 0,
+            "reservedQuantity": stock.reserved_stock if stock else 0,
+            "soldQuantity": stock.sold_stock if stock else 0,
+            "availableQuantity": stock.available_stock if stock else 0,
+            "availableStock": stock.available_stock if stock else 0,
+            "unit": stock.unit if stock else "unit",
+            "isOutOfStock": stock.is_out_of_stock if stock else True,
+        })
+
+    return {"success": True, "data": {"items": results}}
+
+
 @router.get("/farmer/summary")
 async def get_farmer_stock_summary(
     current_user: dict = Depends(get_current_user),
@@ -133,6 +162,23 @@ async def get_admin_inventory_analytics(
 
     analytics = await inventory_service.get_admin_inventory_analytics()
     return {"success": True, "data": analytics}
+
+
+@router.websocket("/ws/stock-feed")
+async def stock_feed_websocket(websocket: WebSocket):
+    """Stream product stock changes to Marketplace and Nearby subscribers."""
+    await websocket.accept()
+    active_stock_feed_connections.append(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.warning("Stock feed WebSocket disconnected: %s", exc)
+    finally:
+        if websocket in active_stock_feed_connections:
+            active_stock_feed_connections.remove(websocket)
 
 
 @router.websocket("/ws/stock/{product_id}")

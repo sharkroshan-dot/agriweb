@@ -12,12 +12,15 @@ _DISTRICT_ALIASES = {
     "trichirapalli": "tiruchirappalli",
     "tiruchirapalli": "tiruchirappalli",
     "tiruchirappalli": "tiruchirappalli",
+    "manachanallur": "tiruchirappalli",
+    "manachanallur taluk": "tiruchirappalli",
+    "chettikulam": "perambalur",
     "krishnagiri district": "krishnagiri",
 }
 _KNOWN_DISTRICT_ALIASES = {
-    "tiruchirappalli": ("tiruchirappalli", "tiruchirapalli", "trichirapalli", "trichy"),
+    "tiruchirappalli": ("tiruchirappalli", "tiruchirapalli", "trichirapalli", "trichy", "manachanallur"),
     "krishnagiri": ("krishnagiri",),
-    "perambalur": ("perambalur",),
+    "perambalur": ("perambalur", "chettikulam"),
     "coimbatore": ("coimbatore",),
     "tiruppur": ("tiruppur", "tirupur"),
     "erode": ("erode",),
@@ -30,6 +33,9 @@ _KNOWN_DISTRICT_ALIASES = {
 
 def normalize_collection_district(value: Any) -> str:
     raw = " ".join(str(value or "").strip().lower().replace(",", " ").replace("-", " ").split())
+    for suffix in (" district", " dist.", " dist"):
+        if raw.endswith(suffix):
+            raw = raw[:-len(suffix)].strip()
     return _DISTRICT_ALIASES.get(raw, raw)
 
 
@@ -75,6 +81,25 @@ def warehouse_collection_districts(warehouse: Dict[str, Any]) -> set[str]:
     }
 
 
+def warehouse_covers_farm_district(
+    warehouse: Dict[str, Any],
+    farm_district: Optional[str],
+) -> bool:
+    district = normalize_collection_district(farm_district)
+    return bool(district and district in warehouse_collection_districts(warehouse))
+
+
+def source_warehouse_assignment(record: Dict[str, Any]) -> Optional[str]:
+    """Resolve the authoritative source warehouse, preferring source over destination IDs."""
+    for key in ("sourceWarehouseId", "source_warehouse_id"):
+        value = record.get(key)
+        if isinstance(value, dict):
+            value = value.get("_id") or value.get("id")
+        if value:
+            return str(value)
+    return None
+
+
 def farmer_collection_district(
     profile: Optional[Dict[str, Any]],
     pickup_location: Any,
@@ -82,16 +107,19 @@ def farmer_collection_district(
 ) -> Optional[str]:
     """Resolve a farmer's district only when it matches warehouse farm coverage."""
     if profile:
-        for key in ("farmDistrict", "district", "farmCity", "city"):
+        for key in (
+            "farmDistrict", "farm_district", "farmerDistrict", "farmer_district",
+            "district", "farmCity", "farm_city", "city", "village", "taluk",
+        ):
             value = profile.get(key)
             if isinstance(value, str) and value.strip():
                 candidate = normalize_collection_district(value)
                 if candidate in configured_districts:
                     return candidate
-        for address_key in ("farmAddress", "address"):
+        for address_key in ("farmAddress", "farm_address", "farmLocation", "farm_location", "pickupLocation", "address"):
             address = profile.get(address_key)
             if isinstance(address, dict):
-                for key in ("district", "city", "village"):
+                for key in ("district", "city", "village", "taluk", "town", "locality"):
                     value = address.get(key)
                     if isinstance(value, str) and value.strip():
                         candidate = normalize_collection_district(value)
@@ -108,7 +136,10 @@ def farmer_collection_district(
     if isinstance(pickup_location, dict):
         address_text = " ".join(
             str(pickup_location.get(key) or "")
-            for key in ("district", "city", "address", "formattedAddress", "farmAddress", "streetAddress")
+            for key in (
+                "district", "city", "village", "taluk", "town", "locality",
+                "address", "formattedAddress", "farmAddress", "streetAddress",
+            )
         )
         normalized_address = normalize_collection_district(address_text)
         for district in configured_districts:
@@ -120,7 +151,11 @@ def farmer_collection_district(
 
 async def ensure_collection_job(incoming: Dict[str, Any], collection_type: str, source_mode: str) -> Optional[Dict[str, Any]]:
     """Create one farm collection job for an incoming stock record."""
-    if not incoming or not incoming.get("_id") or not incoming.get("warehouseId"):
+    if not incoming or not incoming.get("_id"):
+        return None
+    # Legacy rows may retain only the explicit source warehouse assignment.
+    warehouse_id = incoming.get("sourceWarehouseId") or incoming.get("warehouseId")
+    if not warehouse_id:
         return None
     ready_for_pickup = bool(
         incoming.get("readyForPickup")
@@ -142,7 +177,7 @@ async def ensure_collection_job(incoming: Dict[str, Any], collection_type: str, 
     night_end = (next_night_start + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
     packing_required = bool(incoming.get("packingRequired", True))
     job_fields = {
-        "warehouseId": incoming["warehouseId"],
+        "warehouseId": warehouse_id,
         "incomingStockId": incoming["_id"],
         "orderId": incoming.get("orderId"),
         "eventRequestId": incoming.get("eventRequestId"),

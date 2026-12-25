@@ -2,11 +2,41 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 from datetime import datetime
+from math import isfinite
 from bson import ObjectId
 from app.database.mongodb import MongoDB
-from app.services.warehouse_collection_service import ensure_collection_job
+from app.services.warehouse_collection_service import (
+    ensure_collection_job,
+    normalize_collection_district,
+)
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationPriority, NotificationType
+
+
+def warehouse_district(warehouse: Dict[str, Any]) -> str:
+    """Resolve the registered district across supported warehouse field shapes."""
+    address = warehouse.get("address") or warehouse.get("warehouseAddress") or {}
+    location = warehouse.get("location") or warehouse.get("coordinates") or {}
+    address = address if isinstance(address, dict) else {}
+    location = location if isinstance(location, dict) else {}
+    for value in (
+        warehouse.get("district"),
+        warehouse.get("districtName"),
+        warehouse.get("district_name"),
+        address.get("district"),
+        address.get("districtName"),
+        address.get("district_name"),
+        address.get("city"),
+        address.get("town"),
+        location.get("district"),
+        location.get("districtName"),
+        location.get("district_name"),
+        warehouse.get("city"),
+        warehouse.get("town"),
+    ):
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
 
 
 def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
@@ -27,21 +57,71 @@ def is_packed_farmer_order(order: Dict[str, Any]) -> bool:
 
 
 def _point(value: Any) -> Optional[Tuple[float, float]]:
+    """Return validated (latitude, longitude); reject placeholder/null-island points."""
     if not isinstance(value, dict):
         return None
     coords = value.get("coordinates")
-    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
-        try:
-            return float(coords[1]), float(coords[0])
-        except (TypeError, ValueError):
-            return None
-    lat = value.get("lat", value.get("latitude"))
-    lng = value.get("lng", value.get("lon", value.get("longitude")))
-    if lat is None or lng is None:
+    try:
+        if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+            lat, lng = float(coords[1]), float(coords[0])
+        else:
+            lat = value.get("lat", value.get("latitude"))
+            lng = value.get("lng", value.get("lon", value.get("longitude")))
+            if lat is None or lng is None:
+                return None
+            lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return None
+    # MongoDB / legacy forms sometimes use (0, 0) to mean "not geocoded".
+    if abs(lat) < 1e-9 and abs(lng) < 1e-9:
+        return None
+    return lat, lng
+
+
+async def geocode_address_location(address: Any) -> Optional[Dict[str, Any]]:
+    """Resolve a text address to a GeoJSON point using the shared geocoder."""
+    if isinstance(address, str):
+        address = {"address_line1": address}
+    if not isinstance(address, dict):
+        return None
+    nested = address.get("address") if isinstance(address.get("address"), dict) else {}
+    def pick(*keys):
+        for source in (address, nested):
+            for key in keys:
+                value = source.get(key)
+                if value is not None and str(value).strip():
+                    return str(value).strip()
+        return ""
+    locality = pick("locality", "city", "town", "village")
+    district = pick("district", "districtName", "district_name")
+    city_parts = []
+    for value in (locality, district):
+        if value and value.casefold() not in {part.casefold() for part in city_parts}:
+            city_parts.append(value)
+    city_query = ", ".join(city_parts)
+    # Include both locality and district in the geocoder query. Older checkout
+    # records often put the locality in "city" and keep the actual district in
+    # a separate field; using only the first value can geocode to the wrong
+    # town or return an unusable city-centre fallback.
+    query = {
+        "address_line1": pick("addressLine1", "address_line1", "street", "address"),
+        "address_line2": pick("addressLine2", "address_line2", "landmark"),
+        "city": city_query,
+        "state": pick("state", "stateName"),
+        "zip_code": pick("zipCode", "zip_code", "pincode", "postalCode", "postal_code"),
+        "country": pick("country") or "India",
+    }
+    if not any(query.values()):
         return None
     try:
-        return float(lat), float(lng)
-    except (TypeError, ValueError):
+        from app.services.order_service import geocode_address
+        point = await geocode_address(query)
+        if not point or _point(point) is None:
+            return None
+        return point
+    except Exception:
         return None
 
 
@@ -64,21 +144,75 @@ def classify_farmer_fulfillment_route(
     direct_delivery_configured: bool,
     is_multi_warehouse: bool = False,
 ) -> str:
-    """Classify a packed farmer order using distance, district, and delivery mode."""
+    """Compare districts first; only same-district orders use verified distance."""
     if is_multi_warehouse:
         return "multi_warehouse"
 
-    source = str(source_district or "").strip().casefold()
-    destination = str(destination_district or "").strip().casefold()
-    is_nearby = route_distance_km is not None and route_distance_km <= threshold_km
+    # Normalize known Taluk/town aliases to their registered parent district.
+    # District ownership decides the route before distance or optional address
+    # completeness is considered.
+    source = normalize_collection_district(source_district)
+    destination = normalize_collection_district(destination_district)
 
     if source and destination and source != destination:
         return "inter_district"
-    if is_nearby and direct_delivery_configured:
-        return "nearby"
-    if source and destination and source == destination and route_distance_km is not None:
-        return "same_district" if route_distance_km > threshold_km else "route_review"
-    return "needs_location"
+    if not source or not destination:
+        return "needs_location"
+
+    # Same-district orders require an actual, plausible warehouse-to-customer
+    # distance. Missing, negative, non-finite, or implausible values must not
+    # silently become a Local Hub route.
+    try:
+        distance = float(route_distance_km)
+    except (TypeError, ValueError):
+        return "needs_location"
+    if not isfinite(distance) or distance < 0 or distance > 1000:
+        return "needs_location"
+
+    try:
+        threshold = float(threshold_km)
+    except (TypeError, ValueError):
+        threshold = 15.0
+    if not isfinite(threshold) or threshold <= 0:
+        threshold = 15.0
+
+    # Whether direct delivery is configured controls available actions, not
+    # classification. At exactly 15 km the order remains Nearby.
+    return "nearby" if distance <= threshold else "same_district"
+
+
+def farmer_receipts_quality_approved(receipts: list[Dict[str, Any]]) -> bool:
+    """Require a complete physical receipt and an explicit passing QC result per line."""
+    if not receipts:
+        return False
+
+    approved_values = {"passed", "pass", "approved", "accepted", "good", "ok"}
+    for row in receipts:
+        status = str(row.get("status") or "").strip().lower()
+        quality = str(row.get("qualityCheck") or row.get("quality_check") or row.get("qualityStatus") or "").strip().lower()
+        if status not in {"received", "stored"} or quality not in approved_values:
+            return False
+
+        expected_value = next(
+            (row.get(key) for key in ("quantity", "expectedQuantity", "plannedQuantity", "declaredQuantity") if row.get(key) is not None),
+            0,
+        )
+        received_value = next(
+            (row.get(key) for key in (
+                "quantityReceived", "receivedQuantity", "actualQuantityReceived",
+                "actualReceivedQuantity", "receivedQty", "usableQuantity",
+            ) if row.get(key) is not None),
+            expected_value,
+        )
+        try:
+            expected = float(expected_value or 0)
+            received = float(received_value or 0)
+        except (TypeError, ValueError):
+            return False
+        if expected < 0 or received + 1e-9 < expected:
+            return False
+
+    return True
 
 
 async def nearest_warehouse(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -107,11 +241,129 @@ async def nearest_warehouse(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return candidates[0][1] if candidates else None
 
 
+def _routing_local_hub_district(hub: Dict[str, Any]) -> str:
+    address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+    nested = address.get("address") if isinstance(address.get("address"), dict) else {}
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    raw = next((value for value in (
+        hub.get("district"), hub.get("districtName"), hub.get("district_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        nested.get("district"), nested.get("districtName"),
+        location.get("district"), location.get("districtName"),
+    ) if value is not None and str(value).strip()), "")
+    return normalize_collection_district(raw)
+
+
+def _routing_local_hub_available_capacity(hub: Dict[str, Any]) -> float:
+    for key in ("availableCapacity", "available_capacity", "remainingCapacity", "capacityAvailable"):
+        if hub.get(key) is not None:
+            try:
+                return max(0.0, float(hub.get(key)))
+            except (TypeError, ValueError):
+                return 0.0
+    total = next((hub.get(key) for key in (
+        "storageCapacity", "capacity", "totalCapacity", "capacityKg",
+        "maxCapacity", "maxCapacityKg",
+    ) if hub.get(key) is not None), None)
+    try:
+        used = float(
+            hub.get("usedCapacity") or hub.get("occupiedCapacity")
+            or hub.get("reservedCapacity") or 0
+        )
+        return max(0.0, float(total) - used) if total is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def _routing_local_hub_reserved_capacity(
+    hub: Dict[str, Any],
+    exclude_order_id: Optional[str] = None,
+) -> float:
+    """Calculate active transfer reservations for this Local Hub, once per order."""
+    hub_id = str(hub.get("_id") or "")
+    if not ObjectId.is_valid(hub_id):
+        return 0.0
+    hub_ref = ObjectId(hub_id)
+    rows = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find({
+        "$and": [
+            {"$or": [
+                {"localHubId": {"$in": [hub_ref, hub_id]}},
+                {"hubId": {"$in": [hub_ref, hub_id]}},
+            ]},
+            {"status": {"$in": [
+                "awaiting_team_assignment", "assigned", "started",
+                "in_transit", "arrived_at_hub",
+            ]}},
+            {"deletedAt": {"$in": [None, False, ""]}},
+        ]
+    }).sort("updatedAt", -1).to_list(length=2000)
+    seen_orders = set()
+    reserved_quantity = 0.0
+    for row in rows:
+        order_ref = str(row.get("orderId") or row.get("orderNumber") or row.get("_id") or "")
+        if not order_ref or order_ref in seen_orders:
+            continue
+        seen_orders.add(order_ref)
+        if exclude_order_id and order_ref == str(exclude_order_id):
+            continue
+        try:
+            reserved_quantity += max(0.0, float(row.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+    return reserved_quantity
+
+
+async def local_hub_is_eligible_for_destination(
+    destination: Dict[str, Any],
+    hub: Optional[Dict[str, Any]],
+    quantity: float = 0,
+    destination_district: Optional[str] = None,
+    exclude_order_id: Optional[str] = None,
+) -> bool:
+    """Validate a selected Local Hub against the same rules as automatic matching."""
+    if not isinstance(hub, dict) or hub.get("deletedAt") not in (None, False, ""):
+        return False
+    if hub.get("isLocalFulfillmentHub") is not True:
+        return False
+    if hub.get("isActive") is not True or str(hub.get("approvalStatus") or "").strip().lower() != "approved":
+        return False
+
+    expected_district = normalize_collection_district(destination_district)
+    hub_district = _routing_local_hub_district(hub)
+    if not expected_district or not hub_district or hub_district != expected_district:
+        return False
+
+    distance = distance_km(destination, hub.get("location") or hub.get("coordinates"))
+    if distance is None:
+        return False
+    try:
+        service_radius = float(next((hub.get(key) for key in (
+            "serviceRadiusKm", "service_radius_km", "pickupRadiusKm",
+            "deliveryRadiusKm", "coverageRadiusKm", "serviceRadius",
+            "pickupRadius", "deliveryRadius", "radiusKm",
+        ) if hub.get(key) not in (None, "")), 15))
+    except (TypeError, ValueError):
+        return False
+    if not isfinite(service_radius) or service_radius <= 0 or distance > service_radius:
+        return False
+
+    try:
+        requested_quantity = max(0.0, float(quantity or 0))
+    except (TypeError, ValueError):
+        return False
+    reserved_capacity = await _routing_local_hub_reserved_capacity(hub, exclude_order_id)
+    remaining_capacity = max(0.0, _routing_local_hub_available_capacity(hub) - reserved_capacity)
+    return remaining_capacity + 1e-9 >= requested_quantity
+
+
 async def nearest_local_hub(
     destination: Dict[str, Any],
     quantity: float = 0,
     require_capacity: bool = True,
+    destination_district: Optional[str] = None,
+    exclude_order_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
+    """Return the nearest active, approved hub in the customer's district/service radius."""
     docs = await MongoDB.get_collection("fulfillment_hubs").find({
         "deletedAt": None,
         "isLocalFulfillmentHub": True,
@@ -120,9 +372,17 @@ async def nearest_local_hub(
     }).to_list(length=100)
     candidates = []
     for doc in docs:
-        capacity = float(doc.get("availableCapacity", doc.get("storageCapacity", 0)) or 0)
-        if require_capacity and capacity < quantity:
-            continue
+        if destination_district:
+            if not await local_hub_is_eligible_for_destination(
+                destination, doc, quantity, destination_district, exclude_order_id
+            ):
+                continue
+        else:
+            # Legacy callers without a district retain the previous contract.
+            # All warehouse Local Hub handoff paths pass the customer district.
+            distance = distance_km(destination, doc.get("location") or doc.get("coordinates"))
+            if distance is None or (require_capacity and _routing_local_hub_available_capacity(doc) < quantity):
+                continue
         d = distance_km(destination, doc.get("location") or doc.get("coordinates"))
         if d is not None:
             candidates.append((d, doc))
@@ -563,6 +823,29 @@ def _warehouse_serves_district(warehouse: Dict[str, Any], district: str) -> bool
     return False
 
 
+def _warehouse_physically_in_district(warehouse: Dict[str, Any], district: str) -> bool:
+    """Match the warehouse's registered physical district, never service-area coverage."""
+    normalized = _normalized_district(district)
+    if not normalized:
+        return False
+    address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
+    location = warehouse.get("location") if isinstance(warehouse.get("location"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    fields = (
+        warehouse.get("district"), warehouse.get("districtName"), warehouse.get("district_name"),
+        warehouse.get("city"), warehouse.get("cityName"), warehouse.get("city_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        address.get("city"), address.get("cityName"), address.get("city_name"),
+        location.get("district"), location.get("districtName"), location.get("district_name"),
+        location.get("city"), location.get("cityName"), location.get("city_name"),
+        nested_address.get("district"), nested_address.get("districtName"), nested_address.get("district_name"),
+        nested_address.get("city"), nested_location.get("district"), nested_location.get("districtName"),
+        nested_location.get("district_name"), nested_location.get("city"),
+    )
+    return any(_normalized_district(value) == normalized for value in fields if value)
+
+
 def _warehouse_available_capacity(warehouse: Dict[str, Any]) -> Optional[float]:
     def _number(*values):
         for value in values:
@@ -600,6 +883,8 @@ async def warehouse_for_district(
     required_capacity: float = 0,
     exclude_warehouse_id: Optional[str] = None,
     allow_capacity_override: bool = False,
+    allow_regional_fallback: bool = True,
+    physical_district_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Find an active warehouse serving a district with enough available capacity.
 
@@ -640,7 +925,7 @@ async def warehouse_for_district(
         doc_id = str(doc.get("_id") or "")
         if exclude_warehouse_id and doc_id == str(exclude_warehouse_id):
             continue
-        if not _is_active(doc) or not _warehouse_serves_district(doc, normalized):
+        if not _is_active(doc) or not (_warehouse_physically_in_district(doc, normalized) if physical_district_only else _warehouse_serves_district(doc, normalized)):
             continue
 
         try:
@@ -669,6 +954,10 @@ async def warehouse_for_district(
 
     matches.sort(key=lambda item: str(item.get("name") or item.get("warehouseName") or item.get("_id") or ""))
     if matches:
+        # A strict district must map to one physical warehouse. Never silently
+        # choose between duplicate active records for the same district.
+        if physical_district_only and len(matches) > 1:
+            return None
         return matches[0]
 
     # Do not dead-end an already received, sealed customer order merely because
@@ -676,6 +965,12 @@ async def warehouse_for_district(
     # settings. Fall back to another active warehouse with sufficient capacity;
     # annotate the selected record so the caller/UI can disclose that it is a
     # regional fallback and staff can confirm the destination before dispatch.
+    # Strict routing is used by inter-district transfers: never silently send
+    # an order to a warehouse outside the customer's delivery district.
+    if not allow_regional_fallback:
+        return None
+
+    # Optional regional fallback for legacy workflows that explicitly permit it.
     fallback_matches = []
     over_capacity_fallback_matches = []
     for doc in docs:
@@ -733,26 +1028,35 @@ async def _create_standard_farmer_pickup(order: Dict[str, Any], warehouse: Dict[
     incoming_collection = MongoDB.get_collection("incoming_stock")
     warehouse_id = warehouse["_id"]
     farmer_id = order.get("farmerId") or order.get("farmer_id")
+    order_id = order["_id"]
+    existing_rows = await incoming_collection.find({
+        "orderId": {"$in": [order_id, str(order_id)]},
+        "warehouseId": {"$in": [warehouse_id, str(warehouse_id)]},
+        "sourceMode": "farmer_fulfillment_transfer",
+        "deletedAt": None,
+    }).to_list(length=1000)
     for item in order.get("items") or []:
         quantity = float(item.get("quantity") or 0)
         if quantity <= 0:
             continue
-        existing = await incoming_collection.find_one({
-            "orderId": order["_id"],
-            "warehouseId": warehouse_id,
-            "productId": item.get("productId"),
-            "sourceMode": "farmer_fulfillment_transfer",
-            "deletedAt": None,
-        })
+        product_id = item.get("productId") or item.get("product_id")
+        variant_id = item.get("variantId") or item.get("variant_id")
+        existing = next(
+            (
+                row for row in existing_rows
+                if str(row.get("productId") or row.get("product_id") or "") == str(product_id or "")
+                and str(row.get("variantId") or row.get("variant_id") or "") == str(variant_id or "")
+            ),
+            None,
+        )
         if existing:
             continue
-        product_id = item.get("productId")
         if product_id and ObjectId.is_valid(str(product_id)):
             product_id = ObjectId(str(product_id))
         incoming = {
             "warehouseId": warehouse_id,
             "productId": product_id,
-            "variantId": ObjectId(str(item["variantId"])) if item.get("variantId") and ObjectId.is_valid(str(item["variantId"])) else None,
+            "variantId": ObjectId(str(variant_id)) if variant_id and ObjectId.is_valid(str(variant_id)) else None,
             "productName": item.get("productName") or item.get("name") or "Product",
             "quantity": quantity,
             "quantityReceived": 0,
@@ -780,6 +1084,7 @@ async def _create_standard_farmer_pickup(order: Dict[str, Any], warehouse: Dict[
         }
         inserted = await incoming_collection.insert_one(incoming)
         incoming["_id"] = inserted.inserted_id
+        existing_rows.append(incoming)
         await ensure_collection_job(
             incoming,
             collection_type="packed_orders_transfer",

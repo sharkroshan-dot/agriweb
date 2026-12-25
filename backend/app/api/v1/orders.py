@@ -69,12 +69,11 @@ async def create_order(
             detail={
                 "code": "STOCK_SHORTAGE",
                 "productId": e.product_id,
+                "variantId": e.variant_id,
                 "requestedQuantity": e.requested,
                 "availableQuantity": e.available,
-                "message": (
-                    f"Only {e.available:g} kg is currently available. "
-                    "Would you like to continue with the available quantity?"
-                ),
+                "unit": e.unit,
+                "message": f"Only {e.available:g} {e.unit} is currently available.",
             },
         )
     except AddressNotFoundError as e:
@@ -97,6 +96,10 @@ async def create_order(
         "id": str(order["_id"]),
         "orderNumber": order.get("orderNumber", ""),
         "totalAmount": order.get("totalAmount", 0),
+        "discount": order.get("discount", 0),
+        "couponDiscount": order.get("couponDiscount", 0),
+        "pointsRedeemed": order.get("pointsRedeemed", 0),
+        "pointsDiscount": order.get("pointsDiscount", 0),
         "orderStatus": order.get("orderStatus", "pending"),
         "deliverySpeed": order.get("deliverySpeed", "standard"),
         "deliveryAvailabilityStatus": order.get("deliveryAvailabilityStatus"),

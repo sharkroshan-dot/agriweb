@@ -40,7 +40,7 @@ export interface TableFooterProps extends React.HTMLAttributes<HTMLTableSectionE
 
 export const TableFooter = React.forwardRef<HTMLTableSectionElement, TableFooterProps>(
   ({ className, ...props }, ref) => (
-    <tfoot ref={ref} className={cn("border-t bg-slate-50 font-medium [&>tr]:last:border-b-0", className)} {...props} />
+    <tfoot ref={ref} className={cn("border-t bg-slate-50 font-medium [&>tr]:last:border-b-0 dark:border-[var(--border)] dark:bg-[var(--surface-raised)]", className)} {...props} />
   )
 );
 TableFooter.displayName = "TableFooter";
@@ -52,7 +52,7 @@ export const TableRow = React.forwardRef<HTMLTableRowElement, TableRowProps>(
     <tr
       ref={ref}
       className={cn(
-        "border-b border-slate-100 transition-colors hover:bg-emerald-50/40 data-[state=selected]:bg-emerald-50/60",
+        "border-b border-slate-100 transition-colors hover:bg-emerald-50/40 data-[state=selected]:bg-emerald-50/60 dark:border-[var(--border)] dark:hover:bg-[var(--surface-raised)] dark:data-[state=selected]:bg-[var(--success-surface)]",
         className
       )}
       {...props}
@@ -68,7 +68,7 @@ export const TableHead = React.forwardRef<HTMLTableCellElement, TableHeadProps>(
     <th
       ref={ref}
       className={cn(
-        "h-12 bg-slate-50/80 px-4 text-left align-middle font-semibold text-slate-600 [&:has([role=checkbox])]:pr-0",
+        "h-12 bg-slate-50/80 px-4 text-left align-middle font-semibold text-slate-600 [&:has([role=checkbox])]:pr-0 dark:bg-[var(--surface-raised)] dark:text-[var(--muted-foreground)]",
         className
       )}
       {...props}
@@ -94,7 +94,7 @@ export interface TableCaptionProps extends React.HTMLAttributes<HTMLTableCaption
 
 export const TableCaption = React.forwardRef<HTMLTableCaptionElement, TableCaptionProps>(
   ({ className, ...props }, ref) => (
-    <caption ref={ref} className={cn("mt-4 text-sm text-slate-500", className)} {...props} />
+    <caption ref={ref} className={cn("mt-4 text-sm text-slate-500 dark:text-[var(--muted-foreground)]", className)} {...props} />
   )
 );
 TableCaption.displayName = "TableCaption";

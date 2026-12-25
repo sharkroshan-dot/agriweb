@@ -110,3 +110,13 @@ class InventoryAnalytics(BaseModel):
     avg_reservation_time_minutes: float
     reservation_completion_rate: float
     top_reserved_products: List[Dict[str, Any]]
+
+
+class StockCheckItem(BaseModel):
+    productId: str
+    variantId: Optional[str] = None
+    quantity: Optional[float] = Field(default=None, gt=0)
+
+
+class BulkStockCheckRequest(BaseModel):
+    items: List[StockCheckItem] = Field(..., min_items=1, max_items=100)

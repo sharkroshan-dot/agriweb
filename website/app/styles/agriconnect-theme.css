@@ -1,0 +1,2701 @@
+/*
+ * AgriConnect final theme layer.
+ * Loaded after every page stylesheet so the theme tokens win over legacy
+ * page-level white backgrounds and hard-coded light text. Presentation only:
+ * no order, routing, validation, API, or permission behaviour is changed.
+ */
+
+:root {
+  --agri-ink: #0f172a;
+  --agri-muted: #64748b;
+  --agri-line: #e2e8f0;
+  --agri-surface: #ffffff;
+  --agri-canvas: #f8fafc;
+  --agri-page-ink: #0f172a;
+  --agri-page-muted: #64748b;
+  --agri-page-border: #e2e8f0;
+  --agri-page-surface: #ffffff;
+  --agri-page-canvas: #f8fafc;
+  --agri-page-focus: rgba(5, 150, 105, 0.22);
+}
+
+.dark {
+  color-scheme: dark;
+  --agri-ink: #e5edf7;
+  --agri-muted: #a8b8cc;
+  --agri-line: #34445a;
+  --agri-surface: #111c2d;
+  --agri-canvas: #0b1220;
+  --agri-page-ink: #e5edf7;
+  --agri-page-muted: #a8b8cc;
+  --agri-page-border: #34445a;
+  --agri-page-surface: #111c2d;
+  --agri-page-canvas: #0b1220;
+  --agri-page-focus: rgba(52, 211, 153, 0.28);
+}
+
+/* Role-specific accents remain identifiable; only their pale fills change. */
+.dark .role-customer,
+.dark .role-warehouse {
+  --agri-role-accent-soft: #12352f;
+}
+.dark .role-farmer {
+  --agri-role-accent-soft: #153629;
+}
+.dark .role-business,
+.dark .role-delivery {
+  --agri-role-accent-soft: #172d49;
+}
+.dark .role-admin {
+  --agri-role-accent-soft: #202b3b;
+}
+
+/* Every page inherits the same canvas and readable base text. */
+.dark html,
+.dark body {
+  background: #0b1220 !important;
+  color: #e5edf7 !important;
+}
+.dark .site-main,
+.dark .site-content {
+  color: var(--foreground);
+}
+.dark .role-workspace,
+.dark .agri-role-page,
+.dark .farmer-workspace,
+.dark .warehouse-workspace,
+.dark .cooperative-workspace,
+.dark .marketplace-hub-page {
+  color: var(--foreground) !important;
+}
+
+/* Shared cards, toolbars, sections, filters and form containers. */
+.dark .role-workspace :is(
+  .ui-card,
+  .ag-panel,
+  .ag-kpi,
+  [data-slot="card"],
+  .surface,
+  .form-section,
+  .page-toolbar,
+  .ag-toolbar,
+  .agri-page-toolbar,
+  .agri-page-form-section,
+  .agri-page-header,
+  .agri-page-section-content,
+  .empty-state,
+  .ag-empty-state,
+  .marketplace-mode-card,
+  .marketplace-product-card,
+  .customer-trust-strip,
+  .customer-trust-item,
+  .farmer-task-banner,
+  .business-task-banner,
+  .delivery-next-task,
+  .admin-action-banner
+) {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.dark .role-workspace :is(
+  .ui-card,
+  .ag-panel,
+  .ag-kpi,
+  [data-slot="card"],
+  .surface,
+  .form-section,
+  .page-toolbar,
+  .ag-toolbar,
+  .agri-page-toolbar,
+  .agri-page-form-section,
+  .empty-state,
+  .ag-empty-state,
+  .marketplace-mode-card,
+  .marketplace-product-card,
+  .customer-trust-item
+) {
+  background: var(--surface) !important;
+}
+
+.dark .role-workspace .agri-page-header {
+  background: linear-gradient(115deg, var(--surface-raised), var(--surface)) !important;
+  border-color: var(--border) !important;
+  border-inline-start-color: var(--agri-role-accent) !important;
+}
+
+.dark .role-workspace .agri-page-toolbar--bare {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.dark .role-workspace .agri-page-section,
+.dark .role-workspace .agri-page-section-content {
+  background: transparent;
+}
+
+.dark .role-workspace .customer-trust-strip {
+  background: linear-gradient(120deg, var(--surface-raised), var(--surface)) !important;
+}
+
+.dark .role-workspace .farmer-task-banner,
+.dark .role-workspace .delivery-next-task {
+  background: linear-gradient(120deg, #12352f, #142b2a) !important;
+  border-color: #24594b !important;
+}
+
+.dark .role-workspace .business-task-banner,
+.dark .role-workspace .admin-action-banner {
+  background: linear-gradient(120deg, #172d49, #142338) !important;
+  border-color: #345273 !important;
+}
+
+.dark .marketplace-hub-page .marketplace-hero {
+  background: linear-gradient(120deg, #12352f, #111c2d 60%, #142337) !important;
+  border-color: #24594b !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+}
+
+/* Titles, labels, descriptions and neutral text in role pages. */
+.dark .role-workspace :is(h1, h2, h3, h4, .page-title, .section-title, .ag-page-title, .ag-page-section-title, .agri-page-title, .agri-page-section-title, .ag-panel-title, .ag-kpi-value, .ag-empty-title) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace :is(
+  p,
+  .page-subtitle,
+  .ag-page-description,
+  .ag-page-description,
+  .ag-panel-description,
+  .ag-kpi-label,
+  .ag-kpi-hint,
+  .ag-page-meta,
+  .agri-page-description,
+  .agri-page-meta,
+  .agri-page-section-description,
+  .agri-page-form-section-header p,
+  .helper-text,
+  .ag-help,
+  .ag-muted-text
+) {
+  color: var(--muted-foreground);
+}
+.dark .role-workspace label,
+.dark .role-workspace .ag-label,
+.dark .role-workspace .field-label {
+  color: #d4deea !important;
+}
+.dark .role-workspace :is(
+  [class~="text-slate-950"],
+  [class~="text-slate-900"],
+  [class~="text-slate-800"],
+  [class~="text-gray-950"],
+  [class~="text-gray-900"],
+  [class~="text-gray-800"],
+  [class~="text-zinc-900"],
+  [class~="text-neutral-900"],
+  [class~="text-stone-900"]
+) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace :is(
+  [class~="text-slate-700"],
+  [class~="text-slate-600"],
+  [class~="text-slate-500"],
+  [class~="text-slate-400"],
+  [class~="text-gray-700"],
+  [class~="text-gray-600"],
+  [class~="text-gray-500"],
+  [class~="text-gray-400"],
+  [class~="text-zinc-700"],
+  [class~="text-zinc-600"],
+  [class~="text-neutral-700"],
+  [class~="text-neutral-600"],
+  [class~="text-stone-700"],
+  [class~="text-stone-600"]
+) {
+  color: var(--muted-foreground) !important;
+}
+
+/* Tables and operational grids remain readable without losing status colours. */
+.dark .role-workspace table,
+.dark .role-workspace .ag-table-wrap {
+  color: var(--foreground);
+  border-color: var(--border) !important;
+  background: var(--surface);
+}
+.dark .role-workspace table thead,
+.dark .role-workspace table thead tr,
+.dark .role-workspace table th,
+.dark .role-workspace .ag-table thead {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-workspace table td,
+.dark .role-workspace table tbody tr {
+  color: var(--foreground);
+  border-color: var(--border) !important;
+  background-color: transparent;
+}
+.dark .role-workspace table tbody tr:hover,
+.dark .role-workspace tbody tr:not([data-status]):hover {
+  background: #1b2a40 !important;
+}
+.dark .role-workspace table :is(small, span, p) {
+  color: inherit;
+}
+
+/* Inputs, selects, date controls, textareas, native options and placeholders. */
+.dark .role-workspace :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  textarea,
+  select,
+  [role="combobox"],
+  [data-slot="select-trigger"]
+) {
+  color: var(--input-foreground) !important;
+  background-color: var(--input) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .role-workspace :is(input, textarea, select)::placeholder {
+  color: #8193aa !important;
+  opacity: 1;
+}
+.dark .role-workspace option {
+  color: var(--foreground);
+  background: var(--surface);
+}
+.dark .role-workspace :is(input, textarea, select):disabled {
+  color: #9aabc0 !important;
+  background: #172337 !important;
+  border-color: var(--border) !important;
+}
+.dark .role-workspace :is(input, textarea, select):focus {
+  border-color: #34d399 !important;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.16) !important;
+}
+.dark .role-workspace input[type="checkbox"],
+.dark .role-workspace input[type="radio"] {
+  accent-color: #10b981;
+}
+
+/* Generic neutral utility colours used by older pages and custom cards. */
+.dark .role-workspace :is(
+  .bg-white,
+  .bg-slate-50,
+  .bg-gray-50,
+  .bg-zinc-50,
+  .bg-neutral-50,
+  .bg-stone-50
+) {
+  background-color: var(--surface) !important;
+}
+.dark .role-workspace :is(
+  .bg-slate-100,
+  .bg-slate-200,
+  .bg-gray-100,
+  .bg-gray-200,
+  .bg-zinc-100,
+  .bg-zinc-200,
+  .bg-neutral-100,
+  .bg-neutral-200,
+  .bg-stone-100,
+  .bg-stone-200
+) {
+  background-color: var(--surface-raised) !important;
+}
+.dark .role-workspace :is(
+  .border-slate-100,
+  .border-slate-200,
+  .border-slate-300,
+  .border-gray-100,
+  .border-gray-200,
+  .border-gray-300,
+  .border-zinc-100,
+  .border-zinc-200,
+  .border-neutral-200,
+  .border-stone-200
+) {
+  border-color: var(--border) !important;
+}
+
+/* Status panels retain their green, blue, amber, red and purple meanings. */
+.dark .role-workspace :is(.bg-emerald-50, .bg-emerald-100, .bg-green-50, .bg-green-100, .bg-teal-50, .bg-teal-100) {
+  background-color: var(--success-surface) !important;
+}
+.dark .role-workspace :is(.bg-blue-50, .bg-blue-100, .bg-sky-50, .bg-sky-100, .bg-indigo-50, .bg-indigo-100) {
+  background-color: var(--info-surface) !important;
+}
+.dark .role-workspace :is(.bg-amber-50, .bg-amber-100, .bg-yellow-50, .bg-yellow-100, .bg-orange-50, .bg-orange-100) {
+  background-color: var(--warning-surface) !important;
+}
+.dark .role-workspace :is(.bg-red-50, .bg-red-100, .bg-rose-50, .bg-rose-100) {
+  background-color: var(--danger-surface) !important;
+}
+.dark .role-workspace :is(.bg-purple-50, .bg-purple-100, .bg-violet-50, .bg-violet-100, .bg-fuchsia-50, .bg-fuchsia-100) {
+  background-color: var(--purple-surface) !important;
+}
+.dark .role-workspace :is(.text-emerald-700, .text-emerald-800, .text-green-700, .text-green-800, .text-teal-700, .text-teal-800) {
+  color: var(--success-foreground) !important;
+}
+.dark .role-workspace :is(.text-blue-700, .text-blue-800, .text-sky-700, .text-sky-800, .text-indigo-700, .text-indigo-800) {
+  color: var(--info-foreground) !important;
+}
+.dark .role-workspace :is(.text-amber-700, .text-amber-800, .text-yellow-700, .text-yellow-800, .text-orange-700, .text-orange-800) {
+  color: var(--warning-foreground) !important;
+}
+.dark .role-workspace :is(.text-red-700, .text-red-800, .text-rose-700, .text-rose-800) {
+  color: var(--danger-foreground) !important;
+}
+.dark .role-workspace :is(.text-purple-700, .text-purple-800, .text-violet-700, .text-violet-800) {
+  color: var(--purple-foreground) !important;
+}
+
+/* Replace legacy white gradients and page-specific pale gradient banners. */
+.dark .role-workspace [class*="from-white"],
+.dark .role-workspace [class*="via-white"],
+.dark .role-workspace [class*="to-white"] {
+  --tw-gradient-from: var(--surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: var(--surface-raised) var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--surface) var(--tw-gradient-to-position) !important;
+}
+.dark .role-workspace [class*="from-slate-50"],
+.dark .role-workspace [class*="via-slate-50"],
+.dark .role-workspace [class*="to-slate-50"] {
+  --tw-gradient-from: var(--surface-subtle) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: var(--surface-raised) var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--surface-subtle) var(--tw-gradient-to-position) !important;
+}
+.dark .role-workspace [class*="from-emerald-50"],
+.dark .role-workspace [class*="via-emerald-50"],
+.dark .role-workspace [class*="to-emerald-50"],
+.dark .role-workspace [class*="from-green-50"],
+.dark .role-workspace [class*="via-green-50"],
+.dark .role-workspace [class*="to-green-50"] {
+  --tw-gradient-from: var(--success-surface) var(--tw-gradient-from-position) !important;
+  --tw-gradient-via: #173d36 var(--tw-gradient-via-position) !important;
+  --tw-gradient-to: var(--success-surface) var(--tw-gradient-to-position) !important;
+}
+
+/* Shared role navigation, dropdowns, menus and dialogs. */
+.dark .role-sidebar,
+.dark .role-mobile-nav {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-sidebar nav a:not([aria-current="page"]),
+.dark .role-sidebar nav button {
+  color: var(--muted-foreground);
+}
+.dark .role-sidebar nav a[aria-current="page"],
+.dark .role-mobile-nav a[aria-current="page"] {
+  color: #ffffff !important;
+  background: linear-gradient(105deg, #087f5b, #09976a) !important;
+}
+.dark .role-sidebar nav a:not([aria-current="page"]):hover,
+.dark .role-sidebar nav button:hover,
+.dark .role-mobile-nav a:not([aria-current="page"]):hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+}
+.dark .role-workspace [role="dialog"],
+.dark .role-workspace [role="alertdialog"],
+.dark .role-workspace [role="menu"],
+.dark .role-workspace [role="listbox"],
+.dark .role-workspace [data-radix-popper-content-wrapper] > *,
+.dark .role-workspace [data-slot="popover-content"],
+.dark .role-workspace [data-slot="dropdown-menu-content"] {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .role-workspace [role="dialog"] :is(h1, h2, h3),
+.dark .role-workspace [role="alertdialog"] :is(h1, h2, h3) {
+  color: #f1f5f9 !important;
+}
+
+/* Keep the existing white global brand header, with crisp borders and text. */
+.dark .agri-site-header {
+  color: #0f172a !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  border-color: #e2e8f0 !important;
+}
+.dark .agri-site-header :is(.agri-header-navigation, .agri-header-nav-link) {
+  color: #334155 !important;
+}
+.dark .agri-site-header .agri-header-nav-link.is-active {
+  color: #ffffff !important;
+}
+
+/* Warehouse and cooperative custom workspaces share the same token values. */
+.dark .warehouse-workspace,
+.dark .cooperative-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  color: var(--foreground) !important;
+}
+.dark .warehouse-workspace :is(.coop-stage-card, .coop-chat-card),
+.dark .cooperative-workspace :is(.coop-stage-card, .coop-chat-card, .coop-quick-action) {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace :is(.coop-stage-card, .coop-chat-card) :is(h1, h2, h3, p, span),
+.dark .cooperative-workspace :is(.coop-stage-card, .coop-chat-card, .coop-quick-action) :is(h1, h2, h3, p, span) {
+  color: inherit;
+}
+.dark .warehouse-page-header-icon {
+  background: var(--success-surface) !important;
+  border-color: var(--border) !important;
+}
+
+/* Scrollbars, separators and keyboard focus. */
+.dark .role-workspace hr,
+.dark .role-workspace [role="separator"] {
+  border-color: var(--border) !important;
+  background-color: var(--border);
+}
+.dark :focus-visible {
+  outline-color: #34d399;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #45566e;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+/* Preserve logo, chart-series and intentional semantic button colours. */
+.dark .role-workspace svg[aria-hidden="true"] {
+  flex-shrink: 0;
+}
+
+
+/* Wrapper aliases used by older and newer role routes. */
+.dark .agri-role-page,
+.dark .farmer-workspace,
+.dark .warehouse-workspace,
+.dark .cooperative-workspace,
+.dark .marketplace-hub-page {
+  color: var(--foreground) !important;
+}
+.dark .agri-role-page :is(
+  .ui-card, .ag-panel, .ag-kpi, [data-slot="card"], .surface,
+  .form-section, .page-toolbar, .ag-toolbar, .agri-page-toolbar,
+  .agri-page-form-section, .empty-state, .ag-empty-state
+),
+.dark .farmer-workspace :is(.surface, .form-section, .page-toolbar, .empty-state),
+.dark .warehouse-workspace :is(.surface, .form-section, .page-toolbar, .empty-state),
+.dark .cooperative-workspace :is(.surface, .form-section, .page-toolbar, .empty-state) {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-role-page :is(h1, h2, h3, h4, .page-title, .section-title, .ag-page-title, .agri-page-title) {
+  color: #f1f5f9 !important;
+}
+.dark .agri-role-page :is(p, label, small, .page-subtitle, .ag-page-description, .agri-page-description, .helper-text, .ag-help, .ag-muted-text) {
+  color: var(--muted-foreground);
+}
+.dark .agri-role-page :is(
+  .text-slate-950, .text-slate-900, .text-slate-800,
+  .text-gray-950, .text-gray-900, .text-gray-800,
+  .text-zinc-900, .text-neutral-900, .text-stone-900
+) {
+  color: #f1f5f9 !important;
+}
+.dark .agri-role-page :is(
+  .text-slate-700, .text-slate-600, .text-slate-500, .text-slate-400,
+  .text-gray-700, .text-gray-600, .text-gray-500, .text-gray-400,
+  .text-zinc-700, .text-zinc-600, .text-neutral-700, .text-neutral-600
+) {
+  color: var(--muted-foreground) !important;
+}
+.dark .agri-role-page :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select, textarea
+) {
+  color: var(--input-foreground) !important;
+  background: var(--input) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .agri-role-page table,
+.dark .farmer-workspace table {
+  color: var(--foreground);
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-role-page :is(th, thead, thead tr) {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-role-page tbody tr,
+.dark .agri-role-page td {
+  color: var(--foreground);
+  border-color: var(--border) !important;
+}
+.dark .farmer-workspace table th {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .farmer-workspace table td {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+
+
+/* --------------------------------------------------------------------------
+   Final shared component standard for both themes.
+   Includes bespoke Warehouse and Cooperative components that have their own
+   legacy CSS instead of using the shared Card primitives.
+   -------------------------------------------------------------------------- */
+
+/* Light theme defaults: align the six role workspaces to the same palette. */
+:root {
+  --agri-panel-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 22px rgba(15, 23, 42, 0.035);
+  --agri-control-bg: #ffffff;
+  --agri-table-head: #f1f5f9;
+  --agri-row-hover: #f8fafc;
+}
+.role-workspace,
+.agri-role-page {
+  color: var(--foreground);
+}
+.role-workspace :is(
+  .ui-card,
+  .ag-panel,
+  .ag-kpi,
+  [data-slot="card"],
+  .surface,
+  .form-section,
+  .page-toolbar,
+  .ag-toolbar,
+  .agri-page-toolbar,
+  .agri-page-form-section,
+  .marketplace-mode-card,
+  .marketplace-product-card
+) {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--agri-panel-shadow);
+}
+.role-workspace :is(h1, h2, h3, h4, .page-title, .section-title, .ag-page-title, .agri-page-title, .ag-panel-title) {
+  color: var(--foreground);
+}
+.role-workspace :is(.page-subtitle, .ag-page-description, .ag-panel-description, .ag-help, .ag-muted-text, .helper-text) {
+  color: var(--muted-foreground);
+}
+.role-workspace :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea) {
+  color: var(--input-foreground);
+  background-color: var(--input);
+  border-color: var(--border-strong);
+}
+.role-workspace :is(input, textarea, select)::placeholder {
+  color: #94a3b8;
+  opacity: 1;
+}
+.role-workspace table {
+  color: var(--foreground);
+  border-color: var(--border);
+}
+.role-workspace table :is(thead, thead tr, th) {
+  color: #475569;
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.role-workspace table :is(td, tbody tr) {
+  border-color: var(--border);
+}
+.role-workspace table tbody tr:hover {
+  background: var(--row-hover);
+}
+
+/* Warehouse: remove its standalone canvas and bind custom surfaces to tokens. */
+.warehouse-main {
+  background: var(--background) !important;
+}
+.warehouse-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  color: var(--foreground);
+}
+.warehouse-sidebar {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.warehouse-identity {
+  background: linear-gradient(140deg, var(--success-surface), var(--surface)) !important;
+  border-color: var(--border);
+}
+.warehouse-dashboard-page .wh-dashboard-kpi,
+.warehouse-dashboard-page .wh-dashboard-panel {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--agri-panel-shadow);
+}
+.warehouse-dashboard-page .wh-dashboard-kpi p:first-child,
+.warehouse-b2b-page .wh-dashboard-kpi p:first-child {
+  color: var(--muted-foreground);
+}
+.warehouse-dashboard-page .wh-dashboard-kpi p:nth-child(2) {
+  color: var(--foreground);
+}
+.warehouse-workspace table thead {
+  background: var(--surface-muted);
+}
+.warehouse-workspace tbody tr:hover {
+  background: var(--row-hover);
+}
+
+/* Cooperative: keep its green identity, but use shared surface/text tokens. */
+.cooperative-workspace {
+  --coop-ink: var(--foreground);
+  --coop-muted: var(--muted-foreground);
+  --coop-line: var(--border);
+  --coop-soft: var(--success-surface);
+  color: var(--foreground);
+}
+.cooperative-workspace .coop-hero {
+  color: var(--foreground);
+  border-color: var(--border);
+  background: linear-gradient(112deg, var(--success-surface), var(--surface) 72%);
+}
+.cooperative-workspace .coop-hero h1,
+.cooperative-workspace .coop-overview [class*="CardTitle"] {
+  color: var(--foreground);
+}
+.cooperative-workspace .coop-hero > div:last-child {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+.cooperative-workspace .coop-nav {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-nav button:not([aria-current="page"]) {
+  color: var(--muted-foreground);
+}
+.cooperative-workspace .coop-nav button[aria-current="page"] {
+  background: var(--brand-emerald);
+  border-color: var(--brand-emerald);
+  color: #ffffff;
+}
+.cooperative-workspace .coop-metric,
+.cooperative-workspace .coop-stage-card,
+.cooperative-workspace .coop-chat-card,
+.cooperative-workspace .coop-quick-action {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--agri-panel-shadow);
+}
+.cooperative-workspace .coop-metric > div > p,
+.cooperative-workspace .coop-overview [class*="CardDescription"] {
+  color: var(--muted-foreground);
+}
+.cooperative-workspace .coop-metric > p,
+.cooperative-workspace .coop-stage-card [class*="CardTitle"] {
+  color: var(--foreground);
+}
+.cooperative-workspace .coop-stage-card [class*="CardHeader"] {
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-stage-card section {
+  color: var(--foreground);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-stage-card section > div:first-child,
+.cooperative-workspace .coop-overview [class*="CardHeader"] {
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-chat-card [class*="CardContent"] {
+  color: var(--foreground);
+  background: var(--surface-subtle);
+}
+.cooperative-workspace .coop-chat-card [class*="CardContent"] > div:last-child {
+  border-color: var(--border);
+}
+.cooperative-workspace :is(input, select, textarea) {
+  color: var(--input-foreground);
+  background: var(--input);
+  border-color: var(--border-strong);
+}
+.cooperative-workspace .coop-overview table th {
+  color: var(--muted-foreground);
+  background: var(--surface-muted);
+}
+.cooperative-workspace .coop-overview table td {
+  color: var(--foreground);
+  border-color: var(--border);
+}
+.cooperative-workspace .coop-overview table tbody tr:hover {
+  background: var(--row-hover);
+}
+.cooperative-workspace .coop-quick-action:hover {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
+}
+
+/* Dark palette for every shared surface and the two bespoke workspaces. */
+.dark {
+  --agri-panel-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  --agri-control-bg: #111c2d;
+  --agri-table-head: #172337;
+  --agri-row-hover: #1b2a40;
+}
+.dark .warehouse-main {
+  background: var(--background) !important;
+}
+.dark .warehouse-workspace,
+.dark .cooperative-workspace {
+  --wh-ink: var(--foreground);
+  --wh-muted: var(--muted-foreground);
+  --wh-line: var(--border);
+  --coop-ink: var(--foreground);
+  --coop-muted: var(--muted-foreground);
+  --coop-line: var(--border);
+  --coop-soft: var(--success-surface);
+  color: var(--foreground) !important;
+}
+.dark .warehouse-sidebar {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-identity {
+  color: var(--foreground) !important;
+  background: linear-gradient(140deg, var(--success-surface), var(--surface)) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-nav section > div:first-child h2 {
+  color: var(--muted-foreground) !important;
+}
+.dark .warehouse-nav-link:not([aria-current="page"]) {
+  color: var(--muted-foreground) !important;
+}
+.dark .warehouse-nav-link:not([aria-current="page"]):hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+}
+.dark .warehouse-nav-link[aria-current="page"] {
+  color: #ffffff !important;
+  background: linear-gradient(105deg, #087f5b, #09976a) !important;
+}
+.dark .warehouse-dashboard-page .wh-dashboard-kpi,
+.dark .warehouse-dashboard-page .wh-dashboard-panel,
+.dark .warehouse-b2b-page .wh-dashboard-kpi {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--agri-panel-shadow) !important;
+}
+.dark .warehouse-dashboard-page .wh-dashboard-kpi p:first-child,
+.dark .warehouse-b2b-page .wh-dashboard-kpi p:first-child {
+  color: var(--muted-foreground) !important;
+}
+.dark .warehouse-dashboard-page .wh-dashboard-kpi p:nth-child(2) {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-workspace table thead,
+.dark .warehouse-workspace table th {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace table td {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+.dark .warehouse-workspace tbody tr:hover {
+  background: var(--row-hover) !important;
+}
+
+/* Cooperative hero, tabs, metrics, cards and table headings. */
+.dark .cooperative-workspace .coop-hero {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+  background: linear-gradient(112deg, #12352f 0%, #111c2d 68%, #142136 100%) !important;
+}
+.dark .cooperative-workspace .coop-hero h1 {
+  color: #f1f5f9 !important;
+}
+.dark .cooperative-workspace .coop-hero > div:first-child {
+  border-bottom-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-hero > div:last-child {
+  color: var(--muted-foreground) !important;
+  background: rgba(17, 28, 45, 0.82) !important;
+}
+.dark .cooperative-workspace .coop-hero > div:first-child > div:first-child > div:first-child {
+  background: var(--success-surface) !important;
+  color: var(--success-foreground) !important;
+}
+.dark .cooperative-workspace .coop-nav {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--agri-panel-shadow) !important;
+}
+.dark .cooperative-workspace .coop-nav button:not([aria-current="page"]) {
+  color: var(--muted-foreground) !important;
+}
+.dark .cooperative-workspace .coop-nav button:not([aria-current="page"]):hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-nav button[aria-current="page"] {
+  color: #ffffff !important;
+  background: #087a55 !important;
+  border-color: #087a55 !important;
+}
+.dark .cooperative-workspace .coop-metric,
+.dark .cooperative-workspace .coop-stage-card,
+.dark .cooperative-workspace .coop-chat-card,
+.dark .cooperative-workspace .coop-quick-action {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--agri-panel-shadow) !important;
+}
+.dark .cooperative-workspace .coop-metric > div > p,
+.dark .cooperative-workspace .coop-overview [class*="CardDescription"] {
+  color: var(--muted-foreground) !important;
+}
+.dark .cooperative-workspace .coop-metric > p,
+.dark .cooperative-workspace .coop-stage-card [class*="CardTitle"],
+.dark .cooperative-workspace .coop-overview [class*="CardTitle"] {
+  color: #f1f5f9 !important;
+}
+.dark .cooperative-workspace .coop-stage-card [class*="CardHeader"],
+.dark .cooperative-workspace .coop-overview [class*="CardHeader"] {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-stage-card section {
+  color: var(--foreground) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-stage-card section > div:first-child {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-chat-card [class*="CardContent"] {
+  color: var(--foreground) !important;
+  background: var(--surface-subtle) !important;
+}
+.dark .cooperative-workspace .coop-chat-card [class*="CardContent"] > div:last-child {
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-overview table th {
+  color: #c4d1e0 !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-overview table td {
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+.dark .cooperative-workspace .coop-overview table tbody tr:hover {
+  background: var(--row-hover) !important;
+}
+.dark .cooperative-workspace .coop-quick-action:hover {
+  color: var(--foreground) !important;
+  background: var(--surface-raised) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .cooperative-workspace :is(input, select, textarea) {
+  color: var(--input-foreground) !important;
+  background: var(--input) !important;
+  border-color: var(--border-strong) !important;
+}
+.dark .cooperative-workspace :is(input, select, textarea)::placeholder {
+  color: #8193aa !important;
+}
+
+/* Keep status tiles and status badges colour-coded in both themes. */
+.dark .cooperative-workspace .coop-status-tile {
+  border-color: color-mix(in srgb, currentColor 26%, var(--border)) !important;
+}
+
+
+/* Final light-header alignment: use one light palette across Customer and
+   authenticated role headers, matching the already-defined dark palette. */
+:root {
+  --agri-header-nav-bg: #f8fafc;
+  --agri-header-nav-text: #334155;
+  --agri-header-nav-hover: #ecfdf5;
+  --agri-header-nav-hover-text: #047857;
+  --agri-header-active: #059669;
+  --agri-header-search-bg: #f8fbf9;
+  --agri-header-search-border: #dce9e0;
+  --agri-header-search-text: #21392e;
+  --agri-header-icon: #53665c;
+}
+.dark {
+  --agri-header-nav-bg: #142136;
+  --agri-header-nav-text: #cbd5e1;
+  --agri-header-nav-hover: #1b2a40;
+  --agri-header-nav-hover-text: #f8fafc;
+  --agri-header-active: #059669;
+  --agri-header-search-bg: #142136;
+  --agri-header-search-border: #34445a;
+  --agri-header-search-text: #f1f5f9;
+  --agri-header-icon: #cbd5e1;
+}
+
+/* Light-theme values are explicit too, so customer-only legacy rules cannot
+   introduce a different menu or active colour from the other roles. */
+.agri-site-header {
+  color: var(--foreground);
+}
+.agri-site-header .agri-header-navigation {
+  color: var(--foreground);
+  background: var(--agri-header-nav-bg) !important;
+  border-color: var(--border) !important;
+}
+.agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
+  color: var(--agri-header-nav-text) !important;
+  background: transparent !important;
+}
+.agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]):hover {
+  color: var(--agri-header-nav-hover-text) !important;
+  background: var(--agri-header-nav-hover) !important;
+}
+.agri-site-header[data-role] .agri-header-nav-link.is-active,
+.agri-site-header[data-role] .agri-header-nav-link[aria-current="page"] {
+  color: #ffffff !important;
+  background: var(--agri-header-active) !important;
+  border-color: var(--agri-header-active) !important;
+  box-shadow: 0 2px 7px rgba(5, 150, 105, 0.2) !important;
+}
+.agri-site-header .agri-header-search-form {
+  color: var(--agri-header-search-text);
+  background: var(--agri-header-search-bg);
+  border-color: var(--agri-header-search-border);
+}
+.agri-site-header .agri-header-search-form input {
+  color: var(--agri-header-search-text);
+}
+.agri-site-header .agri-header-icon-link,
+.agri-site-header .agri-header-profile-trigger,
+.agri-site-header .agri-header-utility > button,
+.agri-site-header .agri-header-utility > div > button {
+  color: var(--agri-header-icon);
+}
+
+/* Reuse the same variable values for dark mode rather than role-specific
+   overrides; active green, search action, logo and avatar remain branded. */
+.dark .agri-site-header .agri-header-navigation {
+  background: var(--agri-header-nav-bg) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]) {
+  color: var(--agri-header-nav-text) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link:not(.is-active):not([aria-current="page"]):hover {
+  color: var(--agri-header-nav-hover-text) !important;
+  background: var(--agri-header-nav-hover) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-nav-link.is-active,
+.dark .agri-site-header[data-role] .agri-header-nav-link[aria-current="page"] {
+  background: var(--agri-header-active) !important;
+  border-color: var(--agri-header-active) !important;
+}
+.dark .agri-site-header .agri-header-search-form {
+  background: var(--agri-header-search-bg) !important;
+  border-color: var(--agri-header-search-border) !important;
+}
+.dark .agri-site-header .agri-header-search-form input {
+  color: var(--agri-header-search-text) !important;
+}
+.dark .agri-site-header .agri-header-icon-link,
+.dark .agri-site-header .agri-header-profile-trigger,
+.dark .agri-site-header .agri-header-utility > button,
+.dark .agri-site-header .agri-header-utility > div > button {
+  color: var(--agri-header-icon) !important;
+}
+
+
+/* High-specificity navigation-tray token binding. The legacy customer and
+   role selectors use [data-role] plus !important, so mirror that specificity. */
+.agri-site-header[data-role] .agri-header-navigation {
+  background: var(--agri-header-nav-bg) !important;
+  background-color: var(--agri-header-nav-bg) !important;
+  border-color: var(--border) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-navigation {
+  background: var(--agri-header-nav-bg) !important;
+  background-color: var(--agri-header-nav-bg) !important;
+  border-color: var(--border) !important;
+}
+
+
+/* Dark theme for the original global navigation header only.
+   The legacy globals.css rule forces this header white; override that rule
+   here without changing the header layout or its existing control styles. */
+.dark .agri-site-header[data-role] {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  background-color: #111c2d !important;
+  border-bottom-color: #34445a !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2) !important;
+}
+.dark .agri-site-header[data-role] .agri-header-brand-name {
+  color: #f1f5f9 !important;
+}
+.dark .agri-site-header[data-role] .agri-header-brand-tagline {
+  color: #a8b8cc !important;
+}
+
+
+/* --------------------------------------------------------------------------
+   Consistent page heading and title banners in dark mode.
+   Legacy page titles often use Tailwind white/pale-green gradients directly
+   instead of the shared PageHeader component. Replace those rendered
+   backgrounds directly (not only gradient-stop variables) across all roles.
+   -------------------------------------------------------------------------- */
+
+/* Shared semantic page-header component and older page-header aliases. */
+.dark .role-workspace :is(
+  .agri-page-header,
+  .ag-page-header,
+  .page-header,
+  [data-page-header]
+) {
+  color: #e5edf7 !important;
+  background: linear-gradient(115deg, #172337 0%, #111c2d 72%, #142b2a 100%) !important;
+  background-color: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2) !important;
+}
+
+/* Legacy rounded page-title banners, including Business Settings' white /
+   pale-emerald gradient. Override background-image itself so Tailwind's
+   compiled --tw-gradient-stops cannot leave a pale strip behind. */
+.dark .role-workspace [class*="rounded-2xl"][class*="from-white"],
+.dark .role-workspace [class*="rounded-xl"][class*="from-white"] {
+  color: #e5edf7 !important;
+  background-color: #111c2d !important;
+  background-image: linear-gradient(115deg, #172337 0%, #111c2d 72%, #142b2a 100%) !important;
+  border-color: #34445a !important;
+}
+
+/* Image-backed page headers use a translucent navy overlay, preserving the
+   underlying photograph while keeping title text legible. */
+.dark .role-workspace [class*="from-white"][class*="via-white"] {
+  background-image: linear-gradient(
+    90deg,
+    rgba(11, 18, 32, 0.98) 0%,
+    rgba(11, 18, 32, 0.88) 48%,
+    rgba(11, 18, 32, 0.16) 100%
+  ) !important;
+}
+
+/* Force consistent heading hierarchy even where pages still use utilities. */
+.dark .role-workspace :is(
+  .agri-page-title,
+  .ag-page-title,
+  .page-title,
+  .page-header-title,
+  [data-page-title],
+  h1
+) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace :is(
+  .agri-page-description,
+  .ag-page-description,
+  .page-description,
+  .page-header-description,
+  [data-page-description]
+) {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace :is(
+  .agri-page-eyebrow,
+  .ag-page-eyebrow,
+  .page-eyebrow,
+  .page-header-eyebrow
+) {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace :is(
+  .agri-page-header-icon,
+  .ag-page-header-icon
+) {
+  color: #6ee7b7 !important;
+}
+
+
+/* Customer dashboard heading: use the same structured page-heading treatment
+   as the other role dashboards, with the date retained as a header action. */
+.customer-dashboard-page-header {
+  align-items: center;
+}
+.customer-dashboard-date {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem .8rem;
+  border: 1px solid var(--agri-page-border);
+  border-radius: .75rem;
+  background: rgba(255,255,255,.78);
+  color: #475569;
+  font-size: .8rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.customer-dashboard-date svg {
+  color: #059669;
+}
+.dark .role-workspace .customer-dashboard-date {
+  border-color: #34445a !important;
+  background: #142136 !important;
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .customer-dashboard-date svg {
+  color: #6ee7b7 !important;
+}
+
+/* Keep the customer farm photograph, but replace its pale cream overlays with
+   navy overlays in dark mode so the banner title and details stay readable. */
+.dark .role-workspace .customer-dashboard-hero {
+  border-color: #34445a !important;
+  background-color: #111c2d !important;
+  box-shadow: 0 10px 28px rgba(0,0,0,.22) !important;
+}
+.dark .role-workspace .customer-dashboard-hero-base {
+  background-image: linear-gradient(
+    90deg,
+    #111c2d 0%,
+    rgba(17,28,45,.98) 30%,
+    rgba(17,28,45,.9) 47%,
+    rgba(17,28,45,.25) 78%,
+    rgba(17,28,45,.08) 100%
+  ) !important;
+}
+.dark .role-workspace .customer-dashboard-hero-photo-fade {
+  background-image: linear-gradient(
+    to left,
+    rgba(17,28,45,0) 0%,
+    rgba(17,28,45,.12) 36%,
+    rgba(17,28,45,.78) 78%,
+    #111c2d 100%
+  ) !important;
+}
+.dark .role-workspace .customer-dashboard-hero-eyebrow {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .customer-dashboard-hero-title {
+  color: #f1f5f9 !important;
+  text-shadow: 0 1px 2px rgba(0,0,0,.22);
+}
+.dark .role-workspace .customer-dashboard-hero-description {
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .customer-dashboard-hero-description span {
+  color: #6ee7b7 !important;
+}
+@media (max-width: 639px) {
+  .customer-dashboard-hero-content {
+    max-width: 100%;
+  }
+  .dark .role-workspace .customer-dashboard-hero-base {
+    background-image: linear-gradient(
+      90deg,
+      rgba(17,28,45,.98) 0%,
+      rgba(17,28,45,.92) 70%,
+      rgba(17,28,45,.48) 100%
+    ) !important;
+  }
+}
+
+
+/* Customer Marketplace: retain the produce photographs while converting the
+   promotional title strip to a navy/emerald dark-theme treatment. */
+.dark .role-workspace .customer-marketplace-heading {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-marketplace-heading h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-marketplace-heading p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .customer-marketplace-heading-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border: 1px solid #24594b;
+}
+.dark .role-workspace .customer-marketplace-hero {
+  border-color: #34445a !important;
+  background-color: #111c2d !important;
+  background-image: linear-gradient(
+    90deg,
+    #111c2d 0%,
+    rgba(17,28,45,.98) 31%,
+    rgba(17,28,45,.88) 49%,
+    rgba(17,28,45,.38) 72%,
+    rgba(17,28,45,.12) 100%
+  ), url("https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1800&q=85") !important;
+}
+.dark .role-workspace .customer-marketplace-hero-tint {
+  background-image: linear-gradient(90deg, rgba(17,28,45,.2), rgba(17,28,45,.04) 60%, rgba(17,28,45,.14)) !important;
+}
+.dark .role-workspace .customer-marketplace-hero-eyebrow {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .customer-marketplace-hero-title {
+  color: #f1f5f9 !important;
+  text-shadow: 0 2px 8px rgba(0,0,0,.28);
+}
+.dark .role-workspace .customer-marketplace-hero-description {
+  color: #d5deea !important;
+}
+.dark .role-workspace .customer-marketplace-hero-description span {
+  color: #6ee7b7 !important;
+}
+
+/* Bulk & Event Orders: replace the white-centred heading gradient and lift the
+   description contrast while retaining the green workspace accent. */
+.dark .role-workspace .customer-bulk-orders-hero {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #12352f 0%, #142337 55%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 10px 28px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-eyebrow {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-title {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-description {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-glow {
+  background: rgba(16, 185, 129, .12) !important;
+}
+
+/* Refunds & Returns: apply a dark overlay over the existing illustrated banner
+   rather than removing its artwork. */
+.dark .role-workspace .customer-refunds-hero {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 10px 28px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .customer-refunds-hero-overlay {
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    rgba(11,18,32,.97) 0%,
+    rgba(11,18,32,.9) 42%,
+    rgba(11,18,32,.62) 72%,
+    rgba(11,18,32,.22) 100%
+  );
+}
+.dark .role-workspace .customer-refunds-hero > div.relative {
+  z-index: 2;
+}
+.dark .role-workspace .customer-refunds-hero-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border: 1px solid #24594b;
+}
+.dark .role-workspace .customer-refunds-hero-title {
+  color: #f1f5f9 !important;
+  text-shadow: 0 2px 8px rgba(0,0,0,.28);
+}
+.dark .role-workspace .customer-refunds-hero-description {
+  color: #d5deea !important;
+}
+
+/* Refund summary cards were using forceful !bg-gradient / !from / !to classes.
+   Override the entire card background explicitly, then preserve the semantic
+   colour through dark-tinted icon wells. */
+.dark .role-workspace .customer-refunds-summary-card {
+  color: #e5edf7 !important;
+  background: linear-gradient(145deg, #172337, #111c2d) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 6px 18px rgba(0,0,0,.18) !important;
+}
+.dark .role-workspace .customer-refunds-summary-label {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .customer-refunds-summary-value {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-refunds-summary-icon--green,
+.dark .role-workspace .customer-refunds-summary-icon--mint {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .customer-refunds-summary-icon--amber {
+  color: #fcd34d !important;
+  background: #3a2b13 !important;
+}
+.dark .role-workspace .customer-refunds-summary-icon--violet {
+  color: #d8b4fe !important;
+  background: #302344 !important;
+}
+
+/* The request callout beside the summary cards also has forced pale gradients. */
+.dark .role-workspace .customer-refunds-action-card {
+  color: #e5edf7 !important;
+  background: linear-gradient(145deg, #12352f, #111c2d) !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .customer-refunds-action-title {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-refunds-action-description {
+  color: #a8b8cc !important;
+}
+
+@media (max-width: 639px) {
+  .dark .role-workspace .customer-marketplace-hero {
+    background-image: linear-gradient(
+      90deg, rgba(17,28,45,.97), rgba(17,28,45,.82)
+    ), url("https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1800&q=85") !important;
+  }
+  .dark .role-workspace .customer-marketplace-hero-content {
+    max-width: 100%;
+  }
+  .dark .role-workspace .customer-refunds-hero-overlay {
+    background: rgba(11,18,32,.78);
+  }
+}
+
+
+
+/* Customer Settings banner: match the original Light Theme typography and
+   geometry exactly. Dark mode changes only colours; heading scale, divider,
+   icon circle, text spacing and alignment mirror the baked-in light artwork. */
+.customer-settings-banner {
+  isolation: isolate;
+}
+.customer-settings-banner-dark-overlay,
+.customer-settings-banner-dark-content {
+  display: none;
+}
+.dark .role-workspace .customer-settings-banner {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .customer-settings-banner-image {
+  filter: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+.dark .role-workspace .customer-settings-banner-dark-overlay {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    #111c2d 0%,
+    #111c2d 56%,
+    rgba(17,28,45,.98) 62%,
+    rgba(17,28,45,.84) 67%,
+    rgba(17,28,45,.42) 72%,
+    rgba(17,28,45,.08) 78%,
+    rgba(17,28,45,0) 82%,
+    rgba(17,28,45,0) 100%
+  );
+}
+.dark .role-workspace .customer-settings-banner-dark-content {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: .75rem 2.1rem;
+}
+.dark .role-workspace .customer-settings-banner-icon {
+  display: inline-flex;
+  width: 58px;
+  min-width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #24594b;
+  border-radius: 50%;
+  background: #12352f;
+  color: #6ee7b7;
+}
+.dark .role-workspace .customer-settings-banner-icon svg {
+  width: 34px;
+  height: 34px;
+}
+.dark .role-workspace .customer-settings-banner-divider {
+  display: block;
+  width: 1px;
+  height: 62px;
+  flex: 0 0 1px;
+  margin: 0 18px 0 20px;
+  background: #45566e;
+}
+.dark .role-workspace .customer-settings-banner-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+}
+.dark .role-workspace .customer-settings-banner-dark-content h1 {
+  margin: 0;
+  color: #f1f5f9 !important;
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+}
+.dark .role-workspace .customer-settings-banner-description {
+  margin: 6px 0 0;
+  color: #a8b8cc !important;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+@media (max-width: 900px) {
+  .dark .role-workspace .customer-settings-banner-dark-content {
+    padding-inline: 1.5rem;
+  }
+  .dark .role-workspace .customer-settings-banner-icon {
+    width: 54px;
+    min-width: 54px;
+    height: 54px;
+    flex-basis: 54px;
+  }
+  .dark .role-workspace .customer-settings-banner-divider {
+    margin-inline: 15px;
+  }
+  .dark .role-workspace .customer-settings-banner-dark-content h1 {
+    font-size: 30px;
+  }
+  .dark .role-workspace .customer-settings-banner-description {
+    font-size: 13px;
+  }
+}
+@media (max-width: 600px) {
+  .dark .role-workspace .customer-settings-banner-dark-content {
+    padding-inline: .8rem;
+  }
+  .dark .role-workspace .customer-settings-banner-icon {
+    width: 42px;
+    min-width: 42px;
+    height: 42px;
+    flex-basis: 42px;
+  }
+  .dark .role-workspace .customer-settings-banner-icon svg {
+    width: 26px;
+    height: 26px;
+  }
+  .dark .role-workspace .customer-settings-banner-divider {
+    height: 48px;
+    margin-inline: 10px;
+  }
+  .dark .role-workspace .customer-settings-banner-dark-content h1 {
+    font-size: 24px;
+  }
+  .dark .role-workspace .customer-settings-banner-description {
+    margin-top: 4px;
+    font-size: 11px;
+  }
+  .dark .role-workspace .customer-settings-banner-dark-overlay {
+    background: linear-gradient(
+      90deg,
+      #111c2d 0%,
+      #111c2d 60%,
+      rgba(17,28,45,.94) 68%,
+      rgba(17,28,45,.58) 76%,
+      rgba(17,28,45,.16) 84%,
+      rgba(17,28,45,0) 92%,
+      rgba(17,28,45,0) 100%
+    );
+  }
+}
+
+
+/* Farmer Harvest Calendar: dark-mode controls, grid surfaces and hover text.
+   These rules are scoped to this calendar so other role calendars are untouched. */
+.dark .role-workspace .farmer-harvest-calendar-panel {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-toolbar {
+  color: #e5edf7 !important;
+  background: linear-gradient(110deg, #12352f 0%, #142337 42%, #111c2d 100%) !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-toolbar h2 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-calendar-toolbar p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-calendar-nav-button {
+  color: #dbe5f1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-nav-button:hover {
+  color: #ffffff !important;
+  background: #1b2a40 !important;
+  border-color: #34d399 !important;
+}
+.dark .role-workspace .farmer-calendar-today-button {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-calendar-today-button:hover {
+  color: #a7f3d0 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-calendar-view-switch {
+  background: #0f1a2b !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-view-button.is-inactive {
+  color: #cbd5e1 !important;
+  background: transparent !important;
+}
+.dark .role-workspace .farmer-calendar-view-button.is-inactive:hover {
+  color: #f8fafc !important;
+  background: #1b2a40 !important;
+}
+.dark .role-workspace .farmer-calendar-view-button.is-active {
+  color: #ffffff !important;
+  background: #059669 !important;
+}
+.dark .role-workspace .farmer-calendar-crop-filter {
+  color: #e5edf7 !important;
+  background-color: #111c2d !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-crop-filter option {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+}
+.dark .role-workspace .farmer-calendar-summary {
+  background: #0f1a2b !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-summary-card {
+  color: #e5edf7 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-summary-card p:first-child {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-calendar-summary-card p:last-child {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-calendar-weekdays {
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-weekdays > div {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+}
+.dark .role-workspace .farmer-calendar-weekdays > div:first-child,
+.dark .role-workspace .farmer-calendar-weekdays > div:last-child {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-calendar-days {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell {
+  color: #cbd5e1 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell[class*="bg-slate-50"] {
+  background: #0f1a2b !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell:hover {
+  color: #f8fafc !important;
+  background: #1b2a40 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-day-number {
+  color: #e5edf7 !important;
+  background: transparent !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell:hover .farmer-calendar-day-number:not(.farmer-calendar-day-number--today):not(.farmer-calendar-day-number--selected) {
+  color: #ffffff !important;
+  background: #245247 !important;
+}
+.dark .role-workspace .farmer-calendar-day-number--today {
+  color: #ffffff !important;
+  background: #059669 !important;
+}
+.dark .role-workspace .farmer-calendar-day-number--selected {
+  color: #a7f3d0 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .rounded-full.border {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border-color: #27634f !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event.border-amber-200 {
+  color: #fde68a !important;
+  background: #3a2b13 !important;
+  border-color: #8a6426 !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event.border-blue-200 {
+  color: #bfdbfe !important;
+  background: #172d49 !important;
+  border-color: #345273 !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event.border-slate-200 {
+  color: #cbd5e1 !important;
+  background: #202b3b !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .text-emerald-700 {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .text-emerald-800 {
+  color: #a7f3d0 !important;
+}
+
+
+/* Farmer shared page headers: high-specificity override for the legacy pale
+   gradient, including pages that do not use the optional farmer-workspace
+   wrapper. Presentation only; preserve the shared header's sizing/layout. */
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header,
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header[data-page-header] {
+  color: #e5edf7 !important;
+  background: linear-gradient(115deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  background-color: #111c2d !important;
+  background-image: linear-gradient(115deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  border-inline-start-color: #177245 !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-title {
+  color: #f1f5f9 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-description,
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-meta {
+  color: #a8b8cc !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-eyebrow {
+  color: #6ee7b7 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-header-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+
+
+/* Farmer Orders title banner uses inline light colours. Keep its dimensions,
+   type scale, spacing and action layout, but translate only its colours in
+   dark mode so the banner cannot remain white. */
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading {
+  color: #e5edf7 !important;
+  background: linear-gradient(105deg, #153629 0%, #142337 46%, #111c2d 100%) !important;
+  background-color: #111c2d !important;
+  border-color: #34445a !important;
+  border-left-color: #177245 !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > div > p:first-child {
+  color: #6ee7b7 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading h1 {
+  color: #f1f5f9 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > div > p:last-child {
+  color: #a8b8cc !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > a,
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading button {
+  color: #dbe5f1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > a:hover,
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading button:hover {
+  color: #ffffff !important;
+  background: #1b2a40 !important;
+  border-color: #34d399 !important;
+}
+
+
+/* Farmer AI Farm Assistant heading banner: retain its exact layout and
+   typography while translating the pale Light Theme surfaces to dark tokens. */
+.dark .role-workspace .farmer-ai-assistant-heading {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading > div > div > p:first-child {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading > div > div > p:last-child {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full {
+  background: #142136 !important;
+  color: #dbe5f1 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full.border-emerald-200 {
+  border-color: #24594b !important;
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full.border-blue-200 {
+  border-color: #345273 !important;
+  color: #93c5fd !important;
+}
+.dark .role-workspace .farmer-ai-assistant-heading span.rounded-full.border-violet-200 {
+  border-color: #594477 !important;
+  color: #d8b4fe !important;
+}
+
+
+/* Farmer Reviews — Ratings by product panel.
+   Scope the fix to this section so other review cards and status colours keep
+   their existing appearance. The pale white header gradient is replaced with
+   a dark emerald/navy surface in dark mode. */
+.dark .role-workspace .farmer-reviews-products-panel {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.18) !important;
+}
+.dark .role-workspace .farmer-reviews-products-heading {
+  color: #e5edf7 !important;
+  background: linear-gradient(110deg, #12352f 0%, #142337 48%, #111c2d 100%) !important;
+  background-image: linear-gradient(110deg, #12352f 0%, #142337 48%, #111c2d 100%) !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-reviews-products-heading h2 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-reviews-products-heading p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-reviews-products-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-reviews-products-count {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-reviews-product-row {
+  color: #e5edf7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-reviews-product-row:hover {
+  background: #17483c !important;
+}
+.dark .role-workspace .farmer-reviews-product-row h3 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-reviews-product-row p,
+.dark .role-workspace .farmer-reviews-product-row span {
+  color: #a8b8cc;
+}
+.dark .role-workspace .farmer-reviews-product-row .text-amber-400 {
+  color: #fbbf24 !important;
+}
+.dark .role-workspace .farmer-reviews-rating-track {
+  background: #26364b !important;
+}
+
+
+/* Farmer AgriConnect Score — tone down the bright emerald card in dark mode.
+   Preserve the card's dimensions, typography, score emphasis and progress value. */
+.dark .role-workspace .farmer-agri-score-card {
+  color: #e5edf7 !important;
+  background: linear-gradient(120deg, #12352f 0%, #12352f 42%, #142337 100%) !important;
+  border-color: #28614f !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .farmer-agri-score-card [class*="CardContent"] {
+  color: #e5edf7 !important;
+}
+.dark .role-workspace .farmer-agri-score-card p.text-6xl {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-agri-score-card p.text-white\/80 {
+  color: #b8c9d9 !important;
+}
+.dark .role-workspace .farmer-agri-score-card .bg-white\/20 {
+  color: #d1fae5 !important;
+  background: rgba(16, 185, 129, .16) !important;
+  border: 1px solid #34745f !important;
+}
+.dark .role-workspace .farmer-agri-score-card [data-slot="progress"] {
+  background: #26364b !important;
+}
+.dark .role-workspace .farmer-agri-score-card [data-slot="progress-indicator"],
+.dark .role-workspace .farmer-agri-score-card [role="progressbar"] > div {
+  background: #fbbf24 !important;
+}
+
+
+/* Farmer Profile page — preserve profile layout while mapping its bespoke
+   header, read-only fields and performance panels to dark theme surfaces. */
+.dark .role-workspace .farmer-profile-header {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .farmer-profile-header h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-header p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-profile-header > div[aria-hidden="true"] > div:first-child {
+  background: linear-gradient(90deg, #153629, rgba(21,54,41,.55), transparent) !important;
+}
+.dark .role-workspace .farmer-profile-header > div[aria-hidden="true"] > div:not(:first-child) {
+  opacity: .45;
+}
+.dark .role-workspace .farmer-profile-identity-card {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-detail-field {
+  color: #e5edf7 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-detail-field p:first-child {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-profile-detail-field p:last-child {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-page .bg-amber-50 {
+  background: #3a2b13 !important;
+  border-color: #77551f !important;
+}
+.dark .role-workspace .farmer-profile-page .text-amber-800 {
+  color: #fcd34d !important;
+}
+.dark .role-workspace .farmer-profile-page .text-amber-700 {
+  color: #fbbf24 !important;
+}
+.dark .role-workspace .farmer-profile-page .bg-emerald-50 {
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-profile-page .border-emerald-200 {
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-profile-page .text-emerald-800 {
+  color: #a7f3d0 !important;
+}
+.dark .role-workspace .farmer-profile-page .text-emerald-700 {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-profile-page .bg-slate-50 {
+  background: #172337 !important;
+}
+.dark .role-workspace .farmer-profile-page .border-slate-200 {
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-page .text-slate-900,
+.dark .role-workspace .farmer-profile-page .text-slate-950 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-page .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .farmer-profile-page .text-slate-600,
+.dark .role-workspace .farmer-profile-page .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-profile-page input {
+  color: #f1f5f9 !important;
+  background: #111c2d !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-profile-page input::placeholder {
+  color: #8193aa !important;
+}
+
+
+/* Mirror the editable Profile Details block from Farmer Settings on My Profile. */
+.farmer-profile-readonly-field {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  border: 1px solid #e2e8f0;
+  border-radius: .5rem;
+  background: #f8fafc;
+  padding: .55rem .75rem;
+  color: #0f172a;
+  font-size: .875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.dark .role-workspace .farmer-profile-details-header {
+  color: #e5edf7 !important;
+  background: #142337 !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-details-header :is(h2, p) {
+  color: #a8b8cc;
+}
+.dark .role-workspace .farmer-profile-details-header h2 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-photo-panel {
+  color: #e5edf7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-profile-photo-panel > p {
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .farmer-profile-readonly-field {
+  color: #f1f5f9 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-page .farmer-profile-photo-panel button {
+  color: #a7f3d0 !important;
+  background: #142136 !important;
+  border-color: #34745f !important;
+}
+
+
+/* Warehouse Transfers status filters: replace the hardcoded white filter
+   buttons with dark surfaces only when the workspace is in dark theme. */
+.dark .role-workspace .warehouse-transfer-status-filter.is-inactive {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .warehouse-transfer-status-filter.is-inactive:hover {
+  color: #f8fafc !important;
+  background: #1b2a40 !important;
+  border-color: #64748b !important;
+}
+.dark .role-workspace .warehouse-transfer-status-filter.is-active {
+  color: #ffffff !important;
+  background: #047857 !important;
+  border-color: #059669 !important;
+  box-shadow: 0 0 0 1px rgba(52,211,153,.12);
+}
+.dark .role-workspace .warehouse-transfer-status-filter:focus-visible {
+  outline-color: #6ee7b7 !important;
+}
+
+/* Warehouse sidebar identity capacity summary. */
+.dark .warehouse-sidebar .warehouse-identity {
+  color: #e5edf7 !important;
+  background: linear-gradient(145deg, #12352f, #142337) !important;
+  border-color: #24594b !important;
+}
+.dark .warehouse-sidebar .warehouse-identity p.text-slate-900 {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-sidebar .warehouse-identity-capacity-label,
+.dark .warehouse-sidebar .warehouse-identity .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .warehouse-sidebar .warehouse-identity .border-emerald-100 {
+  border-color: #24594b !important;
+}
+.dark .warehouse-sidebar .warehouse-identity .text-slate-500 + p {
+  color: #e5edf7 !important;
+}
+
+/* Warehouse sidebar capacity meter — preserve tone meaning but use deep,
+   legible surfaces and a stronger track/fill contrast in dark mode. */
+.dark .warehouse-sidebar .warehouse-sidebar-capacity {
+  color: #e5edf7 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-emerald-200 {
+  background: #12352f !important;
+  border-color: #28614f !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-amber-200 {
+  background: #3a2b13 !important;
+  border-color: #77551f !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-rose-200 {
+  background: #3b2029 !important;
+  border-color: #79404a !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-slate-200 {
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-title {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-meta {
+  color: #cbd5e1 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-percent {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-emerald-100 {
+  color: #6ee7b7 !important;
+  background: #16483b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-amber-100 {
+  color: #fcd34d !important;
+  background: #4a3616 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-rose-100 {
+  color: #fda4af !important;
+  background: #4b2931 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-slate-200 {
+  color: #cbd5e1 !important;
+  background: #202b3b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-emerald-100 {
+  color: #6ee7b7 !important;
+  background: #16483b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-amber-100 {
+  color: #fcd34d !important;
+  background: #4a3616 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-rose-100 {
+  color: #fda4af !important;
+  background: #4b2931 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-slate-100 {
+  color: #cbd5e1 !important;
+  background: #202b3b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-track.bg-emerald-100 {
+  background: #24594b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-track.bg-amber-200 {
+  background: #77551f !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-track.bg-rose-200 {
+  background: #79404a !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-fill.bg-emerald-600 {
+  background: #34d399 !important;
+  box-shadow: 0 0 7px rgba(52,211,153,.35);
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-fill.bg-amber-500 {
+  background: #fbbf24 !important;
+  box-shadow: 0 0 7px rgba(251,191,36,.3);
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-fill.bg-rose-600 {
+  background: #fb7185 !important;
+  box-shadow: 0 0 7px rgba(251,113,133,.3);
+}
+
+
+/* Delivery workspace banners and on-time rate meter.
+   Translate only colours in dark mode: preserve each page's typography,
+   dimensions, artwork composition and spacing. */
+.dark .role-delivery .delivery-theme-banner {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #153629 0%, #142337 52%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-delivery .delivery-theme-banner h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-theme-banner > div.relative > div:last-child p,
+.dark .role-delivery .delivery-theme-banner p.text-slate-700,
+.dark .role-delivery .delivery-theme-banner p.text-slate-600 {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-theme-banner p.text-emerald-800 {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-theme-banner .bg-emerald-700\/60 {
+  background-color: #34745f !important;
+}
+
+/* Recolour the pale right-side artwork wash without removing its curves,
+   illustration or icon treatment. */
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:first-child {
+  background: linear-gradient(90deg, #153629 0%, rgba(20,35,55,.72) 54%, transparent 100%) !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:nth-child(2) {
+  background-image: linear-gradient(to bottom, #24594b, #17483c) !important;
+  opacity: .58 !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:nth-child(3) {
+  border-color: rgba(110,231,183,.34) !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:nth-child(4) {
+  background: rgba(110,231,183,.18) !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:last-child {
+  color: #6ee7b7 !important;
+  background: rgba(17,28,45,.86) !important;
+  border: 1px solid #34445a !important;
+  box-shadow: 0 8px 20px rgba(0,0,0,.24) !important;
+}
+
+/* Earnings and COD banners use a simpler decorative wash. */
+.dark .role-delivery .delivery-theme-banner > div.pointer-events-none {
+  background-image: linear-gradient(to left, rgba(52,211,153,.16), transparent) !important;
+}
+
+/* Delivery sidebar on-time performance: higher contrast for the card,
+   label, value, icon, progress track and progress fill. */
+.dark .delivery-sidebar-on-time-card {
+  color: #e5edf7 !important;
+  background: #142136 !important;
+  border: 1px solid #34445a !important;
+  box-shadow: 0 6px 18px rgba(0,0,0,.16) !important;
+}
+.dark .delivery-sidebar-on-time-title {
+  color: #f1f5f9 !important;
+}
+.dark .delivery-sidebar-on-time-value {
+  color: #6ee7b7 !important;
+}
+.dark .delivery-sidebar-on-time-icon {
+  color: #6ee7b7 !important;
+  background: #16483b !important;
+  border: 1px solid #24594b !important;
+}
+.dark .delivery-sidebar-on-time-icon svg {
+  color: #6ee7b7 !important;
+}
+.dark .delivery-sidebar-on-time-track {
+  background: #26364b !important;
+  border: 1px solid #34445a !important;
+}
+.dark .delivery-sidebar-on-time-fill {
+  background: linear-gradient(90deg, #059669, #34d399) !important;
+  box-shadow: 0 0 8px rgba(52,211,153,.34) !important;
+}
+
+
+/* Warehouse Settings visual hierarchy and theme polish.
+   Keep every existing setting and save handler; these rules refine layout,
+   card hierarchy, preference alignment and readable dark-theme form controls. */
+.warehouse-settings-page {
+  width: 100%;
+  max-width: none;
+}
+.warehouse-settings-page-title {
+  border-radius: 18px !important;
+  padding: 18px 22px !important;
+}
+.warehouse-settings-preferences > .group {
+  border-radius: 16px !important;
+}
+.warehouse-settings-preferences > .group > div:last-child {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.warehouse-settings-preferences > .group > div:last-child > div {
+  min-width: 0;
+}
+.warehouse-settings-form {
+  min-width: 0;
+}
+.warehouse-settings-card {
+  border-radius: 16px !important;
+}
+.warehouse-settings-section-header {
+  background: linear-gradient(100deg, rgba(5,150,105,.08), rgba(248,250,252,.92)) !important;
+}
+.warehouse-settings-details-card .warehouse-settings-section-header {
+  background: linear-gradient(100deg, rgba(5,150,105,.13), rgba(248,250,252,.94)) !important;
+}
+.warehouse-settings-status-card {
+  position: sticky;
+  top: 18px;
+}
+.warehouse-settings-toggle-row {
+  min-height: 76px;
+}
+.dark .role-workspace .warehouse-settings-page-title {
+  background: linear-gradient(110deg, #12352f 0%, #142337 48%, #111c2d 100%) !important;
+  border: 1px solid #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .warehouse-settings-page-title .agri-page-title {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .warehouse-settings-page-title .agri-page-description,
+.dark .role-workspace .warehouse-settings-page-title .agri-page-meta {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .warehouse-settings-page-title .agri-page-eyebrow {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group > div:first-child {
+  background: linear-gradient(100deg, #12352f, #142337) !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group > div:first-child :is(h3, p) {
+  color: #e5edf7 !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group > div:last-child {
+  background: #111c2d !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group > div:last-child > div > div:first-child p {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group button {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .warehouse-settings-preferences > .group button[aria-pressed="true"] {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border-color: #059669 !important;
+  box-shadow: inset 0 0 0 1px rgba(52,211,153,.18) !important;
+}
+.dark .role-workspace .warehouse-settings-card {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 22px rgba(0,0,0,.16) !important;
+}
+.dark .role-workspace .warehouse-settings-section-header {
+  background: linear-gradient(100deg, #12352f 0%, #142337 100%) !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .warehouse-settings-card :is(h3, h4) {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .warehouse-settings-card p {
+  color: #a8b8cc;
+}
+.dark .role-workspace .warehouse-settings-card label,
+.dark .role-workspace .warehouse-settings-card .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .warehouse-settings-card .text-slate-900,
+.dark .role-workspace .warehouse-settings-card .text-foreground {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .warehouse-settings-card .text-slate-500,
+.dark .role-workspace .warehouse-settings-card .text-muted-foreground {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .warehouse-settings-page input,
+.dark .role-workspace .warehouse-settings-page select,
+.dark .role-workspace .warehouse-settings-page textarea {
+  color: #f1f5f9 !important;
+  background-color: #0f1a2b !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .warehouse-settings-page input::placeholder,
+.dark .role-workspace .warehouse-settings-page textarea::placeholder {
+  color: #8193aa !important;
+}
+.dark .role-workspace .warehouse-settings-page input:focus,
+.dark .role-workspace .warehouse-settings-page select:focus,
+.dark .role-workspace .warehouse-settings-page textarea:focus {
+  border-color: #34d399 !important;
+  box-shadow: 0 0 0 2px rgba(52,211,153,.14) !important;
+}
+.dark .role-workspace .warehouse-settings-toggle-row {
+  color: #e5edf7 !important;
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .warehouse-settings-toggle-row:hover {
+  border-color: #34745f !important;
+  background: #17283b !important;
+}
+.dark .role-workspace .warehouse-settings-details-card .rounded-xl.border-slate-200.bg-slate-50,
+.dark .role-workspace .warehouse-settings-farm-districts-card .rounded-xl.border-slate-200.bg-slate-50,
+.dark .role-workspace .warehouse-settings-status-card .rounded-xl.border-slate-200.bg-slate-50 {
+  color: #e5edf7 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .warehouse-settings-location-card .bg-emerald-50\/40 {
+  color: #e5edf7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .warehouse-settings-status-card .text-slate-900 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .warehouse-settings-status-card [role="progressbar"] {
+  background: #26364b !important;
+}
+.dark .role-workspace .warehouse-settings-status-card [role="progressbar"] > div {
+  background: linear-gradient(90deg, #059669, #34d399) !important;
+  box-shadow: 0 0 8px rgba(52,211,153,.22);
+}
+.dark .role-workspace .warehouse-settings-page .settings-modern-switch[role="switch"] {
+  outline-offset: 3px;
+}
+.dark .role-workspace .warehouse-settings-page .settings-modern-switch[role="switch"][aria-checked="false"] {
+  background-color: #45566e !important;
+}
+.dark .role-workspace .warehouse-settings-page .settings-modern-switch[role="switch"][aria-checked="true"] {
+  background-color: #059669 !important;
+}
+.dark .role-workspace .warehouse-settings-page .settings-modern-switch span {
+  background: #f8fafc !important;
+}
+.dark .role-workspace .warehouse-settings-page .border-emerald-100 {
+  border-color: #24594b !important;
+}
+@media (max-width: 900px) {
+  .warehouse-settings-preferences > .group > div:last-child {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .warehouse-settings-status-card {
+    position: static;
+  }
+}
+
+
+/* Delivery Settings heading and new Delivery Profile visual consistency. */
+.dark .role-delivery .delivery-settings-banner {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #12352f 0%, #142337 52%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-delivery .delivery-settings-banner h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-settings-banner p {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-settings-banner p.text-emerald-800 {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-settings-banner .h-12.w-px {
+  background: #456b61 !important;
+}
+.dark .role-delivery .delivery-settings-section-header {
+  color: #e5edf7 !important;
+  background: linear-gradient(100deg, #12352f 0%, #142337 100%) !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-settings-section-header :is(h3, p) {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-settings-section-header h3 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-settings-page input,
+.dark .role-delivery .delivery-settings-page select,
+.dark .role-delivery .delivery-settings-page textarea {
+  color: #f1f5f9 !important;
+  background: #0f1a2b !important;
+  border-color: #45566e !important;
+}
+.dark .role-delivery .delivery-settings-page input::placeholder,
+.dark .role-delivery .delivery-settings-page textarea::placeholder {
+  color: #8193aa !important;
+}
+.dark .role-delivery .delivery-settings-page .text-slate-900,
+.dark .role-delivery .delivery-settings-page .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-settings-page .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-delivery .delivery-settings-page .text-slate-600,
+.dark .role-delivery .delivery-settings-page .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-settings-page .border-slate-200 {
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-settings-page .bg-emerald-50 {
+  background: #12352f !important;
+}
+.dark .role-delivery .delivery-settings-page .border-emerald-200 {
+  border-color: #24594b !important;
+}
+
+/* Delivery Profile cards follow the same dark role workspace surfaces. */
+.dark .role-delivery .delivery-profile-hero {
+  background: linear-gradient(112deg, #12352f 0%, #142337 52%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-card,
+.dark .role-delivery .delivery-profile-metric-card,
+.dark .role-delivery .delivery-profile-quick-actions {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-card-header {
+  color: #e5edf7 !important;
+  background: linear-gradient(100deg, #12352f, #142337) !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-card-header :is(h3, p) {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-profile-card-header h3 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-slate-900,
+.dark .role-delivery .delivery-profile-page .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-slate-600,
+.dark .role-delivery .delivery-profile-page .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-profile-detail-row {
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-page input {
+  color: #f1f5f9 !important;
+  background: #0f1a2b !important;
+  border-color: #45566e !important;
+}
+.dark .role-delivery .delivery-profile-page input:disabled {
+  opacity: .9;
+}
+.dark .role-delivery .delivery-profile-page .delivery-profile-action {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-page .delivery-profile-action:hover {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border-color: #34745f !important;
+}
+.dark .role-delivery .delivery-profile-page .bg-emerald-50 {
+  background: #12352f !important;
+}
+.dark .role-delivery .delivery-profile-page .border-emerald-200 {
+  border-color: #24594b !important;
+}
+.dark .role-delivery .delivery-profile-page .text-emerald-700 {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-rose-800 {
+  color: #fda4af !important;
+}
+.dark .role-delivery .delivery-profile-page .border-rose-200 {
+  border-color: #79404a !important;
+}
+.dark .role-delivery .delivery-profile-page .bg-rose-50 {
+  background: #3b2029 !important;
+}
+
+
+/* Delivery Settings approved dashboard layout.
+   Presentation only: retain existing API calls, form state, upload behaviour,
+   validation, save actions and preference auto-save. */
+.delivery-settings-page { display:flex; flex-direction:column; gap:1rem; }
+.delivery-settings-banner { min-height:116px; gap:1rem; }
+.delivery-settings-banner-actions { max-width:100%; }
+.delivery-settings-preferences > div {
+  border-radius:16px !important;
+  border-color:#dbe7e1 !important;
+}
+.delivery-settings-preferences > div > div:first-child {
+  padding:.85rem 1.1rem !important;
+  background:linear-gradient(90deg,#ecfdf5,#f8fafc) !important;
+}
+.delivery-settings-preferences > div > div:last-child {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:1.25rem;
+  padding:1rem 1.1rem !important;
+}
+.delivery-settings-preferences > div > div:last-child > div { min-width:0; margin:0; }
+.delivery-settings-main-grid { align-items:start; }
+.delivery-settings-card {
+  border-radius:16px !important;
+  border-color:#d8e3e0 !important;
+  box-shadow:0 6px 20px rgba(15,23,42,.055) !important;
+}
+.delivery-settings-section-header {
+  min-height:66px;
+  padding:.85rem 1rem !important;
+  background:linear-gradient(100deg,rgba(5,150,105,.11),rgba(248,250,252,.96)) !important;
+}
+.delivery-settings-card > div:last-child { padding:1rem !important; }
+.delivery-settings-profile-summary { border-color:#e2e8f0 !important; background:#f8fafc; }
+.delivery-settings-availability-card input[type="time"] { min-width:110px; }
+
+.dark .role-delivery .delivery-settings-page { color:#e5edf7 !important; }
+.dark .role-delivery .delivery-settings-banner {
+  color:#e5edf7 !important;
+  background:linear-gradient(112deg,#12352f 0%,#142337 52%,#111c2d 100%) !important;
+  border-color:#34445a !important;
+  box-shadow:0 8px 24px rgba(0,0,0,.22) !important;
+}
+.dark .role-delivery .delivery-settings-banner h1 { color:#f1f5f9 !important; }
+.dark .role-delivery .delivery-settings-banner p { color:#a8b8cc !important; }
+.dark .role-delivery .delivery-settings-banner p.text-emerald-800 { color:#6ee7b7 !important; }
+.dark .role-delivery .delivery-settings-banner .h-12.w-px { background:#456b61 !important; }
+.dark .role-delivery .delivery-settings-banner-art {
+  background:linear-gradient(90deg,transparent,rgba(52,211,153,.13)) !important;
+}
+.dark .role-delivery .delivery-settings-banner-orbit { border-color:rgba(110,231,183,.18) !important; }
+
+.dark .role-delivery .delivery-settings-preferences > div {
+  color:#e5edf7 !important;
+  background:#111c2d !important;
+  border-color:#34445a !important;
+  box-shadow:0 8px 22px rgba(0,0,0,.16) !important;
+}
+.dark .role-delivery .delivery-settings-preferences > div > div:first-child {
+  background:linear-gradient(100deg,#12352f,#142337) !important;
+  border-bottom-color:#34445a !important;
+}
+.dark .role-delivery .delivery-settings-preferences > div > div:first-child :is(h3,p) { color:#a8b8cc !important; }
+.dark .role-delivery .delivery-settings-preferences > div > div:first-child h3 { color:#f1f5f9 !important; }
+.dark .role-delivery .delivery-settings-preferences > div > div:last-child { background:#111c2d !important; }
+.dark .role-delivery .delivery-settings-preferences > div > div:last-child > div > div:first-child p { color:#f1f5f9 !important; }
+.dark .role-delivery .delivery-settings-preferences button[aria-pressed="false"] {
+  color:#cbd5e1 !important; background:#142136 !important; border-color:#45566e !important;
+}
+.dark .role-delivery .delivery-settings-preferences button[aria-pressed="true"] {
+  color:#d1fae5 !important; background:#12352f !important; border-color:#059669 !important;
+  box-shadow:inset 0 0 0 1px rgba(52,211,153,.18) !important;
+}
+
+.dark .role-delivery .delivery-settings-card {
+  color:#e5edf7 !important;
+  background:#111c2d !important;
+  border-color:#34445a !important;
+  box-shadow:0 8px 22px rgba(0,0,0,.18) !important;
+}
+.dark .role-delivery .delivery-settings-section-header {
+  color:#e5edf7 !important;
+  background:linear-gradient(100deg,#12352f 0%,#142337 100%) !important;
+  border-color:#34445a !important;
+}
+.dark .role-delivery .delivery-settings-section-header :is(h3,p) { color:#a8b8cc !important; }
+.dark .role-delivery .delivery-settings-section-header h3 { color:#f1f5f9 !important; }
+.dark .role-delivery .delivery-settings-card label,
+.dark .role-delivery .delivery-settings-card .text-slate-700 { color:#cbd5e1 !important; }
+.dark .role-delivery .delivery-settings-card .text-slate-900,
+.dark .role-delivery .delivery-settings-card .text-slate-800,
+.dark .role-delivery .delivery-settings-card .font-semibold { color:#f1f5f9; }
+.dark .role-delivery .delivery-settings-card .text-slate-600,
+.dark .role-delivery .delivery-settings-card .text-slate-500,
+.dark .role-delivery .delivery-settings-card .text-muted-foreground { color:#a8b8cc !important; }
+.dark .role-delivery .delivery-settings-profile-summary {
+  color:#e5edf7 !important; background:#142136 !important; border-color:#34445a !important;
+}
+.dark .role-delivery .delivery-settings-profile-summary > div { border-color:#34445a !important; }
+.dark .role-delivery .delivery-settings-page input,
+.dark .role-delivery .delivery-settings-page select,
+.dark .role-delivery .delivery-settings-page textarea {
+  color:#f1f5f9 !important; background-color:#0f1a2b !important; border-color:#45566e !important;
+}
+.dark .role-delivery .delivery-settings-page input::placeholder,
+.dark .role-delivery .delivery-settings-page textarea::placeholder { color:#8193aa !important; }
+.dark .role-delivery .delivery-settings-page input:focus,
+.dark .role-delivery .delivery-settings-page select:focus,
+.dark .role-delivery .delivery-settings-page textarea:focus {
+  border-color:#34d399 !important; box-shadow:0 0 0 2px rgba(52,211,153,.14) !important;
+}
+.dark .role-delivery .delivery-settings-card .border-slate-200,
+.dark .role-delivery .delivery-settings-card .border-slate-100 { border-color:#34445a !important; }
+.dark .role-delivery .delivery-settings-card .bg-emerald-50 { background:#12352f !important; }
+.dark .role-delivery .delivery-settings-card .border-emerald-200 { border-color:#24594b !important; }
+.dark .role-delivery .delivery-settings-card .text-emerald-700 { color:#6ee7b7 !important; }
+.dark .role-delivery .delivery-settings-card .settings-modern-switch { border:1px solid #45566e !important; }
+.dark .role-delivery .delivery-settings-card .settings-modern-switch[aria-checked="false"] { background-color:#45566e !important; }
+.dark .role-delivery .delivery-settings-card .settings-modern-switch[aria-checked="true"] { background-color:#059669 !important; }
+.dark .role-delivery .delivery-settings-card .settings-modern-switch > span { background:#f8fafc !important; }
+.dark .role-delivery .delivery-settings-availability-card input[type="time"] {
+  color-scheme:dark; color:#f1f5f9 !important; background:#0f1a2b !important; border-color:#45566e !important;
+}
+
+@media (max-width:900px) {
+  .delivery-settings-preferences > div > div:last-child { grid-template-columns:minmax(0,1fr); gap:1rem; }
+  .delivery-settings-banner { align-items:flex-start; flex-wrap:wrap; }
+  .delivery-settings-banner-actions { width:100%; justify-content:flex-start; margin-left:0; }
+}
+@media (max-width:640px) {
+  .delivery-settings-banner h1 { font-size:1.25rem; }
+  .delivery-settings-banner-actions > button { flex:1 1 auto; }
+}
+
+.dark .role-delivery .delivery-settings-banner-actions button:first-of-type {
+  color: #d1fae5 !important;
+  background: #142136 !important;
+  border-color: #34745f !important;
+}
+.dark .role-delivery .delivery-settings-banner-actions button:first-of-type:hover {
+  color: #f1f5f9 !important;
+  background: #1b2a40 !important;
+  border-color: #6ee7b7 !important;
+}
+
+/* Keep the two Delivery Settings preference columns top-aligned.
+   space-y-5 on CardContent otherwise adds a top margin to Appearance. */
+.delivery-settings-preferences .workspace-preferences-content {
+  align-items: start !important;
+}
+.delivery-settings-preferences .workspace-preferences-content > * {
+  align-self: start !important;
+  margin-top: 0 !important;
+}
+.delivery-settings-preferences .workspace-preferences-content > * > div:first-child {
+  min-height: 24px;
+}

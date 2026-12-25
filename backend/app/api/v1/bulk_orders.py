@@ -235,6 +235,11 @@ async def create_request(
     role = current_user.get("role")
     if role not in ("customer", "business"):
         raise HTTPException(status_code=403, detail="Only customers and business accounts can create requests")
+    if data.purchaseMode == "family_weekly":
+        raise HTTPException(
+            status_code=400,
+            detail="Weekly baskets are recurring subscriptions. Create them from Farm Basket Subscriptions.",
+        )
 
     buyer_category = (data.buyerCategory or ("business" if role == "business" else "event_organizer")).strip().lower()
     allowed_buyer_categories = {"individual", "event_organizer", "business", "institution"}
@@ -842,6 +847,10 @@ class EventSourceConfirm(BaseModel):
 
 class EventFulfillmentStatusUpdate(BaseModel):
     status: str
+    packedQuantityKg: Optional[float] = Field(None, gt=0)
+    qualityCheck: Optional[str] = None
+    qualityNotes: Optional[str] = None
+    qualityChecklist: Optional[dict] = None
 
 
 def _event_deadline(request: dict) -> Optional[datetime]:
@@ -888,8 +897,51 @@ def _distance_for_farmer(request: dict, farmer: dict) -> float:
 
 
 async def _event_candidates(request: dict) -> dict:
-    """Build a product-by-product nearby sourcing plan from live farmer inventory."""
+    """Build a product-by-product sourcing plan, optionally retaining prior weekly farmers."""
     farmers = await farmer_repository.find_many({"deletedAt": None}, limit=1000)
+
+    prefer_same_farmers = bool(request.get("preferSameFarmers"))
+    previous_farmers_by_product = {}
+    previous_request = None
+    if (
+        prefer_same_farmers
+        and request.get("isRecurringBasketOrder")
+        and request.get("subscriptionId")
+    ):
+        try:
+            bulk_requests = MongoDB.get_collection("bulk_requests")
+            previous_query = {
+                "subscriptionId": request.get("subscriptionId"),
+                "isRecurringBasketOrder": True,
+                "eventSourcingStatus": "confirmed",
+            }
+            current_delivery_date = request.get("subscriptionDeliveryDate")
+            if current_delivery_date:
+                previous_query["subscriptionDeliveryDate"] = {"$lt": current_delivery_date}
+            previous_request = await bulk_requests.find_one(
+                previous_query,
+                sort=[("subscriptionDeliveryDate", -1)],
+            )
+            if previous_request:
+                previous_rows = await event_fulfillment_repo.find_many({
+                    "requestId": previous_request["_id"],
+                    "deletedAt": None,
+                }, limit=500)
+                for previous_row in previous_rows:
+                    if str(previous_row.get("status") or "") in ("cancelled", "warehouse_rejected"):
+                        continue
+                    product_key = BulkOrderService._normalize(previous_row.get("productName"))
+                    farmer_id = str(previous_row.get("farmerId") or "")
+                    if product_key and farmer_id:
+                        previous_farmers_by_product.setdefault(product_key, set()).add(farmer_id)
+        except Exception as exc:
+            logger.warning(
+                "Could not load previous weekly basket farmer preferences for request %s: %s",
+                request.get("requestNumber") or request.get("_id"),
+                exc,
+            )
+            previous_farmers_by_product = {}
+
     deadline = _event_deadline(request)
     hours_left = None
     if deadline:
@@ -929,6 +981,7 @@ async def _event_candidates(request: dict) -> dict:
                 else:
                     score = distance_score * 0.35 + min(coverage, 100.0) * 0.35 + (rating / 5.0) * 100 * 0.20 + (100.0 if available >= required else 50.0) * 0.10
 
+                preferred_from_previous_week = str(farmer_id) in previous_farmers_by_product.get(name, set())
                 candidates.append({
                     "farmerId": str(farmer_id),
                     "farmName": farmer.get("farmName") or farmer.get("name") or "Farmer",
@@ -938,9 +991,16 @@ async def _event_candidates(request: dict) -> dict:
                     "distanceKm": distance,
                     "rating": rating,
                     "score": round(score, 1),
+                    "preferredFromPreviousWeek": preferred_from_previous_week,
                 })
 
-        candidates.sort(key=lambda x: (x["score"], -x["distanceKm"]), reverse=True)
+        # Previous confirmed suppliers are tried first when they still have
+        # matching live stock. Other eligible farmers automatically cover any
+        # remaining quantity.
+        candidates.sort(
+            key=lambda x: (bool(x.get("preferredFromPreviousWeek")), x["score"], -x["distanceKm"]),
+            reverse=True,
+        )
         remaining = required
         selected = []
         for candidate in candidates:
@@ -971,10 +1031,18 @@ async def _event_candidates(request: dict) -> dict:
                 "shortageKg": round(remaining, 2),
             })
 
+    preferred_farmer_count = len({
+        farmer_id
+        for farmer_ids in previous_farmers_by_product.values()
+        for farmer_id in farmer_ids
+    })
     return {
         "urgent": urgent,
         "hoursUntilDelivery": hours_left,
-        "searchStrategy": "nearby_first" if urgent else "balanced",
+        "searchStrategy": "same_farmers_first" if prefer_same_farmers else ("nearby_first" if urgent else "balanced"),
+        "preferSameFarmers": prefer_same_farmers,
+        "previousCycleFound": previous_request is not None,
+        "preferredFarmerCount": preferred_farmer_count,
         "plan": plan,
         "missing": missing,
         "canFulfill": len(missing) == 0,
@@ -2362,6 +2430,40 @@ async def update_event_fulfillment_status(
     if new_status not in allowed:
         raise HTTPException(status_code=400, detail="Invalid event fulfillment status")
 
+    # Farmer event packing must follow the complete sequence. A client cannot
+    # skip packing or quality inspection by submitting a later status directly.
+    if new_status == "packing" and current != "accepted":
+        raise HTTPException(status_code=409, detail="Confirm the event product portion before starting packing.")
+    if new_status == "packed":
+        if current != "packing":
+            raise HTTPException(status_code=409, detail="Start packing before completing packing and quality check.")
+        if data.packedQuantityKg is None:
+            raise HTTPException(status_code=422, detail="Enter the actual packed quantity before completing packing.")
+        allocated_quantity = float(fulfillment.get("allocatedQuantityKg") or 0)
+        if abs(float(data.packedQuantityKg) - allocated_quantity) > 0.01:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Packed quantity must match the allocated quantity of {allocated_quantity:g} kg. Resolve the quantity difference before pickup.",
+            )
+        required_checks = ("freshness", "sorting", "packaging")
+        checklist = data.qualityChecklist or {}
+        if any(checklist.get(key) is not True for key in required_checks):
+            raise HTTPException(status_code=409, detail="Complete freshness, sorting and packaging checks before approving farmer quality.")
+        if str(data.qualityCheck or "").strip().lower() != "passed":
+            raise HTTPException(status_code=409, detail="Farmer quality check must pass before marking the portion packed.")
+    if new_status == "ready_for_collection":
+        if current != "packed":
+            raise HTTPException(status_code=409, detail="Complete packing and pass the farmer quality check before marking this portion ready for pickup.")
+        allocated_quantity = float(fulfillment.get("allocatedQuantityKg") or 0)
+        packed_quantity = float(fulfillment.get("packedQuantityKg") or 0)
+        stored_checklist = fulfillment.get("qualityChecklist") or {}
+        if (
+            str(fulfillment.get("qualityCheck") or "").strip().lower() != "passed"
+            or abs(packed_quantity - allocated_quantity) > 0.01
+            or any(stored_checklist.get(key) is not True for key in ("freshness", "sorting", "packaging"))
+        ):
+            raise HTTPException(status_code=409, detail="Packing quantity and farmer quality approval must be recorded before pickup.")
+    
     # Keep farm-side milestones restricted to the assigned farmer. A warehouse
     # must not be able to accept or mark packing complete on the farmer's behalf.
     farmer_stage = new_status in ("accepted", "packing", "packed", "ready_for_collection", "cancelled")
@@ -2494,10 +2596,18 @@ async def update_event_fulfillment_status(
     await event_fulfillment_repo.update({"_id": fulfillment["_id"]}, {
         "status": new_status,
         "updatedAt": datetime.utcnow(),
+        **({"packingStartedAt": datetime.utcnow()} if new_status == "packing" else {}),
+        **({
+            "packedQuantityKg": float(data.packedQuantityKg),
+            "qualityCheck": "passed",
+            "qualityNotes": data.qualityNotes,
+            "qualityChecklist": data.qualityChecklist,
+            "packedAt": datetime.utcnow(),
+        } if new_status == "packed" else {}),
         **({"inventoryReservedAt": fulfillment.get("inventoryReservedAt")} if fulfillment.get("inventoryReservedAt") else {}),
         **({"inventoryFinalizedAt": datetime.utcnow()} if new_status == "stored" and fulfillment.get("inventoryReservedAt") and not fulfillment.get("inventoryFinalizedAt") else {}),
         **({"inventoryReservedAt": None} if new_status in ("cancelled", "warehouse_rejected") else {}),
-        "packingStatus": "started" if new_status in ("packing", "packed", "ready_for_collection", "collected") else fulfillment.get("packingStatus", "not_started"),
+        "packingStatus": "started" if new_status == "packing" else "completed" if new_status in ("packed", "ready_for_collection", "collected") else fulfillment.get("packingStatus", "not_started"),
         "collectionStatus": "ready" if new_status == "ready_for_collection" else ("collected" if new_status == "collected" else fulfillment.get("collectionStatus", "pending")),
         "warehouseStatus": (
             "received" if new_status == "warehouse_received"

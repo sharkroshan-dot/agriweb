@@ -156,13 +156,6 @@ export default function OrderInvoicePage() {
             </div>
           )}
 
-          {inv.pickupDate && (
-            <div className="flex items-center gap-2 rounded-lg border border-dashed p-3 text-sm text-gray-600">
-              <MapPin className="h-4 w-4 text-emerald-600" />
-              <span>Farm pickup on {formatDate(inv.pickupDate)}{inv.pickupTimeSlot ? ` • ${inv.pickupTimeSlot}` : ""}</span>
-              {inv.pickupCode ? <Badge variant="outline">Code: {inv.pickupCode}</Badge> : null}
-            </div>
-          )}
         </CardContent>
       </Card>
     </div>

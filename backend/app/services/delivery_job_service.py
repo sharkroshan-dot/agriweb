@@ -230,6 +230,55 @@ async def eligible_partners_for_job(
     return eligible
 
 
+def format_customer_delivery_address(value: Any, order: Optional[dict] = None) -> str:
+    """Build a complete, readable customer address from structured or legacy data."""
+    order = order or {}
+    if isinstance(value, str):
+        parts = [value]
+    elif isinstance(value, dict):
+        parts = []
+        # Prefer the structured components so street, locality and postal
+        # details are not lost when the address object has no single full string.
+        for key in (
+            "address", "addressLine1", "address_line1",
+            "addressLine2", "address_line2", "landmark",
+            "locality", "area", "city", "district",
+            "state", "stateName", "zipCode", "zip_code",
+            "pincode", "postalCode", "country",
+        ):
+            item = value.get(key)
+            if item is not None and str(item).strip():
+                parts.append(str(item).strip())
+        # Some records store a preformatted full address in one of these keys.
+        if not parts:
+            for key in ("formattedAddress", "fullAddress", "full_address", "displayAddress"):
+                item = value.get(key)
+                if item is not None and str(item).strip():
+                    parts.append(str(item).strip())
+                    break
+    else:
+        parts = []
+
+    if not parts:
+        for key in ("deliveryAddressText", "shippingAddress", "address"):
+            item = order.get(key)
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+                break
+
+    # Preserve order while removing duplicate components (for example,
+    # addressLine1 repeated in the legacy address field).
+    unique = []
+    seen = set()
+    for part in parts:
+        normalized = " ".join(part.split()).strip(" ,")
+        marker = normalized.casefold()
+        if normalized and marker not in seen:
+            unique.append(normalized)
+            seen.add(marker)
+    return ", ".join(unique)
+
+
 def build_job_document(
     order: dict,
     farm: dict,
@@ -239,8 +288,11 @@ def build_job_document(
 ) -> Dict[str, Any]:
     """Construct the delivery_jobs document for an order."""
     addr = order.get("deliveryAddress", {}) or {}
+    if isinstance(addr, str):
+        addr = {"address": addr}
     loc = addr.get("location") or {}
     coords = loc.get("coordinates") or []
+    full_delivery_address = format_customer_delivery_address(addr, order)
     qty = job_weight_kg(order)
     items = order.get("items", []) or []
     product = ""
@@ -285,7 +337,7 @@ def build_job_document(
         } if coords else None,
         "deliveryArea": addr.get("area") or addr.get("city") or "",
         "deliveryCity": addr.get("city") or "",
-        "deliveryAddress": addr.get("address") or addr.get("addressLine1") or "",
+        "deliveryAddress": full_delivery_address,
         "customerName": order.get("customerName") or "Customer",
         "customerPhone": order.get("customerPhone") or "",
         "distanceKm": round(float(distance_km or 0), 2),

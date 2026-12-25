@@ -1,5 +1,5 @@
-import { OrderTypeList } from "../../components/customer/order-type-list";
+import { redirect } from "next/navigation";
 
 export default function PickupsPage() {
-  return <OrderTypeList type="pickup" />;
+  redirect("/orders");
 }

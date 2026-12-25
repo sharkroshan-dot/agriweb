@@ -1,5 +1,5 @@
 # backend/app/schemas/user.py
-from pydantic import BaseModel, EmailStr, Field, validator
+from pydantic import BaseModel, EmailStr, Field, root_validator, validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from app.utils.helpers import normalize_phone_number
@@ -24,12 +24,36 @@ class UserResponse(BaseModel):
         from_attributes = True
 
 class UserUpdate(BaseModel):
-    """Update user schema."""
-    first_name: Optional[str] = Field(None, min_length=2, max_length=50)
-    last_name: Optional[str] = Field(None, min_length=2, max_length=50)
+    """Update user profile using the API's canonical snake_case fields."""
+    first_name: Optional[str] = Field(None, min_length=1, max_length=50)
+    last_name: Optional[str] = Field(None, min_length=1, max_length=50)
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
+
+    @root_validator(pre=True)
+    def accept_legacy_camel_case(cls, values):
+        """Accept legacy camelCase profile payloads without Pydantic field aliases."""
+        if not isinstance(values, dict):
+            return values
+        values = dict(values)
+        for legacy_name, field_name in (
+            ("firstName", "first_name"),
+            ("lastName", "last_name"),
+            ("avatarUrl", "avatar_url"),
+        ):
+            if field_name not in values and legacy_name in values:
+                values[field_name] = values.pop(legacy_name)
+        return values
     
+    @validator("first_name", "last_name")
+    def normalize_profile_name(cls, value):
+        if value is None:
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Name cannot be empty")
+        return cleaned
+
     @validator('phone')
     def validate_phone(cls, v):
         if v:
@@ -54,9 +78,24 @@ class AddressBase(BaseModel):
     zip_code: str
     country: str = "India"
     landmark: Optional[str] = None
+    phone_number: Optional[str] = None
+    alternative_phone_number: Optional[str] = None
     address_type: str = "home"  # home, work, farm, warehouse, other
     is_default: bool = False
     location: Optional[Dict[str, Any]] = None  # GeoJSON Point
+
+    @validator("phone_number", "alternative_phone_number")
+    def normalize_address_contact_number(cls, value):
+        if value:
+            return normalize_phone_number(value)
+        return value
+
+    @validator("alternative_phone_number")
+    def alternative_must_differ(cls, value, values):
+        primary = values.get("phone_number")
+        if value and primary and value == primary:
+            raise ValueError("Alternative phone number must be different from primary phone number")
+        return value
 
 class AddressCreate(AddressBase):
     """Create address schema."""

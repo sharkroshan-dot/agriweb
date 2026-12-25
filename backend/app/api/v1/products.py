@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Body
 from typing import List, Optional
 from datetime import datetime, timedelta
 from app.api.v1.auth import get_current_user
+from app.core.upload_storage import get_upload_directory
 from app.schemas.product import (
     ProductResponse, ProductCreate, ProductUpdate,
     CategoryResponse, CategoryCreate, CategoryUpdate,
@@ -34,6 +35,36 @@ def _serialize_product(product: dict) -> dict:
     product["farmerDeclaredGrade"] = product.get("farmerDeclaredGrade") or product.get("qualityGrade")
     product["effectiveGrade"] = product.get("verifiedGrade") if product.get("verificationStatus") in ("verified", "buyer_verified") else None
     product.setdefault("verificationStatus", "farmer_declared")
+    return product
+
+async def _attach_stock_availability(product: dict) -> dict:
+    """Attach inventory-backed availability without changing the farmer's raw quantity."""
+    product_id = str(product.get("_id") or product.get("id") or "")
+    summary = await inventory_repository.get_stock_summary(product_id) if product_id else None
+
+    if summary:
+        total = float(summary.get("total_stock", 0) or 0)
+        reserved = float(summary.get("reserved_stock", 0) or 0)
+        sold = float(summary.get("sold_stock", 0) or 0)
+        available = max(0.0, float(summary.get("available_stock", total - reserved - sold) or 0))
+        stock_unit = summary.get("unit") or product.get("unit") or "unit"
+    else:
+        # This matches InventoryService.get_stock() for products that pre-date
+        # the inventory collection and still use products.quantity.
+        total = max(0.0, float(product.get("quantity", 0) or 0))
+        reserved = 0.0
+        sold = 0.0
+        available = total
+        stock_unit = product.get("unit") or "unit"
+
+    product["totalStock"] = total
+    product["reservedStock"] = reserved
+    product["soldStock"] = sold
+    product["availableQuantity"] = available
+    product["availableStock"] = available
+    product["stockUnit"] = stock_unit
+    product["stockAvailabilityKnown"] = True
+    product["isOutOfStock"] = available <= 0
     return product
 
 # ============== CATEGORY ENDPOINTS ==============
@@ -278,7 +309,9 @@ async def create_product(
                 detail="Could not reserve the harvested quantity for existing pre-orders.",
             )
         try:
-            from datetime import datetime
+            # Use the module-level datetime import. An import inside this
+            # function shadows the name for the whole function and breaks
+            # the earlier timestamp used during product creation.
             now = datetime.utcnow()
             await harvest_preorder_repo.collection.update_many(
                 {
@@ -478,6 +511,7 @@ async def search_products(
     # ObjectIds must be converted to strings for JSON serialization.
     for product in products:
         _serialize_product(product)
+        await _attach_stock_availability(product)
 
     return {
         "success": True,
@@ -498,6 +532,9 @@ async def get_featured_products(
 ):
     """Get featured products."""
     products = await ProductService.get_featured_products(limit)
+    for product in products:
+        _serialize_product(product)
+        await _attach_stock_availability(product)
     return {
         "success": True,
         "data": products
@@ -533,7 +570,8 @@ async def get_product(
     product["farmerDeclaredGrade"] = product.get("farmerDeclaredGrade") or product.get("qualityGrade")
     product["effectiveGrade"] = product.get("verifiedGrade") or product.get("farmerDeclaredGrade") or product.get("qualityGrade")
     product.setdefault("verificationStatus", "farmer_declared")
-    
+    await _attach_stock_availability(product)
+
     return product
 
 @router.get("/slug/{slug}")
@@ -785,8 +823,7 @@ async def upload_file(
     """Upload a file (product image, avatar, etc.)."""
     from app.utils.file_security import validate_upload, UploadValidationError
 
-    upload_dir = settings.UPLOAD_DIR
-    os.makedirs(upload_dir, exist_ok=True)
+    upload_dir = get_upload_directory()
 
     content = await file.read()
     try:
@@ -805,5 +842,5 @@ async def upload_file(
     with open(filepath, "wb") as f:
         f.write(content)
 
-    url = f"/uploads/{filename}"
+    url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/uploads/{filename}"
     return {"success": True, "data": {"url": url, "filename": filename}}

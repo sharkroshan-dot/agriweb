@@ -33,10 +33,15 @@ interface MapProps {
     label?: string;
     displayLabel?: string;
     info?: string;
+    hoverInfo?: string;
     address?: string;
+    routeKey?: string;
+    markerType?: string;
   }>;
   route?: Array<{ lat: number; lng: number }>;
+  routeSegments?: Array<{ id: string; points: Array<{ lat: number; lng: number }>; color?: string; title?: string; info?: string }>;
   onMarkerClick?: (marker: any) => void;
+  onRouteClick?: (route: any) => void;
   onMapClick?: (coords: { lat: number; lng: number }) => void;
   className?: string;
   height?: string | number;
@@ -53,7 +58,9 @@ export function Map({
   zoom = 12,
   markers = [],
   route = [],
+  routeSegments = [],
   onMarkerClick,
+  onRouteClick,
   onMapClick,
   className = "",
   height = "400px",
@@ -68,6 +75,7 @@ export function Map({
   const userPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const stopsRef = useRef<Array<{ lat: number; lng: number }>>([]);
   const routeLineRef = useRef<any>(null);
+  const routeRequestIdRef = useRef(0);
   const originDrawnRef = useRef<{ lat: number; lng: number } | null>(null);
   const drawRouteRef = useRef<() => void>(() => {});
   const libsRef = useRef<any>(null);
@@ -78,6 +86,9 @@ export function Map({
   const fallbackFrameRef = useRef<HTMLIFrameElement | null>(null);
   const onMapClickRef = useRef(onMapClick);
   onMapClickRef.current = onMapClick;
+  const onRouteClickRef = useRef(onRouteClick);
+  onRouteClickRef.current = onRouteClick;
+  const routeSegmentsRef = useRef<any[]>([]);
   const drawRouteEnabledRef = useRef(drawRoute);
   drawRouteEnabledRef.current = drawRoute;
   const [mapReady, setMapReady] = useState(false);
@@ -220,6 +231,7 @@ export function Map({
 
   const markersKey = JSON.stringify(markers);
   const routeKey = JSON.stringify(route);
+  const routeSegmentsKey = JSON.stringify(routeSegments);
   const circleKey = JSON.stringify(circle);
 
   // Update markers + route polyline on the existing map (no map re-creation).
@@ -232,6 +244,10 @@ export function Map({
 
     const { maps: _maps, core, marker: markerLib } = libs;
     let cancelled = false;
+    // Keep a monotonically increasing request id across effect executions.
+    // React can rerun this effect as markers/geocoded points update; a local
+    // counter resets on every run and permits stale route responses to win.
+    const effectRequestId = ++routeRequestIdRef.current;
 
     const clearRouteLine = () => {
       if (routeLineRef.current) {
@@ -251,7 +267,9 @@ export function Map({
       rendererRef.current.setMap(null);
       rendererRef.current = null;
     }
-    clearRouteLine();
+    // Keep the last valid road route visible while the replacement route is
+    // being requested. Removing it before each network response causes the
+    // visible route to blink during marker/GPS updates.
     stopsRef.current = [];
     originDrawnRef.current = null;
 
@@ -264,23 +282,46 @@ export function Map({
       const inst = mapInstanceRef.current;
       const l = libsRef.current;
       if (!inst || !l) return;
-      const stops = stopsRef.current.filter(Boolean);
+      const markerStops = stopsRef.current.filter(Boolean);
+      // The explicit route prop is the single source of truth for this map.
+      // Remove duplicate/consecutive coordinates before requesting directions;
+      // marker coordinates must never be appended as a second route.
+      const rawStops = route.length > 0 ? route : markerStops;
+      const stops = rawStops.filter((point, index) => {
+        if (!Number.isFinite(Number(point.lat)) || !Number.isFinite(Number(point.lng))) return false;
+        const previous = rawStops[index - 1];
+        return !previous || Math.abs(Number(previous.lat)-Number(point.lat)) > 0.00001 ||
+          Math.abs(Number(previous.lng)-Number(point.lng)) > 0.00001;
+      }).map((point) => ({lat:Number(point.lat),lng:Number(point.lng)}));
       if (stops.length === 0) return;
       const user = userPosRef.current;
 
-      // A delivery marker is a destination, never a route origin. Wait for
-      // the browser GPS fix when this map is tracking the driver's location.
-      if (trackUserLocation && !user) return;
+      // An explicit route is an authoritative planned sequence (for example,
+      // source warehouse -> optimized destination warehouses). Never prepend
+      // the driver's live GPS to it: doing so creates a long detour and can
+      // make the warehouse route look like several crossing journeys.
+      if (route.length === 0 && trackUserLocation && !user) return;
 
-      // Throttle: don't re-request unless the origin moved materially.
-      if (user && originDrawnRef.current && routeLineRef.current) {
+      // Only use GPS as the origin when the caller has not supplied an
+      // explicit route. The planned warehouse route always starts at its
+      // source warehouse and follows its optimized stop order.
+      if (route.length === 0 && user && originDrawnRef.current && routeLineRef.current) {
         const prev = originDrawnRef.current;
         const moved = Math.abs(prev.lat - user.lat) + Math.abs(prev.lng - user.lng);
         if (moved < 0.0005) return;
       }
 
-      clearRouteLine();
-      const points = user ? [user, ...stops] : stops;
+      const requestId = ++routeRequestIdRef.current;
+      const remainingStops = route.length >= 2 ? stops : markerStops;
+      // A warehouse route may temporarily have no explicit coordinates while
+      // address geocoding completes. In that case connect the ordered warehouse
+      // markers; only prepend live GPS for maps explicitly tracking a user route.
+      const points = route.length > 0
+        ? remainingStops
+        : trackUserLocation && user
+          ? [user, ...remainingStops]
+          : remainingStops;
+      if (points.length < 2) return;
       const origin = { lat: points[0].lat, lng: points[0].lng };
       const destination = { lat: points[points.length - 1].lat, lng: points[points.length - 1].lng };
       const waypoints = points.slice(1, -1).map((p) => ({
@@ -288,51 +329,63 @@ export function Map({
         stopover: true,
       }));
 
-      const drawStraight = () => {
-        if (points.length < 2) return;
-        if (routeLineRef.current) return;
-        const line = new _maps.Polyline({
-          path: points,
-          geodesic: true,
-          strokeColor: "#2563EB",
-          strokeWeight: 5,
-          strokeOpacity: 0.9,
-          map: inst,
-        });
-        routeLineRef.current = line;
-        originDrawnRef.current = user || origin;
-      };
-
-      const drawOsrmFallback = () => {
+      const drawRoadRoute = async () => {
         const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
-        fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
-          .then((r) => r.json())
-          .then((data) => {
-            if (cancelled) return;
-            const geom = data?.routes?.[0]?.geometry?.coordinates;
-            if (!geom || geom.length === 0) {
-              drawStraight();
-              return;
-            }
-            const path = geom.map((c: number[]) => ({ lat: c[1], lng: c[0] }));
+        // Try two OSRM-compatible public driving routers. Never draw a
+        // straight-line polyline as if it were a navigable road route.
+        const endpoints = [
+          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
+          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
+        ];
+        for (const endpoint of endpoints) {
+          try {
+            const response = await fetch(endpoint);
+            if (!response.ok) throw new Error("Driving router returned " + response.status);
+            const data = await response.json();
+            if (cancelled || requestId !== routeRequestIdRef.current) return;
+            const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
+            const validGeometry = Array.isArray(geom) && geom.length > 1 &&
+              geom.every((coordinate: any) => Array.isArray(coordinate) &&
+                Number.isFinite(Number(coordinate[0])) && Number.isFinite(Number(coordinate[1])));
+            if (!validGeometry) throw new Error("Driving router returned no road geometry");
+            const path = geom.map((coordinate: number[]) => ({ lat: Number(coordinate[1]), lng: Number(coordinate[0]) }));
+            clearRouteLine();
             const line = new _maps.Polyline({
               path,
-              geodesic: true,
+              geodesic: false,
               strokeColor: "#2563EB",
-              strokeWeight: 5,
-              strokeOpacity: 0.9,
+              strokeWeight: 6,
+              strokeOpacity: 1,
+              zIndex: 1000,
               map: inst,
             });
             routeLineRef.current = line;
-            originDrawnRef.current = user || origin;
-          })
-          .catch(() => drawStraight());
+            originDrawnRef.current = origin;
+            const bounds = new _maps.LatLngBounds();
+            // Fit the complete ordered itinerary, including every requested stop.
+            path.forEach((point:any) => bounds.extend(point));
+            points.forEach((point:any) => bounds.extend({lat:Number(point.lat),lng:Number(point.lng)}));
+            // Include the partner marker in the viewport as well as the route.
+            // Coarse GPS may be some distance from the warehouse route; without
+            // this bound the marker exists but can be outside the visible map.
+            markers
+              .filter((marker:any) => marker.markerType === "partner" &&
+                Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
+              .forEach((marker:any) => bounds.extend({
+                lat: Number(marker.lat),
+                lng: Number(marker.lng),
+              }));
+            inst.fitBounds(bounds, 88);
+            return;
+          } catch (error) {
+            if (cancelled || requestId !== routeRequestIdRef.current) return;
+            // Try the second road router before reporting that no route exists.
+          }
+        }
+        // Preserve the last verified road route if both providers are
+        // temporarily unavailable; never replace it with a straight line.
       };
-
-      // Use the key-free OSRM route directly. Google Directions can return
-      // REQUEST_DENIED when billing or the Directions API is not enabled, and
-      // it logs that failure before its callback reaches our fallback.
-      drawOsrmFallback();
+      void drawRoadRoute();
     };
     drawRouteRef.current = drawRouteNow;
 
@@ -343,66 +396,59 @@ export function Map({
         map: mapInstance,
         title: marker.title || "",
       };
-      if (marker.displayLabel) {
-        // Grouped delivery markers use a simple label above a small location
-        // pin. The label is the visual summary; clicking it still opens the
-        // full order details in the page panel.
-        const label = String(marker.displayLabel).replace(/\s+/g, " ").trim();
-        const escapeSvg = (value: string) =>
-          value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-        // Keep the map marker intentionally minimal: only the grouped
-        // customer/product summary above a small location pin. Quantity,
-        // order IDs, selection state and route details belong in the panel
-        // opened after clicking the marker.
-        // Compact, readable marker: short label badge + clear pin.
-        // Full order details remain in the farmer panel after clicking.
-        // Use the familiar 📍 map-pin glyph requested by the farmer.
-        // Keep the label above it, but do not draw a custom triangle/circle pin.
-        const markerParts = label.split(" · ");
-        const displayLine1 = markerParts.shift() || label;
-        const displayLine2 = markerParts.join(" · ");
-        const line1 = displayLine1.length > 28 ? displayLine1.slice(0, 26) + "…" : displayLine1;
-        const line2 = displayLine2.length > 32 ? displayLine2.slice(0, 30) + "…" : displayLine2;
-        const width = Math.min(270, Math.max(150, Math.max(line1.length, line2.length) * 6.2 + 28));
-        const height = line2 ? 88 : 70;
-        const textX = width / 2;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-          <rect x="3" y="3" width="${width - 6}" height="${line2 ? 48 : 28}" rx="8" fill="#ffffff" fill-opacity="0.97" stroke="#cbd5e1" stroke-width="1.5"/>
-          <text x="${textX}" y="21" text-anchor="middle" fill="#0f172a" font-family="Arial,sans-serif" font-size="12" font-weight="700">${escapeSvg(line1)}</text>
-          ${line2 ? `<text x="${textX}" y="41" text-anchor="middle" fill="#475569" font-family="Arial,sans-serif" font-size="11" font-weight="600">${escapeSvg(line2)}</text>` : ""}
-          <text x="${textX}" y="${line2 ? 78 : 59}" text-anchor="middle" font-family="Arial,sans-serif" font-size="25">📍</text>
-        </svg>`;
-        markerOptions.icon = {
-          url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
-          scaledSize: new core.Size(width, height),
-          anchor: new core.Point(width / 2, height),
-        };
-      } else if (marker.color || marker.label) {
-        // Colored pin with an optional glyph (letter/number).
-        const pin = new markerLib.PinElement({
-          background: marker.color || "#EF4444",
-          borderColor: marker.color || "#EF4444",
-          glyphColor: "#FFFFFF",
-          scale: 1.2,
-          glyph: marker.label || "",
-        });
-        markerOptions.icon = pin.element;
-      } else if (marker.icon) {
-        markerOptions.icon = {
-          url: marker.icon,
-          scaledSize: new core.Size(40, 40),
-        };
-      }
+      const markerType = String(marker.markerType || "source");
+      const markerStyles: Record<string,{color:string;short:string}> = {
+        source: {color:"#15803d",short:"S"},
+        destination: {color:"#dc2626",short:"D"},
+        completed: {color:"#15803d",short:"✓"},
+        both: {color:"#7c3aed",short:"S/D"},
+        partner: {color:"#2563eb",short:"YOU"},
+      };
+      const baseStyle = markerStyles[markerType] || markerStyles.source;
+      const style = {
+        ...baseStyle,
+        // Allow callers to distinguish approximate GPS from verified live GPS.
+        color: typeof marker.color === "string" && marker.color.trim()
+          ? marker.color
+          : baseStyle.color,
+      };
+      const count = String(marker.label || "");
+      const escapeSvg = (value: string) => value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+      const badgeWidth = Math.max(22, count.length * 8 + 12);
+      const width = 64 + badgeWidth;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
+        <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
+        <rect x="18" y="15" width="26" height="19" rx="2" fill="#ffffff"/>
+        <path d="M15 17 L31 7 L47 17" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="31" y="29" text-anchor="middle" fill="${style.color}" font-family="Arial,sans-serif" font-size="${style.short.length>1?8:12}" font-weight="900">${style.short}</text>
+        <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
+        <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
+      </svg>`;
+      markerOptions.icon = {
+        url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
+        scaledSize: new core.Size(width, 62),
+        anchor: new core.Point(31, 60),
+      };
       const markerInstance = new markerLib.Marker(markerOptions);
 
-      if (marker.info) {
+      if (marker.hoverInfo || marker.info) {
         const infoWindow = new _maps.InfoWindow({
-          content: `<div style="padding: 8px; max-width: 200px;">
+          // Put the location name and grouped order count in the popup header
+          // so useful information starts at the very top of the window.
+          headerContent: marker.title || "",
+          content: marker.hoverInfo || `<div style="padding: 8px; max-width: 200px;">
             <strong>${marker.title || ""}</strong>
             <p style="margin: 4px 0; font-size: 12px;">${marker.info}</p>
           </div>`,
+          maxWidth: 360,
         });
 
+        markerInstance.addListener("mouseover", () => {
+          infoWindow.open(mapInstance, markerInstance);
+        });
+        // Keep the info window open while the pointer moves from the pin
+        // into the popup, so users can scroll through every order in the group.
+        // The user can dismiss it with the InfoWindow close button or open another pin.
         markerInstance.addListener("click", () => {
           infoWindow.open(mapInstance, markerInstance);
           if (onMarkerClick) onMarkerClick(marker);
@@ -411,29 +457,46 @@ export function Map({
 
       markersRef.current.push(markerInstance);
 
-      if (markersRef.current.length > 1) {
-        // With the modular Maps API, LatLngBounds is exported by the
-        // `core` library rather than the `maps` library.
-        const bounds = new core.LatLngBounds();
-        markersRef.current.forEach((m) => {
-          const pos = m.getPosition();
-          if (pos) bounds.extend(pos);
-        });
-        mapInstance.fitBounds(bounds);
-      }
+      // The completed road route controls the viewport. Avoid fitting once per marker,
+      // which can leave the map zoomed into the last warehouse cluster.
 
       if (marker.lat != null && marker.lng != null) {
         const exists = stopsRef.current.some(
           (s) => Math.abs(s.lat - marker.lat) < 1e-4 && Math.abs(s.lng - marker.lng) < 1e-4
         );
         if (!exists) stopsRef.current.push({ lat: marker.lat, lng: marker.lng });
-        drawRouteNow();
+        // With an explicit ordered route, wait until every marker is mounted
+        // and draw that single itinerary once below. Per-marker redraws can
+        // launch overlapping road requests and leave confusing route segments.
+        if (route.length === 0) drawRouteNow();
       }
     };
 
     markers
       .filter((m) => m.lat != null && m.lng != null)
       .forEach(addMarker);
+
+    // An explicit planned route must render even when there are no marker
+    // objects (or while address-only markers are still being geocoded).
+    // Fit the viewport to the actual ordered route, not to the driver's GPS.
+    const explicitRoutePoints = route.filter((point) =>
+      Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
+    ).map((point) => ({lat:Number(point.lat),lng:Number(point.lng)}));
+    if (explicitRoutePoints.length > 1) {
+      const bounds = new core.LatLngBounds();
+      explicitRoutePoints.forEach((point) => bounds.extend(point));
+      // Keep the partner's approximate/verified location in view even when
+      // the explicit route itself contains only warehouse stops.
+      markers
+        .filter((marker:any) => marker.markerType === "partner" &&
+          Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
+        .forEach((marker:any) => bounds.extend({
+          lat: Number(marker.lat),
+          lng: Number(marker.lng),
+        }));
+      mapInstance.fitBounds(bounds, 56);
+      drawRouteNow();
+    }
 
     const toGeocode = markers.filter(
       (m) => (m.lat == null || m.lng == null) && m.address
@@ -499,9 +562,80 @@ export function Map({
 
     return () => {
       cancelled = true;
+      // Invalidate in-flight requests from this effect before the next update.
+      if (routeRequestIdRef.current === effectRequestId || routeRequestIdRef.current > effectRequestId) {
+        routeRequestIdRef.current += 1;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGoogleMapsKey, mapReady, markersKey, routeKey]);
+
+  // Draw every warehouse-to-warehouse connection independently. The selected
+  // route is also rendered by the primary route prop; the other routes remain
+  // visible as muted overlays and expose route details on hover/click.
+  useEffect(() => {
+    const mapInstance = mapInstanceRef.current;
+    const libs = libsRef.current;
+    if (!hasGoogleMapsKey || !mapReady || !mapInstance || !libs) return;
+    const { maps } = libs;
+    let cancelled = false;
+    routeSegmentsRef.current.forEach((line) => line.setMap(null));
+    routeSegmentsRef.current = [];
+    const infoWindow = new maps.InfoWindow();
+    routeSegments.forEach((segment) => {
+      const points = (segment.points || []).filter((point) =>
+        Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
+      );
+      if (points.length < 2) return;
+      const drawSegment = (path: Array<{lat:number;lng:number}>) => {
+        if (cancelled || path.length < 2) return;
+        const line = new maps.Polyline({
+          path,
+          geodesic: true,
+          strokeColor: segment.color || "#94a3b8",
+          strokeWeight: 4,
+          strokeOpacity: 0.82,
+          map: mapInstance,
+          icons: [{
+            icon: { path: maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z", scale: 2.5, strokeColor: "#ffffff", strokeWeight: 1, fillColor: segment.color || "#64748b", fillOpacity: 1 },
+            offset: "55%",
+            repeat: "150px",
+          }],
+        });
+        line.addListener("mouseover", (event: any) => {
+          infoWindow.setContent(
+            `<div style="padding:8px;max-width:240px"><strong>${segment.title || "Warehouse route"}</strong><p style="margin:4px 0;font-size:12px">${segment.info || "Select this route to view its orders and operations."}</p></div>`
+          );
+          infoWindow.setPosition(event.latLng);
+          infoWindow.open(mapInstance);
+          line.setOptions({strokeWeight:7,strokeOpacity:1});
+        });
+        line.addListener("mouseout", () => { infoWindow.close(); line.setOptions({strokeWeight:4,strokeOpacity:0.82}); });
+        line.addListener("click", () => onRouteClickRef.current?.(segment));
+        routeSegmentsRef.current.push(line);
+      };
+      const coords = points.map((point) => `${point.lng},${point.lat}`).join(";");
+      fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
+        .then((response) => response.json())
+        .then((data) => {
+          if (cancelled) return;
+          const coordinates = data?.routes?.[0]?.geometry?.coordinates;
+          if (Array.isArray(coordinates) && coordinates.length > 1) {
+            drawSegment(coordinates.map((coordinate: number[]) => ({lat:coordinate[1],lng:coordinate[0]})));
+          } else {
+            drawSegment(points);
+          }
+        })
+        .catch(() => drawSegment(points));
+    });
+    return () => {
+      cancelled = true;
+      routeSegmentsRef.current.forEach((line) => line.setMap(null));
+      routeSegmentsRef.current = [];
+      infoWindow.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasGoogleMapsKey, mapReady, routeSegmentsKey]);
 
   // Draw the selected delivery radius as a translucent circle around the origin
   // (the farm or the farmer's live location). Re-created only when it changes.
@@ -641,22 +775,32 @@ export function Map({
       if (data.type === "agri-map-click" && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
         onMapClick?.({ lat: Number(data.lat), lng: Number(data.lng) });
       }
+      if (data.type === "agri-map-route" && data.id != null) {
+        onRouteClick?.(routeSegments.find((segment) => String(segment.id) === String(data.id)));
+      }
     };
     window.addEventListener("message", handleFallbackMessage);
     return () => window.removeEventListener("message", handleFallbackMessage);
-  }, [hasGoogleMapsKey, mapLoadFailed, markers, onMarkerClick, onMapClick]);
+  }, [hasGoogleMapsKey, mapLoadFailed, markers, routeSegments, onMarkerClick, onRouteClick, onMapClick]);
 
   if (!hasGoogleMapsKey || mapLoadFailed) {
-    const fallbackMarkers = markers.filter((m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))).map((m) => ({ id: String(m.id), lat: Number(m.lat), lng: Number(m.lng), title: String(m.title || ""), displayLabel: m.displayLabel ? String(m.displayLabel) : "", label: String(m.label || ""), color: String(m.color || "#10B981"), info: String(m.info || "") }));
-    const fallbackRoute = route.filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+    const fallbackMarkers = markers.filter((m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))).map((m) => ({ id: String(m.id), lat: Number(m.lat), lng: Number(m.lng), title: String(m.title || ""), displayLabel: m.displayLabel ? String(m.displayLabel) : "", label: String(m.label || ""), markerType: String(m.markerType || "source"), color: String(m.color || "#15803d"), info: String(m.info || "") }));
+    const fallbackUser = userLocation ? { lat: Number(userLocation.lat), lng: Number(userLocation.lng) } : null;
+    const fallbackRouteStops = route.filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+    // Explicit route props already contain the planned origin and ordered
+    // stops; only add live GPS when the caller supplied no route sequence.
+    const fallbackRoute = drawRoute && fallbackRouteStops.length === 0 && fallbackUser
+      ? [fallbackUser]
+      : fallbackRouteStops;
+    const fallbackRouteSegments = routeSegments.map((segment) => ({ ...segment, points: (segment.points || []).filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))).map((p) => ({lat:Number(p.lat),lng:Number(p.lng)})) }));
     const fallbackCenter = { lat: Number(center.lat), lng: Number(center.lng) };
     const fallbackCircle = circle ? { lat: Number(circle.center.lat), lng: Number(circle.center.lng), radiusKm: Number(circle.radiusKm || 0) } : null;
-    const fallbackUser = userLocation ? { lat: Number(userLocation.lat), lng: Number(userLocation.lng) } : null;
-    const leafletDocument = String.raw`<!doctype html>\n<html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\"/>\n<style>html,body,#map{height:100%;margin:0}body{font-family:Arial,sans-serif}.leaflet-control-attribution{font-size:9px}.pin{width:28px;height:28px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)}.pin span{transform:rotate(45deg);color:#fff;font-weight:700;font-size:11px}</style></head>\n<body><div id=\"map\"></div><script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"><\/script><script>\nconst center=__CENTER__;const markers=__MARKERS__;const route=__ROUTE__;const circle=__CIRCLE__;const user=__USER__;\nconst map=L.map('map',{zoomControl:true}).setView([center.lat,center.lng],12);\nL.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);\nconst bounds=[];\nfunction addPoint(m){const text=String(m.displayLabel||m.title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');const pinColor=m.color||'#2563EB';const parts=String(text).split(' · ');const line1=parts.shift()||String(text);const line2=parts.join(' · ');const short1=line1.length>28?line1.slice(0,26)+'…':line1;const short2=line2.length>32?line2.slice(0,30)+'…':line2;const html=m.displayLabel?'<div style="display:flex;flex-direction:column;align-items:center;transform:translateY(-2px)"><div style="max-width:260px;padding:5px 9px;border:1.5px solid #cbd5e1;border-radius:8px;background:rgba(255,255,255,.97);box-shadow:0 2px 7px rgba(15,23,42,.18);font:700 12px Arial,sans-serif;line-height:16px;white-space:nowrap;color:#0f172a;overflow:hidden;text-overflow:ellipsis;text-align:center">'+short1+(line2?'<div style="font-size:11px;font-weight:600;color:#475569">'+short2+'</div>':'')+'</div><div style="font-size:25px;line-height:30px;margin-top:2px">📍</div></div>':'<div class="pin" style="background:'+pinColor+'"><span>'+String(m.label||'').replace(/</g,'&lt;')+'</span></div>';const icon=L.divIcon({className:'',html,iconSize:m.displayLabel?[300,68]:[28,28],iconAnchor:m.displayLabel?[150,67]:[14,27],popupAnchor:[0,-60]});const marker=L.marker([m.lat,m.lng],{icon}).addTo(map);marker.bindPopup('<strong>'+m.title.replace(/</g,'&lt;')+'</strong><br><small>'+m.info.replace(/</g,'&lt;')+'</small>');marker.on('click',()=>parent.postMessage({type:'agri-map-marker',id:m.id},'*'));bounds.push([m.lat,m.lng]);}markers.forEach(addPoint);\nif(user){L.circleMarker([user.lat,user.lng],{radius:9,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindTooltip('Your location');bounds.push([user.lat,user.lng]);}\nif(circle&&circle.radiusKm>0){L.circle([circle.lat,circle.lng],{radius:circle.radiusKm*1000,color:'#6366f1',weight:2,fillOpacity:.08}).addTo(map);bounds.push([circle.lat,circle.lng]);}\nif(route.length>1)L.polyline(route.map(p=>[p.lat,p.lng]),{color:'#2563eb',weight:5}).addTo(map);\nif(bounds.length>1)map.fitBounds(bounds,{padding:[30,30]});\nmap.on('click',e=>parent.postMessage({type:'agri-map-click',lat:e.latlng.lat,lng:e.latlng.lng},'*'));\n<\/script></body></html>`
+    const leafletDocument = String.raw`<!doctype html>\n<html><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\"/>\n<style>html,body,#map{height:100%;margin:0}body{font-family:Arial,sans-serif}.leaflet-control-attribution{font-size:9px}.pin-wrap{position:relative;width:46px;height:54px}.pin{width:38px;height:38px;border-radius:22px 22px 22px 4px;transform:rotate(-45deg);display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 2px 7px rgba(0,0,0,.45)}.pin span{transform:rotate(45deg);color:#fff;font-weight:900;font-size:11px}.pin-count{position:absolute;right:-3px;top:-2px;min-width:20px;height:20px;padding:0 4px;border-radius:12px;background:#0f172a;border:2px solid #fff;color:#fff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center}</style></head>\n<body><div id=\"map\"></div><script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"><\/script><script>\nconst center=__CENTER__;const markers=__MARKERS__;const route=__ROUTE__;const routeSegments=__ROUTE_SEGMENTS__;const circle=__CIRCLE__;const user=__USER__;\nconst map=L.map('map',{zoomControl:true}).setView([center.lat,center.lng],12);\nL.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);\nconst bounds=[];\nfunction addPoint(m){const title=String(m.title||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');const type=String(m.markerType||'source');const styles={source:{color:'#15803d',short:'S',role:'SOURCE WAREHOUSE'},destination:{color:'#dc2626',short:'D',role:'DESTINATION WAREHOUSE'},both:{color:'#7c3aed',short:'S/D',role:'SOURCE + DESTINATION'},partner:{color:'#2563eb',short:'YOU',role:'PARTNER BASE'}};const style=styles[type]||styles.source;const count=String(m.label||'').replace(/</g,'&lt;');const html='<div class="pin-wrap"><div class="pin" style="background:'+style.color+'"><span>'+style.short+'</span></div><div class="pin-count">'+count+'</div></div>';const icon=L.divIcon({className:'',html,iconSize:[48,56],iconAnchor:[22,52],popupAnchor:[0,-48]});const marker=L.marker([m.lat,m.lng],{icon}).addTo(map);marker.bindPopup('<strong>'+title+'</strong><br><b>'+style.role+'</b><br><small>'+String(m.info||'').replace(/</g,'&lt;')+'</small>');marker.on('click',()=>parent.postMessage({type:'agri-map-marker',id:m.id},'*'));bounds.push([m.lat,m.lng]);}markers.forEach(addPoint);\nif(user){L.circleMarker([user.lat,user.lng],{radius:9,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindTooltip('Your location');bounds.push([user.lat,user.lng]);}\nif(circle&&circle.radiusKm>0){L.circle([circle.lat,circle.lng],{radius:circle.radiusKm*1000,color:'#6366f1',weight:2,fillOpacity:.08}).addTo(map);bounds.push([circle.lat,circle.lng]);}\nfunction drawRoadLine(points,style){if(!Array.isArray(points)||points.length<2)return;const coordinates=points.map(p=>p.lng+','+p.lat).join(';');fetch('https://router.project-osrm.org/route/v1/driving/'+coordinates+'?overview=full&geometries=geojson&steps=false').then(r=>{if(!r.ok)throw new Error('Road routing unavailable');return r.json();}).then(data=>{const geometry=data&&data.code==='Ok'&&data.routes&&data.routes[0]&&data.routes[0].geometry&&data.routes[0].geometry.coordinates;if(Array.isArray(geometry)&&geometry.length>1){const roadPath=geometry.map(c=>[c[1],c[0]]);L.polyline(roadPath,style).addTo(map);}else{L.polyline(points.map(p=>[p.lat,p.lng]),Object.assign({},style,{dashArray:'7 8'})).addTo(map);}}).catch(()=>{L.polyline(points.map(p=>[p.lat,p.lng]),Object.assign({},style,{dashArray:'7 8'})).addTo(map);});}\nif(route.length>1)drawRoadLine(route,{color:'#2563eb',weight:6,opacity:.95});\nrouteSegments.forEach(segment=>{if(Array.isArray(segment.points)&&segment.points.length>1)drawRoadLine(segment.points,{color:segment.color||'#94a3b8',weight:4,opacity:.75,dashArray:'8 6'});});\nif(bounds.length>1)map.fitBounds(bounds,{padding:[30,30]});\nmap.on('click',e=>parent.postMessage({type:'agri-map-click',lat:e.latlng.lat,lng:e.latlng.lng},'*'));\n<\/script></body></html>`
 
       .replace("__CENTER__", JSON.stringify(fallbackCenter))
       .replace("__MARKERS__", JSON.stringify(fallbackMarkers))
       .replace("__ROUTE__", JSON.stringify(fallbackRoute))
+      .replace("__ROUTE_SEGMENTS__", JSON.stringify(fallbackRouteSegments))
       .replace("__CIRCLE__", JSON.stringify(fallbackCircle))
       .replace("__USER__", JSON.stringify(fallbackUser));
     return (

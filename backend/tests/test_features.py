@@ -40,6 +40,45 @@ async def _noop_notification(*a, **k):
     return None
 
 
+def test_b2b_rfq_visibility_uses_farmer_saved_farm_address():
+    farmer = {
+        "city": "Coimbatore",
+        "farmAddress": "Village Road, Coimbatore, Tamil Nadu, India",
+    }
+    state_rfq = {"visibility": "state", "deliveryState": "Tamil Nadu"}
+    district_rfq = {"visibility": "district", "deliveryDistrict": "Coimbatore"}
+
+    assert b2b_mod._visibility_match(state_rfq, farmer, None) is True
+    assert b2b_mod._visibility_match(district_rfq, farmer, None) is True
+
+
+def test_b2b_rfq_visibility_uses_product_location_fallback():
+    farmer = {"city": "Coimbatore", "farmAddress": "Village Road"}
+    product_locations = [{"state": "Tamil Nadu", "district": "Coimbatore"}]
+
+    assert b2b_mod._visibility_match(
+        {"visibility": "state", "deliveryState": "Tamil Nadu"},
+        farmer,
+        None,
+        product_locations,
+    ) is True
+    assert b2b_mod._visibility_match(
+        {"visibility": "district", "deliveryDistrict": "Coimbatore"},
+        farmer,
+        None,
+        product_locations,
+    ) is True
+
+
+def test_b2b_nearby_visibility_still_requires_measured_distance():
+    farmer = {"state": "Tamil Nadu", "district": "Coimbatore"}
+    nearby_rfq = {"visibility": "nearby", "deliveryState": "Tamil Nadu"}
+
+    assert b2b_mod._visibility_match(nearby_rfq, farmer, None) is False
+    assert b2b_mod._visibility_match(nearby_rfq, farmer, 30.0) is True
+    assert b2b_mod._visibility_match(nearby_rfq, farmer, 55.0) is False
+
+
 # ============ Feature A: Harvest calendar + pre-order + notify ============
 
 @pytest.mark.asyncio
@@ -321,6 +360,184 @@ async def test_business_creates_rfq(monkeypatch):
     result = await b2b_mod.create_rfq(data, _business_user())
     assert result["success"] is True
     assert result["data"]["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_business_creates_multi_product_rfq_with_individual_budgets(monkeypatch):
+    created = {}
+
+    async def fake_create(data):
+        created.update(data)
+        return OID
+
+    async def fake_find_one(_filter):
+        return {"_id": OID3}
+
+    async def fake_find_many(*_args, **_kwargs):
+        return []
+
+    async def fake_next_number(*_args, **_kwargs):
+        return "RFQ-000123"
+
+    monkeypatch.setattr(b2b_mod.rfq_repo, "create", fake_create)
+    monkeypatch.setattr(b2b_mod.profile_repo, "find_one", fake_find_one)
+    monkeypatch.setattr(b2b_mod.farmer_profile_repo, "find_many", fake_find_many)
+    monkeypatch.setattr(b2b_mod, "_next_number", fake_next_number)
+
+    from app.api.v1.b2b import RFQCreate
+    data = RFQCreate(
+        products=[
+            {"productName": "potato", "category": "Vegetables", "quantityKg": 10,
+             "qualityGrade": "Grade A", "budgetMinPerKg": 12, "budgetMaxPerKg": 18},
+            {"productName": "brinjal", "category": "Vegetables", "quantityKg": 5,
+             "qualityGrade": "Grade B", "budgetMinPerKg": 25, "budgetMaxPerKg": 40},
+        ],
+        recurring=False,
+        paymentTerms="cod",
+        visibility="state",
+    )
+    result = await b2b_mod.create_rfq(data, _business_user())
+
+    assert result["success"] is True
+    assert len(created["products"]) == 2
+    assert created["products"][0]["budgetMinPerKg"] == 12
+    assert created["products"][0]["budgetMaxPerKg"] == 18
+    assert created["products"][1]["budgetMinPerKg"] == 25
+    assert created["products"][1]["budgetMaxPerKg"] == 40
+    assert created["products"][0]["qualityGrade"] == "Grade A"
+    assert created["products"][1]["qualityGrade"] == "Grade B"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "product_lines, expected_message",
+    [
+        (
+            [{"productName": "potato", "quantityKg": 10, "budgetMinPerKg": None, "budgetMaxPerKg": 18}],
+            "Enter both minimum and maximum budgets for potato",
+        ),
+        (
+            [{"productName": "brinjal", "quantityKg": 5, "budgetMinPerKg": 25, "budgetMaxPerKg": 20}],
+            "Budget maximum for brinjal must be greater than zero and at least its minimum budget",
+        ),
+        (
+            [{"productName": "potato", "quantityKg": 10, "budgetMinPerKg": 12, "budgetMaxPerKg": 18, "priceCeilingPerKg": 16}],
+            "Price ceiling for potato cannot be below its maximum budget",
+        ),
+    ],
+)
+async def test_business_multi_product_rfq_rejects_invalid_budget_ranges(monkeypatch, product_lines, expected_message):
+    from fastapi import HTTPException
+    from app.api.v1.b2b import RFQCreate
+
+    data = RFQCreate(products=product_lines, recurring=False, paymentTerms="cod", visibility="state")
+    with pytest.raises(HTTPException) as exc:
+        await b2b_mod.create_rfq(data, _business_user())
+    assert exc.value.status_code == 400
+    assert exc.value.detail == expected_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "supply_result",
+    [
+        {"canSupply": False, "availableKg": 0},
+        {"canSupply": True, "availableKg": 0},
+    ],
+    ids=["product-not-listed", "product-has-zero-available-stock"],
+)
+async def test_farmer_cannot_quote_product_without_available_inventory(monkeypatch, supply_result):
+    from bson import ObjectId
+    from fastapi import HTTPException
+    from app.api.v1.b2b import OfferCreate
+
+    rfq = {
+        "_id": ObjectId(OID2),
+        "businessUserId": ObjectId(OID3),
+        "productName": "potato",
+        "products": [
+            {"productName": "potato", "quantityKg": 10, "unit": "kg"},
+            {"productName": "brinjal", "quantityKg": 5, "unit": "kg"},
+        ],
+        "recurring": False,
+        "status": "open",
+    }
+    monkeypatch.setattr(b2b_mod.rfq_repo, "find_one", AsyncMock(return_value=rfq))
+    monkeypatch.setattr(b2b_mod, "_maybe_close_rfq", AsyncMock())
+    monkeypatch.setattr(b2b_mod, "_farmer_can_supply", AsyncMock(return_value=supply_result))
+
+    with pytest.raises(HTTPException) as exc:
+        await b2b_mod.submit_offer(
+            OID2,
+            OfferCreate(productName="potato", pricePerKg=15, availableQuantityKg=1),
+            _farmer_user(),
+        )
+
+    assert exc.value.status_code == 400
+    assert "not listed in your farm inventory or has no available stock" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_farmer_b2b_order_feed_recovers_order_through_accepted_offer(monkeypatch):
+    from bson import ObjectId
+
+    farmer_user_id = ObjectId(OID)
+    legacy_profile_id = ObjectId(OID3)
+    order = {
+        "_id": ObjectId(OID2),
+        "orderNumber": "B2B-000901",
+        "farmerId": legacy_profile_id,
+        "offerId": ObjectId(OID3),
+        "status": "confirmed",
+        "deletedAt": None,
+    }
+    accepted_offer = {
+        "_id": ObjectId(OID3),
+        "farmerId": farmer_user_id,
+        "status": b2b_mod.OFFER_ACCEPTED,
+        "deletedAt": None,
+    }
+    monkeypatch.setattr(
+        b2b_mod,
+        "_farmer_b2b_order_owner_ids",
+        AsyncMock(return_value=[farmer_user_id, str(farmer_user_id)]),
+    )
+    monkeypatch.setattr(b2b_mod.order_repo, "find_many", AsyncMock(side_effect=[[], [order]]))
+    monkeypatch.setattr(b2b_mod.offer_repo, "find_many", AsyncMock(return_value=[accepted_offer]))
+    monkeypatch.setattr(b2b_mod, "_enrich_order", AsyncMock())
+
+    result = await b2b_mod.list_b2b_orders(_farmer_user())
+
+    assert result["success"] is True
+    assert result["data"]["count"] == 1
+    assert result["data"]["orders"][0]["orderNumber"] == "B2B-000901"
+
+
+@pytest.mark.asyncio
+async def test_farmer_can_open_legacy_b2b_order_through_accepted_offer(monkeypatch):
+    from bson import ObjectId
+
+    order = {
+        "_id": ObjectId(OID2),
+        "orderNumber": "B2B-000902",
+        "farmerId": ObjectId(OID3),
+        "offerId": ObjectId(OID3),
+        "status": "confirmed",
+        "deletedAt": None,
+    }
+    monkeypatch.setattr(
+        b2b_mod,
+        "_farmer_b2b_order_owner_ids",
+        AsyncMock(return_value=[ObjectId(OID), OID]),
+    )
+    monkeypatch.setattr(b2b_mod.order_repo, "find_one", AsyncMock(side_effect=[None, order]))
+    monkeypatch.setattr(b2b_mod, "_b2b_order_belongs_to_farmer", AsyncMock(return_value=True))
+    monkeypatch.setattr(b2b_mod, "_enrich_order", AsyncMock())
+
+    result = await b2b_mod.get_b2b_order(OID2, _farmer_user())
+
+    assert result["success"] is True
+    assert result["data"]["orderNumber"] == "B2B-000902"
 
 
 @pytest.mark.asyncio

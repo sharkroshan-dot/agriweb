@@ -4,6 +4,7 @@ from datetime import datetime
 from app.repositories.user_repository import user_repository
 from app.repositories.address_repository import address_repository
 from app.core.security import Security
+from app.utils.totp import encrypt_secret
 from app.schemas.user import UserUpdate, AddressCreate, AddressUpdate
 import logging
 
@@ -26,6 +27,13 @@ class UserService:
     async def get_user_by_phone(phone: str) -> Optional[Dict[str, Any]]:
         """Get user by phone."""
         return await user_repository.get_by_phone(phone)
+
+    @staticmethod
+    async def get_user_by_phone_excluding_user(
+        phone: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Check whether a different account already owns this phone number."""
+        return await user_repository.get_by_phone_excluding_user(phone, user_id)
     
     @staticmethod
     async def update_user(user_id: str, update_data: UserUpdate) -> Optional[Dict[str, Any]]:
@@ -35,10 +43,24 @@ class UserService:
         if not user:
             return None
         
-        # Prepare update data
+        # Prepare update data. MongoDB user documents use camelCase for
+        # firstName/lastName; keep avatar_url as stored by existing records.
         data = update_data.dict(exclude_unset=True)
         if not data:
             return user
+        field_map = {
+            "first_name": "firstName",
+            "last_name": "lastName",
+            "avatar_url": "avatar_url",
+        }
+        data = {field_map.get(key, key): value for key, value in data.items()}
+
+        # A new phone number must be verified independently. Reset verification
+        # in the same MongoDB write as the phone change so the old number's
+        # verification can never carry over to the replacement.
+        if "phone" in data:
+            data["phoneVerified"] = False
+            data["phoneVerifiedAt"] = None
         
         # Update user
         success = await user_repository.update_user(user_id, data)
@@ -79,7 +101,7 @@ class UserService:
         """Set (or clear) a user's TOTP secret and enablement state."""
         return await user_repository.update_user(
             user_id,
-            {"totpSecret": secret, "totpEnabled": bool(enabled)},
+            {"totpSecret": encrypt_secret(secret), "totpEnabled": bool(enabled)},
         )
     
     @staticmethod

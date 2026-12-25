@@ -56,9 +56,6 @@ export default function AddProductPage() {
     storageInstructions: "",
     qualityGrade: "standard",
     storageType: "ambient",
-    pickupAvailable: false,
-    pickupInstructions: "",
-    farmAddress: "",
     minBulkQty: "",
     bulkPrice: "",
     bulkDiscountPercent: "",
@@ -221,9 +218,6 @@ export default function AddProductPage() {
         harvestDate: formData.harvestDate ? new Date(formData.harvestDate) : undefined,
         expiryDate: formData.expiryDate ? new Date(formData.expiryDate) : undefined,
         attributes: {},
-        pickupAvailable: formData.pickupAvailable,
-        pickupInstructions: formData.pickupInstructions || undefined,
-        farmAddress: formData.farmAddress || undefined,
         minBulkQty: formData.minBulkQty ? parseInt(formData.minBulkQty) : 0,
         bulkPrice: formData.bulkPrice ? parseFloat(formData.bulkPrice) : undefined,
         bulkDiscountPercent: formData.bulkDiscountPercent ? parseFloat(formData.bulkDiscountPercent) : 0,
@@ -606,51 +600,13 @@ export default function AddProductPage() {
           </CardContent>
         </Card>
 
-        {/* Pickup & Bulk */}
+        {/* Bulk pricing */}
         <Card>
           <CardHeader>
-            <CardTitle>Pickup & Bulk Pricing</CardTitle>
-            <CardDescription>Enable farm pickup and bulk/wholesale discounts</CardDescription>
+            <CardTitle>Bulk Pricing</CardTitle>
+            <CardDescription>Configure quantity discounts for wholesale orders</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                name="pickupAvailable"
-                checked={formData.pickupAvailable}
-                onChange={handleInputChange}
-                className="w-4 h-4"
-              />
-              <label className="text-sm font-medium">Allow Farm Pickup</label>
-            </div>
-
-            {formData.pickupAvailable && (
-              <>
-                <div>
-                  <label className="block text-sm font-medium mb-2">Farm Address</label>
-                  <textarea
-                    name="farmAddress"
-                    value={formData.farmAddress}
-                    onChange={handleInputChange}
-                    placeholder="e.g., 123 Farm Road, Village, District"
-                    rows={2}
-                    className="w-full px-3 py-2 border rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2">Pickup Instructions</label>
-                  <textarea
-                    name="pickupInstructions"
-                    value={formData.pickupInstructions}
-                    onChange={handleInputChange}
-                    placeholder="e.g., Call upon arrival, gate code 1234"
-                    rows={2}
-                    className="w-full px-3 py-2 border rounded-md"
-                  />
-                </div>
-              </>
-            )}
-
             <div className="border-t pt-4">
               <h4 className="text-sm font-medium mb-3">Bulk / Wholesale Pricing</h4>
               <p className="text-xs text-gray-500 mb-3">
