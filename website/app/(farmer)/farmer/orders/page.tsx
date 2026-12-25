@@ -714,7 +714,7 @@ export default function FarmerOrdersPage() {
                       {item.orders.map((o: any) => (
                         <Badge key={o.orderId} variant="outline" className="border-blue-200 bg-white text-xs">
                           <Link href={`/farmer/orders/${o.orderId}`} className="text-blue-700 hover:underline">
-                            {o.quantity}x {o.deliveryType === "pickup" ? "(Pickup)" : ""}
+                            {o.quantity}x
                           </Link>
                         </Badge>
                       ))}
@@ -964,7 +964,7 @@ export default function FarmerOrdersPage() {
                               <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600"><MapPin className="h-3.5 w-3.5" /></span>
                               <div className="min-w-0">
                                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery</p>
-                                <p className="mt-0.5 truncate text-sm font-semibold text-slate-800">{order.deliveryType === "pickup" ? "Customer pickup" : order.deliveryAddress?.city || "Home delivery"}</p>
+                                <p className="mt-0.5 truncate text-sm font-semibold text-slate-800">{order.deliveryAddress?.city || "Home delivery"}</p>
                               </div>
                             </div>
                           </div>
