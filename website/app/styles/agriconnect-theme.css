@@ -1537,3 +1537,157 @@
     );
   }
 }
+
+
+/* Farmer Harvest Calendar: dark-mode controls, grid surfaces and hover text.
+   These rules are scoped to this calendar so other role calendars are untouched. */
+.dark .role-workspace .farmer-harvest-calendar-panel {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-toolbar {
+  color: #e5edf7 !important;
+  background: linear-gradient(110deg, #12352f 0%, #142337 42%, #111c2d 100%) !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-toolbar h2 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-calendar-toolbar p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-calendar-nav-button {
+  color: #dbe5f1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-nav-button:hover {
+  color: #ffffff !important;
+  background: #1b2a40 !important;
+  border-color: #34d399 !important;
+}
+.dark .role-workspace .farmer-calendar-today-button {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-calendar-today-button:hover {
+  color: #a7f3d0 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-calendar-view-switch {
+  background: #0f1a2b !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-view-button.is-inactive {
+  color: #cbd5e1 !important;
+  background: transparent !important;
+}
+.dark .role-workspace .farmer-calendar-view-button.is-inactive:hover {
+  color: #f8fafc !important;
+  background: #1b2a40 !important;
+}
+.dark .role-workspace .farmer-calendar-view-button.is-active {
+  color: #ffffff !important;
+  background: #059669 !important;
+}
+.dark .role-workspace .farmer-calendar-crop-filter {
+  color: #e5edf7 !important;
+  background-color: #111c2d !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-crop-filter option {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+}
+.dark .role-workspace .farmer-calendar-summary {
+  background: #0f1a2b !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-summary-card {
+  color: #e5edf7 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-summary-card p:first-child {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-calendar-summary-card p:last-child {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-calendar-weekdays {
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-weekdays > div {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+}
+.dark .role-workspace .farmer-calendar-weekdays > div:first-child,
+.dark .role-workspace .farmer-calendar-weekdays > div:last-child {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-calendar-days {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell {
+  color: #cbd5e1 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell[class*="bg-slate-50"] {
+  background: #0f1a2b !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell:hover {
+  color: #f8fafc !important;
+  background: #1b2a40 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-day-number {
+  color: #e5edf7 !important;
+  background: transparent !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell:hover .farmer-calendar-day-number:not(.farmer-calendar-day-number--today):not(.farmer-calendar-day-number--selected) {
+  color: #ffffff !important;
+  background: #245247 !important;
+}
+.dark .role-workspace .farmer-calendar-day-number--today {
+  color: #ffffff !important;
+  background: #059669 !important;
+}
+.dark .role-workspace .farmer-calendar-day-number--selected {
+  color: #a7f3d0 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .rounded-full.border {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border-color: #27634f !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event.border-amber-200 {
+  color: #fde68a !important;
+  background: #3a2b13 !important;
+  border-color: #8a6426 !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event.border-blue-200 {
+  color: #bfdbfe !important;
+  background: #172d49 !important;
+  border-color: #345273 !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .farmer-calendar-event.border-slate-200 {
+  color: #cbd5e1 !important;
+  background: #202b3b !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .text-emerald-700 {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-calendar-day-cell .text-emerald-800 {
+  color: #a7f3d0 !important;
+}
