@@ -120,12 +120,18 @@ export default function DeliverySettingsPage() {
     queryKey: ["deliveryProfile"],
     queryFn: () => api.get("/delivery/me"),
     enabled: Boolean(accessToken),
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: 1,
   });
 
   const { data: profileDetail } = useQuery({
     queryKey: ["deliveryProfileDetail"],
     queryFn: () => api.get("/delivery/me/profile"),
     enabled: Boolean(accessToken),
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: 1,
   });
 
   const { data: deliveryKycData } = useQuery({
