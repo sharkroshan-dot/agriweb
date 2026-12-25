@@ -362,16 +362,12 @@ export default function DeliverySettingsPage() {
     ? "verified"
     : (deliveryKycStatus === "rejected" ? "rejected" : (deliveryKycStatus === "submitted" ? "submitted" : "not_submitted"));
   const trustScore = Math.max(0, Math.min(100, Number(verificationSummary?.trustScore ?? 0)));
-  const partnerId = String(
-    deliveryPartner?.partnerId ||
-    deliveryProfile?.partnerId ||
-    deliveryProfile?.id ||
-    deliveryPartner?.id ||
-    deliveryPartner?._id ||
-    deliveryPartner?.deliveryPartnerId ||
+  const partnerDisplayId = String(
+    deliveryPartner?.displayId ||
+    deliveryProfile?.displayId ||
     ""
   ).trim();
-  const isPartnerIdLoading =
+  const isPartnerDisplayIdLoading =
     (profileData === undefined && Boolean(accessToken)) ||
     (profileDetail === undefined && Boolean(accessToken));
   const partnerAccountStatus = String(deliveryPartner?.status || (deliveryPartner?.isAvailable ? "available" : "offline")).toLowerCase();
@@ -424,7 +420,7 @@ export default function DeliverySettingsPage() {
               <div className="delivery-settings-profile-summary divide-y rounded-xl border">
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Email</span><span className="break-all text-right font-medium">{deliveryPartner?.email||deliveryProfile?.email||session?.user?.email||"Not available"}</span></div>
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Phone</span><span className="text-right font-medium">{deliveryPartner?.phone||deliveryPartner?.phoneNumber||deliveryProfile?.phone||"Not available"}</span></div>
-                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Partner ID</span><span className="break-all text-right font-mono text-xs font-semibold tracking-wide" title={partnerId || undefined}>{isPartnerIdLoading ? "Loading…" : partnerId || "Partner profile ID missing — refresh or contact support"}</span></div>
+                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Delivery Partner ID</span><span className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-right font-mono text-sm font-bold tracking-wide text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">{isPartnerDisplayIdLoading ? "Loading…" : partnerDisplayId || "ID not assigned"}</span></div>
               </div>
             </CardContent>
           </Card>
