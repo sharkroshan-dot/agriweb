@@ -234,8 +234,8 @@ export default function CustomerSettingsPage() {
           <span className="customer-settings-banner-icon">
             <Settings className="h-7 w-7" />
           </span>
-          <div className="min-w-0">
-            <p className="customer-settings-banner-eyebrow">CUSTOMER WORKSPACE</p>
+          <span className="customer-settings-banner-divider" aria-hidden="true" />
+          <div className="customer-settings-banner-copy min-w-0">
             <h1>{t("Settings")}</h1>
             <p className="customer-settings-banner-description">
               {t("Manage your account, notifications, security, privacy and preferences.")}
