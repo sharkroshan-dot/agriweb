@@ -301,9 +301,10 @@ export default function WarehouseSettingsPage() {
 
       <div className="warehouse-settings-preferences"><WorkspacePreferencesCard /></div>
 
-      <div className="warehouse-settings-content-grid grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="warehouse-settings-content-grid min-w-0">
         <form id="warehouse-settings-form" className="warehouse-settings-form min-w-0 space-y-5" onSubmit={handleSave}>
-          <Card className="warehouse-settings-card warehouse-settings-details-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+          <div className="warehouse-settings-top-grid grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(300px,.85fr)]">
+<Card className="warehouse-settings-card warehouse-settings-details-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
             <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Warehouse className="h-5 w-5 text-emerald-600" />Warehouse Details</CardTitle><CardDescription>Basic warehouse information and operational capacity.</CardDescription></CardHeader>
             <CardContent className="space-y-5 p-5 sm:p-6">
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Warehouse Name</label><Input value={form.name} onChange={(event) => updateForm("name", event.target.value)} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" required /></div>
@@ -337,6 +338,31 @@ export default function WarehouseSettingsPage() {
               </div>
             </CardContent>
           </Card>
+
+<Card className="warehouse-settings-card warehouse-settings-status-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Settings className="h-5 w-5" />Status</CardTitle><CardDescription>Used capacity is calculated automatically from live inventory records.</CardDescription></CardHeader>
+            <CardContent className="space-y-5 p-5 sm:p-6">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="font-medium text-slate-700">General capacity</span>
+                  <span className="font-semibold tabular-nums text-slate-900">{warehouse?.totalCapacity ? `${Math.round(((warehouse.usedCapacity ?? 0) / warehouse.totalCapacity) * 100)}%` : "Not configured"}</span>
+                </div>
+                <Progress value={warehouse?.totalCapacity ? Math.min(100, ((warehouse.usedCapacity ?? 0) / warehouse.totalCapacity) * 100) : 0} className="h-2 bg-slate-100" />
+                <p className="text-xs text-slate-500">{warehouse?.usedCapacity ?? 0} used of {warehouse?.totalCapacity ?? 0} total capacity</p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="font-medium text-slate-700">Cold storage</span>
+                  <span className="font-semibold tabular-nums text-slate-900">{warehouse?.coldStorageCapacity ? `${Math.round(((warehouse.coldStorageUsed ?? 0) / warehouse.coldStorageCapacity) * 100)}%` : "Not configured"}</span>
+                </div>
+                <Progress value={warehouse?.coldStorageCapacity ? Math.min(100, ((warehouse.coldStorageUsed ?? 0) / warehouse.coldStorageCapacity) * 100) : 0} className="h-2 bg-slate-100" />
+                <p className="text-xs text-slate-500">{warehouse?.coldStorageUsed ?? 0} used of {warehouse?.coldStorageCapacity ?? 0} total capacity</p>
+              </div>
+              <Badge variant={warehouse?.isActive ? "success" : "secondary"}>{warehouse?.isActive ? "Active" : "Inactive"}</Badge>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-muted-foreground"><p className="font-medium text-foreground">System calculated</p><p className="mt-1 leading-5 text-slate-500">Used capacity comes from live inventory, receiving, dispatch and transfer records. Managers never enter it manually.</p></div>
+            </CardContent>
+          </Card>
+</div>
 
           <Card className="warehouse-settings-card warehouse-settings-farm-districts-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
             <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-600" />Farm Collection Districts</CardTitle>
@@ -438,31 +464,7 @@ export default function WarehouseSettingsPage() {
 
         </form>
 
-        <div className="warehouse-settings-status-column space-y-6">
-          <Card className="warehouse-settings-card warehouse-settings-status-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Settings className="h-5 w-5" />Status</CardTitle><CardDescription>Used capacity is calculated automatically from live inventory records.</CardDescription></CardHeader>
-            <CardContent className="space-y-5 p-5 sm:p-6">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-3 text-sm">
-                  <span className="font-medium text-slate-700">General capacity</span>
-                  <span className="font-semibold tabular-nums text-slate-900">{warehouse?.totalCapacity ? `${Math.round(((warehouse.usedCapacity ?? 0) / warehouse.totalCapacity) * 100)}%` : "Not configured"}</span>
-                </div>
-                <Progress value={warehouse?.totalCapacity ? Math.min(100, ((warehouse.usedCapacity ?? 0) / warehouse.totalCapacity) * 100) : 0} className="h-2 bg-slate-100" />
-                <p className="text-xs text-slate-500">{warehouse?.usedCapacity ?? 0} used of {warehouse?.totalCapacity ?? 0} total capacity</p>
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-3 text-sm">
-                  <span className="font-medium text-slate-700">Cold storage</span>
-                  <span className="font-semibold tabular-nums text-slate-900">{warehouse?.coldStorageCapacity ? `${Math.round(((warehouse.coldStorageUsed ?? 0) / warehouse.coldStorageCapacity) * 100)}%` : "Not configured"}</span>
-                </div>
-                <Progress value={warehouse?.coldStorageCapacity ? Math.min(100, ((warehouse.coldStorageUsed ?? 0) / warehouse.coldStorageCapacity) * 100) : 0} className="h-2 bg-slate-100" />
-                <p className="text-xs text-slate-500">{warehouse?.coldStorageUsed ?? 0} used of {warehouse?.coldStorageCapacity ?? 0} total capacity</p>
-              </div>
-              <Badge variant={warehouse?.isActive ? "success" : "secondary"}>{warehouse?.isActive ? "Active" : "Inactive"}</Badge>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-muted-foreground"><p className="font-medium text-foreground">System calculated</p><p className="mt-1 leading-5 text-slate-500">Used capacity comes from live inventory, receiving, dispatch and transfer records. Managers never enter it manually.</p></div>
-            </CardContent>
-          </Card>
-        </div>
+        
       </div>
     </div>
   );
