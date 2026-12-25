@@ -773,7 +773,7 @@ export default function FarmerRoutePage() {
   if (isLoading) {
     return (
       <div className="space-y-6">
-      <DeliveryWorkflowNav current="route" />
+      <DeliveryWorkflowNav current="route" hideCalendar />
         <div className="h-8 w-48 animate-pulse rounded bg-muted" />
         <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
           {[1, 2, 3, 4, 5, 6].map((i) => (
@@ -787,7 +787,7 @@ export default function FarmerRoutePage() {
 
   return (
     <div className="space-y-5">
-      <DeliveryWorkflowNav current="route" />
+      <DeliveryWorkflowNav current="route" hideCalendar />
 
       <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
         <div>
