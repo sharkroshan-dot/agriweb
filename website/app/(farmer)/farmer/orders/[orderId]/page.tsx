@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useRef, useEffect } from "react";
+import { useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -82,7 +82,7 @@ function OrderProductThumbnail({ name, image }: { name: string; image?: string }
   );
 }
 
-const paymentMethodLabel = (method: string) => {
+const getPaymentMethodLabel = (method: string) => {
   const m = (method || "").toLowerCase();
   if (m === "cash" || m === "cod" || m === "cash_on_delivery") return "Cash on Delivery";
   return m.replace(/_/g, " ");
@@ -251,7 +251,7 @@ export default function FarmerOrderDetailPage() {
   const mapUrl = order.address && order.address !== "Address not available"
     ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.address)}`
     : null;
-  const paymentMethodLabel = paymentMethodLabel(order.paymentMethod);
+  const paymentMethodLabel = getPaymentMethodLabel(order.paymentMethod);
   const statusLabel = order.status.replace(/_/g, " ").replace(/\b\w/g, (letter: string) => letter.toUpperCase());
 
   return (
