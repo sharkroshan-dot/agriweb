@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -85,13 +85,17 @@ function MetricCard({ label, value, note, icon: Icon }: {
 }
 
 export default function DeliveryProfilePage() {
-  const { data: session } = useSession();
+  const { data: session, update: updateSession } = useSession();
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const accessToken = (session as any)?.accessToken as string | undefined;
   const sessionUser = (session?.user as any) || {};
 
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [form, setForm] = useState<PersonalForm>({ firstName: "", lastName: "", phone: "" });
 
   const partnerQuery = useQuery({
@@ -178,6 +182,12 @@ export default function DeliveryProfilePage() {
     }
   }, [account.first_name, account.firstName, account.last_name, account.lastName, phone, profile.name, partner.name]);
 
+  useEffect(() => {
+    if (avatarPreview) return;
+    const savedAvatar = account.avatar_url || account.avatarUrl || sessionUser.image || "";
+    if (savedAvatar && savedAvatar !== avatarUrl) setAvatarUrl(savedAvatar);
+  }, [account.avatar_url, account.avatarUrl, sessionUser.image]);
+
   const refreshProfile = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["myProfile"] }),
@@ -188,12 +198,51 @@ export default function DeliveryProfilePage() {
     ]);
   };
 
+  const handleAvatarSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      toast.error("Choose a JPG, PNG or WebP image.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Profile photo must be under 5 MB.");
+      event.target.value = "";
+      return;
+    }
+    setAvatarFile(file);
+    const reader = new FileReader();
+    reader.onload = () => setAvatarPreview(String(reader.result || ""));
+    reader.readAsDataURL(file);
+  };
+
+  const uploadAvatar = async (): Promise<string> => {
+    if (!avatarFile) return avatarUrl;
+    setUploadingAvatar(true);
+    try {
+      const body = new FormData();
+      body.append("avatar", avatarFile);
+      const response = await fetch("/api/upload/avatar", { method: "POST", body });
+      const json = await response.json();
+      if (!response.ok || !json?.data?.avatarUrl) {
+        throw new Error(json?.error || "Profile photo upload failed.");
+      }
+      return String(json.data.avatarUrl);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const cancelEdit = () => {
     setForm({
       firstName: account.first_name || account.firstName || displayName.split(/\s+/)[0] || "",
       lastName: account.last_name || account.lastName || displayName.split(/\s+/).slice(1).join(" "),
       phone: String(phone || ""),
     });
+    setAvatarFile(null);
+    setAvatarPreview(null);
+    if (avatarInputRef.current) avatarInputRef.current.value = "";
     setEditing(false);
   };
 
@@ -208,12 +257,36 @@ export default function DeliveryProfilePage() {
     }
     setSaving(true);
     try {
+      const newAvatarUrl = avatarFile ? await uploadAvatar() : "";
       await api.put("/users/me", {
         first_name: form.firstName.trim(),
         last_name: form.lastName.trim(),
         phone: form.phone.trim(),
+        ...(newAvatarUrl ? { avatar_url: newAvatarUrl } : {}),
       });
       await refreshProfile();
+      const refreshedAccount = await accountQuery.refetch();
+      const savedUser = refreshedAccount.data?.user || refreshedAccount.data?.data?.user || {};
+      const savedAvatar = savedUser.avatar_url || savedUser.avatarUrl || newAvatarUrl || avatarUrl;
+      if (newAvatarUrl && savedAvatar !== newAvatarUrl) {
+        throw new Error("Your details were saved, but the new profile photo could not be confirmed. Please refresh and check again.");
+      }
+      if (savedAvatar) {
+        setAvatarUrl(String(savedAvatar));
+        window.dispatchEvent(new CustomEvent("avatar-updated", { detail: String(savedAvatar) }));
+      }
+      setAvatarFile(null);
+      setAvatarPreview(null);
+      if (avatarInputRef.current) avatarInputRef.current.value = "";
+      try {
+        await updateSession({
+          name: [form.firstName.trim(), form.lastName.trim()].filter(Boolean).join(" "),
+          image: savedAvatar || avatarUrl,
+          phone: form.phone.trim(),
+        });
+      } catch (sessionError) {
+        console.warn("Delivery profile saved, but the shared session refresh failed:", sessionError);
+      }
       setEditing(false);
       toast.success("Profile information updated.");
     } catch (error: any) {
@@ -269,8 +342,14 @@ export default function DeliveryProfilePage() {
       <header className="delivery-profile-hero relative isolate overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-700 via-emerald-800 to-teal-900 px-5 py-6 text-white shadow-sm sm:px-7">
         <div className="pointer-events-none absolute -right-10 -top-12 h-56 w-56 rounded-full border-[24px] border-white/10" />
         <div className="relative z-10 flex flex-wrap items-center gap-4">
-          <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white/40 bg-white/15 text-3xl font-extrabold text-white shadow">
-            {avatarUrl ? <img src={avatarUrl} alt="Delivery partner profile" className="h-full w-full object-cover" /> : displayName.trim().charAt(0).toUpperCase()}
+          <div className="delivery-profile-avatar relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white/40 bg-white/15 text-3xl font-extrabold text-white shadow">
+            {(avatarPreview || avatarUrl) ? <img src={avatarPreview || avatarUrl} alt="Delivery partner profile" className="h-full w-full object-cover" /> : displayName.trim().charAt(0).toUpperCase()}
+            {editing ? (
+              <button type="button" aria-label="Change profile photo" onClick={() => avatarInputRef.current?.click()} className="absolute bottom-0 right-0 flex h-7 w-7 items-center justify-center rounded-full border border-white/70 bg-emerald-700 text-white shadow">
+                <Camera className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+            <input ref={avatarInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleAvatarSelect} />
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-bold uppercase tracking-[.16em] text-emerald-200">Delivery partner account</p>
@@ -324,13 +403,13 @@ export default function DeliveryProfilePage() {
             </div>
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
               {!editing ? (
-                <Button type="button" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-2 h-4 w-4" />Edit Personal Details</Button>
+                <Button type="button" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-2 h-4 w-4" />Edit Profile</Button>
               ) : (
                 <>
                   <Button type="button" variant="outline" onClick={cancelEdit} disabled={saving}><X className="mr-2 h-4 w-4" />Cancel</Button>
-                  <Button type="button" onClick={savePersonalDetails} disabled={saving}>
+                  <Button type="button" onClick={savePersonalDetails} disabled={saving || uploadingAvatar}>
                     {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-                    {saving ? "Saving..." : "Save Profile"}
+                    {saving ? (uploadingAvatar ? "Uploading photo..." : "Saving...") : "Save Profile"}
                   </Button>
                 </>
               )}
