@@ -1691,3 +1691,33 @@
 .dark .role-workspace .farmer-calendar-day-cell .text-emerald-800 {
   color: #a7f3d0 !important;
 }
+
+
+/* Farmer shared page headers: high-specificity override for the legacy pale
+   gradient, including pages that do not use the optional farmer-workspace
+   wrapper. Presentation only; preserve the shared header's sizing/layout. */
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header,
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header[data-page-header] {
+  color: #e5edf7 !important;
+  background: linear-gradient(115deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  background-color: #111c2d !important;
+  background-image: linear-gradient(115deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  border-inline-start-color: #177245 !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-title {
+  color: #f1f5f9 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-description,
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-meta {
+  color: #a8b8cc !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-eyebrow {
+  color: #6ee7b7 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-page-header-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
