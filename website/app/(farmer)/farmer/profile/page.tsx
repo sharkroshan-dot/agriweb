@@ -140,10 +140,14 @@ export default function FarmerProfilePage() {
   const account = accountQuery.data?.user || sessionUser;
 
   useEffect(() => {
-    if (profileQuery.data?.data) {
-      setForm(toFarmerProfileForm(profileQuery.data.data));
-    }
-  }, [profileQuery.data?.data]);
+    const savedProfile = profileQuery.data?.data;
+    if (!savedProfile) return;
+    setForm({
+      ...toFarmerProfileForm(savedProfile),
+      ownerName: String(savedProfile.ownerName || savedProfile.name || account.name || sessionUser.name || "Farmer"),
+      email: String(savedProfile.email || account.email || sessionUser.email || ""),
+    });
+  }, [profileQuery.data?.data, account.name, account.email, sessionUser.name, sessionUser.email]);
 
   const profilePhotoUrl = useMemo(() => {
     if (!form.profileImage) return "";
@@ -260,7 +264,11 @@ export default function FarmerProfilePage() {
   };
 
   const handleCancel = () => {
-    setForm(toFarmerProfileForm(profile));
+    setForm({
+      ...toFarmerProfileForm(profile),
+      ownerName: String(profile.ownerName || profile.name || account.name || sessionUser.name || "Farmer"),
+      email: String(profile.email || account.email || sessionUser.email || ""),
+    });
     setEditing(false);
   };
 
@@ -353,6 +361,20 @@ export default function FarmerProfilePage() {
                 )}
                 <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoSelect} />
               </div>
+              {editing ? (
+                <div className="flex shrink-0 flex-col items-start gap-1 sm:w-32">
+                  <p className="text-xs font-semibold text-slate-700">Profile Photo</p>
+                  <Button type="button" size="sm" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()} className="h-9 rounded-lg border-emerald-300 px-3 text-xs font-semibold">
+                    {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
+                    {uploading ? "Uploading..." : profilePhotoUrl ? "Change Photo" : "Upload Photo"}
+                  </Button>
+                  {profilePhotoUrl ? (
+                    <button type="button" onClick={() => updateField("profileImage", "")} className="text-xs font-medium text-rose-600 hover:underline">
+                      Remove photo
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="min-w-0 flex-1">
                 <h2 className="text-xl font-bold text-slate-950 sm:text-2xl">{displayName}</h2>
                 <p className="mt-0.5 text-sm font-medium text-slate-600">{farmName}</p>
@@ -384,11 +406,11 @@ export default function FarmerProfilePage() {
             </CardHeader>
             <CardContent className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Farm Owner Name *</label>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Full Name *</label>
                 {editing ? <Input value={form.ownerName} onChange={(e) => updateField("ownerName", e.target.value)} /> : <DetailField label="" value={form.ownerName} />}
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Contact Email</label>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Email Address</label>
                 {editing ? <Input type="email" value={form.email} onChange={(e) => updateField("email", e.target.value)} /> : <DetailField label="" value={form.email || account.email || ""} icon={Mail} />}
               </div>
               <div>
