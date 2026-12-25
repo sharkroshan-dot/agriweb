@@ -2006,3 +2006,130 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
   background: #142136 !important;
   border-color: #34745f !important;
 }
+
+
+/* Warehouse Transfers status filters: replace the hardcoded white filter
+   buttons with dark surfaces only when the workspace is in dark theme. */
+.dark .role-workspace .warehouse-transfer-status-filter.is-inactive {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .warehouse-transfer-status-filter.is-inactive:hover {
+  color: #f8fafc !important;
+  background: #1b2a40 !important;
+  border-color: #64748b !important;
+}
+.dark .role-workspace .warehouse-transfer-status-filter.is-active {
+  color: #ffffff !important;
+  background: #047857 !important;
+  border-color: #059669 !important;
+  box-shadow: 0 0 0 1px rgba(52,211,153,.12);
+}
+.dark .role-workspace .warehouse-transfer-status-filter:focus-visible {
+  outline-color: #6ee7b7 !important;
+}
+
+/* Warehouse sidebar identity capacity summary. */
+.dark .warehouse-sidebar .warehouse-identity {
+  color: #e5edf7 !important;
+  background: linear-gradient(145deg, #12352f, #142337) !important;
+  border-color: #24594b !important;
+}
+.dark .warehouse-sidebar .warehouse-identity p.text-slate-900 {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-sidebar .warehouse-identity-capacity-label,
+.dark .warehouse-sidebar .warehouse-identity .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .warehouse-sidebar .warehouse-identity .border-emerald-100 {
+  border-color: #24594b !important;
+}
+.dark .warehouse-sidebar .warehouse-identity .text-slate-500 + p {
+  color: #e5edf7 !important;
+}
+
+/* Warehouse sidebar capacity meter — preserve tone meaning but use deep,
+   legible surfaces and a stronger track/fill contrast in dark mode. */
+.dark .warehouse-sidebar .warehouse-sidebar-capacity {
+  color: #e5edf7 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-emerald-200 {
+  background: #12352f !important;
+  border-color: #28614f !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-amber-200 {
+  background: #3a2b13 !important;
+  border-color: #77551f !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-rose-200 {
+  background: #3b2029 !important;
+  border-color: #79404a !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity.border-slate-200 {
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-title {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-meta {
+  color: #cbd5e1 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-percent {
+  color: #f1f5f9 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-emerald-100 {
+  color: #6ee7b7 !important;
+  background: #16483b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-amber-100 {
+  color: #fcd34d !important;
+  background: #4a3616 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-rose-100 {
+  color: #fda4af !important;
+  background: #4b2931 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-icon.bg-slate-200 {
+  color: #cbd5e1 !important;
+  background: #202b3b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-emerald-100 {
+  color: #6ee7b7 !important;
+  background: #16483b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-amber-100 {
+  color: #fcd34d !important;
+  background: #4a3616 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-rose-100 {
+  color: #fda4af !important;
+  background: #4b2931 !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-badge.bg-slate-100 {
+  color: #cbd5e1 !important;
+  background: #202b3b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-track.bg-emerald-100 {
+  background: #24594b !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-track.bg-amber-200 {
+  background: #77551f !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-track.bg-rose-200 {
+  background: #79404a !important;
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-fill.bg-emerald-600 {
+  background: #34d399 !important;
+  box-shadow: 0 0 7px rgba(52,211,153,.35);
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-fill.bg-amber-500 {
+  background: #fbbf24 !important;
+  box-shadow: 0 0 7px rgba(251,191,36,.3);
+}
+.dark .warehouse-sidebar .warehouse-sidebar-capacity-fill.bg-rose-600 {
+  background: #fb7185 !important;
+  box-shadow: 0 0 7px rgba(251,113,133,.3);
+}
