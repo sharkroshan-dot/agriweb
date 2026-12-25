@@ -1510,7 +1510,7 @@
 }
 
 
-/* Settings banner: keep the original right-side illustration unchanged in dark mode.
+/* Settings banner: keep the original right-side illustration unchanged in dark mode. */
 .dark .role-workspace .customer-settings-banner-image {
   filter: none !important;
   -webkit-mask-image: none !important;
