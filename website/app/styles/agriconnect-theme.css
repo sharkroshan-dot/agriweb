@@ -1228,3 +1228,159 @@
     ) !important;
   }
 }
+
+
+/* Customer Marketplace: retain the produce photographs while converting the
+   promotional title strip to a navy/emerald dark-theme treatment. */
+.dark .role-workspace .customer-marketplace-heading {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-marketplace-heading h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-marketplace-heading p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .customer-marketplace-heading-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border: 1px solid #24594b;
+}
+.dark .role-workspace .customer-marketplace-hero {
+  border-color: #34445a !important;
+  background-color: #111c2d !important;
+  background-image: linear-gradient(
+    90deg,
+    #111c2d 0%,
+    rgba(17,28,45,.98) 31%,
+    rgba(17,28,45,.88) 49%,
+    rgba(17,28,45,.38) 72%,
+    rgba(17,28,45,.12) 100%
+  ), url("https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1800&q=85") !important;
+}
+.dark .role-workspace .customer-marketplace-hero-tint {
+  background-image: linear-gradient(90deg, rgba(17,28,45,.2), rgba(17,28,45,.04) 60%, rgba(17,28,45,.14)) !important;
+}
+.dark .role-workspace .customer-marketplace-hero-eyebrow {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .customer-marketplace-hero-title {
+  color: #f1f5f9 !important;
+  text-shadow: 0 2px 8px rgba(0,0,0,.28);
+}
+.dark .role-workspace .customer-marketplace-hero-description {
+  color: #d5deea !important;
+}
+.dark .role-workspace .customer-marketplace-hero-description span {
+  color: #6ee7b7 !important;
+}
+
+/* Bulk & Event Orders: replace the white-centred heading gradient and lift the
+   description contrast while retaining the green workspace accent. */
+.dark .role-workspace .customer-bulk-orders-hero {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #12352f 0%, #142337 55%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 10px 28px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-eyebrow {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-title {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-description {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .customer-bulk-orders-hero-glow {
+  background: rgba(16, 185, 129, .12) !important;
+}
+
+/* Refunds & Returns: apply a dark overlay over the existing illustrated banner
+   rather than removing its artwork. */
+.dark .role-workspace .customer-refunds-hero {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 10px 28px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .customer-refunds-hero-overlay {
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    rgba(11,18,32,.97) 0%,
+    rgba(11,18,32,.9) 42%,
+    rgba(11,18,32,.62) 72%,
+    rgba(11,18,32,.22) 100%
+  );
+}
+.dark .role-workspace .customer-refunds-hero > div.relative {
+  z-index: 2;
+}
+.dark .role-workspace .customer-refunds-hero-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border: 1px solid #24594b;
+}
+.dark .role-workspace .customer-refunds-hero-title {
+  color: #f1f5f9 !important;
+  text-shadow: 0 2px 8px rgba(0,0,0,.28);
+}
+.dark .role-workspace .customer-refunds-hero-description {
+  color: #d5deea !important;
+}
+
+/* Refund summary cards were using forceful !bg-gradient / !from / !to classes.
+   Override the entire card background explicitly, then preserve the semantic
+   colour through dark-tinted icon wells. */
+.dark .role-workspace .customer-refunds-summary-card {
+  color: #e5edf7 !important;
+  background: linear-gradient(145deg, #172337, #111c2d) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 6px 18px rgba(0,0,0,.18) !important;
+}
+.dark .role-workspace .customer-refunds-summary-label {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .customer-refunds-summary-value {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-refunds-summary-icon--green,
+.dark .role-workspace .customer-refunds-summary-icon--mint {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+}
+.dark .role-workspace .customer-refunds-summary-icon--amber {
+  color: #fcd34d !important;
+  background: #3a2b13 !important;
+}
+.dark .role-workspace .customer-refunds-summary-icon--violet {
+  color: #d8b4fe !important;
+  background: #302344 !important;
+}
+
+/* The request callout beside the summary cards also has forced pale gradients. */
+.dark .role-workspace .customer-refunds-action-card {
+  color: #e5edf7 !important;
+  background: linear-gradient(145deg, #12352f, #111c2d) !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .customer-refunds-action-title {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .customer-refunds-action-description {
+  color: #a8b8cc !important;
+}
+
+@media (max-width: 639px) {
+  .dark .role-workspace .customer-marketplace-hero {
+    background-image: linear-gradient(
+      90deg, rgba(17,28,45,.97), rgba(17,28,45,.82)
+    ), url("https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1800&q=85") !important;
+  }
+  .dark .role-workspace .customer-marketplace-hero-content {
+    max-width: 100%;
+  }
+  .dark .role-workspace .customer-refunds-hero-overlay {
+    background: rgba(11,18,32,.78);
+  }
+}
