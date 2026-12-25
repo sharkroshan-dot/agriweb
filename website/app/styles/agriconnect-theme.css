@@ -1721,3 +1721,37 @@ html.dark .site-content.role-workspace.role-farmer .farmer-page-header .agri-pag
   background: #12352f !important;
   border-color: #24594b !important;
 }
+
+
+/* Farmer Orders title banner uses inline light colours. Keep its dimensions,
+   type scale, spacing and action layout, but translate only its colours in
+   dark mode so the banner cannot remain white. */
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading {
+  color: #e5edf7 !important;
+  background: linear-gradient(105deg, #153629 0%, #142337 46%, #111c2d 100%) !important;
+  background-color: #111c2d !important;
+  border-color: #34445a !important;
+  border-left-color: #177245 !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > div > p:first-child {
+  color: #6ee7b7 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading h1 {
+  color: #f1f5f9 !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > div > p:last-child {
+  color: #a8b8cc !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > a,
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading button {
+  color: #dbe5f1 !important;
+  background: #142136 !important;
+  border-color: #45566e !important;
+}
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading > a:hover,
+html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-orders-page-heading button:hover {
+  color: #ffffff !important;
+  background: #1b2a40 !important;
+  border-color: #34d399 !important;
+}
