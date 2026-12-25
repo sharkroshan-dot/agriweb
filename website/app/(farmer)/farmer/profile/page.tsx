@@ -346,121 +346,122 @@ export default function FarmerProfilePage() {
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(300px,.9fr)]">
         <div className="min-w-0 space-y-4">
-          <Card className="farmer-profile-identity-card rounded-2xl border-slate-200 shadow-sm">
-            <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:px-6 sm:py-5">
-              <div className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl bg-gradient-to-br from-sky-100 to-emerald-50 ring-1 ring-slate-200">
-                {profilePhotoUrl ? (
-                  <img src={profilePhotoUrl} alt="Farmer profile" className="h-full w-full object-cover" />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-emerald-700"><Store className="h-14 w-14" /></div>
-                )}
-                <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoSelect} />
+          <Card className="farmer-profile-details-card w-full overflow-hidden rounded-2xl border-slate-200 shadow-sm">
+            <CardHeader className="border-b border-emerald-100 bg-emerald-50/60 pb-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-slate-900">
+                    <Store className="h-5 w-5 text-emerald-700" />
+                    Profile Details
+                  </CardTitle>
+                  <CardDescription>Keep your personal and farm information up to date.</CardDescription>
+                </div>
+                <StatusBadge className="border-0 bg-emerald-100 text-emerald-800">Farmer account</StatusBadge>
               </div>
-              {editing ? (
-                <div className="flex shrink-0 flex-col items-start gap-1 sm:w-32">
-                  <p className="text-xs font-semibold text-slate-700">Profile Photo</p>
-                  <Button type="button" size="sm" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()} className="h-9 rounded-lg border-emerald-300 px-3 text-xs font-semibold">
-                    {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
-                    {uploading ? "Uploading..." : profilePhotoUrl ? "Change Photo" : "Upload Photo"}
-                  </Button>
-                  {profilePhotoUrl ? (
-                    <button type="button" onClick={() => updateField("profileImage", "")} className="text-xs font-medium text-rose-600 hover:underline">
-                      Remove photo
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-              <div className="min-w-0 flex-1">
-                <h2 className="text-xl font-bold text-slate-950 sm:text-2xl">{displayName}</h2>
-                <p className="mt-0.5 text-sm font-medium text-slate-600">{farmName}</p>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <StatusBadge className="border-0 bg-emerald-100 text-emerald-800">Farmer</StatusBadge>
-                  <StatusBadge className={isFarmVerified ? "border-0 bg-emerald-100 text-emerald-800" : "border-0 bg-amber-100 text-amber-800"}>
-                    {isFarmVerified ? "Verified Farm" : "Verification pending"}
-                  </StatusBadge>
-                  {memberSince ? <span className="text-xs text-slate-500">Member since {memberSince}</span> : null}
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center">
-                  <div className="flex items-center justify-center gap-1 text-sm font-bold text-amber-700"><Star className="h-4 w-4 fill-current" />{rating.toFixed(1)}</div>
-                  <p className="mt-0.5 text-[11px] text-amber-800">{ratingCount} reviews</p>
-                </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-center">
-                  <p className="text-lg font-extrabold text-emerald-800">{trustScore}/100</p>
-                  <p className="text-[11px] text-emerald-700">AgriConnect Score</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="rounded-2xl border-slate-200 shadow-sm">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-3 text-lg"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"><User className="h-5 w-5" /></span>Personal & Contact Information</CardTitle>
-              <CardDescription>Your registered owner name and farmer contact details.</CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Full Name *</label>
-                {editing ? <Input value={form.ownerName} onChange={(e) => updateField("ownerName", e.target.value)} /> : <DetailField label="" value={form.ownerName} />}
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Email Address</label>
-                {editing ? <Input type="email" value={form.email} onChange={(e) => updateField("email", e.target.value)} /> : <DetailField label="" value={form.email || account.email || ""} icon={Mail} />}
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Phone Number</label>
-                {editing ? <Input type="tel" value={form.phone} onChange={(e) => updateField("phone", e.target.value)} /> : <DetailField label="" value={form.phone} icon={Phone} />}
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Account Email (login)</label>
-                <DetailField label="" value={account.email || sessionUser.email || ""} icon={Mail} />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="rounded-2xl border-slate-200 shadow-sm">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-3 text-lg"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"><MapPin className="h-5 w-5" /></span>Farm Details & Location</CardTitle>
-              <CardDescription>Keep your farm identity and pickup location accurate for orders and deliveries.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
-              {[
-                ["farmName", "Farm Name", Store],
-                ["farmAddress", "Farm Address", MapPin],
-                ["farmVillage", "Farm Village / Locality", MapPin],
-                ["farmTaluk", "Farm Taluk", MapPin],
-                ["city", "City / District", MapPin],
-              ].map(([key, label, Icon]: any) => (
-                <div key={key}>
-                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">{label}</label>
-                  {editing ? <Input value={form[key as keyof FarmerProfileForm]} onChange={(e) => updateField(key, e.target.value)} /> : <DetailField label="" value={form[key as keyof FarmerProfileForm]} icon={Icon} />}
+            <CardContent className="grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+              <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Full Name *</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.ownerName} onChange={(event) => updateField("ownerName", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.ownerName)}</div>}
                 </div>
-              ))}
-              {crops.length > 0 ? (
-                <div className="sm:col-span-2">
-                  <p className="mb-2 text-xs font-semibold text-slate-700">Crops Grown</p>
-                  <div className="flex flex-wrap gap-2">
-                    {crops.map((crop: any, index: number) => <StatusBadge key={index} variant="secondary">{String(crop?.name || crop)}</StatusBadge>)}
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Email Address</label>
+                  {editing
+                    ? <Input type="email" className="h-10 w-full rounded-lg" value={form.email} onChange={(event) => updateField("email", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.email || account.email || "")}</div>}
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Phone Number</label>
+                  {editing
+                    ? <Input type="tel" autoComplete="tel" className="h-10 w-full rounded-lg" value={form.phone} onChange={(event) => updateField("phone", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.phone)}</div>}
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Account Email (login)</label>
+                  <div className="farmer-profile-readonly-field">{displayValue(account.email || sessionUser.email || "")}</div>
+                  <p className="mt-1 text-[11px] text-slate-500">Your sign-in email is managed by your account.</p>
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Farm Address</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.farmAddress} onChange={(event) => updateField("farmAddress", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.farmAddress)}</div>}
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Farm Village / Locality</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.farmVillage} onChange={(event) => updateField("farmVillage", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.farmVillage)}</div>}
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Farm Taluk</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.farmTaluk} onChange={(event) => updateField("farmTaluk", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.farmTaluk)}</div>}
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">City</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.city} onChange={(event) => updateField("city", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.city)}</div>}
+                </div>
+                <div className="min-w-0 sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Farm Name</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.farmName} onChange={(event) => updateField("farmName", event.target.value)} />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.farmName)}</div>}
+                </div>
+                <div className="min-w-0 sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Pickup Instructions</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.pickupInstructions} onChange={(event) => updateField("pickupInstructions", event.target.value)} placeholder="Landmark, gate details or contact instructions" />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.pickupInstructions)}</div>}
+                </div>
+                <div className="min-w-0 sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Weekly Pickup Window</label>
+                  {editing
+                    ? <Input className="h-10 w-full rounded-lg" value={form.weeklyPickupWindow} onChange={(event) => updateField("weeklyPickupWindow", event.target.value)} placeholder="e.g. Mon - Thu, 6 AM - 11 AM" />
+                    : <div className="farmer-profile-readonly-field">{displayValue(form.weeklyPickupWindow)}</div>}
+                </div>
+                {crops.length > 0 ? (
+                  <div className="min-w-0 sm:col-span-2">
+                    <p className="mb-2 text-xs font-semibold text-slate-700">Crops Grown</p>
+                    <div className="flex flex-wrap gap-2">
+                      {crops.map((crop: any, index: number) => (
+                        <StatusBadge key={index} variant="secondary">{String(crop?.name || crop)}</StatusBadge>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ) : null}
-            </CardContent>
-          </Card>
-
-          <Card className="rounded-2xl border-slate-200 shadow-sm">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-3 text-lg"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"><Truck className="h-5 w-5" /></span>Pickup & Delivery Information</CardTitle>
-              <CardDescription>Information used by customers and logistics partners to coordinate farm pickups.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Weekly Pickup Window</label>
-                {editing ? <Input value={form.weeklyPickupWindow} onChange={(e) => updateField("weeklyPickupWindow", e.target.value)} placeholder="e.g. Mon - Thu, 6 AM - 11 AM" /> : <DetailField label="" value={form.weeklyPickupWindow} icon={CalendarClock} />}
+                ) : null}
               </div>
-              <div className="sm:col-span-2">
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Pickup Instructions</label>
-                {editing ? <Input value={form.pickupInstructions} onChange={(e) => updateField("pickupInstructions", e.target.value)} placeholder="Landmark, gate details or contact instructions" /> : <DetailField label="" value={form.pickupInstructions} icon={Truck} />}
+
+              <div className="farmer-profile-photo-panel mx-auto flex w-full max-w-[300px] flex-col items-center justify-center self-start rounded-xl border border-emerald-200 bg-emerald-50/60 p-5 text-center">
+                <p className="mb-3 text-sm font-semibold text-slate-800">Profile Photo</p>
+                <div className="mb-3 flex h-28 w-28 items-center justify-center overflow-hidden rounded-full border-2 border-emerald-600 bg-emerald-100 text-3xl font-bold text-emerald-700 shadow-sm">
+                  {profilePhotoUrl
+                    ? <img src={profilePhotoUrl} alt="Farmer profile" className="h-full w-full object-cover" />
+                    : (displayName || "F").trim().charAt(0).toUpperCase()}
+                </div>
+                <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoSelect} />
+                {editing ? (
+                  <>
+                    <Button type="button" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()} className="h-9 rounded-lg border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
+                      {uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
+                      {uploading ? "Uploading..." : profilePhotoUrl ? "Change Photo" : "Upload Photo"}
+                    </Button>
+                    {profilePhotoUrl ? (
+                      <button type="button" onClick={() => updateField("profileImage", "")} className="mt-2 text-xs font-medium text-rose-600 hover:underline">
+                        Remove photo
+                      </button>
+                    ) : null}
+                  </>
+                ) : (
+                  <p className="text-xs text-slate-500">Select Edit Profile to change your photo.</p>
+                )}
+                <p className="mt-3 text-[11px] text-slate-500">PNG, JPG or WebP. Maximum file size: 5 MB.</p>
               </div>
             </CardContent>
           </Card>
