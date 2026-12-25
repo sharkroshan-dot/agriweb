@@ -2188,31 +2188,31 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
 
 /* Delivery sidebar on-time performance: higher contrast for the card,
    label, value, icon, progress track and progress fill. */
-.dark .role-delivery .delivery-sidebar-on-time-card {
+.dark .delivery-sidebar-on-time-card {
   color: #e5edf7 !important;
   background: #142136 !important;
   border: 1px solid #34445a !important;
   box-shadow: 0 6px 18px rgba(0,0,0,.16) !important;
 }
-.dark .role-delivery .delivery-sidebar-on-time-title {
+.dark .delivery-sidebar-on-time-title {
   color: #f1f5f9 !important;
 }
-.dark .role-delivery .delivery-sidebar-on-time-value {
+.dark .delivery-sidebar-on-time-value {
   color: #6ee7b7 !important;
 }
-.dark .role-delivery .delivery-sidebar-on-time-icon {
+.dark .delivery-sidebar-on-time-icon {
   color: #6ee7b7 !important;
   background: #16483b !important;
   border: 1px solid #24594b !important;
 }
-.dark .role-delivery .delivery-sidebar-on-time-icon svg {
+.dark .delivery-sidebar-on-time-icon svg {
   color: #6ee7b7 !important;
 }
-.dark .role-delivery .delivery-sidebar-on-time-track {
+.dark .delivery-sidebar-on-time-track {
   background: #26364b !important;
   border: 1px solid #34445a !important;
 }
-.dark .role-delivery .delivery-sidebar-on-time-fill {
+.dark .delivery-sidebar-on-time-fill {
   background: linear-gradient(90deg, #059669, #34d399) !important;
   box-shadow: 0 0 8px rgba(52,211,153,.34) !important;
 }
