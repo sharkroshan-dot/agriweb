@@ -27,7 +27,6 @@ import {
   ChevronRight,
   CircleAlert,
   CheckCircle2,
-  Leaf,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -152,7 +151,7 @@ export default function FarmerProfilePage() {
     if (!form.profileImage) return "";
     if (form.profileImage.startsWith("/uploads/")) {
       const base = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000")
-        .replace(/\\/api\\/v1\\/?$/, "")
+        .replace(/\/api\/v1\/?$/, "")
         .replace(/\\/$/, "");
       return `${base}${form.profileImage}`;
     }
