@@ -65,7 +65,7 @@ function SettingToggleRow({ title, description, checked, onChange }: {
   onChange: (value: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-emerald-200">
+    <div className="warehouse-settings-toggle-row flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-emerald-200">
       <div className="min-w-0">
         <p className="text-sm font-semibold text-slate-800">{title}</p>
         <p className="mt-1 text-xs leading-5 text-slate-500">{description}</p>
@@ -281,6 +281,7 @@ export default function WarehouseSettingsPage() {
   return (
     <div className="warehouse-settings-page w-full max-w-none space-y-5 pb-8">
       <WarehousePageHeader
+        className="warehouse-settings-page-title"
         eyebrow="Warehouse configuration"
         title="Warehouse Settings"
         description="Manage your warehouse profile, collection coverage, capacity and operational preferences."
@@ -298,12 +299,12 @@ export default function WarehouseSettingsPage() {
         }
       />
 
-      <WorkspacePreferencesCard />
+      <div className="warehouse-settings-preferences"><WorkspacePreferencesCard /></div>
 
-      <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <form id="warehouse-settings-form" className="min-w-0 space-y-5" onSubmit={handleSave}>
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Warehouse className="h-5 w-5" />Profile</CardTitle><CardDescription>Core details shown across warehouse workflows.</CardDescription></CardHeader>
+      <div className="warehouse-settings-content-grid grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <form id="warehouse-settings-form" className="warehouse-settings-form min-w-0 space-y-5" onSubmit={handleSave}>
+          <Card className="warehouse-settings-card warehouse-settings-details-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Warehouse className="h-5 w-5 text-emerald-600" />Warehouse Details</CardTitle><CardDescription>Basic warehouse information and operational capacity.</CardDescription></CardHeader>
             <CardContent className="space-y-5 p-5 sm:p-6">
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Warehouse Name</label><Input value={form.name} onChange={(event) => updateForm("name", event.target.value)} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" required /></div>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -337,8 +338,8 @@ export default function WarehouseSettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5" />Farm Collection Districts</CardTitle>
+          <Card className="warehouse-settings-card warehouse-settings-farm-districts-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-600" />Farm Collection Districts</CardTitle>
               <CardDescription>Choose the districts this warehouse is responsible for collecting farm orders from. The Farm Collection queue will show pickups from these districts only.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 p-5 sm:p-6">
@@ -354,8 +355,8 @@ export default function WarehouseSettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5" />Location</CardTitle><CardDescription>Address and coordinates for routing and logistics.</CardDescription></CardHeader>
+          <Card className="warehouse-settings-card warehouse-settings-location-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-600" />Location</CardTitle><CardDescription>Address and coordinates for routing and logistics.</CardDescription></CardHeader>
             <CardContent className="space-y-5 p-5 sm:p-6">
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Address Line 1</label><Input value={form.addressLine1} onChange={(event) => updateForm("addressLine1", event.target.value)} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" /></div>
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Address Line 2</label><Input value={form.addressLine2} onChange={(event) => updateForm("addressLine2", event.target.value)} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" /></div>
@@ -382,8 +383,8 @@ export default function WarehouseSettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Bell className="h-5 w-5" />Inventory & stock alerts</CardTitle><CardDescription>When to warn staff about low stock.</CardDescription></CardHeader>
+          <Card className="warehouse-settings-card warehouse-settings-inventory-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Bell className="h-5 w-5 text-emerald-600" />Inventory & Stock Details</CardTitle><CardDescription>When to warn staff about low stock.</CardDescription></CardHeader>
             <CardContent className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Low stock alert (units)</label><Input type="number" min="0" value={prefs.lowStockAlert} onChange={(event) => updatePrefs("lowStockAlert", Number(event.target.value))} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" /></div>
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Critical stock (units)</label><Input type="number" min="0" value={prefs.criticalStock} onChange={(event) => updatePrefs("criticalStock", Number(event.target.value))} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" /></div>
@@ -403,8 +404,8 @@ export default function WarehouseSettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Settings className="h-5 w-5" />Warehouse operations</CardTitle><CardDescription>Control checks used during receiving and inventory handling.</CardDescription></CardHeader>
+          <Card className="warehouse-settings-card warehouse-settings-operations-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Settings className="h-5 w-5 text-emerald-600" />Warehouse Operations</CardTitle><CardDescription>Control checks used during receiving and inventory handling.</CardDescription></CardHeader>
             <CardContent className="grid gap-3 p-5 sm:grid-cols-2 sm:p-6">
               {[
                 ["allowStockReceiving", "Allow stock receiving", "Warehouse staff can receive incoming stock."],
@@ -425,8 +426,8 @@ export default function WarehouseSettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Snowflake className="h-5 w-5" />Cold storage settings</CardTitle><CardDescription>Environment defaults for cold rooms.</CardDescription></CardHeader>
+          <Card className="warehouse-settings-card warehouse-settings-cold-storage-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Snowflake className="h-5 w-5 text-emerald-600" />Cold Storage Settings</CardTitle><CardDescription>Environment defaults for cold rooms.</CardDescription></CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2">
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Default temperature (°C)</label><Input type="number" step="0.5" value={prefs.defaultTemperature} onChange={(event) => updatePrefs("defaultTemperature", Number(event.target.value))} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" /></div>
               <div><label className="mb-1.5 block text-sm font-semibold text-slate-700">Default humidity (%)</label><Input type="number" min="0" max="100" value={prefs.defaultHumidity} onChange={(event) => updatePrefs("defaultHumidity", Number(event.target.value))} className="mt-1.5 h-10 rounded-lg border-slate-200 bg-white shadow-none focus-visible:ring-emerald-500" /></div>
@@ -437,9 +438,9 @@ export default function WarehouseSettingsPage() {
 
         </form>
 
-        <div className="space-y-6">
-          <Card className="overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Settings className="h-5 w-5" />Status</CardTitle><CardDescription>Used capacity is calculated automatically from live inventory records.</CardDescription></CardHeader>
+        <div className="warehouse-settings-status-column space-y-6">
+          <Card className="warehouse-settings-card warehouse-settings-status-card overflow-hidden rounded-2xl border-slate-200/90 bg-white shadow-sm transition-shadow hover:shadow-md">
+            <CardHeader className="warehouse-settings-section-header border-b border-slate-100 bg-slate-50/70 px-5 py-4"><CardTitle className="flex items-center gap-2"><Settings className="h-5 w-5" />Status</CardTitle><CardDescription>Used capacity is calculated automatically from live inventory records.</CardDescription></CardHeader>
             <CardContent className="space-y-5 p-5 sm:p-6">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-3 text-sm">
