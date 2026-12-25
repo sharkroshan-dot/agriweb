@@ -111,14 +111,14 @@ function SummaryCard({ title, value, icon: Icon, tone }: {
     violet: "bg-violet-100 text-violet-700",
   };
   return (
-    <Card className={`h-[108px] min-h-[108px] self-start rounded-2xl shadow-sm transition-shadow hover:shadow-md ${styles[tone]}`}>
+    <Card className={`customer-refunds-summary-card customer-refunds-summary-card--${tone} h-[108px] min-h-[108px] self-start rounded-2xl shadow-sm transition-shadow hover:shadow-md ${styles[tone]}`}>
       <CardContent className="flex h-full items-center gap-3 !p-3 sm:gap-4 sm:!p-4">
-        <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full sm:h-[52px] sm:w-[52px] ${iconStyles[tone]}`}>
+        <span className={`customer-refunds-summary-icon customer-refunds-summary-icon--${tone} flex h-12 w-12 shrink-0 items-center justify-center rounded-full sm:h-[52px] sm:w-[52px] ${iconStyles[tone]}`}>
           <Icon className="h-6 w-6 sm:h-7 sm:w-7" strokeWidth={2.5} />
         </span>
         <div className="min-w-0">
-          <p className="text-xs font-bold leading-4 text-slate-800 sm:text-sm">{title}</p>
-          <p className="mt-0.5 text-[27px] font-extrabold leading-none tracking-tight text-slate-950 sm:text-[30px]">{value}</p>
+          <p className="customer-refunds-summary-label text-xs font-bold leading-4 text-slate-800 sm:text-sm">{title}</p>
+          <p className="customer-refunds-summary-value mt-0.5 text-[27px] font-extrabold leading-none tracking-tight text-slate-950 sm:text-[30px]">{value}</p>
         </div>
       </CardContent>
     </Card>
@@ -209,17 +209,18 @@ export default function CustomerRefundsPage() {
 
   return (
     <div className="space-y-4 p-3 sm:space-y-5 sm:p-4 lg:p-5">
-      <header className="relative isolate flex h-[190px] min-h-[190px] items-center overflow-hidden rounded-2xl border border-slate-100 bg-white px-5 py-5 shadow-sm sm:px-7">
+      <header className="customer-refunds-hero relative isolate flex h-[190px] min-h-[190px] items-center overflow-hidden rounded-2xl border border-slate-100 bg-white px-5 py-5 shadow-sm sm:px-7">
         <div className="pointer-events-none absolute inset-0 z-0" aria-hidden="true">
           <img src="/images/refunds-returns-banner.svg" alt="" className="h-full w-full object-cover object-center" />
+          <div className="customer-refunds-hero-overlay absolute inset-0" />
         </div>
         <div className="relative z-10 flex max-w-[72%] items-center gap-4 sm:gap-5">
-          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 shadow-sm sm:h-[76px] sm:w-[76px]">
+          <span className="customer-refunds-hero-icon flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 shadow-sm sm:h-[76px] sm:w-[76px]">
             <Package className="h-9 w-9 sm:h-10 sm:w-10" />
           </span>
           <div className="min-w-0">
-            <h1 className="text-[28px] font-extrabold tracking-tight text-slate-950 sm:text-[34px] lg:text-[38px]">Refunds &amp; Returns</h1>
-            <p className="mt-1 max-w-2xl text-sm font-semibold leading-5 text-slate-800 sm:text-base">
+            <h1 className="customer-refunds-hero-title text-[28px] font-extrabold tracking-tight text-slate-950 sm:text-[34px] lg:text-[38px]">Refunds &amp; Returns</h1>
+            <p className="customer-refunds-hero-description mt-1 max-w-2xl text-sm font-semibold leading-5 text-slate-800 sm:text-base">
               Request a return, track your refund, and check the status of your return requests.
             </p>
           </div>
@@ -233,13 +234,13 @@ export default function CustomerRefundsPage() {
           <SummaryCard title="Refunds in Progress" value={counts.inProgress} icon={CircleDollarSign} tone="amber" />
           <SummaryCard title="Completed" value={counts.completed} icon={CheckCircle2} tone="violet" />
         </div>
-        <Card className="h-[190px] min-h-[190px] border-slate-200/80 !bg-gradient-to-br !from-white !to-emerald-50/70 shadow-sm">
+        <Card className="customer-refunds-action-card h-[190px] min-h-[190px] border-slate-200/80 !bg-gradient-to-br !from-white !to-emerald-50/70 shadow-sm">
           <CardContent className="flex h-full flex-col justify-center !p-4">
             <div className="flex items-center gap-2">
               <span className="rounded-full bg-emerald-100 p-2 text-emerald-700"><PackageCheck className="h-5 w-5" /></span>
-              <h2 className="font-extrabold text-slate-950">Request a Return / Refund</h2>
+              <h2 className="customer-refunds-action-title font-extrabold text-slate-950">Request a Return / Refund</h2>
             </div>
-            <p className="mt-2 text-sm leading-5 text-slate-600">Facing an issue with your order? Start a return or refund request from the order details.</p>
+            <p className="customer-refunds-action-description mt-2 text-sm leading-5 text-slate-600">Facing an issue with your order? Start a return or refund request from the order details.</p>
             <Button asChild className="mt-3 w-full bg-emerald-700 font-bold hover:bg-emerald-800">
               <Link href="/orders"><Plus className="mr-2 h-4 w-4" />Create Request</Link>
             </Button>
