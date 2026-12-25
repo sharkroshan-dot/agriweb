@@ -135,7 +135,7 @@ export function WorkspacePreferencesCard() {
           {labels.description}
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-5 p-5">
+      <CardContent className="workspace-preferences-content space-y-5 p-5">
         <div>
           <div className="mb-2 flex items-center justify-between gap-2">
             <p className="text-sm font-semibold text-slate-900">{labels.language}</p>
