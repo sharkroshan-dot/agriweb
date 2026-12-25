@@ -682,7 +682,15 @@ async def get_my_delivery_profile(current_user: dict = Depends(get_current_user)
         profile["phone"] = user.get("phone")
         profile["email"] = user.get("email")
 
-    profile["id"] = str(profile["_id"])
+    # The delivery profile MongoDB _id is the canonical Partner ID.
+    partner_id = str(profile.get("_id") or profile.get("id") or "")
+    if not partner_id:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Delivery partner profile is missing its record ID",
+        )
+    profile["id"] = partner_id
+    profile["partnerId"] = partner_id
     # Normalize legacy MongoDB profile documents before response validation.
     # Older records store userId as ObjectId and createdAt instead of joinedDate.
     if profile.get("userId") is not None:
@@ -860,6 +868,7 @@ async def get_my_dashboard(current_user: dict = Depends(get_current_user)):
         "success": True,
         "data": {
             "id": partner_id,
+            "partnerId": partner_id,
             "name": name,
             "todayEarnings": stats.get("todayEarnings", 0),
             "weekEarnings": stats.get("weekEarnings", 0),
