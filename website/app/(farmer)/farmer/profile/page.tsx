@@ -354,11 +354,6 @@ export default function FarmerProfilePage() {
                 ) : (
                   <div className="flex h-full w-full items-center justify-center text-emerald-700"><Store className="h-14 w-14" /></div>
                 )}
-                {editing && (
-                  <button type="button" onClick={() => fileInputRef.current?.click()} className="absolute bottom-1 right-1 flex h-9 w-9 items-center justify-center rounded-full bg-emerald-700 text-white shadow-md" aria-label="Change profile photo">
-                    <Camera className="h-4 w-4" />
-                  </button>
-                )}
                 <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoSelect} />
               </div>
               {editing ? (
