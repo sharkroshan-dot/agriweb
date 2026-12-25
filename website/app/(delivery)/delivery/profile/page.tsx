@@ -6,7 +6,6 @@ import { useSession } from "next-auth/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   User,
-  Mail,
   Phone,
   Bike,
   ShieldCheck,
@@ -16,8 +15,6 @@ import {
   Wallet,
   Clock,
   Truck,
-  FileText,
-  Calendar,
   Pencil,
   Save,
   X,
