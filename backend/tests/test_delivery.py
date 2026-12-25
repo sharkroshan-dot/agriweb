@@ -2,6 +2,7 @@ import pytest
 from bson import ObjectId
 
 from app.api.v1.delivery import _canonicalize_warehouse_place
+from app.repositories.delivery_repository import format_delivery_partner_display_id
 from app.schemas.delivery import (
     DeliveryPartnerCreate,
     DeliveryStatus,
@@ -354,3 +355,21 @@ async def test_get_delivery_stats(dummy_repos):
     stats = await DeliveryService.get_delivery_stats("222222222222222222222222")
 
     assert stats == {"totalDeliveries": 12}
+
+
+@pytest.mark.parametrize(
+    ("sequence", "expected"),
+    [
+        (1, "DP-000001"),
+        (42, "DP-000042"),
+        (123456, "DP-123456"),
+        (1234567, "DP-1234567"),
+    ],
+)
+def test_format_delivery_partner_display_id(sequence, expected):
+    assert format_delivery_partner_display_id(sequence) == expected
+
+
+def test_format_delivery_partner_display_id_rejects_non_positive_sequence():
+    with pytest.raises(ValueError):
+        format_delivery_partner_display_id(0)
