@@ -341,9 +341,14 @@ export default function DeliverySettingsPage() {
       ? "verified"
       : deliveryKycStatus
   );
+  const kycDrivingDocument = Array.isArray(deliveryKyc?.documents)
+    ? deliveryKyc.documents.find((document: any) =>
+        ["driving_license", "drivingLicense"].includes(String(document?.type || ""))
+      )
+    : null;
   const dlStatus = String(
     currentDrivingLicense?.status ||
-    (verificationFlags?.vehicle ? "verified" : deliveryKycStatus)
+    (kycDrivingDocument ? deliveryKycStatus : "not_submitted")
   ).toLowerCase();
   const dlPresentation = verificationPresentation(dlStatus);
   const bankStatus = deliveryKyc?.bankAccount?.status ||
