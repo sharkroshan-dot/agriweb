@@ -48,7 +48,7 @@ export default function FarmerScorePage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2 bg-gradient-to-br from-emerald-600 to-teal-700 text-white">
+        <Card className="farmer-agri-score-card lg:col-span-2 bg-gradient-to-br from-emerald-600 to-teal-700 text-white">
           <CardContent className="p-6">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
