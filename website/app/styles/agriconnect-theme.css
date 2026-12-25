@@ -1387,10 +1387,9 @@
 
 
 
-/* Customer Settings banner:
-   The original artwork has a baked-in title/description. In dark mode show
-   only the decorative right-hand artwork and let the live HTML heading render
-   over a clean navy surface, preventing the image text from bleeding through. */
+/* Customer Settings banner: match the original Light Theme typography and
+   geometry exactly. Dark mode changes only colours; heading scale, divider,
+   icon circle, text spacing and alignment mirror the baked-in light artwork. */
 .customer-settings-banner {
   isolation: isolate;
 }
@@ -1404,23 +1403,9 @@
   box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
 }
 .dark .role-workspace .customer-settings-banner-image {
-  filter: brightness(.94) saturate(1.04) contrast(1.03);
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    transparent 58%,
-    rgba(0,0,0,.35) 64%,
-    rgba(0,0,0,.82) 71%,
-    #000 77%
-  );
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    transparent 58%,
-    rgba(0,0,0,.35) 64%,
-    rgba(0,0,0,.82) 71%,
-    #000 77%
-  );
+  filter: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
 }
 .dark .role-workspace .customer-settings-banner-dark-overlay {
   display: block;
@@ -1430,10 +1415,12 @@
   background: linear-gradient(
     90deg,
     #111c2d 0%,
-    #111c2d 59%,
-    rgba(17,28,45,.94) 66%,
-    rgba(17,28,45,.62) 74%,
-    rgba(17,28,45,.18) 86%,
+    #111c2d 56%,
+    rgba(17,28,45,.98) 62%,
+    rgba(17,28,45,.84) 67%,
+    rgba(17,28,45,.42) 72%,
+    rgba(17,28,45,.08) 78%,
+    rgba(17,28,45,0) 82%,
     rgba(17,28,45,0) 100%
   );
 }
@@ -1443,108 +1430,110 @@
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: clamp(.75rem, 2vw, 1.25rem);
-  padding: .75rem clamp(1rem, 2.2vw, 2rem);
+  gap: 0;
+  padding: .75rem 2.1rem;
 }
 .dark .role-workspace .customer-settings-banner-icon {
   display: inline-flex;
-  width: clamp(42px, 5vw, 58px);
-  height: clamp(42px, 5vw, 58px);
-  flex: 0 0 auto;
+  width: 58px;
+  min-width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
   align-items: center;
   justify-content: center;
   border: 1px solid #24594b;
-  border-radius: 16px;
+  border-radius: 50%;
   background: #12352f;
   color: #6ee7b7;
 }
-.dark .role-workspace .customer-settings-banner-eyebrow {
-  margin: 0 0 .18rem;
-  color: #6ee7b7 !important;
-  font-size: .62rem;
-  font-weight: 800;
-  letter-spacing: .14em;
+.dark .role-workspace .customer-settings-banner-icon svg {
+  width: 34px;
+  height: 34px;
+}
+.dark .role-workspace .customer-settings-banner-divider {
+  display: block;
+  width: 1px;
+  height: 62px;
+  flex: 0 0 1px;
+  margin: 0 18px 0 20px;
+  background: #45566e;
+}
+.dark .role-workspace .customer-settings-banner-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
 }
 .dark .role-workspace .customer-settings-banner-dark-content h1 {
   margin: 0;
   color: #f1f5f9 !important;
-  font-size: clamp(1.25rem, 2.4vw, 2rem);
-  font-weight: 850;
-  line-height: 1.12;
-  letter-spacing: -.035em;
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.035em;
 }
 .dark .role-workspace .customer-settings-banner-description {
-  margin: .28rem 0 0;
+  margin: 6px 0 0;
   color: #a8b8cc !important;
-  font-size: clamp(.68rem, 1vw, .86rem);
-  line-height: 1.45;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+@media (max-width: 900px) {
+  .dark .role-workspace .customer-settings-banner-dark-content {
+    padding-inline: 1.5rem;
+  }
+  .dark .role-workspace .customer-settings-banner-icon {
+    width: 54px;
+    min-width: 54px;
+    height: 54px;
+    flex-basis: 54px;
+  }
+  .dark .role-workspace .customer-settings-banner-divider {
+    margin-inline: 15px;
+  }
+  .dark .role-workspace .customer-settings-banner-dark-content h1 {
+    font-size: 30px;
+  }
+  .dark .role-workspace .customer-settings-banner-description {
+    font-size: 13px;
+  }
 }
 @media (max-width: 600px) {
-  .dark .role-workspace .customer-settings-banner-image {
-    filter: brightness(.9) saturate(1.02);
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, transparent 70%, rgba(0,0,0,.4) 82%, #000 94%);
-    mask-image: linear-gradient(90deg, transparent 0%, transparent 70%, rgba(0,0,0,.4) 82%, #000 94%);
-  }
-  .dark .role-workspace .customer-settings-banner-dark-overlay {
-    background: linear-gradient(
-      90deg,
-      #111c2d 0%,
-      #111c2d 70%,
-      rgba(17,28,45,.82) 82%,
-      rgba(17,28,45,.22) 94%,
-      rgba(17,28,45,0) 100%
-    );
-  }
   .dark .role-workspace .customer-settings-banner-dark-content {
     padding-inline: .8rem;
   }
   .dark .role-workspace .customer-settings-banner-icon {
-    width: 38px;
-    height: 38px;
-    border-radius: 12px;
+    width: 42px;
+    min-width: 42px;
+    height: 42px;
+    flex-basis: 42px;
   }
   .dark .role-workspace .customer-settings-banner-icon svg {
-    width: 22px;
-    height: 22px;
+    width: 26px;
+    height: 26px;
   }
-}
-
-
-/* Settings banner: keep the original right-side illustration unchanged in dark mode. */
-.dark .role-workspace .customer-settings-banner-image {
-  filter: none !important;
-  -webkit-mask-image: none !important;
-  mask-image: none !important;
-}
-.dark .role-workspace .customer-settings-banner-dark-overlay {
-  background: linear-gradient(
-    90deg,
-    #111c2d 0%,
-    #111c2d 54%,
-    rgba(17,28,45,.98) 59%,
-    rgba(17,28,45,.88) 63%,
-    rgba(17,28,45,.55) 68%,
-    rgba(17,28,45,.18) 73%,
-    rgba(17,28,45,0) 78%,
-    rgba(17,28,45,0) 100%
-  ) !important;
-}
-@media (max-width: 600px) {
-  .dark .role-workspace .customer-settings-banner-image {
-    filter: none !important;
-    -webkit-mask-image: none !important;
-    mask-image: none !important;
+  .dark .role-workspace .customer-settings-banner-divider {
+    height: 48px;
+    margin-inline: 10px;
+  }
+  .dark .role-workspace .customer-settings-banner-dark-content h1 {
+    font-size: 24px;
+  }
+  .dark .role-workspace .customer-settings-banner-description {
+    margin-top: 4px;
+    font-size: 11px;
   }
   .dark .role-workspace .customer-settings-banner-dark-overlay {
     background: linear-gradient(
       90deg,
       #111c2d 0%,
       #111c2d 60%,
-      rgba(17,28,45,.96) 67%,
-      rgba(17,28,45,.72) 73%,
-      rgba(17,28,45,.24) 82%,
-      rgba(17,28,45,0) 90%,
+      rgba(17,28,45,.94) 68%,
+      rgba(17,28,45,.58) 76%,
+      rgba(17,28,45,.16) 84%,
+      rgba(17,28,45,0) 92%,
       rgba(17,28,45,0) 100%
-    ) !important;
+    );
   }
 }
