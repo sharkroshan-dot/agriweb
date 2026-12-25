@@ -1508,3 +1508,43 @@
     height: 22px;
   }
 }
+
+
+/* Settings banner: keep the original right-side illustration unchanged in dark mode.
+.dark .role-workspace .customer-settings-banner-image {
+  filter: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+.dark .role-workspace .customer-settings-banner-dark-overlay {
+  background: linear-gradient(
+    90deg,
+    #111c2d 0%,
+    #111c2d 54%,
+    rgba(17,28,45,.98) 59%,
+    rgba(17,28,45,.88) 63%,
+    rgba(17,28,45,.55) 68%,
+    rgba(17,28,45,.18) 73%,
+    rgba(17,28,45,0) 78%,
+    rgba(17,28,45,0) 100%
+  ) !important;
+}
+@media (max-width: 600px) {
+  .dark .role-workspace .customer-settings-banner-image {
+    filter: none !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+  .dark .role-workspace .customer-settings-banner-dark-overlay {
+    background: linear-gradient(
+      90deg,
+      #111c2d 0%,
+      #111c2d 60%,
+      rgba(17,28,45,.96) 67%,
+      rgba(17,28,45,.72) 73%,
+      rgba(17,28,45,.24) 82%,
+      rgba(17,28,45,0) 90%,
+      rgba(17,28,45,0) 100%
+    ) !important;
+  }
+}
