@@ -2675,3 +2675,14 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
   .delivery-settings-banner h1 { font-size:1.25rem; }
   .delivery-settings-banner-actions > button { flex:1 1 auto; }
 }
+
+.dark .role-delivery .delivery-settings-banner-actions button:first-of-type {
+  color: #d1fae5 !important;
+  background: #142136 !important;
+  border-color: #34745f !important;
+}
+.dark .role-delivery .delivery-settings-banner-actions button:first-of-type:hover {
+  color: #f1f5f9 !important;
+  background: #1b2a40 !important;
+  border-color: #6ee7b7 !important;
+}
