@@ -2,13 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Warehouse,
-  MapPin,
   Building2,
   Package,
-  Snowflake,
   ShieldCheck,
   Pencil,
   Save,
@@ -415,7 +414,7 @@ export default function WarehouseProfilePage() {
                 { href: "/warehouse/settings", label: "Settings", icon: ShieldCheck },
                 { href: "/warehouse/analytics", label: "Analytics", icon: Boxes },
               ].map(({ href, label, icon: Icon }) => (
-                <a key={href} href={href} className="flex items-center gap-3 rounded-lg px-2 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-800">
+                <Link key={href} href={href} className="flex items-center gap-3 rounded-lg px-2 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-800">
                   <Icon className="h-4 w-4 text-emerald-700" /><span className="flex-1">{label}</span>
                 </a>
               ))}
