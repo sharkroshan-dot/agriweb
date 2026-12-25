@@ -1876,3 +1876,87 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
 .dark .role-workspace .farmer-agri-score-card [role="progressbar"] > div {
   background: #fbbf24 !important;
 }
+
+
+/* Farmer Profile page — preserve profile layout while mapping its bespoke
+   header, read-only fields and performance panels to dark theme surfaces. */
+.dark .role-workspace .farmer-profile-header {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #153629 0%, #142337 48%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .farmer-profile-header h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-header p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-profile-header > div[aria-hidden="true"] > div:first-child {
+  background: linear-gradient(90deg, #153629, rgba(21,54,41,.55), transparent) !important;
+}
+.dark .role-workspace .farmer-profile-header > div[aria-hidden="true"] > div:not(:first-child) {
+  opacity: .45;
+}
+.dark .role-workspace .farmer-profile-identity-card {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-detail-field {
+  color: #e5edf7 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-detail-field p:first-child {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-profile-detail-field p:last-child {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-page .bg-amber-50 {
+  background: #3a2b13 !important;
+  border-color: #77551f !important;
+}
+.dark .role-workspace .farmer-profile-page .text-amber-800 {
+  color: #fcd34d !important;
+}
+.dark .role-workspace .farmer-profile-page .text-amber-700 {
+  color: #fbbf24 !important;
+}
+.dark .role-workspace .farmer-profile-page .bg-emerald-50 {
+  background: #12352f !important;
+}
+.dark .role-workspace .farmer-profile-page .border-emerald-200 {
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-profile-page .text-emerald-800 {
+  color: #a7f3d0 !important;
+}
+.dark .role-workspace .farmer-profile-page .text-emerald-700 {
+  color: #6ee7b7 !important;
+}
+.dark .role-workspace .farmer-profile-page .bg-slate-50 {
+  background: #172337 !important;
+}
+.dark .role-workspace .farmer-profile-page .border-slate-200 {
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-page .text-slate-900,
+.dark .role-workspace .farmer-profile-page .text-slate-950 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-page .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .farmer-profile-page .text-slate-600,
+.dark .role-workspace .farmer-profile-page .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-profile-page input {
+  color: #f1f5f9 !important;
+  background: #111c2d !important;
+  border-color: #45566e !important;
+}
+.dark .role-workspace .farmer-profile-page input::placeholder {
+  color: #8193aa !important;
+}
