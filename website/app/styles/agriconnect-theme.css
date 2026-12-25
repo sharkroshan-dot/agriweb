@@ -1404,22 +1404,22 @@
   box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
 }
 .dark .role-workspace .customer-settings-banner-image {
-  filter: brightness(.58) saturate(.68);
+  filter: brightness(.94) saturate(1.04) contrast(1.03);
   -webkit-mask-image: linear-gradient(
     90deg,
     transparent 0%,
-    transparent 62%,
-    rgba(0,0,0,.22) 68%,
-    rgba(0,0,0,.8) 78%,
-    #000 88%
+    transparent 58%,
+    rgba(0,0,0,.35) 64%,
+    rgba(0,0,0,.82) 71%,
+    #000 77%
   );
   mask-image: linear-gradient(
     90deg,
     transparent 0%,
-    transparent 62%,
-    rgba(0,0,0,.22) 68%,
-    rgba(0,0,0,.8) 78%,
-    #000 88%
+    transparent 58%,
+    rgba(0,0,0,.35) 64%,
+    rgba(0,0,0,.82) 71%,
+    #000 77%
   );
 }
 .dark .role-workspace .customer-settings-banner-dark-overlay {
@@ -1430,10 +1430,11 @@
   background: linear-gradient(
     90deg,
     #111c2d 0%,
-    #111c2d 64%,
-    rgba(17,28,45,.97) 76%,
-    rgba(17,28,45,.82) 88%,
-    rgba(17,28,45,.64) 100%
+    #111c2d 59%,
+    rgba(17,28,45,.94) 66%,
+    rgba(17,28,45,.62) 74%,
+    rgba(17,28,45,.18) 86%,
+    rgba(17,28,45,0) 100%
   );
 }
 .dark .role-workspace .customer-settings-banner-dark-content {
@@ -1480,16 +1481,18 @@
 }
 @media (max-width: 600px) {
   .dark .role-workspace .customer-settings-banner-image {
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, transparent 72%, #000 92%);
-    mask-image: linear-gradient(90deg, transparent 0%, transparent 72%, #000 92%);
+    filter: brightness(.9) saturate(1.02);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, transparent 70%, rgba(0,0,0,.4) 82%, #000 94%);
+    mask-image: linear-gradient(90deg, transparent 0%, transparent 70%, rgba(0,0,0,.4) 82%, #000 94%);
   }
   .dark .role-workspace .customer-settings-banner-dark-overlay {
     background: linear-gradient(
       90deg,
       #111c2d 0%,
-      #111c2d 72%,
-      rgba(17,28,45,.92) 88%,
-      rgba(17,28,45,.78) 100%
+      #111c2d 70%,
+      rgba(17,28,45,.82) 82%,
+      rgba(17,28,45,.22) 94%,
+      rgba(17,28,45,0) 100%
     );
   }
   .dark .role-workspace .customer-settings-banner-dark-content {
