@@ -692,8 +692,9 @@ async def get_my_delivery_profile(current_user: dict = Depends(get_current_user)
     
     # Add verification status from driving license document
     driving_license = profile.get("drivingLicense") or {}
-    profile["isVerified"] = driving_license.get("status") == "verified"
-    profile["verificationStatus"] = driving_license.get("status", "not_submitted")
+    driving_license_status = str(driving_license.get("status") or "not_submitted")
+    profile["isVerified"] = bool(profile.get("isVerified") or driving_license_status == "verified")
+    profile["verificationStatus"] = driving_license_status
     
     return profile
 
@@ -1072,6 +1073,8 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
         phone = user.get("phone") or ""
 
     stats = await delivery_repository.get_partner_stats(partner_id)
+    driving_license = profile.get("drivingLicense") or {}
+    driving_license_status = str(driving_license.get("status") or "not_submitted")
 
     return {
         "success": True,
@@ -1091,9 +1094,9 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
                 "registrationNo": profile.get("vehicleNumber") or "N/A",
                 "model": profile.get("vehicleModel") or "N/A",
             },
-            "drivingLicense": _serialize_delivery_data(profile.get("drivingLicense")),
-            "isVerified": profile.get("isVerified", False),
-            "verificationStatus": profile.get("verificationStatus", "not_submitted")
+            "drivingLicense": _serialize_delivery_data(driving_license),
+            "isVerified": bool(profile.get("isVerified") or driving_license_status == "verified"),
+            "verificationStatus": driving_license_status
         }
     }
 
