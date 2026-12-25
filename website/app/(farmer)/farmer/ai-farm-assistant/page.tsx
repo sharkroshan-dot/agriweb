@@ -21,7 +21,7 @@ export default function AiFarmAssistantPage() {
 
   return (
     <div className="mx-auto w-full max-w-none space-y-5 pb-8">
-      <section className="overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-white to-teal-50 p-5 shadow-sm sm:p-6">
+      <section className="farmer-ai-assistant-heading overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-white to-teal-50 p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-sm"><Bot className="h-6 w-6" /></span>
