@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -8,7 +9,7 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Select, SelectContent, SelectItem } from "../../../components/ui/select";
 import { Badge } from "../../../components/ui/badge";
-import { Bike, Camera, CheckCircle2, Clock, FileText, Loader2, Save, UploadCloud, Wallet, XCircle } from "lucide-react";
+import { Bike, Camera, CheckCircle2, Clock, FileText, Loader2, RotateCcw, Save, UploadCloud, Wallet, XCircle } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 import { useRef } from "react";
@@ -248,6 +249,37 @@ export default function DeliverySettingsPage() {
     }
   };
 
+  const handleResetChanges = () => {
+    const savedVehicle = profileData?.data || {};
+    setVehicle({
+      vehicleType: savedVehicle.vehicleType || "bike",
+      vehicleNumber: savedVehicle.vehicleNumber || "",
+      vehicleModel: savedVehicle.vehicleModel || "",
+      vehicleYear: savedVehicle.vehicleYear ? String(savedVehicle.vehicleYear) : "",
+      capacity: savedVehicle.capacity != null ? String(savedVehicle.capacity) : "",
+      fuelType: savedVehicle.fuelType || "petrol",
+    });
+
+    const savedSettings = settingsData?.data || {};
+    setWorkingHours(savedSettings.workingHours || {});
+    setPayout({
+      paymentMethod: savedSettings.payout?.paymentMethod || "bank_transfer",
+      upiId: savedSettings.payout?.upiId || "",
+      minWithdrawal: Number(savedSettings.payout?.minWithdrawal ?? 200),
+      autoWithdraw: Boolean(savedSettings.payout?.autoWithdraw),
+    });
+
+    const savedLicense = profileDetail?.data?.drivingLicense || null;
+    setDrivingLicense(savedLicense);
+    setLicenseNumber(savedLicense?.licenseNumber || "");
+    setExpiryDate(savedLicense?.expiryDate || "");
+    setDlFile(null);
+    setDlPreview(null);
+    if (dlFileRef.current) dlFileRef.current.value = "";
+
+    toast.success("Unsaved settings changes have been reset.");
+  };
+
   const e = earnings?.data || {};
 
   const dlStatus = drivingLicense?.status || "not_submitted";
@@ -268,40 +300,53 @@ export default function DeliverySettingsPage() {
 
   return (
     <div className="delivery-settings-page space-y-5">
-      <header className="delivery-settings-banner relative isolate flex min-h-[112px] items-center overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-[#effbe9] via-[#e9f8df] to-[#d5efc2] px-5 py-5 shadow-sm sm:px-7">
-        <div className="pointer-events-none absolute inset-y-0 right-0 w-1/2 bg-gradient-to-l from-emerald-300/30 to-transparent"/>
-        <div className="relative z-10 flex items-center gap-4">
-          <div className="rounded-xl bg-emerald-700 p-3 text-white shadow"><Save className="h-7 w-7"/></div>
-          <div className="h-12 w-px bg-emerald-700/40"/>
-          <div><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Account settings</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">Settings</h1><p className="text-xs text-slate-600 sm:text-sm">Manage your profile, vehicle, security, payout preferences and availability.</p></div>
+      <header className="delivery-settings-banner relative isolate flex min-h-[116px] items-center overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-[#effbe9] via-[#e9f8df] to-[#d5efc2] px-5 py-5 shadow-sm sm:px-7">
+        <div aria-hidden="true" className="delivery-settings-banner-art pointer-events-none absolute inset-y-0 right-0 w-1/2 bg-gradient-to-l from-emerald-300/30 to-transparent">
+          <div className="delivery-settings-banner-orbit absolute -right-8 -top-12 h-48 w-48 rounded-full border-[18px] border-emerald-500/20"/>
+          <Bike className="absolute bottom-3 right-12 h-14 w-14 text-emerald-800/70"/>
         </div>
-        <div className="relative z-10 ml-auto hidden items-center gap-2 sm:flex">{lastSaved&&<span className="text-xs text-emerald-800">Saved at {lastSaved}</span>}<Button size="sm" className="bg-emerald-700 hover:bg-emerald-800" onClick={handleSavePrefs} disabled={savingPrefs}>{savingPrefs?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<Save className="mr-2 h-4 w-4"/>}Save preferences</Button></div>
+        <div className="relative z-10 flex min-w-0 items-center gap-4">
+          <div className="rounded-xl bg-emerald-700 p-3 text-white shadow"><Bike className="h-7 w-7"/></div>
+          <div className="h-12 w-px bg-emerald-700/40"/>
+          <div className="min-w-0"><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Account settings</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">Delivery Partner Settings</h1><p className="text-xs text-slate-600 sm:text-sm">Manage your profile, vehicle, security, payout preferences and availability.</p></div>
+        </div>
+        <div className="delivery-settings-banner-actions relative z-10 ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {lastSaved ? <span className="hidden text-xs text-emerald-800 xl:inline">Saved at {lastSaved}</span> : null}
+          <Button type="button" size="sm" variant="outline" onClick={handleResetChanges} disabled={savingVehicle || savingPrefs || uploadingDl} className="border-emerald-800/30 bg-white/80 text-emerald-900 hover:bg-white">
+            <RotateCcw className="mr-1.5 h-4 w-4"/>Reset Changes
+          </Button>
+          <Button type="button" size="sm" className="bg-emerald-700 text-white hover:bg-emerald-800" onClick={handleSavePrefs} disabled={savingPrefs}>
+            {savingPrefs?<Loader2 className="mr-1.5 h-4 w-4 animate-spin"/>:<Save className="mr-1.5 h-4 w-4"/>}Save Preferences
+          </Button>
+        </div>
       </header>
 
-      <WorkspacePreferencesCard />
+      <div className="delivery-settings-preferences"><WorkspacePreferencesCard /></div>
 
-      <div className="grid items-start gap-5 xl:grid-cols-[0.95fr_1.25fr]">
-        <div className="space-y-5">
-          <Card className="overflow-hidden">
+      <div className="delivery-settings-main-grid grid items-start gap-5 xl:grid-cols-[minmax(0,.98fr)_minmax(0,1.22fr)]">
+        <div className="delivery-settings-left-column space-y-5">
+          <Card className="delivery-settings-card delivery-settings-profile-card overflow-hidden">
             <CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4">
               <CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-emerald-700"/>Profile Information</CardTitle>
               <CardDescription>Your registered delivery partner account details.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 pt-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-emerald-800"><Bike className="h-8 w-8"/></div>
-                <div className="min-w-0"><p className="truncate text-lg font-bold">{profileData?.data?.fullName||profileData?.data?.name||profileDetail?.data?.fullName||"Delivery Partner"}</p><p className="text-sm text-muted-foreground">Delivery Partner</p><Badge variant="outline" className="mt-1 border-emerald-200 bg-emerald-50 text-emerald-700">Registered account</Badge></div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-emerald-200 bg-emerald-100 text-emerald-800">
+                  {((session?.user as any)?.image || (session?.user as any)?.avatar_url || profileData?.data?.avatarUrl) ? <img src={String((session?.user as any)?.image || (session?.user as any)?.avatar_url || profileData?.data?.avatarUrl)} alt="Delivery partner profile" className="h-full w-full object-cover"/> : <Bike className="h-8 w-8"/>}
+                </div>
+                <div className="min-w-0 flex-1"><p className="truncate text-lg font-bold">{profileData?.data?.fullName||profileData?.data?.name||profileDetail?.data?.fullName||"Delivery Partner"}</p><p className="text-sm text-muted-foreground">Delivery Partner</p><Badge variant="outline" className="mt-1 border-emerald-200 bg-emerald-50 text-emerald-700">Registered account</Badge></div>
+                <Button asChild type="button" size="sm" variant="outline"><Link href="/delivery/profile"><Camera className="mr-1.5 h-4 w-4"/>Manage Profile & Photo</Link></Button>
               </div>
-              <div className="divide-y rounded-xl border">
+              <div className="delivery-settings-profile-summary divide-y rounded-xl border">
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Email</span><span className="break-all text-right font-medium">{profileData?.data?.email||profileDetail?.data?.email||session?.user?.email||"Not available"}</span></div>
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Phone</span><span className="text-right font-medium">{profileData?.data?.phone||profileData?.data?.phoneNumber||profileDetail?.data?.phone||"Not available"}</span></div>
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Partner ID</span><span className="text-right font-medium">{profileData?.data?.partnerId||profileData?.data?.deliveryPartnerId||"—"}</span></div>
               </div>
-              <p className="text-xs text-muted-foreground">To change personal contact details, use the profile update process available in your account.</p>
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden">
+          <Card className="delivery-settings-card delivery-settings-vehicle-card overflow-hidden">
             <CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><Bike className="h-5 w-5 text-emerald-700"/>Vehicle &amp; Delivery Details</CardTitle><CardDescription>Vehicle information used to match you with suitable delivery assignments.</CardDescription></CardHeader>
             <CardContent className="grid gap-4 pt-4 sm:grid-cols-2">
               <div><label className="text-sm font-medium">Vehicle type</label><Select className="mt-1" value={vehicle.vehicleType} onValueChange={(v)=>setVehicle(s=>({...s,vehicleType:v}))}><SelectContent><SelectItem value="bike">Bike</SelectItem><SelectItem value="scooter">Scooter</SelectItem><SelectItem value="car">Car</SelectItem><SelectItem value="van">Van</SelectItem><SelectItem value="truck">Truck</SelectItem></SelectContent></Select></div>
@@ -314,7 +359,7 @@ export default function DeliverySettingsPage() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5 text-emerald-700"/>Documents &amp; Verification</CardTitle><CardDescription>Driving licence verification for delivery eligibility.</CardDescription></CardHeader><CardContent className="space-y-4 pt-4">
+          <Card className="delivery-settings-card delivery-settings-documents-card overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5 text-emerald-700"/>Documents &amp; Verification</CardTitle><CardDescription>Driving licence verification for delivery eligibility.</CardDescription></CardHeader><CardContent className="space-y-4 pt-4">
             <div className="flex items-center justify-between gap-3"><div><p className="font-semibold">Driving licence</p><p className="text-sm text-muted-foreground">{dlStatus==="verified"?"Verified by admin.":dlStatus==="submitted"?"Submitted and awaiting review.":dlStatus==="rejected"?"Rejected. Please submit a clear copy.":"Not submitted yet."}</p></div><Badge variant={dlBadgeVariant}>{dlBadgeLabel}</Badge></div>
             {(dlPreview||drivingLicense?.photoUrl)&&<div className="rounded-lg border p-2"><img src={dlPreview||`${backendOrigin}${drivingLicense.photoUrl}`} alt="Driving licence" className="mx-auto max-h-40 rounded-md object-contain"/></div>}
             <div className="grid gap-3 sm:grid-cols-2"><div><label className="text-sm font-medium">Driving licence number</label><Input className="mt-1" value={licenseNumber} onChange={e=>setLicenseNumber(e.target.value)} placeholder="Licence number"/></div><div><label className="text-sm font-medium">Expiry date</label><Input className="mt-1" type="date" value={expiryDate} onChange={e=>setExpiryDate(e.target.value)}/></div></div>
@@ -322,10 +367,10 @@ export default function DeliverySettingsPage() {
           </CardContent></Card>
         </div>
 
-        <div className="space-y-5">
-          <Card className="overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-emerald-700"/>Account &amp; Security</CardTitle><CardDescription>Review your account verification and delivery access status.</CardDescription></CardHeader><CardContent className="pt-4"><VerificationStatusCard/></CardContent></Card>
+        <div className="delivery-settings-right-column space-y-5">
+          <Card className="delivery-settings-card delivery-settings-security-card overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-emerald-700"/>Account &amp; Security</CardTitle><CardDescription>Review your account verification and delivery access status.</CardDescription></CardHeader><CardContent className="pt-4"><VerificationStatusCard/></CardContent></Card>
 
-          <Card className="overflow-hidden border-emerald-200/70"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5 text-emerald-700"/>Payment Method &amp; Payout Preferences</CardTitle><CardDescription>Manage where and how you receive your delivery earnings.</CardDescription></CardHeader><CardContent className="space-y-5 pt-4">
+          <Card className="delivery-settings-card delivery-settings-payout-card overflow-hidden border-emerald-200/70"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5 text-emerald-700"/>Payment Method &amp; Payout Preferences</CardTitle><CardDescription>Manage where and how you receive your delivery earnings.</CardDescription></CardHeader><CardContent className="space-y-5 pt-4">
             <div><p className="mb-2 text-sm font-semibold">Choose payment method</p><div className="grid gap-3 sm:grid-cols-2">
               {(["bank_transfer","upi"] as const).map(method=><button key={method} type="button" onClick={()=>setPayout(s=>({...s,paymentMethod:method}))} className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${payout.paymentMethod===method?"border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500":"border-slate-200 hover:border-emerald-300"}`}><span className="rounded-lg bg-emerald-100 p-2 text-emerald-700"><Wallet className="h-5 w-5"/></span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{method==="bank_transfer"?"Bank Transfer":"UPI"}</span><span className="block text-xs text-muted-foreground">{method==="bank_transfer"?"Use your registered bank account":"Receive payouts using your UPI ID"}</span></span>{payout.paymentMethod===method&&<CheckCircle2 className="h-5 w-5 text-emerald-600"/>}</button>)}
             </div></div>
@@ -334,7 +379,7 @@ export default function DeliverySettingsPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"><p className="text-xs text-muted-foreground">Changes apply after they are successfully saved.</p><div className="flex gap-2"><Button type="button" variant="outline" onClick={()=>setPayout({paymentMethod:settingsData?.data?.payout?.paymentMethod||"bank_transfer",upiId:settingsData?.data?.payout?.upiId||"",minWithdrawal:Number(settingsData?.data?.payout?.minWithdrawal??200),autoWithdraw:Boolean(settingsData?.data?.payout?.autoWithdraw)})} disabled={savingPrefs}>Cancel changes</Button><Button className="bg-emerald-700 hover:bg-emerald-800" onClick={handleSavePrefs} disabled={savingPrefs||payout.minWithdrawal<1||(payout.paymentMethod==="upi"&&!payout.upiId.trim())}>{savingPrefs?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<Save className="mr-2 h-4 w-4"/>}Save changes</Button></div></div>
           </CardContent></Card>
 
-          <Card className="overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><Clock className="h-5 w-5 text-emerald-700"/>Availability &amp; Working Hours</CardTitle><CardDescription>Control when you can receive new delivery assignments.</CardDescription></CardHeader><CardContent className="space-y-4 pt-4">
+          <Card className="delivery-settings-card delivery-settings-availability-card overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><Clock className="h-5 w-5 text-emerald-700"/>Delivery Preferences &amp; Working Hours</CardTitle><CardDescription>Control when you can receive new delivery assignments.</CardDescription></CardHeader><CardContent className="space-y-4 pt-4">
             <div className="flex items-center justify-between rounded-xl border p-3"><div><p className="font-semibold">Online mode</p><p className="text-xs text-muted-foreground">Accept new delivery assignments when enabled.</p></div><div className="flex items-center gap-3"><Badge variant={isAvailable?"success":"secondary"}>{isAvailable===null?"Loading":isAvailable?"Online":"Offline"}</Badge><SettingsToggle checked={Boolean(isAvailable)} onChange={()=>handleToggleAvailability()} label="Toggle online availability" disabled={isAvailable===null||isSavingAvailability}/></div></div>
             <div className="space-y-2"><p className="text-sm font-semibold">Weekly working hours</p>{WEEK_DAYS.map(day=>{const hours=workingHours[day]||{start:"09:00",end:"18:00",off:false};return <div key={day} className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-sm"><span className="w-24 shrink-0 font-medium">{day}</span><SettingsToggle checked={!hours.off} onChange={on=>setWorkingHours(current=>({...current,[day]:{...hours,off:!on}}))} label={`${day} available`}/>{hours.off?<span className="text-xs text-muted-foreground">Day off</span>:<div className="ml-auto flex items-center gap-2"><input type="time" value={hours.start} onChange={e=>setWorkingHours(current=>({...current,[day]:{...hours,start:e.target.value}}))} className="h-8 rounded-md border px-2 text-xs"/><span className="text-muted-foreground">to</span><input type="time" value={hours.end} onChange={e=>setWorkingHours(current=>({...current,[day]:{...hours,end:e.target.value}}))} className="h-8 rounded-md border px-2 text-xs"/></div>}</div>})}</div>
             <div className="flex justify-end"><Button onClick={handleSavePrefs} disabled={savingPrefs}>{savingPrefs?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<Save className="mr-2 h-4 w-4"/>}Save availability preferences</Button></div>
