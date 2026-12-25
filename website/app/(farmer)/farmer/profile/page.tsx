@@ -93,7 +93,7 @@ function DetailField({
   icon?: typeof User;
 }) {
   return (
-    <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-3">
+    <div className="farmer-profile-detail-field min-w-0 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-3">
       <p className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-slate-500">
         {Icon ? <Icon className="h-3.5 w-3.5 text-emerald-700" /> : null}
         {label}
@@ -302,8 +302,8 @@ export default function FarmerProfilePage() {
   }
 
   return (
-    <div className="space-y-4 px-1 py-1 sm:px-2">
-      <header className="relative isolate overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-white via-emerald-50 to-sky-100 px-5 py-5 shadow-sm sm:px-7">
+    <div className="farmer-profile-page space-y-4 px-1 py-1 sm:px-2">
+      <header className="farmer-profile-header relative isolate overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-white via-emerald-50 to-sky-100 px-5 py-5 shadow-sm sm:px-7">
         <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-[62%] overflow-hidden">
           <div className="absolute inset-0 bg-gradient-to-r from-white via-white/45 to-transparent" />
           <div className="absolute -bottom-12 right-[-5%] h-28 w-[110%] -rotate-3 rounded-[50%] bg-gradient-to-b from-lime-300 to-emerald-500 opacity-75" />
@@ -338,7 +338,7 @@ export default function FarmerProfilePage() {
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(300px,.9fr)]">
         <div className="min-w-0 space-y-4">
-          <Card className="rounded-2xl border-slate-200 shadow-sm">
+          <Card className="farmer-profile-identity-card rounded-2xl border-slate-200 shadow-sm">
             <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:px-6 sm:py-5">
               <div className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl bg-gradient-to-br from-sky-100 to-emerald-50 ring-1 ring-slate-200">
                 {profilePhotoUrl ? (
@@ -485,6 +485,16 @@ export default function FarmerProfilePage() {
                   <p className="text-xs font-semibold text-emerald-800">AgriConnect Score</p>
                   <p className="mt-1 text-2xl font-extrabold text-emerald-800">{trustScore}/100</p>
                   <Link href="/farmer/agri-score" className="text-[11px] font-semibold text-emerald-700 hover:underline">View score</Link>
+                </div>
+                <div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs font-semibold text-slate-700">Profile completeness</p>
+                    <p className="text-sm font-extrabold text-slate-900">{completion}%</p>
+                  </div>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${completion}%` }} />
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-500">Based on the owner, contact, farm location and pickup details provided.</p>
                 </div>
               </div>
               {scoreQuery.isError ? <p className="text-xs text-slate-500">Score information is currently unavailable.</p> : null}
