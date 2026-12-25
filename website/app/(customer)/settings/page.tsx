@@ -8,7 +8,7 @@ import {
   Bell, ShieldCheck, LockKeyhole, CreditCard, User,
   ChevronRight, Loader2, Save, KeyRound, Package, Truck, WalletCards,
   RotateCcw, Tag, MessageSquare, Mail, Smartphone,
-  Send, Database, Eye, Download, PauseCircle, Trash2, Settings, CheckCircle2,, SlidersHorizontal,
+  Send, Database, Eye, Download, PauseCircle, Trash2, Settings, CheckCircle2, SlidersHorizontal,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
