@@ -186,18 +186,18 @@ export function DeliverySidebar() {
         </nav>
 
         {onTimeRate !== undefined && (
-          <div className="mt-6 rounded-lg bg-muted/50 p-4">
+          <div className="delivery-sidebar-on-time-card mt-6 rounded-lg bg-muted/50 p-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-green-100">
+              <div className="delivery-sidebar-on-time-icon flex h-10 w-10 items-center justify-center rounded-full bg-green-100">
                 <CheckCircle className="h-5 w-5 text-green-600" />
               </div>
               <div>
-                <p className="text-sm font-medium">On Time Rate</p>
-                <p className="text-lg font-bold text-green-600">{onTimeRate}%</p>
+                <p className="delivery-sidebar-on-time-title text-sm font-medium">On Time Rate</p>
+                <p className="delivery-sidebar-on-time-value text-lg font-bold text-green-600">{onTimeRate}%</p>
               </div>
             </div>
-            <div className="mt-3 h-2 w-full rounded-full bg-muted">
-              <div className="h-2 rounded-full bg-green-600" style={{ width: `${onTimeRate}%` }} />
+            <div className="delivery-sidebar-on-time-track mt-3 h-2 w-full rounded-full bg-muted">
+              <div className="delivery-sidebar-on-time-fill h-2 rounded-full bg-green-600" style={{ width: `${onTimeRate}%` }} />
             </div>
           </div>
         )}
