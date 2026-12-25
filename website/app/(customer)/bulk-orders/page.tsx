@@ -302,14 +302,14 @@ export default function CustomerBulkOrdersPage() {
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-5 pb-8">
-      <div className="relative overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-white to-lime-50 p-4 sm:p-5">
+      <div className="customer-bulk-orders-hero relative overflow-hidden rounded-2xl border border-emerald-100 bg-gradient-to-r from-emerald-50 via-white to-lime-50 p-4 sm:p-5">
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
           <div className="max-w-3xl">
-            <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-700">
+            <div className="customer-bulk-orders-hero-eyebrow mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-700">
               <Sparkles className="h-4 w-4" /> One-time order workspace
             </div>
-            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">Bulk &amp; Event Orders</h1>
-            <p className="mt-1 text-sm leading-5 text-slate-600">
+            <h1 className="customer-bulk-orders-hero-title text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">Bulk &amp; Event Orders</h1>
+            <p className="customer-bulk-orders-hero-description mt-1 text-sm leading-5 text-slate-600">
               Create and manage one-time weddings, birthdays, functions, institutional, business and other special-purpose orders. Recurring weekly baskets are managed separately in Farm Basket Subscriptions.
             </p>
           </div>
@@ -317,7 +317,7 @@ export default function CustomerBulkOrdersPage() {
             <Link href="/bulk-orders/create"><Plus className="mr-2 h-4 w-4" />Create Event / Bulk Order</Link>
           </Button>
         </div>
-        <div className="pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-emerald-100/60 blur-3xl" />
+        <div className="customer-bulk-orders-hero-glow pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-emerald-100/60 blur-3xl" />
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
