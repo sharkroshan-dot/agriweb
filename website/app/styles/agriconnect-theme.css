@@ -2403,3 +2403,140 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
     position: static;
   }
 }
+
+
+/* Delivery Settings heading and new Delivery Profile visual consistency. */
+.dark .role-delivery .delivery-settings-banner {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #12352f 0%, #142337 52%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-delivery .delivery-settings-banner h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-settings-banner p {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-settings-banner p.text-emerald-800 {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-settings-banner .h-12.w-px {
+  background: #456b61 !important;
+}
+.dark .role-delivery .delivery-settings-section-header {
+  color: #e5edf7 !important;
+  background: linear-gradient(100deg, #12352f 0%, #142337 100%) !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-settings-section-header :is(h3, p) {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-settings-section-header h3 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-settings-page input,
+.dark .role-delivery .delivery-settings-page select,
+.dark .role-delivery .delivery-settings-page textarea {
+  color: #f1f5f9 !important;
+  background: #0f1a2b !important;
+  border-color: #45566e !important;
+}
+.dark .role-delivery .delivery-settings-page input::placeholder,
+.dark .role-delivery .delivery-settings-page textarea::placeholder {
+  color: #8193aa !important;
+}
+.dark .role-delivery .delivery-settings-page .text-slate-900,
+.dark .role-delivery .delivery-settings-page .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-settings-page .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-delivery .delivery-settings-page .text-slate-600,
+.dark .role-delivery .delivery-settings-page .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-settings-page .border-slate-200 {
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-settings-page .bg-emerald-50 {
+  background: #12352f !important;
+}
+.dark .role-delivery .delivery-settings-page .border-emerald-200 {
+  border-color: #24594b !important;
+}
+
+/* Delivery Profile cards follow the same dark role workspace surfaces. */
+.dark .role-delivery .delivery-profile-hero {
+  background: linear-gradient(112deg, #12352f 0%, #142337 52%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-card,
+.dark .role-delivery .delivery-profile-metric-card,
+.dark .role-delivery .delivery-profile-quick-actions {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-card-header {
+  color: #e5edf7 !important;
+  background: linear-gradient(100deg, #12352f, #142337) !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-card-header :is(h3, p) {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-profile-card-header h3 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-slate-900,
+.dark .role-delivery .delivery-profile-page .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-slate-600,
+.dark .role-delivery .delivery-profile-page .text-slate-500 {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-profile-detail-row {
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-page input {
+  color: #f1f5f9 !important;
+  background: #0f1a2b !important;
+  border-color: #45566e !important;
+}
+.dark .role-delivery .delivery-profile-page input:disabled {
+  opacity: .9;
+}
+.dark .role-delivery .delivery-profile-page .delivery-profile-action {
+  color: #cbd5e1 !important;
+  background: #142136 !important;
+  border-color: #34445a !important;
+}
+.dark .role-delivery .delivery-profile-page .delivery-profile-action:hover {
+  color: #d1fae5 !important;
+  background: #12352f !important;
+  border-color: #34745f !important;
+}
+.dark .role-delivery .delivery-profile-page .bg-emerald-50 {
+  background: #12352f !important;
+}
+.dark .role-delivery .delivery-profile-page .border-emerald-200 {
+  border-color: #24594b !important;
+}
+.dark .role-delivery .delivery-profile-page .text-emerald-700 {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-profile-page .text-rose-800 {
+  color: #fda4af !important;
+}
+.dark .role-delivery .delivery-profile-page .border-rose-200 {
+  border-color: #79404a !important;
+}
+.dark .role-delivery .delivery-profile-page .bg-rose-50 {
+  background: #3b2029 !important;
+}
