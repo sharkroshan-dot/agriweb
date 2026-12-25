@@ -1845,3 +1845,34 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
 .dark .role-workspace .farmer-reviews-rating-track {
   background: #26364b !important;
 }
+
+
+/* Farmer AgriConnect Score — tone down the bright emerald card in dark mode.
+   Preserve the card's dimensions, typography, score emphasis and progress value. */
+.dark .role-workspace .farmer-agri-score-card {
+  color: #e5edf7 !important;
+  background: linear-gradient(120deg, #12352f 0%, #12352f 42%, #142337 100%) !important;
+  border-color: #28614f !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .farmer-agri-score-card [class*="CardContent"] {
+  color: #e5edf7 !important;
+}
+.dark .role-workspace .farmer-agri-score-card p.text-6xl {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-agri-score-card p.text-white\/80 {
+  color: #b8c9d9 !important;
+}
+.dark .role-workspace .farmer-agri-score-card .bg-white\/20 {
+  color: #d1fae5 !important;
+  background: rgba(16, 185, 129, .16) !important;
+  border: 1px solid #34745f !important;
+}
+.dark .role-workspace .farmer-agri-score-card [data-slot="progress"] {
+  background: #26364b !important;
+}
+.dark .role-workspace .farmer-agri-score-card [data-slot="progress-indicator"],
+.dark .role-workspace .farmer-agri-score-card [role="progressbar"] > div {
+  background: #fbbf24 !important;
+}
