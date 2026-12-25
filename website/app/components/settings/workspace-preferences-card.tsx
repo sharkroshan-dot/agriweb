@@ -151,7 +151,7 @@ export function WorkspacePreferencesCard() {
                   disabled={Boolean(saving) || isLoading}
                   aria-pressed={active}
                   onClick={() => void updatePreference("language", option.value)}
-                  className={`flex min-h-11 items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${active ? "border-emerald-400 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300" : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"}`}
+                  className={`workspace-preference-option flex h-12 min-h-12 items-center justify-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${active ? "border-emerald-400 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300" : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"}`}
                 >
                   {active ? <Check className="h-3.5 w-3.5" /> : null}
                   <span>{option.nativeLabel}</span>
@@ -176,7 +176,7 @@ export function WorkspacePreferencesCard() {
                   disabled={Boolean(saving) || isLoading}
                   aria-pressed={active}
                   onClick={() => void updatePreference("theme", value)}
-                  className={`flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${active ? "border-emerald-400 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300" : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"}`}
+                  className={`workspace-preference-option flex h-12 min-h-12 flex-col items-center justify-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${active ? "border-emerald-400 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300" : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"}`}
                 >
                   <Icon className="h-4 w-4" />
                   {labels[value]}
