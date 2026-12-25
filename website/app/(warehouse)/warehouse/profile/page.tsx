@@ -416,7 +416,7 @@ export default function WarehouseProfilePage() {
               ].map(({ href, label, icon: Icon }) => (
                 <Link key={href} href={href} className="flex items-center gap-3 rounded-lg px-2 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-800">
                   <Icon className="h-4 w-4 text-emerald-700" /><span className="flex-1">{label}</span>
-                </a>
+                </Link>
               ))}
             </CardContent>
           </Card>
