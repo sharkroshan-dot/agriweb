@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   User,
+  Camera,
   Phone,
   Bike,
   ShieldCheck,
