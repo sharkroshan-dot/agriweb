@@ -164,8 +164,6 @@ const roleProfileHref: Record<string, string> = {
   farmer: "/farmer/profile",
   business: "/business/profile",
   warehouse: "/warehouse/profile",
-  delivery: "/delivery/profile",
-  admin: "/admin/profile",
 };
 
 export function Header() {
