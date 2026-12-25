@@ -1960,3 +1960,49 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
 .dark .role-workspace .farmer-profile-page input::placeholder {
   color: #8193aa !important;
 }
+
+
+/* Mirror the editable Profile Details block from Farmer Settings on My Profile. */
+.farmer-profile-readonly-field {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  border: 1px solid #e2e8f0;
+  border-radius: .5rem;
+  background: #f8fafc;
+  padding: .55rem .75rem;
+  color: #0f172a;
+  font-size: .875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.dark .role-workspace .farmer-profile-details-header {
+  color: #e5edf7 !important;
+  background: #142337 !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-details-header :is(h2, p) {
+  color: #a8b8cc;
+}
+.dark .role-workspace .farmer-profile-details-header h2 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-profile-photo-panel {
+  color: #e5edf7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-profile-photo-panel > p {
+  color: #cbd5e1 !important;
+}
+.dark .role-workspace .farmer-profile-readonly-field {
+  color: #f1f5f9 !important;
+  background: #172337 !important;
+  border-color: #34445a !important;
+}
+.dark .role-workspace .farmer-profile-page .farmer-profile-photo-panel button {
+  color: #a7f3d0 !important;
+  background: #142136 !important;
+  border-color: #34745f !important;
+}
