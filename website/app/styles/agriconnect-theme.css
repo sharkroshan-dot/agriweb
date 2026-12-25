@@ -2686,3 +2686,16 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
   background: #1b2a40 !important;
   border-color: #6ee7b7 !important;
 }
+
+/* Keep the two Delivery Settings preference columns top-aligned.
+   space-y-5 on CardContent otherwise adds a top margin to Appearance. */
+.delivery-settings-preferences .workspace-preferences-content {
+  align-items: start !important;
+}
+.delivery-settings-preferences .workspace-preferences-content > * {
+  align-self: start !important;
+  margin-top: 0 !important;
+}
+.delivery-settings-preferences .workspace-preferences-content > * > div:first-child {
+  min-height: 24px;
+}
