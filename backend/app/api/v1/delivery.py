@@ -693,7 +693,7 @@ async def get_my_delivery_profile(current_user: dict = Depends(get_current_user)
     # Add verification status from driving license document
     driving_license = profile.get("drivingLicense") or {}
     profile["isVerified"] = driving_license.get("status") == "verified"
-    profile["verificationStatus"] = driving_license.get("status", "submitted")
+    profile["verificationStatus"] = driving_license.get("status", "not_submitted")
     
     return profile
 
@@ -1093,7 +1093,7 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
             },
             "drivingLicense": _serialize_delivery_data(profile.get("drivingLicense")),
             "isVerified": profile.get("isVerified", False),
-            "verificationStatus": profile.get("verificationStatus", "submitted")
+            "verificationStatus": profile.get("verificationStatus", "not_submitted")
         }
     }
 
