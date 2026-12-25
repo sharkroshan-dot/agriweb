@@ -4,11 +4,10 @@ import { useMemo, useState, useRef, useEffect } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Package, MapPin, Clock, CreditCard, User, Phone, Hash, ShoppingBag, ChevronDown, ChevronUp, Store, CheckCircle, Loader2, ScanLine, X, Truck, CheckCircle2, CalendarDays, Mail, ExternalLink, ClipboardList } from "lucide-react";
+import { ArrowLeft, Package, MapPin, Clock, CreditCard, User, Phone, Hash, ShoppingBag, ChevronDown, ChevronUp, CheckCircle, Loader2, Truck, CheckCircle2, CalendarDays, Mail, ExternalLink, ClipboardList } from "lucide-react";
 import { Button } from "../../../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../../components/ui/card";
 import { Badge } from "../../../../components/ui/badge";
-import { Input } from "../../../../components/ui/input";
 import { formatPrice, formatDate } from "../../../../lib/utils";
 import { api } from "../../../../lib/api/client";
 import toast from "react-hot-toast";
@@ -31,14 +30,13 @@ const humanizeRole = (role: string) => String(role || "")
   .replace(/_/g, " ")
   .replace(/\b\w/g, (letter: string) => letter.toUpperCase());
 
-const getOrderProgress = (status: string, deliveryType: string) => {
-  const isPickup = String(deliveryType || "").toLowerCase() === "pickup";
+const getOrderProgress = (status: string) => {
   const steps = [
     { label: "Order placed", description: "Order received", icon: ShoppingBag },
     { label: "Confirmed", description: "Order accepted", icon: CheckCircle2 },
     { label: "Preparing", description: "Getting products ready", icon: Package },
-    { label: isPickup ? "Ready for pickup" : "Ready for delivery", description: isPickup ? "Waiting for collection" : "Waiting for dispatch", icon: isPickup ? Store : Package },
-    { label: isPickup ? "Picked up" : "Delivered", description: isPickup ? "Handed over to customer" : "Order delivered", icon: isPickup ? CheckCircle2 : Truck },
+    { label: "Ready for delivery", description: "Waiting for dispatch", icon: Package },
+    { label: "Delivered", description: "Order delivered", icon: Truck },
   ];
   const ranks: Record<string, number> = {
     pending: 0, confirmed: 1, processing: 2, quality_check: 2,
@@ -84,9 +82,9 @@ function OrderProductThumbnail({ name, image }: { name: string; image?: string }
   );
 }
 
-const pickupPaymentLabel = (method: string) => {
+const paymentMethodLabel = (method: string) => {
   const m = (method || "").toLowerCase();
-  if (m === "cash" || m === "cod" || m === "cash_on_delivery") return "Cash on Pickup";
+  if (m === "cash" || m === "cod" || m === "cash_on_delivery") return "Cash on Delivery";
   return m.replace(/_/g, " ");
 };
 
@@ -116,98 +114,6 @@ export default function FarmerOrderDetailPage() {
   const fulfillmentCheck = fulfillmentCheckData?.data || fulfillmentCheckData || null;
 
   const queryClient = useQueryClient();
-  const [pickupCode, setPickupCode] = useState("");
-  const [scanOpen, setScanOpen] = useState(false);
-  const [scanError, setScanError] = useState("");
-  const scannerRef = useRef<any>(null);
-  const scanRequestedRef = useRef(false);
-
-  const stopScanner = async () => {
-    if (scannerRef.current) {
-      try {
-        await scannerRef.current.stop();
-      } catch {
-        // already stopped
-      }
-      try {
-        scannerRef.current.clear();
-      } catch {
-        // no container
-      }
-      scannerRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    (async () => {
-      if (!scanOpen) return;
-      setScanError("");
-      scanRequestedRef.current = true;
-      try {
-        const { Html5Qrcode } = await import("html5-qrcode");
-        if (!scanRequestedRef.current) return;
-        const scanner = new Html5Qrcode("farmer-qr-reader");
-        scannerRef.current = scanner;
-        await scanner.start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 220, height: 220 } },
-          (text: string) => {
-            if (!scanRequestedRef.current) return;
-            scanRequestedRef.current = false;
-            stopScanner();
-            setScanOpen(false);
-            const decoded = decodePickupQr(text);
-            if (decoded) {
-              setPickupCode(decoded);
-              toast.success("QR scanned — review & confirm the hand-off");
-            } else {
-              toast.error("QR not recognized. Ask the customer to show their pickup QR.");
-            }
-          },
-          () => {}
-        );
-      } catch (e: any) {
-        setScanOpen(false);
-        setScanError(
-          e?.name === "NotAllowedError"
-            ? "Camera permission denied. Allow camera access or enter the pickup code manually."
-            : "Could not start the camera. Enter the pickup code manually."
-        );
-      }
-    })();
-    return () => {
-      scanRequestedRef.current = false;
-      void stopScanner();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanOpen]);
-
-  const decodePickupQr = (text: string): string | null => {
-    try {
-      const payload = JSON.parse(text);
-      if (payload?.t === "agripickup" && payload.c) {
-        const code = String(payload.c).trim();
-        return /^\d{4,12}$/.test(code) ? code : null;
-      }
-    } catch {
-      // fall through to plain-code handling below
-    }
-    const digits = text.replace(/\s/g, "");
-    return /^\d{4,12}$/.test(digits) ? digits : null;
-  };
-
-  const confirmPickup = useMutation({
-    mutationFn: (code: string) => api.put(`/farmers/me/orders/${orderId}/confirm-pickup`, { code }),
-    onSuccess: () => {
-      toast.success("Pickup confirmed successfully");
-      queryClient.invalidateQueries({ queryKey: ["farmerOrder", orderId] });
-      setPickupCode("");
-    },
-    onError: (err: any) => {
-      const message = err?.message || "Failed to confirm pickup";
-      toast.error(message.replace(/^"|"$/g, ""));
-    },
-  });
 
   const order = useMemo(() => {
     const o = data?.data || data;
@@ -341,11 +247,11 @@ export default function FarmerOrderDetailPage() {
     );
   }
 
-  const progress = getOrderProgress(order.status, order.deliveryType);
+  const progress = getOrderProgress(order.status);
   const mapUrl = order.address && order.address !== "Address not available"
     ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.address)}`
     : null;
-  const paymentMethodLabel = pickupPaymentLabel(order.paymentMethod);
+  const paymentMethodLabel = paymentMethodLabel(order.paymentMethod);
   const statusLabel = order.status.replace(/_/g, " ").replace(/\b\w/g, (letter: string) => letter.toUpperCase());
 
   return (
@@ -382,7 +288,7 @@ export default function FarmerOrderDetailPage() {
                 <div className="grid grid-cols-5 gap-1 sm:gap-3">
                   {progress.steps.map((step: any, index: number) => {
                     const StepIcon = step.icon;
-                    const complete = order.status === "delivered" || order.status === "picked_up" || index < progress.activeIndex;
+                    const complete = order.status === "delivered" || index < progress.activeIndex;
                     const active = index === progress.activeIndex && !complete;
                     return (
                       <div key={step.label} className="relative min-w-0 text-center">
@@ -510,115 +416,6 @@ export default function FarmerOrderDetailPage() {
               <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3"><span className="text-slate-500">Payment status</span><Badge variant={order.paymentStatus === "paid" ? "success" : "secondary"}>{String(order.paymentStatus || "pending").replace(/_/g, " ")}</Badge></div>
             </CardContent>
           </Card>
-
-                    {order.deliveryType === "pickup" && order.status === "ready_for_pickup" && (
-            <Card className="border-amber-200 bg-amber-50/40">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Store className="h-5 w-5 text-amber-700" /> Confirm Farm Pickup
-                </CardTitle>
-                <CardDescription>
-                  Scan the customer's QR code — or ask for the 6-digit pickup code — to confirm the hand-off.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="grid grid-cols-2 gap-3 rounded-lg border bg-white p-3 text-sm">
-                  <div>
-                    <p className="text-sm text-muted-foreground">Customer</p>
-                    <p className="font-medium">{order.customerName}</p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-muted-foreground">Order</p>
-                    <p className="font-medium">{order.orderNumber}</p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-muted-foreground">Amount</p>
-                    <p className="font-medium">{formatPrice(order.total)}</p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-muted-foreground">Payment</p>
-                    <p className="font-medium">{pickupPaymentLabel(order.paymentMethod)}</p>
-                  </div>
-                </div>
-
-                {scanOpen && (
-                  <div className="space-y-2">
-                    <div className="overflow-hidden rounded-lg border bg-slate-900">
-                      <div id="farmer-qr-reader" className="mx-auto max-w-xs" />
-                    </div>
-                    <p className="text-center text-sm text-muted-foreground">
-                      Point the camera at the QR code on the customer's phone.
-                    </p>
-                    <Button
-                      variant="outline"
-                      className="w-full"
-                      onClick={() => {
-                        scanRequestedRef.current = false;
-                        void stopScanner();
-                        setScanOpen(false);
-                      }}
-                    >
-                      <X className="mr-2 h-4 w-4" /> Close Scanner
-                    </Button>
-                  </div>
-                )}
-
-                {scanError && (
-                  <p className="rounded-md bg-red-50 p-2 text-sm text-red-700">{scanError}</p>
-                )}
-
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    className="flex-1 border-amber-300 text-amber-700 hover:bg-amber-100"
-                    onClick={() => setScanOpen(true)}
-                    disabled={scanOpen}
-                  >
-                    <ScanLine className="mr-2 h-4 w-4" /> Scan QR
-                  </Button>
-                  <div className="flex items-center text-sm font-medium text-muted-foreground">
-                    or enter code
-                  </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-600">Pickup Code</label>
-                  <Input
-                    value={pickupCode}
-                    onChange={(e) => setPickupCode(e.target.value.trim())}
-                    placeholder="Enter 6-digit code"
-                    maxLength={12}
-                    inputMode="numeric"
-                    className="font-mono text-center text-lg tracking-[0.4em]"
-                  />
-                </div>
-                <Button
-                  className="w-full"
-                  disabled={pickupCode.length < 4 || confirmPickup.isPending}
-                  onClick={() => confirmPickup.mutate(pickupCode)}
-                >
-                  {confirmPickup.isPending ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Verifying...
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle className="mr-2 h-4 w-4" /> Confirm Pickup
-                    </>
-                  )}
-                </Button>
-              </CardContent>
-            </Card>
-          )}
-
-          {order.deliveryType === "pickup" && order.status === "picked_up" && (
-            <Card className="border-green-200 bg-green-50/40">
-              <CardContent className="flex flex-col items-center gap-2 p-6 text-center">
-                <CheckCircle className="h-8 w-8 text-green-600" />
-                <p className="font-medium text-green-800">Pickup Completed</p>
-                <p className="text-sm text-green-700">Order handed over to the customer.</p>
-              </CardContent>
-            </Card>
-          )}
 
         </aside>
       </div>
