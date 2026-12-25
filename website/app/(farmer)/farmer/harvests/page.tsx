@@ -197,7 +197,7 @@ export default function FarmerHarvestsPage() {
   };
 
   return (
-    <div className="w-full min-w-0 space-y-5 pb-8">
+    <div className="farmer-harvest-calendar w-full min-w-0 space-y-5 pb-8">
       <FarmerPageHeader
         eyebrow="Farm operations"
         title="Harvest Calendar"
@@ -340,10 +340,10 @@ export default function FarmerHarvestsPage() {
           </section>
 
           <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1.85fr)_minmax(320px,0.82fr)]">
-            <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <div className="flex flex-col gap-4 border-b border-slate-100 bg-gradient-to-r from-emerald-50/70 via-white to-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+            <section className="farmer-harvest-calendar-panel min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="farmer-calendar-toolbar flex flex-col gap-4 border-b border-slate-100 bg-gradient-to-r from-emerald-50/70 via-white to-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
                 <div className="flex min-w-0 items-center gap-2">
-                  <Button type="button" variant="outline" size="icon" className="h-10 w-10 shrink-0 rounded-xl border-slate-200 bg-white shadow-sm hover:border-emerald-300 hover:bg-emerald-50" aria-label="Previous month or week" onClick={() => {
+                  <Button type="button" variant="outline" size="icon" className="farmer-calendar-nav-button h-10 w-10 shrink-0 rounded-xl border-slate-200 bg-white shadow-sm hover:border-emerald-300 hover:bg-emerald-50" aria-label="Previous month or week" onClick={() => {
                     if (calendarView === "week") {
                       const next = new Date(selectedDate);
                       next.setDate(next.getDate() - 7);
@@ -360,7 +360,7 @@ export default function FarmerHarvestsPage() {
                     <h2 className="truncate text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">{calendarView === "week" ? `Week of ${selectedDateLabel}` : monthTitle}</h2>
                     <p className="text-xs text-slate-500">{filteredPlans.length} harvest plan{filteredPlans.length === 1 ? "" : "s"} in your calendar</p>
                   </div>
-                  <Button type="button" variant="outline" size="icon" className="h-10 w-10 shrink-0 rounded-xl border-slate-200 bg-white shadow-sm hover:border-emerald-300 hover:bg-emerald-50" aria-label="Next month or week" onClick={() => {
+                  <Button type="button" variant="outline" size="icon" className="farmer-calendar-nav-button h-10 w-10 shrink-0 rounded-xl border-slate-200 bg-white shadow-sm hover:border-emerald-300 hover:bg-emerald-50" aria-label="Next month or week" onClick={() => {
                     if (calendarView === "week") {
                       const next = new Date(selectedDate);
                       next.setDate(next.getDate() + 7);
@@ -373,7 +373,7 @@ export default function FarmerHarvestsPage() {
                   }}>
                     <ChevronRight className="h-4 w-4" />
                   </Button>
-                  <Button type="button" variant="ghost" size="sm" className="ml-1 h-10 shrink-0 rounded-xl px-4 text-sm font-semibold text-emerald-800 hover:bg-emerald-50" onClick={() => {
+                  <Button type="button" variant="ghost" size="sm" className="farmer-calendar-today-button ml-1 h-10 shrink-0 rounded-xl px-4 text-sm font-semibold text-emerald-800 hover:bg-emerald-50" onClick={() => {
                     const now = new Date();
                     setSelectedDate(now);
                     setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -381,7 +381,7 @@ export default function FarmerHarvestsPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+                  <div className="farmer-calendar-view-switch flex rounded-lg border border-slate-200 bg-slate-50 p-1">
                     {(["month", "week", "list"] as const).map((view) => (
                       <button
                         key={view}
@@ -389,8 +389,8 @@ export default function FarmerHarvestsPage() {
                         aria-pressed={calendarView === view}
                         onClick={() => setCalendarView(view)}
                         className={cn(
-                          "inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-sm font-semibold capitalize transition-colors",
-                          calendarView === view ? "bg-emerald-700 text-white shadow-sm" : "text-slate-600 hover:bg-white"
+                          "farmer-calendar-view-button inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-sm font-semibold capitalize transition-colors",
+                          calendarView === view ? "is-active bg-emerald-700 text-white shadow-sm" : "is-inactive text-slate-600 hover:bg-white"
                         )}
                       >
                         {view === "list" ? <List className="h-3.5 w-3.5" /> : <CalendarRange className="h-3.5 w-3.5" />}
@@ -403,7 +403,7 @@ export default function FarmerHarvestsPage() {
                       aria-label="Filter harvest calendar by crop"
                       value={cropFilter}
                       onChange={(event) => setCropFilter(event.target.value)}
-                      className="h-10 min-w-[150px] appearance-none rounded-xl border border-slate-200 bg-white pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                      className="farmer-calendar-crop-filter h-10 min-w-[150px] appearance-none rounded-xl border border-slate-200 bg-white pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
                     >
                       <option value="all">All Crops</option>
                       {cropNames.map((crop) => <option key={crop} value={crop}>{crop}</option>)}
@@ -413,13 +413,13 @@ export default function FarmerHarvestsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 border-b border-slate-100 bg-slate-50/50 p-3 sm:gap-3 sm:px-5">
+              <div className="farmer-calendar-summary grid grid-cols-3 gap-2 border-b border-slate-100 bg-slate-50/50 p-3 sm:gap-3 sm:px-5">
                 {[
                   { label: "Harvest plans", value: monthPlans.length },
                   { label: "Expected quantity", value: `${monthPlans.reduce((sum, plan) => sum + Number(plan.expectedQuantityKg || 0), 0).toLocaleString("en-IN")} kg` },
                   { label: "Pre-orders", value: monthPlans.reduce((sum, plan) => sum + Number(plan.preorderCount || 0), 0) },
                 ].map((item) => (
-                  <div key={item.label} className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm sm:px-4">
+                  <div key={item.label} className="farmer-calendar-summary-card min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm sm:px-4">
                     <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:text-xs">{item.label}</p>
                     <p className="mt-1 truncate text-base font-extrabold tabular-nums text-slate-950 sm:text-lg">{item.value}</p>
                   </div>
@@ -460,12 +460,12 @@ export default function FarmerHarvestsPage() {
               ) : (
                 <div className="overflow-x-auto p-3 sm:p-4">
                   <div className="min-w-[760px]">
-                  <div className="grid grid-cols-7 overflow-hidden rounded-t-xl border border-slate-200 bg-slate-50">
+                  <div className="farmer-calendar-weekdays grid grid-cols-7 overflow-hidden rounded-t-xl border border-slate-200 bg-slate-50">
                     {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day, index) => (
                       <div key={day} className={cn("py-3.5 text-center text-xs font-extrabold uppercase tracking-[0.14em]", index === 0 || index === 6 ? "bg-emerald-50/70 text-emerald-800" : "text-slate-600")}>{day}</div>
                     ))}
                   </div>
-                  <div className={cn("grid grid-cols-7 overflow-hidden rounded-b-xl border-x border-b border-slate-200", calendarView === "week" ? "auto-rows-[176px]" : "auto-rows-[112px]")}>
+                  <div className={cn("farmer-calendar-days grid grid-cols-7 overflow-hidden rounded-b-xl border-x border-b border-slate-200", calendarView === "week" ? "auto-rows-[176px]" : "auto-rows-[112px]")}>
                     {calendarDays.map((date) => {
                       const dayPlans = filteredPlans
                         .filter((plan) => sameCalendarDay(parseHarvestDate(plan.expectedHarvestDate), date) && plan.status !== "cancelled")
@@ -482,7 +482,7 @@ export default function FarmerHarvestsPage() {
                             setCurrentMonth(new Date(date.getFullYear(), date.getMonth(), 1));
                           }}
                           className={cn(
-                            "group relative flex min-w-0 flex-col items-stretch gap-1.5 border-b border-r border-slate-200 p-2 text-left transition-all duration-150 sm:p-2",
+                            "farmer-calendar-day-cell group relative flex min-w-0 flex-col items-stretch gap-1.5 border-b border-r border-slate-200 p-2 text-left transition-all duration-150 sm:p-2",
                             !inCurrentMonth && calendarView === "month" && "bg-slate-50/60",
                             inCurrentMonth && !isSelected && "bg-white hover:bg-emerald-50/50",
                             isSelected && "z-[1] bg-emerald-50/80 shadow-[inset_0_0_0_2px_#059669]",
@@ -491,7 +491,7 @@ export default function FarmerHarvestsPage() {
                         >
                           <div className="flex items-center justify-between gap-1">
                             <span className={cn(
-                              "flex h-7 w-7 items-center justify-center rounded-lg text-xs font-extrabold tabular-nums transition-colors",
+                              "farmer-calendar-day-number flex h-7 w-7 items-center justify-center rounded-lg text-xs font-extrabold tabular-nums transition-colors",
                               isToday ? "bg-emerald-700 text-white shadow-sm" : isSelected ? "bg-emerald-100 text-emerald-900" : inCurrentMonth ? "text-slate-800 group-hover:bg-emerald-100" : "text-slate-300"
                             )}>{date.getDate()}</span>
                             {dayPlans.length > 0 ? (
@@ -502,7 +502,7 @@ export default function FarmerHarvestsPage() {
                           </div>
                           <div className="flex min-w-0 flex-col gap-1">
                             {dayPlans.slice(0, 2).map((plan) => (
-                              <span key={plan.id} className={cn("block min-w-0 overflow-hidden rounded-md border border-l-[3px] px-2 py-1 text-xs font-bold leading-4 shadow-sm transition-colors", harvestEventClass(plan, today))}>
+                              <span key={plan.id} className={cn("farmer-calendar-event block min-w-0 overflow-hidden rounded-md border border-l-[3px] px-2 py-1 text-xs font-bold leading-4 shadow-sm transition-colors", harvestEventClass(plan, today))}>
                                 <span className="block truncate">{plan.cropName}</span>
                                 <span className="mt-0.5 flex items-center justify-between gap-1 text-[10px] font-semibold leading-3 opacity-85">
                                   <span className="truncate">{plan.expectedQuantityKg} kg</span>
