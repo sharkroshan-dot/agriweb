@@ -89,6 +89,7 @@ const roleSearchItems: Record<string, HeaderLink[]> = {
     { href: "/farmer/customers", label: "Customers" },
     { href: "/farmer/reviews", label: "Ratings & Reviews" },
     { href: "/farmer/messages", label: "Messages" },
+    { href: "/farmer/profile", label: "My Profile" },
   ],
   warehouse: [
     ...roleNavigation.warehouse,
@@ -158,6 +159,12 @@ const roleSettingsHref: Record<string, string> = {
   admin: "/admin/settings",
 };
 
+const roleProfileHref: Record<string, string> = {
+  customer: "/profile",
+  farmer: "/farmer/profile",
+  business: "/business/profile",
+};
+
 export function Header() {
   const { data: session } = useSession();
   const pathname = usePathname();
@@ -167,6 +174,7 @@ export function Header() {
 
   const role = (session?.user as any)?.role as string | undefined;
   const dashboardHref = role ? `/${role}/dashboard` : "/customer/dashboard";
+  const profileHref = roleProfileHref[role || ""] || "/profile";
   const roleLabel = role ? roleLabels[role] || "Workspace" : null;
   const userLabel = (session?.user?.name || session?.user?.email || "Account").trim();
   const canSearchProducts = !session?.user || role === "customer";
@@ -343,7 +351,7 @@ export function Header() {
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem asChild>
-                    <Link href="/profile" className="flex items-center gap-2">
+                    <Link href={profileHref} className="flex items-center gap-2">
                       <User className="h-4 w-4" /> My Profile
                     </Link>
                   </DropdownMenuItem>
