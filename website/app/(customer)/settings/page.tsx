@@ -219,12 +219,29 @@ export default function CustomerSettingsPage() {
 
   return (
     <div className="space-y-4 px-3 py-4 sm:px-5 lg:px-6">
-      <header className="relative w-full overflow-hidden rounded-[18px] border border-emerald-100 bg-white shadow-sm aspect-[8.63/1] min-h-[92px]">
+      <header
+        className="customer-settings-banner relative w-full overflow-hidden rounded-[18px] border border-emerald-100 bg-white shadow-sm aspect-[8.63/1] min-h-[92px]"
+        aria-label={`${t("Settings")}. ${t("Manage your account, notifications, security, privacy and preferences.")}`}
+      >
         <img
           src="/images/settings-banner-exact.webp"
-          alt="Settings — Manage your account, notifications, security, privacy and preferences."
-          className="absolute inset-0 h-full w-full object-fill"
+          alt=""
+          aria-hidden="true"
+          className="customer-settings-banner-image absolute inset-0 h-full w-full object-fill"
         />
+        <div className="customer-settings-banner-dark-overlay" aria-hidden="true" />
+        <div className="customer-settings-banner-dark-content">
+          <span className="customer-settings-banner-icon">
+            <Settings className="h-7 w-7" />
+          </span>
+          <div className="min-w-0">
+            <p className="customer-settings-banner-eyebrow">CUSTOMER WORKSPACE</p>
+            <h1>{t("Settings")}</h1>
+            <p className="customer-settings-banner-description">
+              {t("Manage your account, notifications, security, privacy and preferences.")}
+            </p>
+          </div>
+        </div>
       </header>
       <div className="flex justify-end">
         <Button
