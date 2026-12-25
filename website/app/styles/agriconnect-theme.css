@@ -1790,3 +1790,58 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
   border-color: #594477 !important;
   color: #d8b4fe !important;
 }
+
+
+/* Farmer Reviews — Ratings by product panel.
+   Scope the fix to this section so other review cards and status colours keep
+   their existing appearance. The pale white header gradient is replaced with
+   a dark emerald/navy surface in dark mode. */
+.dark .role-workspace .farmer-reviews-products-panel {
+  color: #e5edf7 !important;
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.18) !important;
+}
+.dark .role-workspace .farmer-reviews-products-heading {
+  color: #e5edf7 !important;
+  background: linear-gradient(110deg, #12352f 0%, #142337 48%, #111c2d 100%) !important;
+  background-image: linear-gradient(110deg, #12352f 0%, #142337 48%, #111c2d 100%) !important;
+  border-bottom-color: #34445a !important;
+}
+.dark .role-workspace .farmer-reviews-products-heading h2 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-reviews-products-heading p {
+  color: #a8b8cc !important;
+}
+.dark .role-workspace .farmer-reviews-products-icon {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-reviews-products-count {
+  color: #6ee7b7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-reviews-product-row {
+  color: #e5edf7 !important;
+  background: #12352f !important;
+  border-color: #24594b !important;
+}
+.dark .role-workspace .farmer-reviews-product-row:hover {
+  background: #17483c !important;
+}
+.dark .role-workspace .farmer-reviews-product-row h3 {
+  color: #f1f5f9 !important;
+}
+.dark .role-workspace .farmer-reviews-product-row p,
+.dark .role-workspace .farmer-reviews-product-row span {
+  color: #a8b8cc;
+}
+.dark .role-workspace .farmer-reviews-product-row .text-amber-400 {
+  color: #fbbf24 !important;
+}
+.dark .role-workspace .farmer-reviews-rating-track {
+  background: #26364b !important;
+}
