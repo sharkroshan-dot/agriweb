@@ -868,7 +868,6 @@ async def get_my_dashboard(current_user: dict = Depends(get_current_user)):
         "success": True,
         "data": {
             "id": partner_id,
-            "partnerId": partner_id,
             "name": name,
             "todayEarnings": stats.get("todayEarnings", 0),
             "weekEarnings": stats.get("weekEarnings", 0),
@@ -1089,6 +1088,7 @@ async def get_my_profile(current_user: dict = Depends(get_current_user)):
         "success": True,
         "data": {
             "id": partner_id,
+            "partnerId": partner_id,
             "name": name,
             "email": email,
             "phone": phone,
