@@ -483,7 +483,7 @@ export default function FarmerOrdersPage() {
   return (
     <div className="farmer-orders-page w-full min-w-0 space-y-5 pb-8">
       <section
-        className="flex min-h-[132px] flex-col gap-4 rounded-xl border border-slate-200 bg-white px-6 py-5 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:px-7 sm:py-6"
+        className="farmer-orders-page-heading flex min-h-[132px] flex-col gap-4 rounded-xl border border-slate-200 bg-white px-6 py-5 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:px-7 sm:py-6"
         style={{ borderLeft: "5px solid #16a34a", background: "linear-gradient(105deg, #f0fdf4 0%, #ffffff 34%)" }}
       >
         <div className="min-w-0">
