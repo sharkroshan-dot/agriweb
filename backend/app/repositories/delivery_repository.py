@@ -1,6 +1,8 @@
 from typing import Optional, Dict, Any, List
 from bson import ObjectId
+from pymongo import ReturnDocument
 from datetime import datetime, timedelta
+from app.database.mongodb import MongoDB
 from app.repositories.base_repository import BaseRepository
 from app.schemas.delivery import DeliveryPartnerStatus
 import logging
@@ -8,6 +10,13 @@ import math
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+def format_delivery_partner_display_id(sequence: int) -> str:
+    """Return a short, human-readable delivery partner identifier."""
+    if int(sequence) < 1:
+        raise ValueError("Delivery partner display ID sequence must be positive")
+    return f"DP-{int(sequence):06d}"
 
 # OSRM public road-routing server (free, no API key). Replaced per deployment via
 # platform settings "roadDistanceUrl" if needed.
@@ -111,6 +120,52 @@ class DeliveryRepository(BaseRepository):
         profile_data["rating"] = 0
         profile_data["totalDeliveries"] = 0
         return await self.create(profile_data)
+
+    async def ensure_display_id(self, partner_id: str) -> Optional[str]:
+        """Assign and persist a sequential human-readable ID for a delivery profile.
+
+        MongoDB's _id remains the internal relationship key. This display ID is
+        stable and safe to show to delivery partners and support staff.
+        """
+        partner_object_id = ObjectId(str(partner_id))
+        profile = await self.find_one({"_id": partner_object_id, "deletedAt": None})
+        if not profile:
+            return None
+
+        existing = str(profile.get("displayId") or "").strip()
+        if existing:
+            return existing
+
+        if MongoDB.db is None:
+            raise RuntimeError("MongoDB is not connected; cannot assign delivery partner display ID")
+
+        counter = await MongoDB.db.counters.find_one_and_update(
+            {"_id": "delivery_partner_display_id"},
+            {
+                "$inc": {"sequence": 1},
+                "$setOnInsert": {"createdAt": datetime.utcnow()},
+            },
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        sequence = int((counter or {}).get("sequence") or 0)
+        candidate = format_delivery_partner_display_id(sequence)
+
+        # The conditional update makes assignment safe if two first-time
+        # requests reach this profile simultaneously.
+        await self.collection.update_one(
+            {
+                "_id": partner_object_id,
+                "$or": [
+                    {"displayId": {"$exists": False}},
+                    {"displayId": None},
+                    {"displayId": ""},
+                ],
+            },
+            {"$set": {"displayId": candidate, "updatedAt": datetime.utcnow()}},
+        )
+        saved = await self.find_one({"_id": partner_object_id, "deletedAt": None})
+        return str((saved or {}).get("displayId") or candidate)
     
     async def get_by_user_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Get delivery partner by user ID."""
