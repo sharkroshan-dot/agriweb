@@ -19,15 +19,9 @@ const WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satu
 const inr = (v: number) => `Rs ${Number(v || 0).toLocaleString("en-IN")}`;
 
 function unwrapApiResponse(value: any): any {
-  let current = value;
-  for (let depth = 0; depth < 3; depth += 1) {
-    if (current && typeof current === "object" && Object.prototype.hasOwnProperty.call(current, "data")) {
-      current = current.data;
-    } else {
-      break;
-    }
-  }
-  return current ?? {};
+  // Match the same API envelope handling used by the Delivery Profile page.
+  // Do not repeatedly unwrap arbitrary nested "data" fields from profile objects.
+  return value?.data?.data || value?.data || value || {};
 }
 
 function verificationPresentation(value: unknown): { label: string; variant: "success" | "warning" | "destructive" | "secondary" } {
@@ -363,14 +357,17 @@ export default function DeliverySettingsPage() {
     : (deliveryKycStatus === "rejected" ? "rejected" : (deliveryKycStatus === "submitted" ? "submitted" : "not_submitted"));
   const trustScore = Math.max(0, Math.min(100, Number(verificationSummary?.trustScore ?? 0)));
   const partnerId = String(
+    deliveryPartner?.partnerId ||
+    deliveryProfile?.partnerId ||
+    deliveryProfile?.id ||
     deliveryPartner?.id ||
     deliveryPartner?._id ||
-    deliveryPartner?.partnerId ||
     deliveryPartner?.deliveryPartnerId ||
-    deliveryProfile?.id ||
-    deliveryProfile?.partnerId ||
     ""
-  );
+  ).trim();
+  const isPartnerIdLoading =
+    (profileData === undefined && Boolean(accessToken)) ||
+    (profileDetail === undefined && Boolean(accessToken));
   const partnerAccountStatus = String(deliveryPartner?.status || (deliveryPartner?.isAvailable ? "available" : "offline")).toLowerCase();
   const statusText = (value: unknown) => verificationPresentation(value);
   const backendOrigin = (() => {
@@ -421,7 +418,7 @@ export default function DeliverySettingsPage() {
               <div className="delivery-settings-profile-summary divide-y rounded-xl border">
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Email</span><span className="break-all text-right font-medium">{deliveryPartner?.email||deliveryProfile?.email||session?.user?.email||"Not available"}</span></div>
                 <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Phone</span><span className="text-right font-medium">{deliveryPartner?.phone||deliveryPartner?.phoneNumber||deliveryProfile?.phone||"Not available"}</span></div>
-                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Partner ID</span><span className="text-right font-medium">{partnerId || "Partner ID not available"}</span></div>
+                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Partner ID</span><span className="break-all text-right font-mono text-xs font-semibold tracking-wide" title={partnerId || undefined}>{isPartnerIdLoading ? "Loading…" : partnerId || "Partner profile ID missing — refresh or contact support"}</span></div>
               </div>
             </CardContent>
           </Card>
