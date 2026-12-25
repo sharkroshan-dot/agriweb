@@ -262,8 +262,7 @@ export default function WarehouseTransfersPage() {
             const selected = statusFilter === filter.value;
             return (
               <button key={filter.value} type="button" aria-pressed={selected} onClick={() => setStatusFilter(filter.value)}
-                className="inline-flex h-10 items-center justify-center rounded-lg border px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
-                style={{ color: selected ? "#ffffff" : "#475569", backgroundColor: selected ? "#047857" : "#ffffff", borderColor: selected ? "#047857" : "#cbd5e1" }}>
+                className={"warehouse-transfer-status-filter inline-flex h-10 items-center justify-center rounded-lg border px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 " + (selected ? "is-active border-emerald-700 bg-emerald-700 text-white" : "is-inactive border-slate-300 bg-white text-slate-600 hover:bg-slate-50")}>
                 {filter.label}
               </button>
             );
