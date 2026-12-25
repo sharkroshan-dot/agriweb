@@ -9,15 +9,40 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Select, SelectContent, SelectItem } from "../../../components/ui/select";
 import { Badge } from "../../../components/ui/badge";
-import { Bike, Camera, CheckCircle2, Clock, FileText, Loader2, RotateCcw, Save, UploadCloud, Wallet } from "lucide-react";
+import { Bike, Camera, CheckCircle2, Clock, FileText, Loader2, RotateCcw, Save, UploadCloud, Wallet, ShieldCheck } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 import { useRef } from "react";
-import { VerificationStatusCard } from "../../../components/security/verification-status";
 import { WorkspacePreferencesCard } from "../../../components/settings/workspace-preferences-card";
 
 const WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const inr = (v: number) => `Rs ${Number(v || 0).toLocaleString("en-IN")}`;
+
+function unwrapApiResponse(value: any): any {
+  let current = value;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (current && typeof current === "object" && Object.prototype.hasOwnProperty.call(current, "data")) {
+      current = current.data;
+    } else {
+      break;
+    }
+  }
+  return current ?? {};
+}
+
+function verificationPresentation(value: unknown): { label: string; variant: "success" | "warning" | "destructive" | "secondary" } {
+  const status = String(value || "not_submitted").toLowerCase();
+  if (status === "verified" || status === "approved" || status === "complete") {
+    return { label: "Verified", variant: "success" };
+  }
+  if (status === "rejected" || status === "failed") {
+    return { label: "Rejected", variant: "destructive" };
+  }
+  if (["submitted", "pending", "under_review", "in_review"].includes(status)) {
+    return { label: "Under review", variant: "warning" };
+  }
+  return { label: "Not submitted", variant: "secondary" };
+}
 
 function SettingsToggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (value: boolean) => void; label: string; disabled?: boolean }) {
   return (
@@ -109,6 +134,26 @@ export default function DeliverySettingsPage() {
     enabled: Boolean(accessToken),
   });
 
+  const { data: deliveryKycData } = useQuery({
+    queryKey: ["deliveryKycStatus"],
+    queryFn: () => api.get("/kyc/delivery/status"),
+    enabled: Boolean(accessToken),
+  });
+
+  const { data: verificationData } = useQuery({
+    queryKey: ["deliveryVerificationStatus"],
+    queryFn: () => api.get("/kyc/verification-status"),
+    enabled: Boolean(accessToken),
+  });
+
+  const deliveryPartner = unwrapApiResponse(profileData);
+  const deliveryProfile = unwrapApiResponse(profileDetail);
+  const deliveryKyc = unwrapApiResponse(deliveryKycData);
+  const verificationSummary = unwrapApiResponse(verificationData);
+  const verificationFlags = verificationSummary?.status && typeof verificationSummary.status === "object"
+    ? verificationSummary.status
+    : {};
+
   const { data: earnings } = useQuery({
     queryKey: ["deliveryEarnings"],
     queryFn: () => api.get("/delivery/me/earnings"),
@@ -130,8 +175,8 @@ export default function DeliverySettingsPage() {
   }, [stats?.data]);
 
   useEffect(() => {
-    if (!profileData?.data) return;
-    const p = profileData.data;
+    if (!deliveryPartner || Object.keys(deliveryPartner).length === 0) return;
+    const p = deliveryPartner;
     setVehicle({
       vehicleType: p.vehicleType || "bike",
       vehicleNumber: p.vehicleNumber || "",
@@ -140,7 +185,7 @@ export default function DeliverySettingsPage() {
       capacity: p.capacity != null ? String(p.capacity) : "",
       fuelType: p.fuelType || "petrol",
     });
-  }, [profileData?.data]);
+  }, [deliveryPartner]);
 
   useEffect(() => {
     if (!settingsData?.data) return;
@@ -150,13 +195,13 @@ export default function DeliverySettingsPage() {
   }, [settingsData?.data]);
 
   useEffect(() => {
-    const doc = profileDetail?.data?.drivingLicense;
+    const doc = deliveryProfile?.drivingLicense || deliveryPartner?.drivingLicense;
     if (doc) {
       setDrivingLicense(doc);
       setLicenseNumber(doc.licenseNumber || "");
       setExpiryDate(doc.expiryDate || "");
     }
-  }, [profileDetail?.data]);
+  }, [deliveryProfile, deliveryPartner?.drivingLicense]);
 
   const handleDrivingLicenseSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -250,7 +295,7 @@ export default function DeliverySettingsPage() {
   };
 
   const handleResetChanges = () => {
-    const savedVehicle = profileData?.data || {};
+    const savedVehicle = deliveryPartner || {};
     setVehicle({
       vehicleType: savedVehicle.vehicleType || "bike",
       vehicleNumber: savedVehicle.vehicleNumber || "",
@@ -269,7 +314,7 @@ export default function DeliverySettingsPage() {
       autoWithdraw: Boolean(savedSettings.payout?.autoWithdraw),
     });
 
-    const savedLicense = profileDetail?.data?.drivingLicense || null;
+    const savedLicense = deliveryProfile?.drivingLicense || deliveryPartner?.drivingLicense || null;
     setDrivingLicense(savedLicense);
     setLicenseNumber(savedLicense?.licenseNumber || "");
     setExpiryDate(savedLicense?.expiryDate || "");
@@ -282,17 +327,47 @@ export default function DeliverySettingsPage() {
 
   const e = earnings?.data || {};
 
-  const dlStatus = drivingLicense?.status || "not_submitted";
-  const dlBadgeLabel =
-    dlStatus === "verified" ? "Verified"
-    : dlStatus === "submitted" ? "Under review"
-    : dlStatus === "rejected" ? "Rejected"
-    : "Not submitted";
-  const dlBadgeVariant =
-    dlStatus === "verified" ? "success"
-    : dlStatus === "submitted" ? "warning"
-    : dlStatus === "rejected" ? "destructive"
-    : "secondary" as const;
+  const currentDrivingLicense = drivingLicense || deliveryPartner?.drivingLicense || deliveryProfile?.drivingLicense || {};
+  const deliveryKycStatus = String(
+    deliveryKyc?.status ||
+    verificationSummary?.kycStatus ||
+    deliveryProfile?.verificationStatus ||
+    deliveryPartner?.verificationStatus ||
+    currentDrivingLicense?.status ||
+    "not_submitted"
+  ).toLowerCase();
+  const overallVerification = verificationPresentation(
+    deliveryKycStatus === "not_submitted" && (deliveryPartner?.isVerified || deliveryProfile?.isVerified)
+      ? "verified"
+      : deliveryKycStatus
+  );
+  const dlStatus = String(
+    currentDrivingLicense?.status ||
+    (verificationFlags?.vehicle ? "verified" : deliveryKycStatus)
+  ).toLowerCase();
+  const dlPresentation = verificationPresentation(dlStatus);
+  const bankStatus = deliveryKyc?.bankAccount?.status ||
+    verificationSummary?.bankStatus ||
+    (verificationFlags?.bank ? "verified" : (deliveryKyc?.bankAccount ? "pending" : "not_submitted"));
+  const identityStatus = verificationFlags?.identity
+    ? "verified"
+    : (deliveryKycStatus === "rejected" ? "rejected" : (deliveryKycStatus === "submitted" ? "submitted" : "not_submitted"));
+  const mobileStatus = verificationFlags?.mobile ? "verified" : "not_submitted";
+  const vehicleStatus = verificationFlags?.vehicle
+    ? "verified"
+    : (deliveryKycStatus === "rejected" ? "rejected" : (deliveryKycStatus === "submitted" ? "submitted" : "not_submitted"));
+  const trustScore = Math.max(0, Math.min(100, Number(verificationSummary?.trustScore ?? 0)));
+  const partnerId = String(
+    deliveryPartner?.id ||
+    deliveryPartner?._id ||
+    deliveryPartner?.partnerId ||
+    deliveryPartner?.deliveryPartnerId ||
+    deliveryProfile?.id ||
+    deliveryProfile?.partnerId ||
+    ""
+  );
+  const partnerAccountStatus = String(deliveryPartner?.status || (deliveryPartner?.isAvailable ? "available" : "offline")).toLowerCase();
+  const statusText = (value: unknown) => verificationPresentation(value);
   const backendOrigin = (() => {
     try { return new URL(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1").origin; }
     catch { return "http://localhost:8000"; }
@@ -333,15 +408,15 @@ export default function DeliverySettingsPage() {
             <CardContent className="space-y-4 pt-4">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-emerald-200 bg-emerald-100 text-emerald-800">
-                  {((session?.user as any)?.image || (session?.user as any)?.avatar_url || profileData?.data?.avatarUrl) ? <img src={String((session?.user as any)?.image || (session?.user as any)?.avatar_url || profileData?.data?.avatarUrl)} alt="Delivery partner profile" className="h-full w-full object-cover"/> : <Bike className="h-8 w-8"/>}
+                  {((session?.user as any)?.image || (session?.user as any)?.avatar_url || (deliveryPartner?.avatarUrl || deliveryPartner?.avatar_url)) ? <img src={String((session?.user as any)?.image || (session?.user as any)?.avatar_url || (deliveryPartner?.avatarUrl || deliveryPartner?.avatar_url))} alt="Delivery partner profile" className="h-full w-full object-cover"/> : <Bike className="h-8 w-8"/>}
                 </div>
-                <div className="min-w-0 flex-1"><p className="truncate text-lg font-bold">{profileData?.data?.fullName||profileData?.data?.name||profileDetail?.data?.fullName||"Delivery Partner"}</p><p className="text-sm text-muted-foreground">Delivery Partner</p><Badge variant="outline" className="mt-1 border-emerald-200 bg-emerald-50 text-emerald-700">Registered account</Badge></div>
+                <div className="min-w-0 flex-1"><p className="truncate text-lg font-bold">{deliveryPartner?.fullName||deliveryPartner?.name||deliveryProfile?.fullName || deliveryProfile?.name||"Delivery Partner"}</p><p className="text-sm text-muted-foreground">Delivery Partner</p><Badge variant="outline" className="mt-1 border-emerald-200 bg-emerald-50 text-emerald-700">Registered account</Badge></div>
                 <Button asChild type="button" size="sm" variant="outline"><Link href="/delivery/profile"><Camera className="mr-1.5 h-4 w-4"/>Manage Profile & Photo</Link></Button>
               </div>
               <div className="delivery-settings-profile-summary divide-y rounded-xl border">
-                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Email</span><span className="break-all text-right font-medium">{profileData?.data?.email||profileDetail?.data?.email||session?.user?.email||"Not available"}</span></div>
-                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Phone</span><span className="text-right font-medium">{profileData?.data?.phone||profileData?.data?.phoneNumber||profileDetail?.data?.phone||"Not available"}</span></div>
-                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Partner ID</span><span className="text-right font-medium">{profileData?.data?.partnerId||profileData?.data?.deliveryPartnerId||"—"}</span></div>
+                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Email</span><span className="break-all text-right font-medium">{deliveryPartner?.email||deliveryProfile?.email||session?.user?.email||"Not available"}</span></div>
+                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Phone</span><span className="text-right font-medium">{deliveryPartner?.phone||deliveryPartner?.phoneNumber||deliveryProfile?.phone||"Not available"}</span></div>
+                <div className="flex items-center justify-between gap-3 p-3 text-sm"><span className="text-muted-foreground">Partner ID</span><span className="text-right font-medium">{partnerId || "Partner ID not available"}</span></div>
               </div>
             </CardContent>
           </Card>
@@ -368,7 +443,78 @@ export default function DeliverySettingsPage() {
         </div>
 
         <div className="delivery-settings-right-column space-y-5">
-          <Card className="delivery-settings-card delivery-settings-security-card overflow-hidden"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-emerald-700"/>Account &amp; Security</CardTitle><CardDescription>Review your account verification and delivery access status.</CardDescription></CardHeader><CardContent className="pt-4"><VerificationStatusCard/></CardContent></Card>
+          <Card className="delivery-settings-card delivery-settings-security-card overflow-hidden">
+            <CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4">
+              <CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-emerald-700"/>Account &amp; Security</CardTitle>
+              <CardDescription>Live delivery partner verification, KYC and account status.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div>
+                  <p className="text-sm font-semibold">Overall verification</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {overallVerification.label === "Verified" ? "Your delivery verification has been approved." :
+                     overallVerification.label === "Under review" ? "Your submitted details are awaiting admin review." :
+                     overallVerification.label === "Rejected" ? (deliveryKyc?.adminRemark || "Your verification was rejected. Review your documents and resubmit.") :
+                     "Complete your delivery KYC and driving licence submission to become eligible for verified delivery assignments."}
+                  </p>
+                </div>
+                <Badge variant={overallVerification.variant}>{overallVerification.label}</Badge>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Mobile verification</span>
+                    <Badge variant={statusText(mobileStatus).variant}>{statusText(mobileStatus).label}</Badge>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Identity / KYC</span>
+                    <Badge variant={statusText(identityStatus).variant}>{statusText(identityStatus).label}</Badge>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Driving licence</span>
+                    <Badge variant={dlPresentation.variant}>{dlPresentation.label}</Badge>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Vehicle verification</span>
+                    <Badge variant={statusText(vehicleStatus).variant}>{statusText(vehicleStatus).label}</Badge>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Bank verification</span>
+                    <Badge variant={statusText(bankStatus).variant}>{statusText(bankStatus).label}</Badge>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Delivery account</span>
+                    <Badge variant={partnerAccountStatus === "available" ? "success" : partnerAccountStatus === "busy" ? "warning" : "secondary"}>
+                      {partnerAccountStatus === "available" ? "Available" : partnerAccountStatus === "busy" ? "On delivery" : partnerAccountStatus === "on_break" ? "On break" : "Offline"}
+                    </Badge>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold"><CheckCircle2 className="h-4 w-4 text-emerald-700"/>Trust score</div>
+                  <span className="text-lg font-extrabold tabular-nums text-emerald-700">{trustScore}/100</span>
+                </div>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-emerald-100">
+                  <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${trustScore}%` }}/>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">Calculated from the verification checks currently recorded for your delivery account.</p>
+              </div>
+            </CardContent>
+          </Card>
 
           <Card className="delivery-settings-card delivery-settings-payout-card overflow-hidden border-emerald-200/70"><CardHeader className="delivery-settings-section-header border-b bg-gradient-to-r from-emerald-50/70 to-white pb-4"><CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5 text-emerald-700"/>Payment Method &amp; Payout Preferences</CardTitle><CardDescription>Manage where and how you receive your delivery earnings.</CardDescription></CardHeader><CardContent className="space-y-5 pt-4">
             <div><p className="mb-2 text-sm font-semibold">Choose payment method</p><div className="grid gap-3 sm:grid-cols-2">
