@@ -177,10 +177,10 @@ export default function FarmerReviewsPage() {
           </section>
 
           {products.length > 0 ? (
-            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <div className="flex flex-col gap-3 border-b border-slate-100 bg-gradient-to-r from-emerald-50/80 via-white to-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <section className="farmer-reviews-products-panel overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="farmer-reviews-products-heading flex flex-col gap-3 border-b border-slate-100 bg-gradient-to-r from-emerald-50/80 via-white to-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-100 bg-white text-emerald-700 shadow-sm">
+                  <span className="farmer-reviews-products-icon flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-100 bg-white text-emerald-700 shadow-sm">
                     <ShoppingBag className="h-5 w-5" />
                   </span>
                   <div className="min-w-0">
@@ -189,7 +189,7 @@ export default function FarmerReviewsPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline" className="h-8 border-emerald-200 bg-white px-3 text-emerald-800">
+                  <Badge variant="outline" className="farmer-reviews-products-count h-8 border-emerald-200 bg-white px-3 text-emerald-800">
                     {products.length} rated {products.length === 1 ? "product" : "products"}
                   </Badge>
                   <Badge variant="secondary" className="h-8 px-3">
@@ -206,7 +206,7 @@ export default function FarmerReviewsPage() {
                   return (
                     <article
                       key={product.productId}
-                      className="grid min-w-0 gap-4 px-4 py-4 transition-colors hover:bg-emerald-50/30 sm:grid-cols-[minmax(0,1fr)_minmax(150px,0.7fr)_minmax(125px,0.55fr)] sm:items-center sm:px-5 sm:py-5"
+                      className="farmer-reviews-product-row grid min-w-0 gap-4 px-4 py-4 transition-colors hover:bg-emerald-50/30 sm:grid-cols-[minmax(0,1fr)_minmax(150px,0.7fr)_minmax(125px,0.55fr)] sm:items-center sm:px-5 sm:py-5"
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-emerald-100 bg-emerald-50 text-emerald-700">
@@ -228,7 +228,7 @@ export default function FarmerReviewsPage() {
                             <span className="text-xs font-bold tabular-nums text-slate-800">{average.toFixed(1)} / 5</span>
                           </div>
                           <div
-                            className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"
+                            className="farmer-reviews-rating-track mt-2 h-2 overflow-hidden rounded-full bg-slate-100"
                             role="progressbar"
                             aria-label={`Average rating for ${product.productName || "product"}`}
                             aria-valuemin={0}
