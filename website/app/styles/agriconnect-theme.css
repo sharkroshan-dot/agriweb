@@ -2133,3 +2133,86 @@ html.dark .site-content.role-workspace.role-farmer .farmer-orders-page .farmer-o
   background: #fb7185 !important;
   box-shadow: 0 0 7px rgba(251,113,133,.3);
 }
+
+
+/* Delivery workspace banners and on-time rate meter.
+   Translate only colours in dark mode: preserve each page's typography,
+   dimensions, artwork composition and spacing. */
+.dark .role-delivery .delivery-theme-banner {
+  color: #e5edf7 !important;
+  background: linear-gradient(112deg, #153629 0%, #142337 52%, #111c2d 100%) !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-delivery .delivery-theme-banner h1 {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-theme-banner > div.relative > div:last-child p,
+.dark .role-delivery .delivery-theme-banner p.text-slate-700,
+.dark .role-delivery .delivery-theme-banner p.text-slate-600 {
+  color: #a8b8cc !important;
+}
+.dark .role-delivery .delivery-theme-banner p.text-emerald-800 {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-theme-banner .bg-emerald-700\/60 {
+  background-color: #34745f !important;
+}
+
+/* Recolour the pale right-side artwork wash without removing its curves,
+   illustration or icon treatment. */
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:first-child {
+  background: linear-gradient(90deg, #153629 0%, rgba(20,35,55,.72) 54%, transparent 100%) !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:nth-child(2) {
+  background-image: linear-gradient(to bottom, #24594b, #17483c) !important;
+  opacity: .58 !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:nth-child(3) {
+  border-color: rgba(110,231,183,.34) !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:nth-child(4) {
+  background: rgba(110,231,183,.18) !important;
+}
+.dark .role-delivery .delivery-theme-banner > div[aria-hidden="true"] > div:last-child {
+  color: #6ee7b7 !important;
+  background: rgba(17,28,45,.86) !important;
+  border: 1px solid #34445a !important;
+  box-shadow: 0 8px 20px rgba(0,0,0,.24) !important;
+}
+
+/* Earnings and COD banners use a simpler decorative wash. */
+.dark .role-delivery .delivery-theme-banner > div.pointer-events-none {
+  background-image: linear-gradient(to left, rgba(52,211,153,.16), transparent) !important;
+}
+
+/* Delivery sidebar on-time performance: higher contrast for the card,
+   label, value, icon, progress track and progress fill. */
+.dark .role-delivery .delivery-sidebar-on-time-card {
+  color: #e5edf7 !important;
+  background: #142136 !important;
+  border: 1px solid #34445a !important;
+  box-shadow: 0 6px 18px rgba(0,0,0,.16) !important;
+}
+.dark .role-delivery .delivery-sidebar-on-time-title {
+  color: #f1f5f9 !important;
+}
+.dark .role-delivery .delivery-sidebar-on-time-value {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-sidebar-on-time-icon {
+  color: #6ee7b7 !important;
+  background: #16483b !important;
+  border: 1px solid #24594b !important;
+}
+.dark .role-delivery .delivery-sidebar-on-time-icon svg {
+  color: #6ee7b7 !important;
+}
+.dark .role-delivery .delivery-sidebar-on-time-track {
+  background: #26364b !important;
+  border: 1px solid #34445a !important;
+}
+.dark .role-delivery .delivery-sidebar-on-time-fill {
+  background: linear-gradient(90deg, #059669, #34d399) !important;
+  box-shadow: 0 0 8px rgba(52,211,153,.34) !important;
+}
