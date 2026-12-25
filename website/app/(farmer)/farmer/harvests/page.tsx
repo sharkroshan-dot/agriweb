@@ -492,7 +492,13 @@ export default function FarmerHarvestsPage() {
                           <div className="flex items-center justify-between gap-1">
                             <span className={cn(
                               "farmer-calendar-day-number flex h-7 w-7 items-center justify-center rounded-lg text-xs font-extrabold tabular-nums transition-colors",
-                              isToday ? "bg-emerald-700 text-white shadow-sm" : isSelected ? "bg-emerald-100 text-emerald-900" : inCurrentMonth ? "text-slate-800 group-hover:bg-emerald-100" : "text-slate-300"
+                              isToday
+                                ? "farmer-calendar-day-number--today bg-emerald-700 text-white shadow-sm"
+                                : isSelected
+                                  ? "farmer-calendar-day-number--selected bg-emerald-100 text-emerald-900"
+                                  : inCurrentMonth
+                                    ? "text-slate-800 group-hover:bg-emerald-100"
+                                    : "text-slate-300"
                             )}>{date.getDate()}</span>
                             {dayPlans.length > 0 ? (
                               <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-bold tabular-nums text-slate-600 shadow-sm">
