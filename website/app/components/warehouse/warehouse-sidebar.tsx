@@ -129,7 +129,7 @@ export function WarehouseSidebar() {
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-slate-900">{dashboardQuery.isLoading ? "Loading warehouse..." : warehouseName}</p>
-              <p className="text-[11px] text-slate-500">{capacity === null ? "Capacity unavailable" : `Capacity: ${capacity}% used`}</p>
+              <p className="warehouse-identity-capacity-label text-[11px] text-slate-500">{capacity === null ? "Capacity unavailable" : `Capacity: ${capacity}% used`}</p>
             </div>
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 border-t border-emerald-100 pt-3">
@@ -186,7 +186,7 @@ export function WarehouseSidebar() {
         </nav>
 
         <div className={cn(
-          "mt-4 overflow-hidden rounded-xl border p-3 shadow-sm",
+          "warehouse-sidebar-capacity mt-4 overflow-hidden rounded-xl border p-3 shadow-sm",
           capacityTone === "critical" ? "border-rose-200 bg-rose-50" :
             capacityTone === "warning" ? "border-amber-200 bg-amber-50" :
               capacityTone === "healthy" ? "border-emerald-200 bg-emerald-50/80" :
@@ -194,7 +194,7 @@ export function WarehouseSidebar() {
         )}>
           <div className="flex items-start gap-2.5">
             <div className={cn(
-              "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
+              "warehouse-sidebar-capacity-icon mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
               capacityTone === "critical" ? "bg-rose-100 text-rose-700" :
                 capacityTone === "warning" ? "bg-amber-100 text-amber-700" :
                   capacityTone === "healthy" ? "bg-emerald-100 text-emerald-700" :
@@ -206,9 +206,9 @@ export function WarehouseSidebar() {
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-800">Current status</p>
+                <p className="warehouse-sidebar-capacity-title text-xs font-semibold text-slate-800">Current status</p>
                 <span className={cn(
-                  "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                  "warehouse-sidebar-capacity-badge rounded-full px-2 py-0.5 text-[10px] font-semibold",
                   capacityTone === "critical" ? "bg-rose-100 text-rose-700" :
                     capacityTone === "warning" ? "bg-amber-100 text-amber-700" :
                       capacityTone === "healthy" ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"
@@ -218,21 +218,21 @@ export function WarehouseSidebar() {
                       capacityTone === "healthy" ? "Healthy" : "Unavailable"}
                 </span>
               </div>
-              <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+              <div className="warehouse-sidebar-capacity-meta mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-600">
                 <span>{hasCapacityUnits
                   ? `${usedCapacity?.toLocaleString()} of ${totalCapacity?.toLocaleString()} used`
                   : "Capacity usage"}</span>
-                <span className="font-semibold tabular-nums text-slate-800">{capacity === null ? "—" : `${Math.round(capacity)}%`}</span>
+                <span className="warehouse-sidebar-capacity-percent font-semibold tabular-nums text-slate-800">{capacity === null ? "—" : `${Math.round(capacity)}%`}</span>
               </div>
               {capacity !== null && (
                 <div className={cn(
-                  "mt-1.5 h-1.5 overflow-hidden rounded-full",
+                  "warehouse-sidebar-capacity-track mt-1.5 h-1.5 overflow-hidden rounded-full",
                   capacityTone === "critical" ? "bg-rose-200" :
                     capacityTone === "warning" ? "bg-amber-200" : "bg-emerald-100"
                 )}>
                   <div
                     className={cn(
-                      "h-full rounded-full transition-[width] duration-300",
+                      "warehouse-sidebar-capacity-fill h-full rounded-full transition-[width] duration-300",
                       capacityTone === "critical" ? "bg-rose-600" :
                         capacityTone === "warning" ? "bg-amber-500" : "bg-emerald-600"
                     )}
