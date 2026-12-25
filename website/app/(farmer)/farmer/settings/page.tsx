@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../../lib/api/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
@@ -77,6 +77,7 @@ type ToggleKeys =
 
 export default function FarmerSettingsPage() {
   const { data: session } = useSession();
+  const queryClient = useQueryClient();
   const userName = (session?.user as any)?.name || "Farmer";
   const userEmail = (session?.user as any)?.email || "";
   const accessToken = (session as any)?.accessToken;
@@ -230,6 +231,7 @@ export default function FarmerSettingsPage() {
     try {
       const json = await api.put("/farmers/me/profile", profile);
       if (json.success) {
+        await queryClient.invalidateQueries({ queryKey: ["farmerProfile"] });
         toast.success("Farm profile saved");
       } else {
         toast.error(json.detail || "Failed to save");
