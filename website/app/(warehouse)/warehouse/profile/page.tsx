@@ -14,8 +14,8 @@ import {
   X,
   Loader2,
   RefreshCw,
-  UserRound,
-  MapPinned,
+  User,
+  MapPin,
   Boxes,
   CheckCircle2,
   AlertCircle,
@@ -315,7 +315,7 @@ export default function WarehouseProfilePage() {
 
           <Card className="warehouse-profile-details-card overflow-hidden rounded-2xl border-slate-200/90 shadow-sm">
             <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4">
-              <CardTitle className="flex items-center gap-2"><MapPinned className="h-5 w-5 text-emerald-700" />Location & Coverage</CardTitle>
+              <CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-700" />Location & Coverage</CardTitle>
               <CardDescription>Location, service areas and farm collection districts used for routing and pickup assignment.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 p-5 sm:grid-cols-2">
@@ -348,12 +348,12 @@ export default function WarehouseProfilePage() {
         <aside className="space-y-5">
           <Card className="warehouse-profile-account-card overflow-hidden rounded-2xl border-slate-200/90 shadow-sm">
             <CardHeader className="border-b border-slate-100 bg-slate-50/70 px-5 py-4">
-              <CardTitle className="flex items-center gap-2"><UserRound className="h-5 w-5 text-emerald-700" />Account</CardTitle>
+              <CardTitle className="flex items-center gap-2"><User className="h-5 w-5 text-emerald-700" />Account</CardTitle>
               <CardDescription>Signed-in warehouse manager account.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 p-5">
               <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-800"><UserRound className="h-6 w-6" /></div>
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-800"><User className="h-6 w-6" /></div>
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-slate-900">{accountName}</p>
                   <p className="break-all text-xs text-slate-500">{accountEmail || "Account email not available"}</p>
