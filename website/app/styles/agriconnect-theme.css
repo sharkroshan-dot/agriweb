@@ -1384,3 +1384,97 @@
     background: rgba(11,18,32,.78);
   }
 }
+
+
+
+/* Customer Settings banner: keep the existing designed image in light mode.
+   In dark mode cover its baked-in light title with a navy gradient and render
+   accessible HTML title/description that follows the active theme. */
+.customer-settings-banner {
+  isolation: isolate;
+}
+.customer-settings-banner-dark-overlay,
+.customer-settings-banner-dark-content {
+  display: none;
+}
+.dark .role-workspace .customer-settings-banner {
+  background: #111c2d !important;
+  border-color: #34445a !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2) !important;
+}
+.dark .role-workspace .customer-settings-banner-image {
+  filter: brightness(.72) saturate(.78);
+}
+.dark .role-workspace .customer-settings-banner-dark-overlay {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    #111c2d 0%,
+    #111c2d 43%,
+    rgba(17,28,45,.96) 57%,
+    rgba(17,28,45,.72) 74%,
+    rgba(17,28,45,.28) 100%
+  );
+}
+.dark .role-workspace .customer-settings-banner-dark-content {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: clamp(.75rem, 2vw, 1.25rem);
+  padding: .75rem clamp(1rem, 2.2vw, 2rem);
+}
+.dark .role-workspace .customer-settings-banner-icon {
+  display: inline-flex;
+  width: clamp(42px, 5vw, 58px);
+  height: clamp(42px, 5vw, 58px);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #24594b;
+  border-radius: 16px;
+  background: #12352f;
+  color: #6ee7b7;
+}
+.dark .role-workspace .customer-settings-banner-eyebrow {
+  margin: 0 0 .18rem;
+  color: #6ee7b7 !important;
+  font-size: .62rem;
+  font-weight: 800;
+  letter-spacing: .14em;
+}
+.dark .role-workspace .customer-settings-banner-dark-content h1 {
+  margin: 0;
+  color: #f1f5f9 !important;
+  font-size: clamp(1.25rem, 2.4vw, 2rem);
+  font-weight: 850;
+  line-height: 1.12;
+  letter-spacing: -.035em;
+}
+.dark .role-workspace .customer-settings-banner-description {
+  margin: .28rem 0 0;
+  color: #a8b8cc !important;
+  font-size: clamp(.68rem, 1vw, .86rem);
+  line-height: 1.45;
+}
+@media (max-width: 600px) {
+  .dark .role-workspace .customer-settings-banner-dark-overlay {
+    background: linear-gradient(90deg, #111c2d 0%, rgba(17,28,45,.97) 67%, rgba(17,28,45,.7) 100%);
+  }
+  .dark .role-workspace .customer-settings-banner-dark-content {
+    padding-inline: .8rem;
+  }
+  .dark .role-workspace .customer-settings-banner-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+  }
+  .dark .role-workspace .customer-settings-banner-icon svg {
+    width: 22px;
+    height: 22px;
+  }
+}
