@@ -590,7 +590,9 @@ async def delivery_fee_estimate(
         farmer_id = farmer_id or product.get("farmerId")
         product_ids.append(item.productId)
         qty = float(item.quantity or 0)
-        weight_kg += qty
+        product_unit = str(product.get("unit") or "kg").strip().lower()
+        if product_unit in {"kg", "kgs", "kilogram", "kilograms"}:
+            weight_kg += qty
         price = product.get("price") or product.get("salePrice") or product.get("pricePerKg")
         if price is not None:
             order_amount = (order_amount or 0.0) + float(price) * qty
