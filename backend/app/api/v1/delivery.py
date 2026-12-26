@@ -652,6 +652,24 @@ async def delivery_fee_estimate(
             "fee": quote_leg["fee"],
         })
 
+    from app.services.financial_rules_service import (
+        load_financial_rules, calculate_delivery_charge_allocation
+    )
+    financial_rules = await load_financial_rules()
+    route_delivery_cost = round(sum(float(leg["fee"]) for leg in route_legs), 2)
+    delivery_allocation = calculate_delivery_charge_allocation(
+        delivery_charge=route_delivery_cost,
+        weight_kg=weight_kg,
+        contribution_per_kg=financial_rules["customerContributionPerKg"],
+    )
+    customer_delivery_charge = round(
+        max(route_delivery_cost, delivery_allocation["customerWeightContribution"]), 2
+    )
+    delivery_allocation = calculate_delivery_charge_allocation(
+        delivery_charge=customer_delivery_charge,
+        weight_kg=weight_kg,
+        contribution_per_kg=financial_rules["customerContributionPerKg"],
+    )
     quote = {
         "method": method,
         "distanceKm": round(sum(float(leg["distanceKm"]) for leg in route_legs), 2),
@@ -660,14 +678,16 @@ async def delivery_fee_estimate(
         "distanceFee": round(sum(float(leg["distanceFee"]) for leg in route_legs), 2),
         "weightFee": round(sum(float(leg["weightFee"]) for leg in route_legs), 2),
         "minimumApplied": any(leg["minimumApplied"] for leg in route_legs),
-        "fee": round(sum(float(leg["fee"]) for leg in route_legs), 2),
+        "routeDeliveryCost": route_delivery_cost,
+        "fee": customer_delivery_charge,
+        "customerWeightContribution": delivery_allocation["customerWeightContribution"],
+        "transportFundingPool": delivery_allocation["transportFundingPool"],
+        "customerContributionPerKg": delivery_allocation["customerContributionPerKg"],
         "freeDelivery": False,
         "subsidy": 0.0,
         "distanceAvailable": bool(route_legs),
         "routeLegs": route_legs,
     }
-    from app.services.financial_rules_service import load_financial_rules
-    financial_rules = await load_financial_rules()
     customer_product_total = round(
         float(order_amount or 0), 2
     )
@@ -676,6 +696,7 @@ async def delivery_fee_estimate(
         "data": {
             "customerCommissionRate": financial_rules["customerCommissionRate"],
             "farmerCommissionRate": financial_rules["farmerCommissionRate"],
+            "customerContributionPerKg": financial_rules["customerContributionPerKg"],
             "customerProductTotal": customer_product_total,
             "method": quote["method"],
             "distanceKm": quote["distanceKm"],
