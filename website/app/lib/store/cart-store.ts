@@ -76,6 +76,25 @@ export const useCartStore = create<CartStore>()(
 		}),
 		{
 			name: "cart-storage",
+			version: 2,
+			migrate: (persistedState: any, version: number) => {
+				if (version < 2 && persistedState?.items) {
+					return {
+						...persistedState,
+						items: persistedState.items.map((item: CartItem) => {
+							const perKg = ["kg", "kilogram", "kilograms"].includes(String(item.unit || "").trim().toLowerCase());
+							if (!perKg) return item;
+							return {
+								...item,
+								price: Number(item.price || 0) + 1,
+								originalPrice: item.originalPrice == null ? item.originalPrice : Number(item.originalPrice) + 1,
+								bulkPrice: item.bulkPrice == null ? item.bulkPrice : Number(item.bulkPrice) + 1,
+							};
+						}),
+					};
+				}
+				return persistedState as CartStore;
+			},
 		}
 	)
 );
