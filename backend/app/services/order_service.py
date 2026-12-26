@@ -2666,12 +2666,17 @@ class OrderService:
         warehouse_point = point(warehouse.get("location")) or point(warehouse.get("coordinates")) or point(warehouse.get("address"))
         distance_km = None
         if warehouse_point and customer_point:
-            lat1, lon1 = warehouse_point
-            lat2, lon2 = customer_point
-            p1, p2 = radians(lat1), radians(lat2)
-            dlat, dlon = radians(lat2-lat1), radians(lon2-lon1)
-            a = sin(dlat/2)**2 + cos(p1)*cos(p2)*sin(dlon/2)**2
-            distance_km = 6371.0088 * 2 * asin(sqrt(max(0.0, min(1.0, a))))
+            try:
+                # Use the same road-distance service as checkout so the 15 km
+                # Nearby/Local Hub boundary cannot change after order creation.
+                from app.repositories.delivery_repository import delivery_repository
+                distance_km = await delivery_repository.calculate_distance(
+                    {"type": "Point", "coordinates": [warehouse_point[1], warehouse_point[0]]},
+                    {"type": "Point", "coordinates": [customer_point[1], customer_point[0]]},
+                )
+            except Exception:
+                logger.warning("Could not calculate warehouse-to-customer road distance for order %s", order_id, exc_info=True)
+                distance_km = None
 
         warehouse_address = warehouse.get("address") if isinstance(warehouse.get("address"), dict) else {}
         source_district = str(warehouse.get("district") or warehouse_address.get("district") or warehouse_address.get("city") or warehouse.get("city") or "").strip()
