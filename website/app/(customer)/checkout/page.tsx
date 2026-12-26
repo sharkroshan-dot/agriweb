@@ -617,7 +617,7 @@ export default function CheckoutPage() {
   };
 
   const deliveryFeeValue = deliveryQuote?.fee ?? 0;
-  const platformFeeValue = Math.max(0, displayTotal * 0.05);
+  const platformFeeValue = Math.max(0, items.reduce((sum, item) => sum + Math.max(0, Number(item.quantity || 0)), 0));
   const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue + platformFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
