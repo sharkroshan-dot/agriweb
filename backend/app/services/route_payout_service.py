@@ -41,21 +41,39 @@ class RoutePayoutService:
             raise RoutePayoutError("Approved and GPS-recorded route distances must be greater than zero.")
         if abs(actual_km - approved_km) / approved_km > 0.15 and not payload.get("detourApproved"):
             raise RoutePayoutError("GPS distance differs from the approved route by more than 15%; admin detour approval is required.")
-        mileage = float(payload.get("vehicleMileage") or 0)
-        fuel_price = float(payload.get("fuelPrice") or 0)
+        rules_doc = await BaseRepository("platform_settings").find_one({"_id": "platform"})
+        fees = ((rules_doc or {}).get("data") or {}).get("fees") or {}
+        fuel_type = str(payload.get("fuelType") or "petrol").lower()
+        vehicle_type = str(payload.get("vehicleType") or "bike").lower()
+        mileage_defaults = {
+            "bike": fees.get("bikeMileageKmPerUnit", 40),
+            "car": fees.get("carMileageKmPerUnit", 15),
+            "van": fees.get("vanMileageKmPerUnit", 10),
+            "truck": fees.get("truckMileageKmPerUnit", 5),
+        }
+        fuel_defaults = {
+            "petrol": fees.get("petrolPricePerLitre", 100),
+            "diesel": fees.get("dieselPricePerLitre", 92),
+            "electric": fees.get("evPricePerKwh", 8),
+        }
+        mileage = float(payload.get("vehicleMileage") or mileage_defaults.get(vehicle_type) or 0)
+        fuel_price = float(payload.get("fuelPrice") or fuel_defaults.get(fuel_type) or 0)
+        default_base = fees.get(
+            "transportBaseRouteAmount" if provider_type == "transport" else "deliveryBaseRouteAmount",
+            300 if provider_type == "transport" else 100,
+        )
+        base_route_amount = float(payload.get("baseRouteAmount") if payload.get("baseRouteAmount") is not None else default_base)
         if mileage <= 0 or fuel_price <= 0:
-            raise RoutePayoutError("Valid vehicle mileage and fuel price are required.")
+            raise RoutePayoutError("Admin must configure valid vehicle mileage and fuel price for this vehicle/fuel type.")
         existing = await route_payout_repository.find_one({
             "routeId": route_id, "tripId": trip_id, "deletedAt": None
         })
         if existing:
             return existing
-        rules_doc = await BaseRepository("platform_settings").find_one({"_id": "platform"})
-        fees = ((rules_doc or {}).get("data") or {}).get("fees") or {}
         slabs = payload.get("weightSlabs") or fees.get("weightHandlingSlabs") or []
         weight_kg = float(payload.get("weightKg") or 0)
         payout = calculate_route_payout(
-            base_route_amount=float(payload.get("baseRouteAmount") or 0),
+            base_route_amount=base_route_amount,
             approved_distance_km=approved_km,
             vehicle_mileage=mileage,
             fuel_price=fuel_price,
@@ -69,7 +87,8 @@ class RoutePayoutService:
             "providerId": ObjectId(provider_id),
             "providerType": provider_type,
             "vehicleRegistration": str(payload.get("vehicleRegistration") or "").strip(),
-            "fuelType": str(payload.get("fuelType") or "petrol").lower(),
+            "fuelType": fuel_type,
+            "vehicleType": vehicle_type,
             "approvedDistanceKm": approved_km,
             "actualGpsDistanceKm": actual_km,
             "vehicleMileage": mileage,
