@@ -136,72 +136,78 @@ class DeliveryFeeService:
         weight_kg: float = 0.0,
         method: str = "farmer",
         order_amount: Optional[float] = None,
+        route_type: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Compute the delivery fee and its breakdown.
+        """Calculate the AgriConnect customer delivery tariff.
 
-        method: "pickup" (always free), "farmer" (self-delivery rules),
-                "partner" (delivery-partner rules) or "bulk" (base + km + kg).
-
-        order_amount: optional basket subtotal used by the platform-funded free
-                delivery tier. If the tier is enabled and the amount qualifies,
-                the fee becomes 0 and the original fee is recorded as a subsidy
-                so it never disappears from the ledger.
+        route_type is same_district or inter_district. Customer marketplace
+        tariffs are fixed by road-distance band and product subtotal; legacy
+        callers without route_type retain the configurable distance model.
         """
         method = (method or "farmer").lower()
         if method == "pickup":
             return {
-                "method": "pickup",
-                "distanceKm": 0.0,
+                "method": "pickup", "distanceKm": 0.0,
                 "weightKg": round(max(0.0, weight_kg), 2),
-                "baseFee": 0.0,
-                "distanceFee": 0.0,
-                "weightFee": 0.0,
-                "minimumApplied": False,
-                "fee": 0.0,
-                "freeDelivery": False,
-                "subsidy": 0.0,
-                "distanceAvailable": True,
+                "baseFee": 0.0, "distanceFee": 0.0, "weightFee": 0.0,
+                "minimumApplied": False, "fee": 0.0, "freeDelivery": False,
+                "subsidy": 0.0, "distanceAvailable": True,
+                "routeType": "pickup",
             }
-
-        rules = await DeliveryFeeService.load_rules()
-        is_bulk = method == "bulk"
-        method_rules = rules.get("bulk" if is_bulk else ("farmer" if method == "farmer" else "partner"), {})
 
         distance_km = None
         distance_available = False
-        from_coords = _coords(from_location)
-        to_coords = _coords(to_location)
+        from_coords, to_coords = _coords(from_location), _coords(to_location)
         if from_coords and to_coords:
             distance_available = True
-            if from_coords != to_coords:
+            if from_coords == to_coords:
+                distance_km = 0.0
+            else:
                 try:
                     from app.repositories.delivery_repository import delivery_repository
                     distance_km = await delivery_repository.calculate_distance(
                         {"type": "Point", "coordinates": from_coords},
                         {"type": "Point", "coordinates": to_coords},
                     )
-                except Exception as e:
-                    logger.warning("Distance calculation failed, using base fee only: %s", e)
-                    distance_km = None
+                except Exception as exc:
+                    logger.warning("Distance calculation failed: %s", exc)
+
+        if route_type in ("same_district", "inter_district"):
+            amount = max(0.0, float(order_amount or 0.0))
+            slabs = (40.0, 35.0, 30.0, 25.0) if route_type == "inter_district" else (35.0, 30.0, 25.0, 20.0)
+            if route_type == "same_district" and distance_km is not None and distance_km <= 5:
+                fee = 8.0
+                band = "nearby_0_5_km"
+            elif route_type == "same_district" and distance_km is not None and distance_km <= 15:
+                fee = 20.0
+                band = "nearby_5_15_km"
             else:
-                # Same coordinates (e.g. farm and customer at the same point):
-                # a valid zero distance, not "unknown".
-                distance_km = 0.0
+                index = 0 if amount < 200 else 1 if amount < 500 else 2 if amount < 1000 else 3
+                fee = slabs[index]
+                band = "inter_district_subtotal" if route_type == "inter_district" else "same_district_subtotal"
+            return {
+                "method": method, "distanceKm": round(distance_km or 0.0, 2),
+                "weightKg": round(max(0.0, weight_kg), 2),
+                "baseFee": round(fee, 2), "distanceFee": 0.0, "weightFee": 0.0,
+                "minimumApplied": False, "fee": round(fee, 2),
+                "freeDelivery": False, "subsidy": 0.0,
+                "distanceAvailable": distance_available,
+                "routeType": route_type, "pricingBand": band,
+            }
 
-        base_fee = 0.0
-        distance_fee = 0.0
-        weight_fee = 0.0
+        # Preserve the existing configurable fee model for non-marketplace
+        # legacy callers (e.g. bulk/event workflows).
+        rules = await DeliveryFeeService.load_rules()
+        is_bulk = method == "bulk"
+        method_rules = rules.get("bulk" if is_bulk else ("farmer" if method == "farmer" else "partner"), {})
+        base_fee = distance_fee = weight_fee = 0.0
         chargeable_distance = False
-
         if is_bulk:
-            # Bulk / event pricing: vehicle base + distance + weight/load.
             base_fee = _number(method_rules.get("baseFee"), 0.0)
             if distance_km is not None:
                 distance_fee = distance_km * _number(method_rules.get("perKmRate"), 0.0)
                 weight_fee = max(0.0, weight_kg) * _number(method_rules.get("perKgRate"), 0.0)
-                chargeable_distance = True
-            else:
-                chargeable_distance = True
+            chargeable_distance = True
         elif distance_km is not None:
             if method == "farmer":
                 free_radius = _number(method_rules.get("freeRadiusKm"), 5.0)
@@ -214,54 +220,33 @@ class DeliveryFeeService:
                 distance_fee = distance_km * _number(method_rules.get("perKmRate"), 5.0)
                 chargeable_distance = True
         else:
-            # No GPS coords available: charge the base fee only so delivery is
-            # never silently free.
             base_fee = _number(method_rules.get("baseFee"), 10.0)
             chargeable_distance = True
-
         total = base_fee + distance_fee + weight_fee
         minimum_applied = False
         if chargeable_distance:
             minimum_fee = _number(rules.get("minimumFee"), 15.0)
             if total < minimum_fee:
-                total = minimum_fee
-                minimum_applied = True
-
-        # The safety cap guards the per-order (farmer/partner) fee; 0 = no cap.
-        # Bulk/event rates are admin-set and can legitimately exceed it.
+                total, minimum_applied = minimum_fee, True
         if not is_bulk:
             max_fee = _number(rules.get("maxFee"), 0.0)
             if max_fee > 0 and total > max_fee:
                 total = max_fee
-
-        # Platform-funded free delivery tier (farmer self-delivery / partner only).
         free_delivery = False
         subsidy = 0.0
         if method in ("farmer", "partner"):
             free_min = _number(rules.get("freeDeliveryMinOrderAmount"), 0.0)
             free_max_km = _number(rules.get("freeDeliveryMaxDistanceKm"), 5.0)
-            qualifies_amount = free_min > 0 and order_amount is not None and float(order_amount) >= free_min
-            qualifies_distance = distance_km is None or distance_km <= free_max_km
-            if qualifies_amount and qualifies_distance:
-                free_delivery = True
-                subsidy = round(total, 2)
-                total = 0.0
-                minimum_applied = False
-
+            if free_min > 0 and order_amount is not None and float(order_amount) >= free_min and (distance_km is None or distance_km <= free_max_km):
+                free_delivery, subsidy, total, minimum_applied = True, round(total, 2), 0.0, False
         return {
-            "method": method,
-            "distanceKm": round(distance_km or 0.0, 2),
+            "method": method, "distanceKm": round(distance_km or 0.0, 2),
             "weightKg": round(max(0.0, weight_kg), 2),
-            "baseFee": round(base_fee, 2),
-            "distanceFee": round(distance_fee, 2),
-            "weightFee": round(weight_fee, 2),
-            "minimumApplied": minimum_applied,
-            "fee": round(total, 2),
-            "freeDelivery": free_delivery,
-            "subsidy": round(subsidy, 2),
-            "distanceAvailable": distance_available,
+            "baseFee": round(base_fee, 2), "distanceFee": round(distance_fee, 2),
+            "weightFee": round(weight_fee, 2), "minimumApplied": minimum_applied,
+            "fee": round(total, 2), "freeDelivery": free_delivery,
+            "subsidy": round(subsidy, 2), "distanceAvailable": distance_available,
         }
-
 
 delivery_fee_service = DeliveryFeeService()
 
