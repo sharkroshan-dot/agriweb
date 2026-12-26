@@ -5,6 +5,7 @@ import json
 import stripe
 import razorpay
 from app.core.config import settings
+from app.database.mongodb import MongoDB
 from app.repositories.payment_repository import payment_repository
 from app.repositories.wallet_repository import wallet_repository, wallet_transaction_repository
 from app.repositories.order_repository import order_repository
@@ -1314,7 +1315,33 @@ class PaymentService:
                 # Cap farmer payout at the actual customer product collection
                 # (delivery charge is reserved for logistics allocations).
                 collected_product_amount = max(round(float(amount or 0) - float(order.get("deliveryCharge") or 0), 2), 0)
-                farmer_share = round(min(max(product_value - commission, 0), collected_product_amount), 2)
+                gross_farmer_share = round(min(max(product_value - commission, 0), collected_product_amount), 2)
+                # Only admin-approved farm collection costs can reduce a farmer's
+                # unpaid settlement. Keep a per-expense allocation so partial
+                # deductions are auditable and can never be applied twice.
+                approved_collection_expenses = []
+                if farmer_user_id and ObjectId.is_valid(farmer_user_id):
+                    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+                    approved_collection_expenses = await expense_collection.find({
+                        "farmerId": {"$in": [ObjectId(farmer_user_id), farmer_user_id]},
+                        "farmerDeductionStatus": "approved",
+                        "farmerDeductionRemaining": {"$gt": 0},
+                        "deletedAt": None,
+                    }).sort("createdAt", 1).to_list(length=500)
+                collection_deduction = 0.0
+                collection_deduction_allocations = []
+                remaining_farmer_share = gross_farmer_share
+                for expense in approved_collection_expenses:
+                    if remaining_farmer_share <= 0:
+                        break
+                    remaining_cost = round(float(expense.get("farmerDeductionRemaining") or 0), 2)
+                    applied = round(min(remaining_cost, remaining_farmer_share), 2)
+                    if applied <= 0:
+                        continue
+                    collection_deduction = round(collection_deduction + applied, 2)
+                    remaining_farmer_share = round(remaining_farmer_share - applied, 2)
+                    collection_deduction_allocations.append({"expenseId": str(expense["_id"]), "amount": applied})
+                farmer_share = round(remaining_farmer_share, 2)
                 delivery_share = 0.0
                 platform_share = round(max(float(amount or 0) - farmer_share, 0), 2)
             else:
@@ -1338,6 +1365,9 @@ class PaymentService:
                 "party": "farmer",
                 "partyId": farmer_user_id,
                 "amount": farmer_share,
+                "grossAmount": gross_farmer_share if order.get("settlementModelVersion") == "daily-hub-v1" else farmer_share,
+                "collectionTransportDeduction": collection_deduction if order.get("settlementModelVersion") == "daily-hub-v1" else 0.0,
+                "collectionTransportDeductions": collection_deduction_allocations if order.get("settlementModelVersion") == "daily-hub-v1" else [],
                 "percentage": int(round(farmer_share / amount * 100)) if amount else 0
             }
         ]
@@ -1441,6 +1471,26 @@ class PaymentService:
             )
             if credited:
                 await payment_split_repository.update_split_status(split_id, "farmer", "paid")
+                for allocation in collection_deduction_allocations if order.get("settlementModelVersion") == "daily-hub-v1" else []:
+                    expense_id = allocation["expenseId"]
+                    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+                    expense = await expense_collection.find_one({"_id": ObjectId(expense_id), "farmerDeductionStatus": "approved", "deletedAt": None})
+                    if not expense:
+                        continue
+                    remaining_cost = round(float(expense.get("farmerDeductionRemaining") or 0), 2)
+                    applied = min(remaining_cost, float(allocation["amount"]))
+                    new_remaining = round(max(0.0, remaining_cost - applied), 2)
+                    await expense_collection.update_one(
+                        {"_id": ObjectId(expense_id), "farmerDeductionStatus": "approved", "farmerDeductionRemaining": remaining_cost},
+                        {"$set": {
+                            "farmerDeductionRemaining": new_remaining,
+                            "farmerDeductedAmount": round(float(expense.get("farmerDeductedAmount") or 0) + applied, 2),
+                            "farmerDeductionStatus": "deducted" if new_remaining <= 0 else "partially_deducted",
+                            "lastDeductedPaymentSplitId": ObjectId(split_id),
+                            "lastDeductedAt": datetime.utcnow(),
+                            "updatedAt": datetime.utcnow(),
+                        }},
+                    )
 
         # Cash on delivery: finalise the payment and record the cash the
         # delivery partner collected so it is settled back to the platform.
