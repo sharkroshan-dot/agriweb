@@ -26,6 +26,9 @@ type DeliveryQuote = {
   weightFee: number;
   minimumApplied: boolean;
   fee: number;
+  customerWeightContribution?: number;
+  transportFundingPool?: number;
+  customerContributionPerKg?: number;
   freeDelivery?: boolean;
   subsidy?: number;
   distanceAvailable?: boolean;
@@ -98,9 +101,9 @@ export default function CheckoutPage() {
     () => items.reduce((sum, i) => sum + (i.originalPrice || i.price) * i.quantity, 0),
     [items]
   );
-  // Initial checkout estimate uses the configured default 5% customer share.
-  // The backend catalog calculation remains authoritative at order creation.
-  const [customerCommissionRate, setCustomerCommissionRate] = useState(0.05);
+  // Customer percentage commission is disabled in the current model.
+  // The ₹1/kg contribution is included inside the delivery charge instead.
+  const [customerCommissionRate, setCustomerCommissionRate] = useState(0);
   const displayTotal = useMemo(
     () => displayBaseTotal * (1 + customerCommissionRate),
     [displayBaseTotal, customerCommissionRate]
@@ -629,8 +632,8 @@ export default function CheckoutPage() {
   };
 
   const deliveryFeeValue = deliveryQuote?.fee ?? 0;
-  // Customer commission is embedded in the server-priced product unit price.
-  // Do not add a separate platform fee at checkout.
+  // No customer percentage commission or separate platform fee is charged.
+  // The ₹1/kg customer contribution is already included in deliveryQuote.fee.
   const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
@@ -1367,10 +1370,12 @@ if (!cartHydrated) {
               {deliveryQuote && (
                 <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
                   <div>
-                    <p className="text-xs text-slate-500">Delivery fee</p>
+                    <p className="text-xs text-slate-500">Delivery charge</p>
                     <p className="mt-1 text-sm font-bold text-slate-900">
                       {deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "FREE" : formatPrice(deliveryQuote.fee)}
                     </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Includes ₹1/kg contribution
                   </div>
                   <div className="sm:border-l sm:border-slate-200 sm:pl-4">
                     <p className="text-xs text-slate-500">Distance from farmer</p>
