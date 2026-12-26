@@ -408,9 +408,10 @@ class OrderService:
             if fulfillment_method == FulfillmentMethod.WAREHOUSE.value:
                 # Select the nearest suitable warehouse from the farm location.
                 origin = await _resolve_tracking_origin({
-                    "farmerId": farmer_id,
+                    "farmerId": product_farmer_id,
                     "items": [{
                         "productId": str(item.productId),
+                        "farmerId": product_farmer_id,
                         "farmAddress": product.get("farmAddress") or "",
                         "farmCity": product.get("farmCity") or "",
                         "farmState": product.get("farmState") or "",
