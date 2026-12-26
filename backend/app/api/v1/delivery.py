@@ -576,53 +576,85 @@ async def delivery_fee_estimate(
         except Exception:
             destination = None
 
-    farmer_id = None
+    farmer_groups: Dict[str, Dict[str, Any]] = {}
     weight_kg = 0.0
-    order_amount = None
-    product_ids = []
+    order_amount = 0.0
+    has_price = False
     for item in request.items:
         try:
             product = await product_repository.get_by_id(item.productId)
         except Exception:
             product = None
         if not product:
-            continue
-        farmer_id = farmer_id or product.get("farmerId")
-        product_ids.append(item.productId)
-        qty = float(item.quantity or 0)
-        weight_kg += qty
+            raise HTTPException(status_code=400, detail=f"Product {item.productId} is unavailable for delivery estimation.")
+        farmer_id = str(product.get("farmerId") or "")
+        if not farmer_id:
+            raise HTTPException(status_code=400, detail=f"Product {item.productId} has no verified farmer origin.")
+        group = farmer_groups.setdefault(farmer_id, {"farmerId": farmer_id, "productIds": [], "weightKg": 0.0})
+        group["productIds"].append(item.productId)
+        quantity = max(0.0, float(item.quantity or 0))
+        group["weightKg"] += quantity
+        weight_kg += quantity
         price = product.get("price") or product.get("salePrice") or product.get("pricePerKg")
         if price is not None:
-            order_amount = (order_amount or 0.0) + float(price) * qty
+            order_amount += float(price) * quantity
+            has_price = True
 
     if request.orderAmount is not None:
         order_amount = float(request.orderAmount)
-
-    origin = None
-    if farmer_id or product_ids:
-        try:
-            origin = await _resolve_tracking_origin({
-                "farmerId": farmer_id,
-                "items": [{"productId": pid} for pid in product_ids],
-            })
-        except Exception:
-            origin = None
+        has_price = True
 
     method = (request.method or "farmer").lower()
     if method not in ("farmer", "partner", "pickup", "bulk"):
         method = "farmer"
 
-    quote = await delivery_fee_service.calculate_delivery_fee(
-        from_location=origin,
-        to_location=destination,
-        weight_kg=weight_kg,
-        method=method,
-        order_amount=order_amount,
-    )
+    route_legs = []
+    for farmer_id, group in sorted(farmer_groups.items()):
+        origin = await _resolve_tracking_origin({
+            "farmerId": farmer_id,
+            "items": [{"productId": pid} for pid in group["productIds"]],
+        })
+        quote_leg = await delivery_fee_service.calculate_delivery_fee(
+            from_location=origin,
+            to_location=destination,
+            weight_kg=group["weightKg"],
+            method=method,
+            order_amount=(order_amount / max(1, len(farmer_groups))),
+        )
+        if not quote_leg.get("distanceAvailable") or quote_leg.get("distanceKm") is None:
+            raise HTTPException(
+                status_code=400,
+                detail="The delivery route for one or more farmers could not be verified. Please check the farm and delivery addresses.",
+            )
+        route_legs.append({
+            "farmerId": farmer_id,
+            "distanceKm": quote_leg["distanceKm"],
+            "weightKg": quote_leg["weightKg"],
+            "baseFee": quote_leg["baseFee"],
+            "distanceFee": quote_leg["distanceFee"],
+            "weightFee": quote_leg["weightFee"],
+            "minimumApplied": quote_leg["minimumApplied"],
+            "fee": quote_leg["fee"],
+        })
+
+    quote = {
+        "method": method,
+        "distanceKm": round(sum(float(leg["distanceKm"]) for leg in route_legs), 2),
+        "weightKg": round(weight_kg, 2),
+        "baseFee": round(sum(float(leg["baseFee"]) for leg in route_legs), 2),
+        "distanceFee": round(sum(float(leg["distanceFee"]) for leg in route_legs), 2),
+        "weightFee": round(sum(float(leg["weightFee"]) for leg in route_legs), 2),
+        "minimumApplied": any(leg["minimumApplied"] for leg in route_legs),
+        "fee": round(sum(float(leg["fee"]) for leg in route_legs), 2),
+        "freeDelivery": False,
+        "subsidy": 0.0,
+        "distanceAvailable": bool(route_legs),
+        "routeLegs": route_legs,
+    }
     from app.services.financial_rules_service import load_financial_rules
     financial_rules = await load_financial_rules()
     customer_product_total = round(
-        float(order_amount or 0) * (1 + float(financial_rules["customerCommissionRate"])), 2
+        float(order_amount or 0), 2
     )
     return {
         "success": True,
@@ -641,6 +673,7 @@ async def delivery_fee_estimate(
             "freeDelivery": quote["freeDelivery"],
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
+            "routeLegs": quote["routeLegs"],
             **(await get_delivery_service_availability(destination=destination)),
             **estimate_fastest_eligibility(distance_km=quote.get("distanceKm")),
         },
