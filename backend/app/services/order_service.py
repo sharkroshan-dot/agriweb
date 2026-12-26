@@ -17,7 +17,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.inventory_service import inventory_service, broadcast_stock_update, InventoryService
 from app.core.config import settings
-from app.services.financial_rules_service import load_financial_rules, calculate_product_pricing, calculate_delivery_charge_allocation
+from app.services.financial_rules_service import load_financial_rules, calculate_product_pricing, calculate_delivery_charge_allocation, quantity_to_kg
 from app.repositories.reservation_repository import reservation_repository
 from app.repositories.base_repository import BaseRepository
 from app.services.delivery_availability_service import get_delivery_service_availability, estimate_fastest_eligibility
@@ -330,6 +330,7 @@ class OrderService:
             fulfillment_method = None
         order_farmer_ids = set()
         farmer_financial_totals = {}
+        customer_weight_kg = 0.0
         is_bulk_order = False
         bulk_discount_applied = 0
         financial_rules = await load_financial_rules()
@@ -393,6 +394,9 @@ class OrderService:
                     )
             
             product_farmer_id = str(product["farmerId"])
+            customer_weight_kg += quantity_to_kg(
+                item.quantity, stock_unit, product
+            )
             order_farmer_ids.add(product_farmer_id)
             # Keep the first farmer in the legacy scalar field for older pages;
             # each line and the financial allocation ledger retain its owner.
@@ -680,7 +684,7 @@ class OrderService:
         delivery_details = None
         if not is_pickup:
             from app.services.delivery_fee_service import delivery_fee_service
-            weight_kg = float(sum(it.get("quantity", 0) or 0 for it in items_data))
+            weight_kg = round(customer_weight_kg, 3)
             delivery_method = "partner" if fulfillment_method == FulfillmentMethod.WAREHOUSE.value else "farmer"
             # Every farmer origin is priced as a separate collection leg. This
             # supports mixed-farmer baskets without pretending one farm's route
