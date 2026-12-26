@@ -17,6 +17,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.inventory_service import inventory_service, broadcast_stock_update, InventoryService
 from app.core.config import settings
+from app.services.financial_rules_service import load_financial_rules, calculate_product_pricing
 from app.repositories.reservation_repository import reservation_repository
 from app.repositories.base_repository import BaseRepository
 from app.services.delivery_availability_service import get_delivery_service_availability, estimate_fastest_eligibility
@@ -330,6 +331,10 @@ class OrderService:
         order_farmer_ids = set()
         is_bulk_order = False
         bulk_discount_applied = 0
+        financial_rules = await load_financial_rules()
+        customer_commission_total = 0.0
+        farmer_commission_total = 0.0
+        farmer_base_subtotal = 0.0
         farm_address = None
         pickup_instructions = None
         
@@ -472,16 +477,31 @@ class OrderService:
                 # as the authoritative figure so pricing can never drift.
                 effective_unit_price = base_unit_price
             
-            item_total = effective_unit_price * item.quantity
+            pricing = calculate_product_pricing(
+                base_unit_price=effective_unit_price,
+                quantity=item.quantity,
+                customer_rate=financial_rules["customerCommissionRate"],
+                farmer_rate=financial_rules["farmerCommissionRate"],
+            )
+            item_total = pricing["customerProductTotal"]
             subtotal += item_total
-            
+            customer_commission_total += pricing["customerCommissionAmount"]
+            farmer_commission_total += pricing["farmerCommissionAmount"]
+            farmer_base_subtotal += round(effective_unit_price * item.quantity, 2)
+
             items_data.append({
                 "productId": ObjectId(item.productId),
                 "variantId": ObjectId(item.variantId) if item.variantId else None,
                 "productName": product["name"],
                 "productImage": next((url for url in (product.get("images") or []) if isinstance(url, str) and url.strip()), None) or product.get("image") or product.get("imageUrl"),
                 "quantity": item.quantity,
-                "unitPrice": effective_unit_price,
+                "unitPrice": pricing["unitPrice"],
+                "farmerBaseUnitPrice": pricing["baseUnitPrice"],
+                "customerCommissionRate": pricing["customerCommissionRate"],
+                "farmerCommissionRate": pricing["farmerCommissionRate"],
+                "customerCommissionPerUnit": pricing["customerCommissionPerUnit"],
+                "farmerCommissionPerUnit": pricing["farmerCommissionPerUnit"],
+                "farmerCommissionAmount": pricing["farmerCommissionAmount"],
                 "batchId": str(product.get("batchId")) if product.get("batchId") else None,
                 "harvestedAt": product.get("harvestedAt"),
                 "harvestDate": product.get("harvestDate"),
@@ -492,6 +512,7 @@ class OrderService:
                 "shelfLifeDays": product.get("shelfLifeDays"),
                 "masterCropId": str(product.get("masterCropId")) if product.get("masterCropId") else None,
                 "originalUnitPrice": base_unit_price,
+                "baseLineTotal": round(effective_unit_price * item.quantity, 2),
                 "totalPrice": item_total,
                 "attributes": product.get("attributes", {}),
                 "pickupAvailable": product.get("pickupAvailable", False),
@@ -684,9 +705,11 @@ class OrderService:
             total_amount = subtotal - discount
             platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
         else:
-            platform_fee = subtotal * 0.05
-            total_amount = subtotal + delivery_charge + platform_fee - discount
-            platform_commission = platform_fee
+            # Customer commission is already embedded in each catalog-derived
+            # product selling price. Never add a second checkout platform fee.
+            platform_fee = 0.0
+            total_amount = subtotal + delivery_charge - discount
+            platform_commission = round(customer_commission_total + farmer_commission_total, 2)
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
@@ -761,9 +784,23 @@ class OrderService:
             "fulfillmentRouteSelected": False,
             "items": items_data,
             "subtotal": subtotal,
+            "farmerBaseSubtotal": round(farmer_base_subtotal, 2),
+            "customerCommissionAmount": round(customer_commission_total, 2),
+            "farmerCommissionAmount": round(farmer_commission_total, 2),
+            "grossPlatformCommission": round(customer_commission_total + farmer_commission_total, 2),
+            "financialRateSnapshot": {
+                "rateVersion": financial_rules["rateVersion"],
+                "customerCommissionRate": financial_rules["customerCommissionRate"],
+                "farmerCommissionRate": financial_rules["farmerCommissionRate"],
+                "platformSubsidyEnabled": False,
+                "capturedAt": datetime.utcnow(),
+            },
+            "farmerAgreedLogisticsContribution": 0.0,
+            "farmerLogisticsContributionAgreed": False,
+            "deliveryFundingStatus": "awaiting_route_optimization",
             "deliveryCharge": delivery_charge,
-            "platformFee": platform_fee,
-            "platformCommission": platform_commission,
+            "platformFee": 0.0,
+            "platformCommission": round(customer_commission_total + farmer_commission_total, 2),
             "discount": discount,
             "couponDiscount": coupon_discount,
             "pointsRedeemed": redeem_points,
