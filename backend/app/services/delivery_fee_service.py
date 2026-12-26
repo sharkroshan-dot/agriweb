@@ -142,10 +142,8 @@ class DeliveryFeeService:
         method: "pickup" (always free), "farmer" (self-delivery rules),
                 "partner" (delivery-partner rules) or "bulk" (base + km + kg).
 
-        order_amount: optional basket subtotal used by the platform-funded free
-                delivery tier. If the tier is enabled and the amount qualifies,
-                the fee becomes 0 and the original fee is recorded as a subsidy
-                so it never disappears from the ledger.
+        order_amount: retained for API compatibility; legacy free-delivery
+                subsidy settings are ignored under the current settlement model.
         """
         method = (method or "farmer").lower()
         if method == "pickup":
@@ -234,19 +232,11 @@ class DeliveryFeeService:
             if max_fee > 0 and total > max_fee:
                 total = max_fee
 
-        # Platform-funded free delivery tier (farmer self-delivery / partner only).
+        # Platform subsidy is disabled in the current financial model.
+        # Legacy Admin free-delivery settings are intentionally ignored; a
+        # delivery must be funded by explicit customer/farmer contributions.
         free_delivery = False
         subsidy = 0.0
-        if method in ("farmer", "partner"):
-            free_min = _number(rules.get("freeDeliveryMinOrderAmount"), 0.0)
-            free_max_km = _number(rules.get("freeDeliveryMaxDistanceKm"), 5.0)
-            qualifies_amount = free_min > 0 and order_amount is not None and float(order_amount) >= free_min
-            qualifies_distance = distance_km is None or distance_km <= free_max_km
-            if qualifies_amount and qualifies_distance:
-                free_delivery = True
-                subsidy = round(total, 2)
-                total = 0.0
-                minimum_applied = False
 
         return {
             "method": method,
