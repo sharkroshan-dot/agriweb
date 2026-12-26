@@ -33,13 +33,10 @@ def _apply_customer_price(product: dict) -> dict:
         farmer_price = float(product.get("price") or 0)
     except (TypeError, ValueError):
         farmer_price = 0.0
-    product["farmerPrice"] = farmer_price
     product["price"] = round(farmer_price + contribution_per_unit, 2)
     if product.get("bulkPrice") is not None:
         try:
-            farmer_bulk_price = float(product.get("bulkPrice") or 0)
-            product["farmerBulkPrice"] = farmer_bulk_price
-            product["bulkPrice"] = round(farmer_bulk_price + contribution_per_unit, 2)
+            product["bulkPrice"] = round(float(product.get("bulkPrice") or 0) + contribution_per_unit, 2)
         except (TypeError, ValueError):
             pass
     return product
