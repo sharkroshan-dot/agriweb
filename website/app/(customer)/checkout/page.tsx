@@ -26,6 +26,8 @@ type DeliveryQuote = {
   weightFee: number;
   minimumApplied: boolean;
   fee: number;
+  routeType?: "same_district" | "inter_district" | string | null;
+  pricingBand?: string | null;
   freeDelivery?: boolean;
   subsidy?: number;
   distanceAvailable?: boolean;
@@ -1359,26 +1361,35 @@ if (!cartHydrated) {
               ) : null}
 
               {deliveryQuote && (
-                <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
-                  <div>
-                    <p className="text-xs text-slate-500">Delivery fee</p>
-                    <p className="mt-1 text-sm font-bold text-slate-900">
-                      {deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "FREE" : formatPrice(deliveryQuote.fee)}
-                    </p>
+                deliveryQuote.routeType === "same_district" &&
+                (deliveryQuote.pricingBand === "nearby_0_5_km" || deliveryQuote.pricingBand === "nearby_5_15_km") ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+                    <p className="text-sm font-semibold text-emerald-900">Minimum order value: ₹75</p>
                   </div>
-                  <div className="sm:border-l sm:border-slate-200 sm:pl-4">
-                    <p className="text-xs text-slate-500">Distance from farmer</p>
-                    <p className="mt-1 text-sm font-bold text-slate-900">
-                      {deliveryQuote.distanceKm > 0 ? `${deliveryQuote.distanceKm.toFixed(1)} km` : "Calculated by service"}
-                    </p>
+                ) : (
+                  <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
+                    <div>
+                      <p className="text-xs text-slate-500">
+                        {deliveryQuote.routeType === "inter_district" ? "Inter-district delivery charge" : "Same-district delivery charge"}
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-slate-900">
+                        {deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "FREE" : formatPrice(deliveryQuote.fee)}
+                      </p>
+                    </div>
+                    <div className="sm:border-l sm:border-slate-200 sm:pl-4">
+                      <p className="text-xs text-slate-500">Distance from farmer</p>
+                      <p className="mt-1 text-sm font-bold text-slate-900">
+                        {deliveryQuote.distanceKm > 0 ? `${deliveryQuote.distanceKm.toFixed(1)} km` : "Calculated by service"}
+                      </p>
+                    </div>
+                    <div className="sm:border-l sm:border-slate-200 sm:pl-4">
+                      <p className="text-xs text-slate-500">Delivery estimate</p>
+                      <p className="mt-1 text-sm font-bold text-slate-900">
+                        {fastestDeliveryAvailable ? `≤ ${deliveryQuote.estimatedDeliveryMinutes} min` : "Standard delivery"}
+                      </p>
+                    </div>
                   </div>
-                  <div className="sm:border-l sm:border-slate-200 sm:pl-4">
-                    <p className="text-xs text-slate-500">Delivery estimate</p>
-                    <p className="mt-1 text-sm font-bold text-slate-900">
-                      {fastestDeliveryAvailable ? `≤ ${deliveryQuote.estimatedDeliveryMinutes} min` : "Standard delivery"}
-                    </p>
-                  </div>
-                </div>
+                )
               )}
             </CardContent>
           </Card>
@@ -1859,18 +1870,21 @@ if (!cartHydrated) {
                     <span>−{formatPrice(agriPointsDiscount)}</span>
                   </div>
                 )}
-                <div className="flex justify-between text-sm">
-                  <span>Delivery</span>
-                  <span className="text-muted-foreground">
-                    {isEstimatingFee ? (
-                      "Calculating..."
-                    ) : deliveryQuote ? (
-                      deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "Free" : formatPrice(deliveryQuote.fee)
-                    ) : (
-                      "Select address"
-                    )}
-                  </span>
-                </div>
+                {!(deliveryQuote?.routeType === "same_district" &&
+                  (deliveryQuote?.pricingBand === "nearby_0_5_km" || deliveryQuote?.pricingBand === "nearby_5_15_km")) && (
+                  <div className="flex justify-between text-sm">
+                    <span>Delivery</span>
+                    <span className="text-muted-foreground">
+                      {isEstimatingFee ? (
+                        "Calculating..."
+                      ) : deliveryQuote ? (
+                        deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "Free" : formatPrice(deliveryQuote.fee)
+                      ) : (
+                        "Select address"
+                      )}
+                    </span>
+                  </div>
+                )}
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
                   <span>Estimated total</span>
                   <span>{formatPrice(estimatedTotal)}</span>
