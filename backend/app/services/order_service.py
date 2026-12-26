@@ -697,9 +697,12 @@ class OrderService:
             total_amount = subtotal - discount
             platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
         else:
-            platform_fee = subtotal * 0.05
-            total_amount = subtotal + delivery_charge + platform_fee - discount
-            platform_commission = platform_fee
+            # Customer's ₹1/kg contribution is already included in delivery_charge.
+            # The farmer's 5% commission is deducted from farmer settlement,
+            # not added as a separate customer checkout fee.
+            platform_fee = 0.0
+            total_amount = subtotal + delivery_charge - discount
+            platform_commission = round(subtotal * 0.05, 2)
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
