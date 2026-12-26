@@ -674,7 +674,7 @@ class OrderService:
                 or ""
             )
             def _district_key(value):
-                key = re.sub(r"\\s+district$", "", str(value or "").strip().lower())
+                key = re.sub(r"\s+district$", "", str(value or "").strip().lower())
                 key = re.sub(r"[^a-z0-9]", "", key)
                 aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
                 return aliases.get(key, key)
