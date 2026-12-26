@@ -1304,25 +1304,30 @@ class PaymentService:
             delivery_share = 0.0
             platform_share = round(commission, 2)
         else:
-            # Home delivery model: farmer/delivery/platform percentages of the
-            # amount collected.
-            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)  # % to farmer
-            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)  # % to delivery
-            platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)  # remainder to platform
+            if order.get("settlementModelVersion") == "daily-hub-v1":
+                # Farmer commission is calculated only against product value.
+                # Delivery collections remain in the platform operating pool;
+                # partner pay is a separate Local Hub daily-shift settlement.
+                product_value = round(float(order.get("subtotal") or 0), 2)
+                commission = round(float(order.get("farmerCommissionAmount") or order.get("platformCommission") or product_value * 0.05), 2)
+                farmer_share = round(max(product_value - commission, 0), 2)
+                delivery_share = 0.0
+                platform_share = round(max(float(amount or 0) - farmer_share, 0), 2)
+            else:
+                # Preserve legacy split behavior for historical orders.
+                farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+                delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)
+                platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)
 
-            # Optional delivery-fee split: when the admin has configured
-            # partnerDeliveryEarningRate, the partner's earning is derived from
-            # the actual delivery fee (rate x deliveryCharge) and the platform
-            # keeps the logistics remainder. Opt-in; unchanged by default.
-            if order.get("deliveryPartnerId"):
-                delivery_charge = float(order.get("deliveryCharge") or 0)
-                if delivery_charge > 0:
-                    from app.services.delivery_fee_service import get_partner_earning_rate
-                    rate = await get_partner_earning_rate()
-                    if rate is not None:
-                        partner_earning = round(delivery_charge * rate, 2)
-                        delivery_share = min(partner_earning, max(amount - farmer_share, 0))
-                        platform_share = round(amount - farmer_share - delivery_share, 2)
+                if order.get("deliveryPartnerId"):
+                    delivery_charge = float(order.get("deliveryCharge") or 0)
+                    if delivery_charge > 0:
+                        from app.services.delivery_fee_service import get_partner_earning_rate
+                        rate = await get_partner_earning_rate()
+                        if rate is not None:
+                            partner_earning = round(delivery_charge * rate, 2)
+                            delivery_share = min(partner_earning, max(amount - farmer_share, 0))
+                            platform_share = round(amount - farmer_share - delivery_share, 2)
         
         splits = [
             {
