@@ -17,7 +17,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.inventory_service import inventory_service, broadcast_stock_update, InventoryService
 from app.core.config import settings
-from app.services.financial_rules_service import load_financial_rules, calculate_product_pricing
+from app.services.financial_rules_service import load_financial_rules, calculate_product_pricing, calculate_delivery_charge_allocation
 from app.repositories.reservation_repository import reservation_repository
 from app.repositories.base_repository import BaseRepository
 from app.services.delivery_availability_service import get_delivery_service_availability, estimate_fastest_eligibility
@@ -711,7 +711,22 @@ class OrderService:
                     "fee": quote_leg["fee"],
                     "minimumApplied": quote_leg["minimumApplied"],
                 })
-            delivery_charge = round(sum(float(leg["fee"]) for leg in route_legs), 2)
+            route_delivery_cost = round(sum(float(leg["fee"]) for leg in route_legs), 2)
+            delivery_allocation = calculate_delivery_charge_allocation(
+                delivery_charge=route_delivery_cost,
+                weight_kg=weight_kg,
+                contribution_per_kg=financial_rules["customerContributionPerKg"],
+            )
+            # ₹1/kg is included inside the customer-facing delivery charge,
+            # never added as a separate checkout fee.
+            delivery_charge = round(
+                max(route_delivery_cost, delivery_allocation["customerWeightContribution"]), 2
+            )
+            delivery_allocation = calculate_delivery_charge_allocation(
+                delivery_charge=delivery_charge,
+                weight_kg=weight_kg,
+                contribution_per_kg=financial_rules["customerContributionPerKg"],
+            )
             quote = {
                 "method": delivery_method,
                 "distanceKm": round(sum(float(leg["distanceKm"]) for leg in route_legs), 2),
@@ -721,6 +736,10 @@ class OrderService:
                 "weightFee": round(sum(float(leg["weightFee"]) for leg in route_legs), 2),
                 "minimumApplied": any(leg["minimumApplied"] for leg in route_legs),
                 "fee": delivery_charge,
+                "routeDeliveryCost": route_delivery_cost,
+                "customerWeightContribution": delivery_allocation["customerWeightContribution"],
+                "transportFundingPool": delivery_allocation["transportFundingPool"],
+                "customerContributionPerKg": delivery_allocation["customerContributionPerKg"],
                 "freeDelivery": False,
                 "subsidy": 0.0,
                 "distanceAvailable": True,
@@ -750,6 +769,10 @@ class OrderService:
                 "weightFee": quote["weightFee"],
                 "minimumApplied": quote["minimumApplied"],
                 "fee": quote["fee"],
+                "routeDeliveryCost": quote["routeDeliveryCost"],
+                "customerWeightContribution": quote["customerWeightContribution"],
+                "transportFundingPool": quote["transportFundingPool"],
+                "customerContributionPerKg": quote["customerContributionPerKg"],
                 "freeDelivery": quote["freeDelivery"],
                 "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
@@ -863,6 +886,8 @@ class OrderService:
                 "rateVersion": financial_rules["rateVersion"],
                 "customerCommissionRate": financial_rules["customerCommissionRate"],
                 "farmerCommissionRate": financial_rules["farmerCommissionRate"],
+                "customerContributionPerKg": financial_rules["customerContributionPerKg"],
+                "dailyDeliveryPartnerPayment": financial_rules["dailyDeliveryPartnerPayment"],
                 "platformSubsidyEnabled": False,
                 "capturedAt": datetime.utcnow(),
             },
@@ -871,6 +896,10 @@ class OrderService:
             "deliveryFundingStatus": "funded",
             "deliveryFunding": delivery_funding,
             "deliveryCharge": delivery_charge,
+            "deliveryChargeAllocation": delivery_details.get("customerWeightContribution", 0.0) if delivery_details else 0.0,
+            "transportFundingPool": delivery_details.get("transportFundingPool", 0.0) if delivery_details else 0.0,
+            "customerWeightKg": weight_kg,
+            "customerContributionPerKg": financial_rules["customerContributionPerKg"],
             "platformFee": 0.0,
             "platformCommission": round(customer_commission_total + farmer_commission_total, 2),
             "discount": discount,
