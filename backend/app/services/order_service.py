@@ -653,11 +653,10 @@ class OrderService:
                 "items": items_data,
             })
             weight_kg = float(sum(it.get("quantity", 0) or 0 for it in items_data))
-            # Customer-facing delivery tariff is independent of the downstream
-            # delivery partner assignment. Local Hub pays delivery partners
-            # through daily settlements; do not charge the internal partner rate
-            # as a per-order customer delivery fee.
-            delivery_method = "farmer"
+            # The customer pays the published route-based delivery tariff.
+            # The ₹1/kg AgriConnect contribution is allocated inside this charge;
+            # the Local Hub separately pays the partner's daily shift settlement.
+            delivery_method = "partner"
             quote = await delivery_fee_service.calculate_delivery_fee(
                 from_location=origin,
                 to_location=(delivery_address or {}).get("location"),
