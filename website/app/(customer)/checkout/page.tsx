@@ -334,7 +334,7 @@ export default function CheckoutPage() {
       .post("/delivery/fee-estimate", {
         items: items.map((item) => ({ productId: item.id, quantity: item.quantity })),
         deliveryAddressId: estimatedDeliveryAddressId,
-        method: "farmer", // Customer delivery tariff; partner pay is settled separately by Local Hub.
+        method: "partner", // Customer delivery tariff uses the published route-based delivery rate.
         orderAmount: displayTotal,
       })
       .then((res) => {
