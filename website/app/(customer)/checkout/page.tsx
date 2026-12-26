@@ -1360,38 +1360,42 @@ if (!cartHydrated) {
                 </div>
               ) : null}
 
-              {deliveryQuote && (
-                (deliveryQuote.routeType === "same_district" &&
-                  (deliveryQuote.pricingBand === "nearby_0_5_km" || deliveryQuote.pricingBand === "nearby_5_15_km" ||
-                    (deliveryQuote.distanceAvailable === true && deliveryQuote.distanceKm <= 15))) ? (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                    <p className="text-sm font-semibold text-emerald-900">Minimum order value: ₹75</p>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+                <p className="text-base font-extrabold text-emerald-900">Minimum order value: ₹75</p>
+                <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹75 to place an order.</p>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <h3 className="text-sm font-bold text-slate-900">Same-district delivery charges</h3>
+                    <p className="mt-1 text-xs text-slate-500">Warehouse / Local Hub delivery</p>
                   </div>
-                ) : (
-                  <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
-                    <div>
-                      <p className="text-xs text-slate-500">
-                        {deliveryQuote.routeType === "inter_district" ? "Inter-district delivery charge" : "Same-district delivery charge"}
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-slate-900">
-                        {deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "FREE" : formatPrice(deliveryQuote.fee)}
-                      </p>
-                    </div>
-                    <div className="sm:border-l sm:border-slate-200 sm:pl-4">
-                      <p className="text-xs text-slate-500">Distance from farmer</p>
-                      <p className="mt-1 text-sm font-bold text-slate-900">
-                        {deliveryQuote.distanceKm > 0 ? `${deliveryQuote.distanceKm.toFixed(1)} km` : "Calculated by service"}
-                      </p>
-                    </div>
-                    <div className="sm:border-l sm:border-slate-200 sm:pl-4">
-                      <p className="text-xs text-slate-500">Delivery estimate</p>
-                      <p className="mt-1 text-sm font-bold text-slate-900">
-                        {fastestDeliveryAvailable ? `≤ ${deliveryQuote.estimatedDeliveryMinutes} min` : "Standard delivery"}
-                      </p>
+                  <div className="p-4">
+                    <div className="grid grid-cols-[1fr_auto] gap-y-3 text-sm">
+                      <span className="text-slate-600">₹75–₹199</span><span className="font-semibold text-slate-900">₹35</span>
+                      <span className="text-slate-600">₹200–₹499</span><span className="font-semibold text-slate-900">₹30</span>
+                      <span className="text-slate-600">₹500–₹999</span><span className="font-semibold text-slate-900">₹25</span>
+                      <span className="text-slate-600">₹1,000 and above</span><span className="font-semibold text-slate-900">₹20</span>
                     </div>
                   </div>
-                )
-              )}
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <h3 className="text-sm font-bold text-slate-900">Inter-district delivery charges</h3>
+                    <p className="mt-1 text-xs text-slate-500">Warehouse transfer delivery</p>
+                  </div>
+                  <div className="p-4">
+                    <div className="grid grid-cols-[1fr_auto] gap-y-3 text-sm">
+                      <span className="text-slate-600">₹75–₹199</span><span className="font-semibold text-slate-900">₹40</span>
+                      <span className="text-slate-600">₹200–₹499</span><span className="font-semibold text-slate-900">₹35</span>
+                      <span className="text-slate-600">₹500–₹999</span><span className="font-semibold text-slate-900">₹30</span>
+                      <span className="text-slate-600">₹1,000 and above</span><span className="font-semibold text-slate-900">₹25</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </CardContent>
           </Card>
 
