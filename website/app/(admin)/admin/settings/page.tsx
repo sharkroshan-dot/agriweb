@@ -24,6 +24,25 @@ const emptyFees = {
   customerCommissionRate: 5,
   farmerCommissionRate: 5,
   financialRateVersion: 1,
+  platformSubsidyEnabled: false,
+  customerDeliveryContribution: 0,
+  farmerDeliveryContribution: 0,
+  deliveryBaseRouteAmount: 100,
+  transportBaseRouteAmount: 300,
+  petrolPricePerLitre: 100,
+  dieselPricePerLitre: 92,
+  evPricePerKwh: 8,
+  bikeMileageKmPerUnit: 40,
+  carMileageKmPerUnit: 15,
+  vanMileageKmPerUnit: 10,
+  truckMileageKmPerUnit: 5,
+  weightHandlingSlabs: [
+    { upToKg: 5, amount: 10 },
+    { upToKg: 20, amount: 20 },
+    { upToKg: 50, amount: 35 },
+    { upToKg: 100, amount: 50 },
+    { upToKg: 500, amount: 100 },
+  ],
   minimumOrderValue: 99,
   codEnabled: true,
   farmerBaseFee: 10,
@@ -260,8 +279,36 @@ export default function AdminSettingsPage() {
                 </div>
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                Delivery fee = base + distance (per km), floored at the minimum. Free delivery kicks in above the order amount within the max distance (subsidy is tracked). Bulk = base + per km + per kg. Overrides apply platform-wide.
+                Delivery fee uses the verified route estimate. Free-delivery subsidy is disabled. Route-provider compensation is configured separately using base route + verified fuel + weight handling.
               </p>
+            </div>
+            <div className="rounded-lg border bg-muted/30 p-3 space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Route payout configuration</p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                {([
+                  ["Delivery partner base route (₹)", "deliveryBaseRouteAmount"],
+                  ["Transport provider base route (₹)", "transportBaseRouteAmount"],
+                  ["Petrol price / litre (₹)", "petrolPricePerLitre"],
+                  ["Diesel price / litre (₹)", "dieselPricePerLitre"],
+                  ["EV charging price / kWh (₹)", "evPricePerKwh"],
+                  ["Bike mileage (km / litre)", "bikeMileageKmPerUnit"],
+                  ["Car mileage (km / litre)", "carMileageKmPerUnit"],
+                  ["Van mileage (km / litre)", "vanMileageKmPerUnit"],
+                  ["Truck mileage (km / litre)", "truckMileageKmPerUnit"],
+                  ["Customer delivery contribution (₹)", "customerDeliveryContribution"],
+                  ["Farmer agreed delivery contribution default (₹)", "farmerDeliveryContribution"],
+                ] as const).map(([label, key]) => (
+                  <div key={key} className="space-y-2">
+                    <label className="text-sm font-medium leading-none">{label}</label>
+                    <Input type="number" min="0" step="0.5" value={Number((fees as any)[key] ?? 0)} onChange={(event) => setFees({ ...fees, [key]: Number(event.target.value) })} />
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">Fuel reimbursement is calculated once per verified route/trip. Farmer contributions are only charged where explicit agreement is recorded. The platform subsidy is always ₹0.</p>
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <span className="text-sm font-medium">Platform-funded delivery subsidy</span>
+                <span className="text-sm font-semibold text-muted-foreground">Disabled · ₹0</span>
+              </div>
             </div>
             <div className="flex items-center justify-between rounded-lg border p-3">
               <span className="text-sm font-medium">Use road distance (OSRM)</span>
