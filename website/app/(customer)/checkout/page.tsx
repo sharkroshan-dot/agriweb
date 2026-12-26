@@ -100,7 +100,7 @@ export default function CheckoutPage() {
     () => items.reduce((sum, i) => sum + i.price * i.quantity, 0),
     [items]
   );
-  const minimumOrderAmount = 75;
+  const minimumOrderAmount = 60;
   const minimumEligibleSubtotal = useMemo(
     () => items.reduce((sum, i) => sum + (i.originalPrice ?? Math.max(0, i.price - (["kg", "kilogram", "kilograms"].includes(String(i.unit || "").trim().toLowerCase()) ? 1 : 0))) * i.quantity, 0),
     [items]
@@ -641,7 +641,7 @@ export default function CheckoutPage() {
 
   const handlePlaceOrder = async () => {
     if (displayTotal < minimumOrderAmount) {
-      toast.error(`Minimum product purchase is ₹75. Add ₹${minimumOrderShortfall.toFixed(2)} more to continue.`);
+      toast.error(`Minimum product purchase is ₹60. Add ₹${minimumOrderShortfall.toFixed(2)} more to continue.`);
       return;
     }
     const addressId = selectedAddressId || defaultAddress?.id;
@@ -1389,8 +1389,8 @@ if (!cartHydrated) {
               )}
 
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                <p className="text-base font-extrabold text-emerald-900">Minimum order value: ₹75</p>
-                <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹75 to place an order.</p>
+                <p className="text-base font-extrabold text-emerald-900">Minimum order value: ₹60</p>
+                <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹60 to place an order.</p>
               </div>
 
               {deliveryQuote && (() => {
@@ -1409,8 +1409,8 @@ if (!cartHydrated) {
                   ? "Warehouse transfer delivery"
                   : "Warehouse / Local Hub delivery";
                 const rows = isInterDistrict
-                  ? [["₹75–₹199", "₹40"], ["₹200–₹499", "₹35"], ["₹500–₹999", "₹30"], ["₹1,000 and above", "₹25"]]
-                  : [["₹75–₹199", "₹35"], ["₹200–₹499", "₹30"], ["₹500–₹999", "₹25"], ["₹1,000 and above", "₹20"]];
+                  ? [["₹60–₹199", "₹40"], ["₹200–₹499", "₹35"], ["₹500–₹999", "₹30"], ["₹1,000 and above", "₹25"]]
+                  : [["₹60–₹199", "₹35"], ["₹200–₹499", "₹30"], ["₹500–₹999", "₹25"], ["₹1,000 and above", "₹20"]];
 
                 return (
                   <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
