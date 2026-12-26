@@ -1393,10 +1393,10 @@ if (!cartHydrated) {
                     <div className="p-4">
                       <div className="grid grid-cols-[1fr_auto] gap-y-3 text-sm">
                         {rows.map(([range, charge]) => (
-                          <React.Fragment key={range}>
+                          <div key={range} className="contents">
                             <span className="text-slate-600">{range}</span>
                             <span className="font-semibold text-slate-900">{charge}</span>
-                          </React.Fragment>
+                          </div>
                         ))}
                       </div>
                     </div>
