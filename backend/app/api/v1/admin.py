@@ -684,4 +684,12 @@ async def admin_update_collection_transport_expense(
             metadata={"hubId": str(row.get("hubId")), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip()},
         )
     updated = await collection.find_one({"_id": row["_id"]})
-    return {"success": True, "data": _finance_row(updated), "message": f"Farm collection transport expense marked {status}"}
+    safe_updated = dict(updated or {})
+    if safe_updated.get("_id") is not None:
+        safe_updated["id"] = str(safe_updated.pop("_id"))
+    for key, value in list(safe_updated.items()):
+        if isinstance(value, ObjectId):
+            safe_updated[key] = str(value)
+        elif isinstance(value, datetime):
+            safe_updated[key] = value.isoformat()
+    return {"success": True, "data": safe_updated, "message": f"Farm collection transport expense marked {status}"}
