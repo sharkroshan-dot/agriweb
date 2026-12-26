@@ -1360,6 +1360,34 @@ if (!cartHydrated) {
                 </div>
               ) : null}
 
+              {deliveryQuote && !(
+                deliveryQuote.routeType === "same_district" &&
+                (deliveryQuote.pricingBand === "nearby_0_5_km" ||
+                  deliveryQuote.pricingBand === "nearby_5_15_km" ||
+                  (deliveryQuote.distanceAvailable === true && deliveryQuote.distanceKm <= 15))
+              ) && (
+                <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
+                  <div>
+                    <p className="text-xs text-slate-500">Delivery fee</p>
+                    <p className="mt-1 text-sm font-bold text-slate-900">
+                      {deliveryQuote.freeDelivery && deliveryQuote.fee === 0 ? "FREE" : formatPrice(deliveryQuote.fee)}
+                    </p>
+                  </div>
+                  <div className="sm:border-l sm:border-slate-200 sm:pl-4">
+                    <p className="text-xs text-slate-500">Distance from farmer</p>
+                    <p className="mt-1 text-sm font-bold text-slate-900">
+                      {deliveryQuote.distanceKm > 0 ? `${deliveryQuote.distanceKm.toFixed(1)} km` : "Calculated by service"}
+                    </p>
+                  </div>
+                  <div className="sm:border-l sm:border-slate-200 sm:pl-4">
+                    <p className="text-xs text-slate-500">Delivery estimate</p>
+                    <p className="mt-1 text-sm font-bold text-slate-900">
+                      {fastestDeliveryAvailable ? `≤ ${deliveryQuote.estimatedDeliveryMinutes} min` : "Standard delivery"}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
                 <p className="text-base font-extrabold text-emerald-900">Minimum order value: ₹75</p>
                 <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹75 to place an order.</p>
