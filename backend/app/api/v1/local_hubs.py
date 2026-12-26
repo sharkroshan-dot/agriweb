@@ -902,6 +902,12 @@ async def pay_hub_delivery_settlement(settlement_id: str, current_user: dict = D
     if not claim.modified_count:
         raise HTTPException(status_code=409, detail="Another user is already processing this settlement")
     try:
+        from app.repositories.wallet_repository import wallet_transaction_repository
+        prior_credit = await wallet_transaction_repository.get_by_reference_id(settlement_id, "hub_daily_partner_settlement")
+        if prior_credit:
+            await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "paid", "paidAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}})
+            updated = await collection.find_one({"_id": settlement["_id"]})
+            return {"success": True, "data": _finance_safe(updated), "message": "Previously recorded wallet credit reconciled; no duplicate payment was made"}
         from app.services.payment_service import PaymentService
         credited = await PaymentService._credit_wallet(
             str(settlement["partnerUserId"]),
