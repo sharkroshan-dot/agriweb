@@ -83,7 +83,7 @@ class RoutePayoutService:
         )
         provider_user_id = str(payload.get("providerUserId") or "").strip() or None
         if provider_type == "delivery":
-            partner_profile = await BaseRepository("delivery_partners").get_by_id(provider_id)
+            partner_profile = await BaseRepository("delivery_profiles").get_by_id(provider_id)
             if not partner_profile:
                 raise RoutePayoutError("Delivery partner profile was not found.")
             provider_user_id = str(partner_profile.get("userId") or provider_user_id or "")
