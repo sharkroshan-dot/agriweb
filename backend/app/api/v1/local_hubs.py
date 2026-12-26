@@ -820,8 +820,11 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
         "name": f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Delivery partner",
         "phone": user.get("phone") or "",
     } for user in partner_users]
+    hub_record = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
+    parent_warehouse_id = (hub_record or {}).get("parentWarehouseId")
+    warehouse_refs = [parent_warehouse_id, str(parent_warehouse_id)] if parent_warehouse_id else [ObjectId(hub_id), hub_id]
     collection_jobs = await MongoDB.get_collection("warehouse_collections").find({
-        "warehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "warehouseId": {"$in": warehouse_refs},
         "status": "arrived_warehouse",
         "deletedAt": None,
         "farmerId": {"$ne": None},
