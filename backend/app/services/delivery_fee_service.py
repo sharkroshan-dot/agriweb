@@ -204,11 +204,11 @@ class DeliveryFeeService:
                 chargeable_distance = True
         elif distance_km is not None:
             if method == "farmer":
-                free_radius = _number(method_rules.get("freeRadiusKm"), 5.0)
-                if distance_km > free_radius:
-                    base_fee = _number(method_rules.get("baseFee"), 10.0)
-                    distance_fee = (distance_km - free_radius) * _number(method_rules.get("perKmRate"), 4.0)
-                    chargeable_distance = True
+                # The new no-subsidy policy has no free-radius delivery tier.
+                # Every route carries a base and route-distance charge.
+                base_fee = _number(method_rules.get("baseFee"), 10.0)
+                distance_fee = distance_km * _number(method_rules.get("perKmRate"), 4.0)
+                chargeable_distance = True
             else:
                 base_fee = _number(method_rules.get("baseFee"), 15.0)
                 distance_fee = distance_km * _number(method_rules.get("perKmRate"), 5.0)
