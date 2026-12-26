@@ -653,11 +653,11 @@ class OrderService:
                 "items": items_data,
             })
             weight_kg = float(sum(it.get("quantity", 0) or 0 for it in items_data))
-            # Customer checkout no longer submits a legacy deliveryMethod field.
-            # Delivery Partner is a downstream transport option, not a third
-            # fulfillment route. Use the selected fulfillment route only to
-            # determine the initial delivery-fee schedule.
-            delivery_method = "partner" if fulfillment_method == FulfillmentMethod.WAREHOUSE.value else "farmer"
+            # Customer-facing delivery tariff is independent of the downstream
+            # delivery partner assignment. Local Hub pays delivery partners
+            # through daily settlements; do not charge the internal partner rate
+            # as a per-order customer delivery fee.
+            delivery_method = "farmer"
             quote = await delivery_fee_service.calculate_delivery_fee(
                 from_location=origin,
                 to_location=(delivery_address or {}).get("location"),
