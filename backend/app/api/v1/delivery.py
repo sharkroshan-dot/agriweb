@@ -620,7 +620,7 @@ async def delivery_fee_estimate(
             farmer_profile = None
     farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip().casefold()
     customer_district = str((address or {}).get("district") or (address or {}).get("city") or "").strip().casefold()
-    normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\\s+district$", "", value))
+    normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\s+district$", "", value))
     route_type = "same_district" if farm_district and customer_district and normalize_district(farm_district) == normalize_district(customer_district) else "inter_district" if farm_district and customer_district else None
     quote = await delivery_fee_service.calculate_delivery_fee(
         from_location=origin,
