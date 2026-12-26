@@ -1123,11 +1123,6 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     settlements = MongoDB.get_collection("hub_daily_partner_settlements")
     hub_filter = {"hubId": ObjectId(hub_id), "deletedAt": None}
     partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
-    expense_collection = MongoDB.get_collection("hub_transport_expenses")
-    expense_rows = await expense_collection.find({"warehouseId": {"$in": warehouse_refs}, "deletedAt": None}).sort("createdAt", -1).to_list(length=300)
-    farmer_ids = list({row.get("farmerId") for row in expense_rows if row.get("farmerId")})
-    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=300) if farmer_ids else []
-    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
     partner_users = await MongoDB.get_collection("users").find({"role": "delivery", "deletedAt": None}).sort("firstName", 1).to_list(length=500)
     partner_options = [{
         "id": str(user["_id"]),
@@ -1137,6 +1132,11 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     hub_record = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
     parent_warehouse_id = (hub_record or {}).get("parentWarehouseId")
     warehouse_refs = [parent_warehouse_id, str(parent_warehouse_id)] if parent_warehouse_id else [ObjectId(hub_id), hub_id]
+    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+    expense_rows = await expense_collection.find({"warehouseId": {"$in": warehouse_refs}, "deletedAt": None}).sort("createdAt", -1).to_list(length=300)
+    farmer_ids = list({row.get("farmerId") for row in expense_rows if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=300) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
     collection_jobs = await MongoDB.get_collection("warehouse_collections").find({
         "warehouseId": {"$in": warehouse_refs},
         "status": "arrived_warehouse",
