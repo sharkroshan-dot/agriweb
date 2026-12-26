@@ -201,9 +201,9 @@ export default function ProductDetailPage() {
   const effectivePrice = useMemo(() => {
     const contributesPerKg = ["kg", "kilogram", "kilograms"].includes(String(unit || "").trim().toLowerCase());
     const contribution = contributesPerKg ? 1 : 0;
-    const basePrice = Number(product.farmerPrice ?? (Number(product.price || 0) - contribution));
+    const basePrice = Number(product.price || 0) - contribution;
     const minBulk = product.minBulkQty || 0;
-    const bulkPx = Number(product.farmerBulkPrice ?? (Number(product.bulkPrice || 0) - contribution));
+    const bulkPx = Number(product.bulkPrice || 0) - contribution;
     const bulkPct = product.bulkDiscountPercent || 0;
     if (minBulk > 0 && quantity >= minBulk) {
       if (bulkPx > 0) return bulkPx + contribution;
