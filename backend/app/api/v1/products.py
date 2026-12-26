@@ -25,6 +25,23 @@ harvest_preorder_repo = BaseRepository("harvest_preorders")
 batch_repo = BaseRepository("batches")
 quality_inspection_repo = BaseRepository("quality_inspections")
 
+def _apply_customer_price(product: dict) -> dict:
+    """Expose an inclusive customer price while leaving stored farmer prices unchanged."""
+    unit = str(product.get("unit") or "kg").strip().lower()
+    contribution_per_unit = 1.0 if unit in ("kg", "kilogram", "kilograms") else 0.0
+    try:
+        farmer_price = float(product.get("price") or 0)
+    except (TypeError, ValueError):
+        farmer_price = 0.0
+    product["price"] = round(farmer_price + contribution_per_unit, 2)
+    if product.get("bulkPrice") is not None:
+        try:
+            product["bulkPrice"] = round(float(product.get("bulkPrice") or 0) + contribution_per_unit, 2)
+        except (TypeError, ValueError):
+            pass
+    return product
+
+
 def _serialize_product(product: dict) -> dict:
     product["id"] = str(product["_id"])
     product["_id"] = str(product["_id"])
@@ -511,6 +528,7 @@ async def search_products(
     # ObjectIds must be converted to strings for JSON serialization.
     for product in products:
         _serialize_product(product)
+        _apply_customer_price(product)
         await _attach_stock_availability(product)
 
     return {
@@ -534,6 +552,7 @@ async def get_featured_products(
     products = await ProductService.get_featured_products(limit)
     for product in products:
         _serialize_product(product)
+        _apply_customer_price(product)
         await _attach_stock_availability(product)
     return {
         "success": True,
@@ -558,6 +577,7 @@ async def get_product(
     
     product["id"] = str(product["_id"])
     product["farmerId"] = str(product["farmerId"])
+    _apply_customer_price(product)
     
     # Convert category _id to id
     if product.get("category"):
@@ -586,7 +606,7 @@ async def get_product_by_slug(
             detail="Product not found"
         )
     
-    return product
+    return _apply_customer_price(product)
 
 @router.put("/{product_id}", response_model=ProductResponse)
 async def update_product(
