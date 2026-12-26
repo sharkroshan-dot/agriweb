@@ -1301,11 +1301,19 @@ class PaymentService:
                 if order.get("farmerLogisticsContributionAgreed") else 0.0
             )
             delivery_charge = round(float(order.get("deliveryCharge") or 0), 2)
-            farmer_share = round(max(0.0, base_subtotal - farmer_commission - farmer_logistics), 2)
+            order_discount = round(float(order.get("discount") or 0), 2)
+            gross_commission = round(customer_commission + farmer_commission, 2)
+            # Allocate checkout discounts against gross platform commission
+            # first; any excess is deducted from farmer proceeds. This keeps
+            # every payment split equal to the amount actually collected.
+            commission_discount = min(order_discount, gross_commission)
+            net_platform_commission = round(gross_commission - commission_discount, 2)
+            excess_discount = round(max(0.0, order_discount - commission_discount), 2)
+            farmer_share = round(max(0.0, base_subtotal - farmer_commission - farmer_logistics - excess_discount), 2)
             delivery_share = round(delivery_charge + farmer_logistics, 2) if order.get("deliveryPartnerId") else 0.0
             # Until a provider is assigned, the delivery amount remains an
             # unsettled platform liability; it is not treated as platform profit.
-            platform_share = round(customer_commission + farmer_commission, 2)
+            platform_share = net_platform_commission
             unassigned_delivery_liability = round(delivery_charge + farmer_logistics - delivery_share, 2)
             splits = [
                 {"party": "farmer", "partyId": farmer_user_id, "amount": farmer_share,
