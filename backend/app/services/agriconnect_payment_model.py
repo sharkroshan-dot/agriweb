@@ -19,7 +19,18 @@ def money(value: Any) -> float:
 
 
 def chargeable_weight_kg(items: list) -> float:
-    return round(sum(money(item.get("quantity")) for item in (items or [])), 3)
+    """Count only quantities explicitly sold by weight in kilograms.
+
+    Older order/cart records without a unit retain the produce-market default
+    of kg; explicit piece, packet, bunch, litre, or other units are excluded.
+    """
+    kg_units = {"kg", "kgs", "kilogram", "kilograms"}
+    total = 0.0
+    for item in items or []:
+        unit = str(item.get("unit") or "kg").strip().lower()
+        if unit in kg_units:
+            total += money(item.get("quantity"))
+    return round(total, 3)
 
 
 def calculate_customer_platform_fee(items: list) -> float:
