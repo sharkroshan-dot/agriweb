@@ -350,6 +350,8 @@ if __name__ == "__main__":
 app.include_router(settlements.router, prefix="/api/v1/settlements", tags=["Settlements"])
 from app.api.v1 import local_hubs
 app.include_router(local_hubs.router, prefix="/api/v1", tags=["Local Hubs"])
+from app.api.v1 import collection_trips
+app.include_router(collection_trips.router, prefix="/api/v1", tags=["Farm Collection Trips"])
 
 # Wrap the fully configured FastAPI app so CORS also covers unhandled 500
 # responses. Adding CORSMiddleware with add_middleware alone places it inside
