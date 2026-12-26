@@ -661,6 +661,13 @@ async def delivery_fee_estimate(
             method=method,
             order_amount=order_amount,
         )
+    # Keep the estimate identical to OrderService: the ₹1/kg contribution is
+    # an internal allocation within the combined charge, not an extra fee.
+    customer_delivery_fee = (
+        round(float(tariff["fee"] or 0), 2)
+        if tariff
+        else round(max(float(quote["fee"] or 0), weight_kg), 2)
+    )
     return {
         "success": True,
         "data": {
@@ -684,7 +691,7 @@ async def delivery_fee_estimate(
             "distanceFee": quote["distanceFee"],
             "weightFee": quote["weightFee"],
             "minimumApplied": quote["minimumApplied"],
-            "fee": quote["fee"],
+            "fee": customer_delivery_fee,
             "freeDelivery": quote["freeDelivery"],
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
