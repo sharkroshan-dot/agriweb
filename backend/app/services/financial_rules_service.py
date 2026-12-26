@@ -11,10 +11,14 @@ from typing import Any, Dict, Optional
 
 
 DEFAULT_FINANCIAL_RULES: Dict[str, Any] = {
-    "customerCommissionRate": 0.05,
+    # Customer-side percentage markup is replaced by the transparent ₹1/kg
+    # contribution embedded inside the delivery charge.
+    "customerCommissionRate": 0.0,
     "farmerCommissionRate": 0.05,
+    "customerContributionPerKg": 1.0,
+    "dailyDeliveryPartnerPayment": 1000.0,
     "platformSubsidyEnabled": False,
-    "rateVersion": 1,
+    "rateVersion": 2,
 }
 
 
@@ -39,12 +43,22 @@ async def load_financial_rules() -> Dict[str, Any]:
         from app.repositories.settings_repository import platform_settings_repository
         document = await platform_settings_repository.get_single()
         fees = ((document or {}).get("data") or {}).get("fees") or {}
-        rules["customerCommissionRate"] = _rate(
-            fees.get("customerCommissionRate"), rules["customerCommissionRate"]
-        )
+        # Do not revive the legacy customer percentage markup from old Admin
+        # settings. Customer platform contribution is now ₹1/kg inside delivery.
+        rules["customerCommissionRate"] = 0.0
         rules["farmerCommissionRate"] = _rate(
             fees.get("farmerCommissionRate"), rules["farmerCommissionRate"]
         )
+        try:
+            per_kg = float(fees.get("customerContributionPerKg", rules["customerContributionPerKg"]))
+            rules["customerContributionPerKg"] = per_kg if 0 <= per_kg <= 100 else rules["customerContributionPerKg"]
+        except (TypeError, ValueError):
+            pass
+        try:
+            daily_pay = float(fees.get("dailyDeliveryPartnerPayment", rules["dailyDeliveryPartnerPayment"]))
+            rules["dailyDeliveryPartnerPayment"] = daily_pay if 0 < daily_pay <= 10000 else rules["dailyDeliveryPartnerPayment"]
+        except (TypeError, ValueError):
+            pass
         # Legacy commissionRate represented the farmer-side rate only.
         if "farmerCommissionRate" not in fees and "commissionRate" in fees:
             rules["farmerCommissionRate"] = _rate(
@@ -145,4 +159,27 @@ def calculate_route_payout(
         "fuelReimbursement": fuel,
         "weightHandling": handling,
         "totalPayout": round(base + fuel + handling, 2),
+    }
+
+
+
+def calculate_delivery_charge_allocation(
+    delivery_charge: float,
+    weight_kg: float,
+    contribution_per_kg: float = 1.0,
+) -> Dict[str, float]:
+    """Split the displayed delivery charge into the ₹/kg platform reserve and
+    the remaining pooled transport funding. The contribution is never added
+    on top of the customer-facing delivery charge.
+    """
+    total = round(max(0.0, float(delivery_charge)), 2)
+    weight = max(0.0, float(weight_kg))
+    rate = max(0.0, float(contribution_per_kg))
+    kg_contribution = round(min(total, weight * rate), 2)
+    return {
+        "customerWeightKg": round(weight, 3),
+        "customerContributionPerKg": round(rate, 2),
+        "customerWeightContribution": kg_contribution,
+        "transportFundingPool": round(max(0.0, total - kg_contribution), 2),
+        "deliveryCharge": total,
     }
