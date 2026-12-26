@@ -781,10 +781,16 @@ class HubDailyDeliverySettlementRequest(BaseModel):
 
 
 class HubCollectionTransportExpenseRequest(BaseModel):
+    collectionJobId: str = Field(..., min_length=1)
     collectionReference: str = Field(..., min_length=1, max_length=120)
     workDate: str = Field(..., min_length=10, max_length=10)
     transporterName: str = Field(..., min_length=2, max_length=120)
     amount: float = Field(..., gt=0, le=100000)
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    upiId: Optional[str] = Field(None, max_length=120)
+    bankAccountName: Optional[str] = Field(None, max_length=120)
+    bankAccountNumber: Optional[str] = Field(None, max_length=40)
+    bankIfsc: Optional[str] = Field(None, max_length=20)
     note: Optional[str] = Field(None, max_length=500)
 
 
@@ -814,6 +820,26 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
         "name": f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Delivery partner",
         "phone": user.get("phone") or "",
     } for user in partner_users]
+    collection_jobs = await MongoDB.get_collection("warehouse_collections").find({
+        "warehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+        "farmerId": {"$ne": None},
+    }).sort("createdAt", -1).to_list(length=300)
+    farmer_ids = [row.get("farmerId") for row in collection_jobs if row.get("farmerId")]
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=300) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
+    collection_job_options = [{
+        "id": str(job["_id"]),
+        "collectionReference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "orderId": str(job.get("orderId") or ""),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber") or "",
+        "incomingStockId": str(job.get("incomingStockId") or ""),
+        "farmerId": str(job.get("farmerId") or ""),
+        "farmerName": farmer_names.get(str(job.get("farmerId")), "Farmer"),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+    } for job in collection_jobs]
     total_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows), 2)
     total_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows), 2)
     pending_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows if x.get("status") in ("pending", "approved")), 2)
@@ -822,6 +848,7 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
         "dailyPartnerSettlements": [_finance_safe(x) for x in partner_rows],
         "collectionTransportExpenses": [_finance_safe(x) for x in expense_rows],
         "deliveryPartners": partner_options,
+        "availableCollectionJobs": collection_job_options,
         "totals": {"partnerPayable": total_partner, "collectionTransport": total_collection, "pendingPartnerPayable": pending_partner},
         "defaultDailyShiftPayment": 1000,
     }}
@@ -865,20 +892,54 @@ async def create_hub_collection_transport_expense(payload: HubCollectionTranspor
         work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
     except ValueError:
         raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
+    jobs = MongoDB.get_collection("warehouse_collections")
+    job = await jobs.find_one({
+        "_id": ObjectId(payload.collectionJobId),
+        "warehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+    })
+    if not job:
+        raise HTTPException(status_code=404, detail="Select a farm collection job that has arrived at this Local Hub")
+    if not job.get("farmerId") or not job.get("orderId"):
+        raise HTTPException(status_code=400, detail="This collection job is missing its farmer or customer order link")
+    if payload.paymentMethod == "upi" and not (payload.upiId or "").strip():
+        raise HTTPException(status_code=400, detail="Enter the transporter UPI ID")
+    if payload.paymentMethod == "bank_transfer" and not all((payload.bankAccountName or "").strip(), (payload.bankAccountNumber or "").strip(), (payload.bankIfsc or "").strip()):
+        raise HTTPException(status_code=400, detail="Enter account holder name, account number and IFSC")
     collection = MongoDB.get_collection("hub_transport_expenses")
-    existing = await collection.find_one({"hubId": ObjectId(hub_id), "collectionReference": payload.collectionReference, "deletedAt": None})
+    existing = await collection.find_one({"collectionJobId": job["_id"], "deletedAt": None})
     if existing:
-        raise HTTPException(status_code=409, detail="This farm collection transport expense is already recorded")
+        raise HTTPException(status_code=409, detail="A farm collection transport expense is already recorded for this collection job")
     now = datetime.utcnow()
     doc = {
-        "hubId": ObjectId(hub_id), "collectionReference": payload.collectionReference,
-        "workDate": work_date, "transporterName": payload.transporterName,
-        "amount": round(payload.amount, 2), "note": payload.note,
-        "status": "pending", "createdBy": ObjectId(str(current_user["_id"])),
+        "hubId": ObjectId(hub_id),
+        "collectionJobId": job["_id"],
+        "collectionReference": payload.collectionReference,
+        "orderId": job.get("orderId"),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber"),
+        "incomingStockId": job.get("incomingStockId"),
+        "farmerId": job.get("farmerId"),
+        "farmerName": job.get("farmerName"),
+        "productName": job.get("productName"),
+        "quantity": float(job.get("quantity") or 0),
+        "workDate": work_date,
+        "transporterName": payload.transporterName,
+        "amount": round(payload.amount, 2),
+        "farmerDeductionRemaining": round(payload.amount, 2),
+        "farmerDeductionStatus": "pending_approval",
+        "paymentMethod": payload.paymentMethod,
+        "upiId": (payload.upiId or "").strip() or None,
+        "bankAccountName": (payload.bankAccountName or "").strip() or None,
+        "bankAccountNumber": (payload.bankAccountNumber or "").strip() or None,
+        "bankIfsc": (payload.bankIfsc or "").strip().upper() or None,
+        "note": payload.note,
+        "status": "pending",
+        "createdBy": ObjectId(str(current_user["_id"])),
         "createdAt": now, "updatedAt": now, "deletedAt": None,
     }
     result = await collection.insert_one(doc)
-    return {"success": True, "data": {"id": str(result.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport expense recorded for admin reconciliation."}
+    return {"success": True, "data": {"id": str(result.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport cost linked to its farmer and order. Admin approval is required before the cost is deducted from farmer earnings and paid to the transporter."}
 
 
 @router.post("/hub/me/finance/delivery-settlements/{settlement_id}/pay")
