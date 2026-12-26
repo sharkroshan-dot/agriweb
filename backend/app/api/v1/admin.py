@@ -609,6 +609,21 @@ async def admin_finance_settlement_overview(current_user: dict = Depends(require
     collection_total = round(sum(float(row.get("amount") or 0) for row in collection_rows), 2)
     collection_paid = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid"), 2)
     data = farmer_rows[0] if farmer_rows else {}
+    partner_detail_rows = await partner_settlements.find({"deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    collection_detail_rows = await collection_expenses.find({"deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    def _finance_row(row):
+        result = dict(row)
+        if result.get("_id") is not None:
+            result["id"] = str(result.pop("_id"))
+        for key in ("hubId", "partnerUserId", "createdBy", "paidBy"):
+            if result.get(key) is not None:
+                result[key] = str(result[key])
+        for key, value in list(result.items()):
+            if isinstance(value, datetime):
+                result[key] = value.isoformat()
+            elif isinstance(value, ObjectId):
+                result[key] = str(value)
+        return result
     return {"success": True, "data": {
         "farmerProductValue": round(float(data.get("productValue") or 0), 2),
         "farmerCommission5Percent": round(float(data.get("farmerCommission") or 0), 2),
@@ -624,5 +639,49 @@ async def admin_finance_settlement_overview(current_user: dict = Depends(require
         "farmCollectionTransportPending": round(collection_total - collection_paid, 2),
         "partnerSettlementCount": len(partner_rows),
         "collectionExpenseCount": len(collection_rows),
+        "partnerSettlements": [_finance_row(row) for row in partner_detail_rows],
+        "collectionTransportExpenses": [_finance_row(row) for row in collection_detail_rows],
         "note": "Gross allocations are not net profit. Admin must reconcile refunds, gateway fees, taxes, reserves and other operating expenses before approving warehouse maintenance budgets.",
     }}
+
+
+@router.put("/finance/collection-expenses/{expense_id}")
+async def admin_update_collection_transport_expense(
+    expense_id: str,
+    status: str = Body(..., embed=True),
+    paymentReference: Optional[str] = Body(None, embed=True),
+    note: Optional[str] = Body(None, embed=True),
+    current_user: dict = Depends(require_role("admin")),
+):
+    if not ObjectId.is_valid(expense_id):
+        raise HTTPException(status_code=400, detail="Invalid collection expense reference")
+    if status not in ("paid", "rejected"):
+        raise HTTPException(status_code=400, detail="Status must be paid or rejected")
+    if status == "paid" and not (paymentReference or "").strip():
+        raise HTTPException(status_code=400, detail="Enter the bank, UPI or cash transaction reference before marking paid")
+    collection = MongoDB.get_collection("hub_transport_expenses")
+    row = await collection.find_one({"_id": ObjectId(expense_id), "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Farm collection transport expense not found")
+    if row.get("status") == "paid":
+        raise HTTPException(status_code=409, detail="This expense is already marked as paid")
+    now = datetime.utcnow()
+    await collection.update_one({"_id": row["_id"], "status": row.get("status")}, {"$set": {
+        "status": status,
+        "paymentReference": (paymentReference or "").strip() or None,
+        "adminNote": note,
+        "reviewedBy": ObjectId(str(current_user["_id"])),
+        "reviewedAt": now,
+        "updatedAt": now,
+    }})
+    from app.services.ledger_service import ledger_service
+    if status == "paid":
+        await ledger_service.record(
+            amount=round(float(row.get("amount") or 0), 2),
+            direction="debit",
+            entry_type="farm_collection_transport_payout",
+            reference=f"hub_transport_expense:{expense_id}",
+            metadata={"hubId": str(row.get("hubId")), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip()},
+        )
+    updated = await collection.find_one({"_id": row["_id"]})
+    return {"success": True, "data": _finance_row(updated), "message": f"Farm collection transport expense marked {status}"}
