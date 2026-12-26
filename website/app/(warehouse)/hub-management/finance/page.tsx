@@ -25,8 +25,14 @@ export default function LocalHubFinancePage() {
   const [approvedFuel, setApprovedFuel] = useState("0");
   const [approvedOtherExpenses, setApprovedOtherExpenses] = useState("0");
   const [settlementNote, setSettlementNote] = useState("");
+  const [collectionJobId, setCollectionJobId] = useState("");
   const [collectionReference, setCollectionReference] = useState("");
   const [transporterName, setTransporterName] = useState("");
+  const [transporterPaymentMethod, setTransporterPaymentMethod] = useState("upi");
+  const [transporterUpiId, setTransporterUpiId] = useState("");
+  const [transporterAccountName, setTransporterAccountName] = useState("");
+  const [transporterAccountNumber, setTransporterAccountNumber] = useState("");
+  const [transporterIfsc, setTransporterIfsc] = useState("");
   const [collectionAmount, setCollectionAmount] = useState("");
   const [collectionDate, setCollectionDate] = useState(today());
   const [collectionNote, setCollectionNote] = useState("");
@@ -42,6 +48,7 @@ export default function LocalHubFinancePage() {
   const partnerOptions = data.deliveryPartners || [];
   const settlements = data.dailyPartnerSettlements || [];
   const collectionExpenses = data.collectionTransportExpenses || [];
+  const collectionJobs = data.availableCollectionJobs || [];
 
   const createSettlement = useMutation({
     mutationFn: () => api.post("/hub/me/finance/delivery-settlements", {
@@ -59,10 +66,13 @@ export default function LocalHubFinancePage() {
   });
   const createCollectionExpense = useMutation({
     mutationFn: () => api.post("/hub/me/finance/collection-expenses", {
-      collectionReference, workDate: collectionDate, transporterName,
-      amount: Number(collectionAmount), note: collectionNote || null,
+      collectionJobId, collectionReference, workDate: collectionDate, transporterName,
+      amount: Number(collectionAmount), paymentMethod: transporterPaymentMethod,
+      upiId: transporterUpiId || null, bankAccountName: transporterAccountName || null,
+      bankAccountNumber: transporterAccountNumber || null, bankIfsc: transporterIfsc || null,
+      note: collectionNote || null,
     }),
-    onSuccess: () => { toast.success("Farm collection transport expense recorded"); setCollectionReference(""); setTransporterName(""); setCollectionAmount(""); setCollectionNote(""); qc.invalidateQueries({ queryKey: ["local-hub-finance"] }); },
+    onSuccess: () => { toast.success("Farm collection cost linked to farmer and order"); setCollectionJobId(""); setCollectionReference(""); setTransporterName(""); setCollectionAmount(""); setCollectionNote(""); setTransporterUpiId(""); setTransporterAccountName(""); setTransporterAccountNumber(""); setTransporterIfsc(""); qc.invalidateQueries({ queryKey: ["local-hub-finance"] }); },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not record collection expense"),
   });
 
@@ -92,15 +102,19 @@ export default function LocalHubFinancePage() {
         <Button className="sm:col-span-2" type="submit" disabled={!partnerUserId || createSettlement.isPending}>{createSettlement.isPending ? "Recording…" : "Record daily payable"}</Button>
       </form></CardContent></Card>
       <Card><CardHeader><CardTitle className="flex items-center gap-2"><Fuel className="h-5 w-5"/>Record farm collection transport</CardTitle><CardDescription>Separate payment for transporting produce from farms to the source warehouse.</CardDescription></CardHeader><CardContent><form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); createCollectionExpense.mutate(); }}>
-        <div className="space-y-1"><label className="text-sm font-medium">Collection / route reference</label><Input value={collectionReference} onChange={(e) => setCollectionReference(e.target.value)} required/></div>
+        <div className="space-y-1 sm:col-span-2"><label className="text-sm font-medium">Completed farm collection job</label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={collectionJobId} onChange={(e) => { const job = collectionJobs.find((item: any) => item.id === e.target.value); setCollectionJobId(e.target.value); setCollectionReference(job?.collectionReference || ""); }} required><option value="">Select received collection job</option>{collectionJobs.map((job: any) => <option key={job.id} value={job.id}>{job.collectionReference} · {job.farmerName} · {job.productName} · {job.quantity} kg</option>)}</select><p className="text-xs text-muted-foreground">Only collection jobs received at this hub can be charged to a farmer.</p></div>
+        <div className="space-y-1"><label className="text-sm font-medium">Collection / order reference</label><Input value={collectionReference} onChange={(e) => setCollectionReference(e.target.value)} required/></div>
         <div className="space-y-1"><label className="text-sm font-medium">Collection date</label><Input type="date" value={collectionDate} onChange={(e) => setCollectionDate(e.target.value)} required/></div>
         <div className="space-y-1"><label className="text-sm font-medium">Transporter name</label><Input value={transporterName} onChange={(e) => setTransporterName(e.target.value)} required/></div>
-        <div className="space-y-1"><label className="text-sm font-medium">Approved amount (₹)</label><Input type="number" min="0.01" step="0.01" value={collectionAmount} onChange={(e) => setCollectionAmount(e.target.value)} required/></div>
+        <div className="space-y-1"><label className="text-sm font-medium">Transport cost (₹)</label><Input type="number" min="0.01" step="0.01" value={collectionAmount} onChange={(e) => setCollectionAmount(e.target.value)} required/></div>
+        <div className="space-y-1"><label className="text-sm font-medium">Payment method</label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={transporterPaymentMethod} onChange={(e) => setTransporterPaymentMethod(e.target.value)}><option value="upi">UPI</option><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option></select></div>
+        {transporterPaymentMethod === "upi" && <div className="space-y-1"><label className="text-sm font-medium">Transporter UPI ID</label><Input value={transporterUpiId} onChange={(e) => setTransporterUpiId(e.target.value)} placeholder="name@bank"/></div>}
+        {transporterPaymentMethod === "bank_transfer" && <><div className="space-y-1"><label className="text-sm font-medium">Account holder name</label><Input value={transporterAccountName} onChange={(e) => setTransporterAccountName(e.target.value)} required/></div><div className="space-y-1"><label className="text-sm font-medium">Account number</label><Input value={transporterAccountNumber} onChange={(e) => setTransporterAccountNumber(e.target.value)} required/></div><div className="space-y-1"><label className="text-sm font-medium">IFSC</label><Input value={transporterIfsc} onChange={(e) => setTransporterIfsc(e.target.value)} required/></div></>}
         <div className="space-y-1 sm:col-span-2"><label className="text-sm font-medium">Note (optional)</label><Input value={collectionNote} onChange={(e) => setCollectionNote(e.target.value)}/></div>
-        <Button className="sm:col-span-2" type="submit" disabled={createCollectionExpense.isPending}>{createCollectionExpense.isPending ? "Recording…" : "Record collection transport cost"}</Button>
+        <Button className="sm:col-span-2" type="submit" disabled={!collectionJobId || createCollectionExpense.isPending}>{createCollectionExpense.isPending ? "Recording…" : "Record farmer collection cost"}</Button>
       </form></CardContent></Card>
     </div>
     <Card><CardHeader><CardTitle>Daily delivery partner settlements</CardTitle><CardDescription>Each partner and work date can be settled only once.</CardDescription></CardHeader><CardContent className="space-y-3">{settlements.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No daily payments recorded yet.</p> : settlements.map((row: any) => <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"><div><p className="font-semibold">{row.partnerName}</p><p className="text-xs text-muted-foreground">{String(row.workDate || "").slice(0,10)} · {row.completedDeliveries || 0} deliveries · Shift {money(row.shiftPayment)} + fuel {money(row.approvedFuel)} + other {money(row.approvedOtherExpenses)}</p><p className="mt-1 text-sm font-bold">{money(row.totalPayable)}</p></div><div className="flex items-center gap-2"><Badge variant="outline">{row.status}</Badge>{row.status !== "paid" && <Button size="sm" disabled={paySettlement.isPending || row.status === "processing"} onClick={() => { if (window.confirm(`Credit ${money(row.totalPayable)} to ${row.partnerName}'s AgriConnect wallet?`)) paySettlement.mutate(row.id); }}>Pay partner</Button>}</div></div>)}</CardContent></Card>
-    <Card><CardHeader><CardTitle>Farm collection transport expenses</CardTitle><CardDescription>Pending expenses are visible to Admin for reconciliation.</CardDescription></CardHeader><CardContent className="space-y-3">{collectionExpenses.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No farm collection transport expenses recorded.</p> : collectionExpenses.map((row: any) => <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"><div><p className="font-semibold">{row.transporterName}</p><p className="text-xs text-muted-foreground">{row.collectionReference} · {String(row.workDate || "").slice(0,10)}</p></div><div className="text-right"><p className="font-bold">{money(row.amount)}</p><Badge variant="outline">{row.status}</Badge></div></div>)}</CardContent></Card>
+    <Card><CardHeader><CardTitle>Farm collection transport expenses</CardTitle><CardDescription>Pending expenses are visible to Admin for reconciliation.</CardDescription></CardHeader><CardContent className="space-y-3">{collectionExpenses.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No farm collection transport expenses recorded.</p> : collectionExpenses.map((row: any) => <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"><div><p className="font-semibold">{row.transporterName}</p><p className="text-xs text-muted-foreground">{row.collectionReference} · {row.farmerName || "Farmer"} · {row.orderNumber || "Order"} · {String(row.workDate || "").slice(0,10)}</p></div><div className="text-right"><p className="font-bold">{money(row.amount)}</p><Badge variant="outline">{row.status}</Badge><p className="text-xs text-muted-foreground">Farmer deduction: {row.farmerDeductionStatus || "pending approval"}</p></div></div>)}</CardContent></Card>
   </div>;
 }
