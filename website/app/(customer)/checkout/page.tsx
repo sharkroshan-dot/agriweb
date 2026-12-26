@@ -334,7 +334,7 @@ export default function CheckoutPage() {
       .post("/delivery/fee-estimate", {
         items: items.map((item) => ({ productId: item.id, quantity: item.quantity })),
         deliveryAddressId: estimatedDeliveryAddressId,
-        method: "farmer",
+        method: "partner",
         orderAmount: displayTotal,
       })
       .then((res) => {
@@ -771,6 +771,7 @@ export default function CheckoutPage() {
         deliveryAddressId: addressId,
         paymentMethod,
         deliveryType: "delivery",
+        fulfillmentMethod: "warehouse",
         requestedDeliveryDate: new Date(`${deliveryDate}T00:00:00`).toISOString(),
         idempotencyKey: idempotencyKeyRef.current,
         deliveryTimeSlot,
