@@ -617,7 +617,14 @@ export default function CheckoutPage() {
   };
 
   const deliveryFeeValue = deliveryQuote?.fee ?? 0;
-  const platformFeeValue = Math.max(0, items.reduce((sum, item) => sum + Math.max(0, Number(item.quantity || 0)), 0));
+  // ₹1 is charged only for products sold by weight in kilograms. Explicit
+  // piece/packet/bunch units are not treated as kilograms.
+  const platformFeeValue = Math.max(0, items.reduce((sum, item) => {
+    const unit = String(item.unit || "kg").trim().toLowerCase();
+    return ["kg", "kgs", "kilogram", "kilograms"].includes(unit)
+      ? sum + Math.max(0, Number(item.quantity || 0))
+      : sum;
+  }, 0));
   const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue + platformFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
@@ -1851,7 +1858,7 @@ if (!cartHydrated) {
                   </div>
                 )}
                 <div className="flex justify-between text-sm">
-                  <span>Delivery</span>
+                  <span>Delivery contribution</span>
                   <span className="text-muted-foreground">
                     {isEstimatingFee ? (
                       "Calculating..."
@@ -1863,11 +1870,11 @@ if (!cartHydrated) {
                   </span>
                 </div>
                 <div className="flex justify-between text-sm">
-                  <span>Platform fee</span>
+                  <span>Platform fee ({platformFeeValue.toFixed(2)} kg × ₹1/kg)</span>
                   <span className="text-muted-foreground">{formatPrice(platformFeeValue)}</span>
                 </div>
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
-                  <span>Estimated total</span>
+                  <span>Total payable (estimate)</span>
                   <span>{formatPrice(estimatedTotal)}</span>
                 </div>
 
