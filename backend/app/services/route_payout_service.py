@@ -81,8 +81,20 @@ class RoutePayoutService:
             weight_slabs=slabs,
             handling_adjustment=float(payload.get("approvedHandlingAdjustment") or 0),
         )
+        provider_user_id = str(payload.get("providerUserId") or "").strip() or None
+        if provider_type == "delivery":
+            partner_profile = await BaseRepository("delivery_partners").get_by_id(provider_id)
+            if not partner_profile:
+                raise RoutePayoutError("Delivery partner profile was not found.")
+            provider_user_id = str(partner_profile.get("userId") or provider_user_id or "")
+            if not provider_user_id or not ObjectId.is_valid(provider_user_id):
+                raise RoutePayoutError("Delivery partner login account could not be resolved.")
+        elif provider_type == "transport" and (not provider_user_id or not ObjectId.is_valid(provider_user_id)):
+            raise RoutePayoutError("Transport payout requires the provider's verified login user ID.")
+
         doc = {
             "routeId": route_id,
+            "providerUserId": ObjectId(provider_user_id) if provider_user_id else None,
             "tripId": trip_id,
             "providerId": ObjectId(provider_id),
             "providerType": provider_type,
@@ -114,7 +126,7 @@ class RoutePayoutService:
             amount=payout["totalPayout"],
             direction="credit",
             entry_type="route_payout",
-            user_id=provider_id,
+            user_id=provider_user_id,
             reference=f"route_payout:{route_id}:{trip_id}",
             metadata={
                 "routePayoutId": payout_id,
@@ -124,4 +136,31 @@ class RoutePayoutService:
                 "weightHandling": payout["weightHandling"],
             },
         )
+        # Keep the role wallet and the immutable ledger in sync. The route/trip
+        # unique reference prevents duplicate wallet credits on a retried request.
+        if provider_user_id:
+            from app.repositories.wallet_repository import wallet_repository, wallet_transaction_repository
+            wallet = await wallet_repository.get_by_user_id(provider_user_id)
+            if not wallet:
+                wallet_id = await wallet_repository.create_wallet({"userId": ObjectId(provider_user_id)})
+                wallet = await wallet_repository.get_by_id(wallet_id) if wallet_id else None
+            if wallet:
+                already_credited = await wallet_transaction_repository.find_one({
+                    "referenceType": "route_payout",
+                    "referenceId": f"{route_id}:{trip_id}",
+                    "userId": ObjectId(provider_user_id),
+                })
+                if not already_credited:
+                    await wallet_repository.update_balance(str(wallet["_id"]), payout["totalPayout"], "credit")
+                    wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
+                    await wallet_transaction_repository.create_transaction({
+                        "walletId": wallet["_id"],
+                        "userId": wallet["userId"],
+                        "amount": payout["totalPayout"],
+                        "type": "credit",
+                        "description": f"Verified route payout {route_id}",
+                        "referenceId": f"{route_id}:{trip_id}",
+                        "referenceType": "route_payout",
+                        "balanceAfter": float(wallet_after.get("balance", 0)) if wallet_after else 0,
+                    })
         return doc
