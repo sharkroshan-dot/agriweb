@@ -510,6 +510,8 @@ class OrderService:
         
         if not farmer_id:
             raise OrderCreationError("No farmer associated with the products in this order")
+        if subtotal < 75:
+            raise OrderCreationError(f"Minimum product purchase is ₹75. Add ₹{75 - subtotal:.2f} more to place your order.")
         
         selected_delivery_slot = None
         if data.deliverySlotId:
@@ -655,12 +657,23 @@ class OrderService:
             # fulfillment route. Use the selected fulfillment route only to
             # determine the initial delivery-fee schedule.
             delivery_method = "partner" if fulfillment_method == FulfillmentMethod.WAREHOUSE.value else "farmer"
+            farmer_profile = None
+            try:
+                from app.services.farmer_service import FarmerService
+                farmer_profile = await FarmerService.get_farmer_profile(str(farmer_id))
+            except Exception:
+                farmer_profile = None
+            farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip().casefold()
+            customer_district = str((delivery_address or {}).get("district") or (delivery_address or {}).get("city") or "").strip().casefold()
+            normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\\s+district$", "", value))
+            route_type = "same_district" if farm_district and customer_district and normalize_district(farm_district) == normalize_district(customer_district) else "inter_district" if farm_district and customer_district else None
             quote = await delivery_fee_service.calculate_delivery_fee(
                 from_location=origin,
                 to_location=(delivery_address or {}).get("location"),
                 weight_kg=weight_kg,
                 method=delivery_method,
                 order_amount=subtotal,
+                route_type=route_type,
             )
             delivery_charge = quote["fee"]
             delivery_details = {
