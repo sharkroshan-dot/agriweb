@@ -662,7 +662,10 @@ class OrderService:
                 method=delivery_method,
                 order_amount=subtotal,
             )
-            delivery_charge = quote["fee"]
+            # The combined delivery charge must contain at least ₹1/kg for
+            # AgriConnect. If the distance quote is lower, apply the per-kg
+            # minimum rather than silently omitting the agreed contribution.
+            delivery_charge = round(max(float(quote["fee"] or 0), weight_kg), 2)
             delivery_details = {
                 "method": quote["method"],
                 "distanceKm": quote["distanceKm"],
@@ -671,8 +674,11 @@ class OrderService:
                 "distanceFee": quote["distanceFee"],
                 "weightFee": quote["weightFee"],
                 "minimumApplied": quote["minimumApplied"],
-                "fee": quote["fee"],
-                "freeDelivery": quote["freeDelivery"],
+                "fee": delivery_charge,
+                "agriconnectPerKgRate": 1.0,
+                "agriconnectContribution": min(round(weight_kg, 2), delivery_charge),
+                "transportationContribution": round(max(delivery_charge - weight_kg, 0), 2),
+                "freeDelivery": bool(quote["freeDelivery"]) and delivery_charge <= 0,
                 "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
             }
