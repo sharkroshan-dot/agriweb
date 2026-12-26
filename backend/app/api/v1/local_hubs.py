@@ -1125,6 +1125,9 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
     expense_collection = MongoDB.get_collection("hub_transport_expenses")
     expense_rows = await expense_collection.find({"warehouseId": {"$in": warehouse_refs}, "deletedAt": None}).sort("createdAt", -1).to_list(length=300)
+    farmer_ids = list({row.get("farmerId") for row in expense_rows if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=300) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
     partner_users = await MongoDB.get_collection("users").find({"role": "delivery", "deletedAt": None}).sort("firstName", 1).to_list(length=500)
     partner_options = [{
         "id": str(user["_id"]),
@@ -1156,14 +1159,15 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     } for job in collection_jobs]
     total_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows), 2)
     total_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows), 2)
+    pending_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows if x.get("status") in ("pending", "approved", "processing")), 2)
     pending_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows if x.get("status") in ("pending", "approved")), 2)
     return {"success": True, "data": {
         "hubId": hub_id,
         "dailyPartnerSettlements": [_finance_safe(x) for x in partner_rows],
-        "collectionTransportExpenses": [_finance_safe(x) for x in expense_rows],
+        "collectionTransportExpenses": [{**_finance_safe(x), "farmerName": farmer_names.get(str(x.get("farmerId")), x.get("farmerName") or "Farmer")} for x in expense_rows],
         "deliveryPartners": partner_options,
         "availableCollectionJobs": collection_job_options,
-        "totals": {"partnerPayable": total_partner, "collectionTransport": total_collection, "pendingPartnerPayable": pending_partner},
+        "totals": {"partnerPayable": total_partner, "collectionTransport": total_collection, "pendingCollectionTransport": pending_collection, "pendingPartnerPayable": pending_partner},
         "defaultDailyShiftPayment": 1000,
     }}
 
