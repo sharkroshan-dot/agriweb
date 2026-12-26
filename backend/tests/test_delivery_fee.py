@@ -294,3 +294,41 @@ def test_vincenty_consistent_with_haversine_short_range():
 
 def test_vincenty_handles_same_point():
     assert vincenty_distance_km(11.0168, 76.9558, 11.0168, 76.9558) == 0.0
+
+# ---------- AgriConnect marketplace delivery tariff ----------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount,expected", [(75, 35), (150, 35), (200, 30), (499, 30), (500, 25), (999, 25), (1000, 20)])
+async def test_same_district_subtotal_tariff(monkeypatch, amount, expected):
+    async def no_admin_rules():
+        return DeliveryFeeService.get_rules()
+    monkeypatch.setattr(DeliveryFeeService, "load_rules", no_admin_rules)
+    quote = await DeliveryFeeService.calculate_delivery_fee(
+        from_location=FARM, to_location=FAR_8KM, method="farmer",
+        order_amount=amount, route_type="same_district",
+    )
+    # This coordinate pair is beyond 15 km only for route slabs; nearby bands
+    # are separately tested below with a true >15 km fixture.
+    assert quote["fee"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount,expected", [(75, 40), (200, 35), (500, 30), (1000, 25)])
+async def test_inter_district_subtotal_tariff(monkeypatch, amount, expected):
+    async def no_admin_rules():
+        return DeliveryFeeService.get_rules()
+    monkeypatch.setattr(DeliveryFeeService, "load_rules", no_admin_rules)
+    quote = await DeliveryFeeService.calculate_delivery_fee(
+        from_location=FARM, to_location=FAR_8KM, method="partner",
+        order_amount=amount, route_type="inter_district",
+    )
+    assert quote["fee"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("destination,expected", [(CUSTOMER_4KM, 8), (NEAR_5_5KM, 20)])
+async def test_same_district_nearby_fixed_tariff(destination, expected):
+    quote = await DeliveryFeeService.calculate_delivery_fee(
+        from_location=FARM, to_location=destination, method="farmer",
+        order_amount=150, route_type="same_district",
+    )
+    assert quote["fee"] == expected
