@@ -1483,7 +1483,7 @@ class PaymentService:
                     credited = bool(existing_farmer_split.get("collectionTransportDeductions"))
                 if credited:
                     await payment_split_repository.update_split_status(str(existing["_id"]), "farmer", "paid")
-                    await PaymentService._apply_collection_transport_deductions(existing, str(existing["_id"))
+                    await PaymentService._apply_collection_transport_deductions(existing, str(existing["_id"]))
             # For cash-on-delivery the payment is only now fully received.
             if is_cash:
                 await payment_repository.update_payment_status(payment_id, PaymentStatus.SUCCESS)
