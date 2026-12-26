@@ -1,0 +1,32 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../../../lib/api/client";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../../components/ui/card";
+import { Button } from "../../../../components/ui/button";
+import { Input } from "../../../../components/ui/input";
+import { Badge } from "../../../../components/ui/badge";
+import toast from "react-hot-toast";
+
+const unwrap=(v:any)=>v?.data?.data??v?.data??v??{};
+const money=(v:any)=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR"}).format(Number(v||0));
+
+export default function AdminCollectionTripFinancePage(){
+ const qc=useQueryClient();
+ const [vehicleType,setVehicleType]=useState("4_wheeler"),[vehicleLabel,setVehicleLabel]=useState("4-wheeler"),[fixedBase,setFixedBase]=useState("700"),[includedKm,setIncludedKm]=useState("30"),[extraKmRate,setExtraKmRate]=useState("10"),[minimumTripCharge,setMinimumTripCharge]=useState("0"),[maxCapacityKg,setMaxCapacityKg]=useState("1000");
+ const rates=useQuery({queryKey:["admin-collection-trip-rates"],queryFn:async()=>unwrap(await api.get("/admin/finance/collection-trip-rates"))});
+ const trips=useQuery({queryKey:["admin-collection-trips"],queryFn:async()=>unwrap(await api.get("/admin/finance/collection-trips"))});
+ const save=useMutation({mutationFn:()=>api.put("/admin/finance/collection-trip-rates",{vehicleType,vehicleLabel,fixedBase:Number(fixedBase),includedKm:Number(includedKm),extraKmRate:Number(extraKmRate),minimumTripCharge:Number(minimumTripCharge),maxCapacityKg:Number(maxCapacityKg),active:true}),onSuccess:()=>{toast.success("Vehicle tariff saved");qc.invalidateQueries({queryKey:["admin-collection-trip-rates"]})},onError:(e:any)=>toast.error(e?.response?.data?.detail||"Could not save tariff")});
+ const action=useMutation({mutationFn:({id,kind}:any)=>api.put(kind==="approve"?`/admin/finance/collection-trips/${id}/approve`:`/admin/finance/collection-trips/${id}/reconcile`,{}),onSuccess:()=>{toast.success("Trip finance status updated");qc.invalidateQueries({queryKey:["admin-collection-trips"]})},onError:(e:any)=>toast.error(e?.response?.data?.detail||"Could not update trip")});
+ return <div className="mx-auto max-w-7xl space-y-6 pb-10">
+ <header><p className="text-sm font-medium text-emerald-700">Admin Finance</p><h1 className="mt-1 text-2xl font-bold">Farm Collection Trip Finance</h1><p className="mt-2 text-sm text-muted-foreground">Configure vehicle tariffs, approve estimated trip costs and reconcile actual collection transport costs.</p></header>
+ <Card><CardHeader><CardTitle>Vehicle tariff settings</CardTitle><CardDescription>Set independent rates and capacity for 4-wheelers and 6-wheelers. Fuel adjustment is entered per trip by the warehouse.</CardDescription></CardHeader><CardContent className="space-y-4">
+ <div className="grid gap-3 sm:grid-cols-2"><div><label className="text-sm font-medium">Vehicle type</label><select className="mt-1 h-10 w-full rounded-md border bg-background px-3 text-sm" value={vehicleType} onChange={e=>{setVehicleType(e.target.value);setVehicleLabel(e.target.value==="4_wheeler"?"4-wheeler":"6-wheeler")}}><option value="4_wheeler">4-wheeler</option><option value="6_wheeler">6-wheeler</option></select></div><div><label className="text-sm font-medium">Display name</label><Input className="mt-1" value={vehicleLabel} onChange={e=>setVehicleLabel(e.target.value)}/></div>
+ {[[ "Fixed base (₹)",fixedBase,setFixedBase],["Included distance (km)",includedKm,setIncludedKm],["Extra km rate (₹/km)",extraKmRate,setExtraKmRate],["Minimum trip charge (₹)",minimumTripCharge,setMinimumTripCharge],["Maximum load (kg)",maxCapacityKg,setMaxCapacityKg]].map(([label,value,set]:any)=><div key={label}><label className="text-sm font-medium">{label}</label><Input className="mt-1" type="number" min="0" step="0.01" value={value} onChange={e=>set(e.target.value)}/></div>)}</div>
+ <Button onClick={()=>save.mutate()} disabled={save.isPending}>{save.isPending?"Saving…":"Save vehicle tariff"}</Button>
+ <div className="grid gap-2 sm:grid-cols-2">{(rates.data?.rates||[]).map((r:any)=><div key={r.id} className="rounded-lg border p-3 text-sm"><p className="font-semibold">{r.vehicleLabel} · {r.vehicleType.replace("_"," ")}</p><p>Base {money(r.fixedBase)} · Included {r.includedKm} km · Extra {money(r.extraKmRate)}/km</p><p>Minimum {money(r.minimumTripCharge)} · Capacity {r.maxCapacityKg} kg</p></div>)}</div>
+ </CardContent></Card>
+ <Card><CardHeader><CardTitle>Collection trip approvals and reconciliation</CardTitle><CardDescription>Approve the estimate before the trip. Reconcile after the warehouse submits actual distance, fuel and handover details.</CardDescription></CardHeader><CardContent className="space-y-3">{(trips.data?.trips||[]).map((t:any)=><div key={t.id} className="rounded-lg border p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="font-semibold">{t.vehicleLabel} · {t.transporterName}</p><p className="text-xs text-muted-foreground">{(t.collectionReferences||[]).join(", ")} · {t.totalWeightKg} kg · {t.estimatedKm} km</p></div><Badge variant="outline">{String(t.status).replaceAll("_"," ")}</Badge></div><div className="mt-3 grid gap-2 text-sm sm:grid-cols-3"><p>Estimate: <strong>{money(t.estimatedCost)}</strong></p><p>Actual: <strong>{t.actualCost==null?"Not submitted":money(t.actualCost)}</strong></p><p>Variance: <strong>{t.varianceAmount==null?"—":money(t.varianceAmount)}</strong></p></div><div className="mt-2 space-y-1">{(t.farmerAllocations||[]).map((a:any)=><p key={a.farmerId} className="text-xs text-muted-foreground">{a.farmerId} · {a.weightKg} kg · share {money(a.shareAmount)}</p>)}</div>{t.status==="pending_admin_approval"&&<Button size="sm" className="mt-3" onClick={()=>action.mutate({id:t.id,kind:"approve"})} disabled={action.isPending}>Approve estimated trip</Button>}{t.status==="pending_admin_reconciliation"&&<><p className="mt-2 text-sm">Farmer recovery allocated: {money((t.farmerAllocations||[]).reduce((s:number,a:any)=>s+Number(a.shareAmount||0),0))}</p><Button size="sm" className="mt-2" onClick={()=>action.mutate({id:t.id,kind:"reconcile"})} disabled={action.isPending}>Confirm actual cost reconciliation</Button></>}{t.recoveryShortfall>0&&<p className="mt-2 text-sm font-semibold text-amber-700">Unrecovered cost shortfall: {money(t.recoveryShortfall)}</p>}</div>)}</CardContent></Card>
+ </div>
+}
