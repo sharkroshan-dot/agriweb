@@ -1143,8 +1143,8 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
         "deletedAt": None,
         "farmerId": {"$ne": None},
     }).sort("createdAt", -1).to_list(length=300)
-    farmer_ids = [row.get("farmerId") for row in collection_jobs if row.get("farmerId")]
-    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=300) if farmer_ids else []
+    farmer_ids = list({row.get("farmerId") for row in collection_jobs + expense_rows if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=500) if farmer_ids else []
     farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
     collection_job_options = [{
         "id": str(job["_id"]),
