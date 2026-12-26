@@ -4,6 +4,7 @@ from app.services.financial_rules_service import (
     calculate_delivery_funding,
     calculate_product_pricing,
     calculate_route_payout,
+    _rate,
 )
 
 
@@ -53,3 +54,10 @@ def test_route_payout_uses_one_base_and_fuel_and_weight_slab():
 def test_route_payout_rejects_missing_mileage():
     with pytest.raises(ValueError):
         calculate_route_payout(100, 10, 0, 100, 10, [])
+
+
+def test_admin_percentage_values_are_normalized_to_fractional_rates():
+    assert _rate(5, 0.05) == 0.05
+    assert _rate(12.5, 0.05) == 0.125
+    assert _rate(0.05, 0.05) == 0.05
+    assert _rate(101, 0.05) == 0.05
