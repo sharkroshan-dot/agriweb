@@ -51,3 +51,36 @@ def test_platform_fee_ignores_non_weight_units():
 
 def test_platform_fee_keeps_legacy_missing_unit_as_kg():
     assert calculate_customer_platform_fee([{"quantity": 2}]) == 2.0
+
+
+from app.services.agriconnect_payment_model import calculate_order_payment_allocation
+
+
+def test_order_allocation_uses_components_not_percentages():
+    result = calculate_order_payment_allocation(
+        product_subtotal=500,
+        discount=0,
+        platform_fee=10,
+        farmer_commission=25,
+        customer_delivery_contribution=120,
+        farmer_delivery_contribution=30,
+        farmer_logistics_deduction=100,
+    )
+    assert result["customerTotal"] == 630.0
+    assert result["farmerNet"] == 345.0
+    assert result["providerPayout"] == 150.0
+    assert result["platformRevenue"] == 35.0
+    assert result["allocatedTotal"] == 630.0
+
+
+def test_order_allocation_reduces_farmer_net_for_discount():
+    result = calculate_order_payment_allocation(
+        product_subtotal=500,
+        discount=20,
+        platform_fee=10,
+        farmer_commission=25,
+        customer_delivery_contribution=100,
+    )
+    assert result["customerTotal"] == 590.0
+    assert result["farmerNet"] == 455.0
+    assert result["allocatedTotal"] == 590.0
