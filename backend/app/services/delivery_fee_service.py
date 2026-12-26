@@ -250,6 +250,7 @@ class DeliveryFeeService:
             "freeDelivery": free_delivery,
             "subsidy": round(subsidy, 2),
             "distanceAvailable": distance_available,
+            "distanceVerified": distance_km is not None,
         }
 
 
