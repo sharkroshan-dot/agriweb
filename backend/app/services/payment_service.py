@@ -1477,10 +1477,21 @@ class PaymentService:
             else None
         )
         amount = round(float(payment.get("amount", 0)), 2)
-        delivery_fee = round(float(order.get("deliveryCharge", 0) or 0), 2)
-        farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
-        platform_share = round(max(amount - farmer_share - delivery_fee, 0), 2)
-        amount_to_remit = round(max(amount - delivery_fee, 0), 2)
+        if order.get("settlementModelVersion") == "daily-hub-v1":
+            # Under the daily Local Hub model the delivery partner does not
+            # retain cash per parcel; their shift is paid separately by the hub.
+            # The full COD collection must therefore be remitted to AgriConnect.
+            delivery_fee = 0.0
+            product_value = round(float(order.get("subtotal") or 0), 2)
+            commission = round(float(order.get("farmerCommissionAmount") or order.get("platformCommission") or product_value * 0.05), 2)
+            farmer_share = round(max(product_value - commission, 0), 2)
+            platform_share = round(max(amount - farmer_share, 0), 2)
+            amount_to_remit = amount
+        else:
+            delivery_fee = round(float(order.get("deliveryCharge", 0) or 0), 2)
+            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+            platform_share = round(max(amount - farmer_share - delivery_fee, 0), 2)
+            amount_to_remit = round(max(amount - delivery_fee, 0), 2)
         due_at = datetime.utcnow() + timedelta(hours=settings.COD_SETTLEMENT_DUE_HOURS)
 
         await cash_settlement_repository.create({
