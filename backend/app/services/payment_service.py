@@ -1363,14 +1363,22 @@ class PaymentService:
                     "commission": allocation_commission,
                     "logisticsContribution": allocation_logistics,
                 })
-            delivery_share = round(delivery_charge + farmer_logistics, 2) if order.get("deliveryPartnerId") else 0.0
+            delivery_party_user_id = None
+            if order.get("deliveryPartnerId"):
+                from app.repositories.delivery_repository import delivery_repository
+                delivery_profile = await delivery_repository.get_by_id(str(order["deliveryPartnerId"]))
+                delivery_party_user_id = str((delivery_profile or {}).get("userId") or "")
+                if not delivery_party_user_id and ObjectId.is_valid(str(order["deliveryPartnerId"])):
+                    # Legacy assignments may already store the login user ID.
+                    delivery_party_user_id = str(order["deliveryPartnerId"])
+            delivery_share = round(delivery_charge + farmer_logistics, 2) if delivery_party_user_id else 0.0
             # Until a provider is assigned, the delivery amount remains an
             # unsettled platform liability; it is not treated as platform profit.
             platform_share = net_platform_commission
             unassigned_delivery_liability = round(delivery_charge + farmer_logistics - delivery_share, 2)
             splits = farmer_split_items
             if delivery_share > 0:
-                splits.append({"party": "delivery", "partyId": str(order["deliveryPartnerId"]),
+                splits.append({"party": "delivery", "partyId": delivery_party_user_id,
                                "amount": delivery_share,
                                "percentage": int(round(delivery_share / amount * 100)) if amount else 0})
             splits.append({"party": "platform", "partyId": None, "amount": platform_share,
