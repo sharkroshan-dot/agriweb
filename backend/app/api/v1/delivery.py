@@ -615,13 +615,48 @@ async def delivery_fee_estimate(
     farmer_profile = None
     if farmer_id:
         try:
-            farmer_profile = await FarmerService.get_farmer_profile(str(farmer_id))
+            # Product.farmerId stores the farmer profile document ID. Resolve
+            # that document first; get_farmer_profile expects a user ID and
+            # otherwise silently leaves route_type unset for valid products.
+            from app.repositories.farmer_repository import farmer_repository
+            farmer_profile = await farmer_repository.get_by_id(str(farmer_id))
+            if not farmer_profile:
+                farmer_profile = await FarmerService.get_farmer_profile(str(farmer_id))
         except Exception:
             farmer_profile = None
-    farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip().casefold()
-    customer_district = str((address or {}).get("district") or (address or {}).get("city") or "").strip().casefold()
-    normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\s+district$", "", value))
-    route_type = "same_district" if farm_district and customer_district and normalize_district(farm_district) == normalize_district(customer_district) else "inter_district" if farm_district and customer_district else None
+
+    farm_district = str(
+        (farmer_profile or {}).get("farmDistrict")
+        or (farmer_profile or {}).get("district")
+        or (farmer_profile or {}).get("farmCity")
+        or (farmer_profile or {}).get("city")
+        or ""
+    ).strip().casefold()
+    customer_district = str(
+        (address or {}).get("deliveryDistrict")
+        or (address or {}).get("district")
+        or (address or {}).get("city")
+        or ""
+    ).strip().casefold()
+
+    def normalize_district(value: str) -> str:
+        normalized = re.sub(r"[^a-z0-9]", "", re.sub(r"\\s+district$", "", value))
+        aliases = {
+            "trichy": "tiruchirappalli",
+            "tiruchirapalli": "tiruchirappalli",
+        }
+        return aliases.get(normalized, normalized)
+
+    normalized_farm_district = normalize_district(farm_district)
+    normalized_customer_district = normalize_district(customer_district)
+    route_type = (
+        "same_district"
+        if normalized_farm_district and normalized_customer_district
+        and normalized_farm_district == normalized_customer_district
+        else "inter_district"
+        if normalized_farm_district and normalized_customer_district
+        else None
+    )
     quote = await delivery_fee_service.calculate_delivery_fee(
         from_location=origin,
         to_location=destination,
