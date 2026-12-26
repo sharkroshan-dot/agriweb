@@ -34,6 +34,7 @@ ENTRY_TYPES = {
     "platform_commission",   # platform fee on an order
     "farmer_settlement",     # farmer's share
     "partner_earning",       # delivery partner's share
+    "delivery_liability",    # customer-funded delivery amount awaiting verified route payout
     "wallet_topup",          # wallet funded
     "wallet_debit",          # wallet used for payment
     "withdrawal",            # money moved out to a bank
