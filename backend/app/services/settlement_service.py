@@ -72,12 +72,35 @@ class SettlementService:
         return rows
 
     @staticmethod
-    async def admin_update(settlement_id: str, status: str, admin_id: str, note: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    async def admin_update(
+        settlement_id: str,
+        status: str,
+        admin_id: str,
+        note: Optional[str] = None,
+        payout_reference: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         if status not in VALID_STATUSES:
             return None
         row = await settlement_repository.get_by_id(settlement_id)
         if not row:
             return None
+        if status == "paid":
+            reference = str(payout_reference or "").strip()
+            if not reference:
+                raise ValueError("A verified bank transfer UTR/reference is required before marking a settlement paid.")
+            if row.get("status") not in ("approved", "processing", "failed"):
+                raise ValueError("Only approved, processing or failed settlements can be marked paid.")
+            duplicate = await settlement_repository.find_one({
+                "payoutReference": reference,
+                "_id": {"$ne": ObjectId(settlement_id)},
+                "deletedAt": None,
+            })
+            if duplicate:
+                raise ValueError("This bank transfer reference is already used by another settlement.")
+        elif status == "processing" and row.get("status") not in ("approved", "failed", "processing"):
+            raise ValueError("Only approved or failed settlements can enter processing.")
+        elif status == "reversed" and row.get("status") != "paid":
+            raise ValueError("Only paid settlements can be reversed.")
         now = datetime.utcnow()
         update: Dict[str, Any] = {
             "status": status,
@@ -96,5 +119,9 @@ class SettlementService:
             update["reversedAt"] = now
         if note:
             update["note"] = note
+        if status == "paid":
+            update["payoutReference"] = str(payout_reference).strip()
+            update["payoutVerifiedBy"] = ObjectId(admin_id)
+            update["payoutVerifiedAt"] = now
         await settlement_repository.update({"_id": ObjectId(settlement_id)}, update)
         return await settlement_repository.get_by_id(settlement_id)

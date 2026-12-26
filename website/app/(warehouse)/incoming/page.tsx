@@ -1858,6 +1858,7 @@ export default function WarehouseIncomingPage() {
         description="Review arrivals, confirm receipts and continue each shipment to its next warehouse step."
         actions={
           <>
+            <Button asChild type="button" variant="outline" size="sm"><Link href="/warehouse/daily-operations"><Truck className="mr-2 h-4 w-4" /> Daily Operations & Payments</Link></Button>
             <Button type="button" variant="outline" size="icon" aria-label="Refresh incoming stock" onClick={() => { void refetch(); }}><RefreshCw className="h-4 w-4" /></Button>
           </>
         }

@@ -100,8 +100,13 @@ class OrderRepository(BaseRepository):
         status: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Get orders by farmer."""
+        farmer_object_id = ObjectId(farmer_id)
         filter = {
-            "farmerId": ObjectId(farmer_id),
+            "$or": [
+                {"farmerId": farmer_object_id},
+                {"farmerIds": farmer_object_id},
+                {"items.farmerId": farmer_object_id},
+            ],
             "deletedAt": None
         }
         if status:

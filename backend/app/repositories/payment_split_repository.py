@@ -84,6 +84,38 @@ class PaymentSplitRepository(BaseRepository):
             logger.error(f"Error summing farmer pending earnings: {str(e)}")
             return 0.0
 
+    async def update_split_status_for_party(
+        self,
+        split_id: str,
+        party_type: str,
+        party_id: str,
+        status: str
+    ) -> bool:
+        """Update one party's split without changing another farmer's status."""
+        try:
+            result = await self.collection.update_one(
+                {
+                    "_id": ObjectId(split_id),
+                    "splits": {
+                        "$elemMatch": {
+                            "party": party_type,
+                            "partyId": party_id,
+                            "status": {"$ne": "paid"},
+                        }
+                    },
+                },
+                {
+                    "$set": {
+                        "splits.$.status": status,
+                        "updatedAt": datetime.utcnow(),
+                    }
+                },
+            )
+            return result.modified_count > 0
+        except Exception as e:
+            logger.error("Error updating split status for party %s: %s", party_id, e)
+            return False
+
     async def update_split_status(
         self,
         split_id: str,

@@ -425,7 +425,23 @@ async def get_my_orders(
     _ensure_farmer(current_user)
     skip = (page - 1) * limit
     orders = await order_repository.get_by_farmer(str(current_user["_id"]), skip, limit, status)
-    total_filter = {"farmerId": current_user["_id"], "deletedAt": None}
+    farmer_profile = await farmer_repository.get_by_user_id(str(current_user["_id"]))
+    farmer_profile_id = farmer_profile.get("_id") if farmer_profile else None
+    farmer_object_id = ObjectId(str(farmer_profile_id)) if farmer_profile_id else None
+    total_filter = {
+        "$or": [
+            {"farmerId": current_user["_id"]},
+            {"farmerIds": current_user["_id"]},
+            {"items.farmerId": current_user["_id"]},
+        ],
+        "deletedAt": None,
+    }
+    if farmer_object_id:
+        total_filter["$or"].extend([
+            {"farmerId": farmer_object_id},
+            {"farmerIds": farmer_object_id},
+            {"items.farmerId": farmer_object_id},
+        ])
     if status:
         total_filter["orderStatus"] = status
     total = await order_repository.count(total_filter)

@@ -30,12 +30,18 @@ export default function AdminFinancePage() {
     queryFn: () => api.get("/payments/admin/transactions", { params: { page: 1, limit: 6 } }),
   });
 
+  const { data: financialSummaryData, refetch: refetchFinancialSummary, isFetching: fetchingFinancialSummary } = useQuery({
+    queryKey: ["adminFinancialSummary"],
+    queryFn: () => api.get("/settlements/admin/financial-summary"),
+  });
+
   const { data: riskData } = useQuery({
     queryKey: ["adminFinanceRiskAlerts"],
     queryFn: () => api.get("/ai/security-center"),
     retry: 1,
   });
 
+  const financialSummary = financialSummaryData?.data?.data ?? {};
   const payments = paymentStatsData?.data?.stats ?? {};
   const cod = codData?.data?.data ?? {};
   const partners = partnersData?.data?.data?.partners ?? [];
@@ -50,6 +56,7 @@ export default function AdminFinancePage() {
   const handleRefresh = () => {
     refetchPayments();
     refetchCod();
+    refetchFinancialSummary();
   };
 
   return (
@@ -74,6 +81,21 @@ export default function AdminFinancePage() {
         <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-green-600">{payments.completed ?? payments.successful ?? 0}</p><p className="text-xs text-muted-foreground">Completed Payments</p></CardContent></Card>
         <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-amber-600">{payments.pending ?? 0}</p><p className="text-xs text-muted-foreground">Pending Payments</p></CardContent></Card>
       </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card><CardContent className="p-4"><p className="text-xl font-bold">{inr(financialSummary.collections)}</p><p className="text-xs text-muted-foreground">Confirmed customer collections</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xl font-bold">{inr(financialSummary.grossCommission)}</p><p className="text-xs text-muted-foreground">Gross commission ledger</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xl font-bold">{inr(financialSummary.routePayouts?.amount)}</p><p className="text-xs text-muted-foreground">Approved route payouts ({financialSummary.routePayouts?.count || 0})</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xl font-bold">{inr(financialSummary.warehouseExpenses?.amount)}</p><p className="text-xs text-muted-foreground">Recorded warehouse expenses ({financialSummary.warehouseExpenses?.count || 0})</p></CardContent></Card>
+      </div>
+      <Card>
+        <CardHeader><CardTitle>Settlement status</CardTitle><CardDescription>Payables grouped by their current reconciliation status.</CardDescription></CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {Object.entries(financialSummary.settlements || {}).map(([status, value]: [string, any]) => (
+            <div key={status} className="rounded-lg border p-3"><p className="text-lg font-semibold">{inr(value.amount)}</p><p className="text-xs capitalize text-muted-foreground">{status} · {value.count} records</p></div>
+          ))}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
