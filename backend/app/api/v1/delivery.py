@@ -2327,7 +2327,7 @@ async def submit_cash_settlement(
         amount = round(sum(float(row.get("amount") or 0) for row in rows), 2)
         now = datetime.utcnow()
         result = await settlements.update_many(
-            {"_id": {"$in": ids}, "deliveryPartnerId": ObjectId(user_id), "status": {"$in": ["pending_remit", "rejected"]}},
+            {"_id": {"$in": ids}, "status": {"$in": ["pending_remit", "rejected"]}},
             {"$set": {"status": "awaiting_hub_receipt", "handedOverToHubAt": now, "handedOverToHubBy": ObjectId(user_id), "updatedAt": now}}
         )
         if not result.modified_count:
