@@ -582,3 +582,47 @@ async def respond_to_complaint(
     if not result:
         raise HTTPException(404, "Complaint not found")
     return {"message": "Response submitted", "complaintId": complaint_id}
+
+
+@router.get("/finance/settlement-overview")
+async def admin_finance_settlement_overview(current_user: dict = Depends(require_role("admin"))):
+    """Admin reconciliation view for farmer commissions, hub transport and payouts."""
+    orders = MongoDB.get_collection("orders")
+    partner_settlements = MongoDB.get_collection("hub_daily_partner_settlements")
+    collection_expenses = MongoDB.get_collection("hub_transport_expenses")
+    farmer_rows = await orders.aggregate([
+        {"$match": {"settlementModelVersion": "daily-hub-v1", "deletedAt": None}},
+        {"$group": {
+            "_id": None,
+            "productValue": {"$sum": {"$ifNull": ["$subtotal", 0]}},
+            "farmerCommission": {"$sum": {"$ifNull": ["$farmerCommissionAmount", "$platformCommission"]}},
+            "farmerPayable": {"$sum": {"$ifNull": ["$farmerNetProductAmount", 0]}},
+            "customerDeliveryCollections": {"$sum": {"$ifNull": ["$deliveryCharge", 0]}},
+            "agriconnectWeightContribution": {"$sum": {"$ifNull": ["$deliveryChargeAllocation.agriconnectContribution", 0]}},
+            "deliveryTransportContribution": {"$sum": {"$ifNull": ["$deliveryChargeAllocation.transportationContribution", 0]}},
+        }},
+    ]).to_list(length=1)
+    partner_rows = await partner_settlements.find({"deletedAt": None}).to_list(length=5000)
+    collection_rows = await collection_expenses.find({"deletedAt": None}).to_list(length=5000)
+    partner_payable = round(sum(float(row.get("totalPayable") or 0) for row in partner_rows), 2)
+    partner_paid = round(sum(float(row.get("totalPayable") or 0) for row in partner_rows if row.get("status") == "paid"), 2)
+    collection_total = round(sum(float(row.get("amount") or 0) for row in collection_rows), 2)
+    collection_paid = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid"), 2)
+    data = farmer_rows[0] if farmer_rows else {}
+    return {"success": True, "data": {
+        "farmerProductValue": round(float(data.get("productValue") or 0), 2),
+        "farmerCommission5Percent": round(float(data.get("farmerCommission") or 0), 2),
+        "farmerPayable": round(float(data.get("farmerPayable") or 0), 2),
+        "customerDeliveryCollections": round(float(data.get("customerDeliveryCollections") or 0), 2),
+        "agriconnectWeightContribution": round(float(data.get("agriconnectWeightContribution") or 0), 2),
+        "deliveryTransportContribution": round(float(data.get("deliveryTransportContribution") or 0), 2),
+        "deliveryPartnerPayable": partner_payable,
+        "deliveryPartnerPaid": partner_paid,
+        "deliveryPartnerPending": round(partner_payable - partner_paid, 2),
+        "farmCollectionTransportRecorded": collection_total,
+        "farmCollectionTransportPaid": collection_paid,
+        "farmCollectionTransportPending": round(collection_total - collection_paid, 2),
+        "partnerSettlementCount": len(partner_rows),
+        "collectionExpenseCount": len(collection_rows),
+        "note": "Gross allocations are not net profit. Admin must reconcile refunds, gateway fees, taxes, reserves and other operating expenses before approving warehouse maintenance budgets.",
+    }}
