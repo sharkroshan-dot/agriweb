@@ -808,6 +808,12 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     hub_filter = {"hubId": ObjectId(hub_id), "deletedAt": None}
     partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
     expense_rows = await expenses.find(hub_filter).sort("createdAt", -1).to_list(length=300)
+    partner_users = await MongoDB.get_collection("users").find({"role": "delivery", "deletedAt": None}).sort("firstName", 1).to_list(length=500)
+    partner_options = [{
+        "id": str(user["_id"]),
+        "name": f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Delivery partner",
+        "phone": user.get("phone") or "",
+    } for user in partner_users]
     total_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows), 2)
     total_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows), 2)
     pending_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows if x.get("status") in ("pending", "approved")), 2)
@@ -815,6 +821,7 @@ async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
         "hubId": hub_id,
         "dailyPartnerSettlements": [_finance_safe(x) for x in partner_rows],
         "collectionTransportExpenses": [_finance_safe(x) for x in expense_rows],
+        "deliveryPartners": partner_options,
         "totals": {"partnerPayable": total_partner, "collectionTransport": total_collection, "pendingPartnerPayable": pending_partner},
         "defaultDailyShiftPayment": 1000,
     }}
