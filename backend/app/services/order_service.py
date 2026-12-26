@@ -683,6 +683,16 @@ class OrderService:
         # it is never added as a customer-side percentage fee.
         platform_fee = calculate_customer_platform_fee(items_data)
         farmer_commission = calculate_farmer_commission(subtotal)
+        # Until a separate funding agreement is selected, the existing quoted
+        # delivery contribution is recorded as customer-funded. The provider's
+        # final trip payout is reconciled against the funding record later.
+        delivery_funding = {
+            "fundingType": "customer",
+            "customerContribution": round(float(delivery_charge or 0), 2),
+            "farmerContribution": 0.0,
+            "providerPayout": round(float(delivery_charge or 0), 2),
+            "status": "customer_funded" if delivery_charge > 0 else "awaiting_trip_payout",
+        }
         total_amount = subtotal + delivery_charge + platform_fee - discount
         platform_commission = farmer_commission
         
@@ -760,6 +770,7 @@ class OrderService:
             "items": items_data,
             "subtotal": subtotal,
             "deliveryCharge": delivery_charge,
+            "deliveryFunding": delivery_funding,
             "platformFee": platform_fee,
             "platformCommission": platform_commission,
             "farmerCommissionRate": 0.05,
