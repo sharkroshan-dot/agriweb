@@ -413,9 +413,12 @@ class OrderService:
                 if not selected:
                     raise OrderCreationError("Warehouse fulfillment was selected, but no suitable nearby warehouse has enough capacity and compatible storage.")
                 warehouse_id = str(selected["_id"])
+                selected_address = selected.get("address") or {}
                 warehouse_selection = {
                     "warehouseId": warehouse_id,
                     "warehouseName": selected.get("name"),
+                    "district": selected.get("district") or selected.get("deliveryDistrict") or (selected_address.get("district") if isinstance(selected_address, dict) else None) or (selected_address.get("city") if isinstance(selected_address, dict) else None),
+                    "state": selected.get("state") or (selected_address.get("state") if isinstance(selected_address, dict) else None),
                     "distanceKm": selected.get("selectionDistanceKm"),
                     "availableCapacity": selected.get("availableCapacity"),
                     "reason": selected.get("selectionReason"),
