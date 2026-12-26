@@ -37,6 +37,14 @@ type DeliveryQuote = {
   availabilityStatus?: string;
   availabilityMessage?: string;
   nextDeliveryServiceAt?: string | null;
+  routeType?: string;
+  sourceDistrict?: string | null;
+  destinationDistrict?: string | null;
+  minimumOrderValue?: number | null;
+  checkoutAllowed?: boolean;
+  deliverySlab?: string | null;
+  nextDeliverySlabThreshold?: number | null;
+  deliveryRateTable?: Array<{ minimum: number; maximum: number | null; fee: number }> | null;
 };
 
 type DeliveryAvailability = {
@@ -1348,6 +1356,32 @@ if (!cartHydrated) {
                 </div>
               ) : null}
 
+              {deliveryQuote?.routeType === "INTER_DISTRICT_WAREHOUSE_TRANSFER" && (
+                <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                  <div>
+                    <p className="font-semibold text-amber-950">Inter-District Warehouse Transfer</p>
+                    <p className="mt-1 text-sm text-amber-900">Your order travels between districts before final delivery. Farm-to-warehouse collection is handled separately and is not charged to you.</p>
+                    <p className="mt-1 text-xs text-amber-800">{deliveryQuote.sourceDistrict || "Source district"} → {deliveryQuote.destinationDistrict || "Delivery district"}</p>
+                  </div>
+                  <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+                    <div className="grid grid-cols-2 gap-2 border-b bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-950"><span>Product subtotal</span><span className="text-right">Delivery charge</span></div>
+                    {[
+                      ["₹100–₹199", "₹40"],
+                      ["₹200–₹499", "₹35"],
+                      ["₹500–₹999", "₹30"],
+                      ["₹1,000+", "₹25"],
+                    ].map(([range, fee]) => <div key={range} className="grid grid-cols-2 gap-2 border-b last:border-0 px-3 py-2 text-sm"><span>{range}</span><span className="text-right font-medium">{fee}</span></div>)}
+                  </div>
+                  {deliveryQuote.checkoutAllowed === false && (
+                    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                      Inter-district orders require a minimum product subtotal of ₹100. Add {formatPrice(Math.max(0, 100 - displayTotal))} more to continue.
+                    </div>
+                  )}
+                  {deliveryQuote.checkoutAllowed !== false && deliveryQuote.nextDeliverySlabThreshold && (
+                    <p className="text-xs text-amber-900">Add {formatPrice(Math.max(0, deliveryQuote.nextDeliverySlabThreshold - displayTotal))} more to reach the next lower delivery-charge slab.</p>
+                  )}
+                </div>
+              )}
               {deliveryQuote && (
                 <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
                   <div>
@@ -1890,7 +1924,7 @@ if (!cartHydrated) {
                     className="mt-4 h-12 w-full bg-emerald-800 text-base font-bold text-white shadow-sm hover:bg-emerald-900"
                     size="lg"
                     onClick={() => handlePlaceOrder()}
-                    disabled={isPlacing || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
+                    disabled={isPlacing || deliveryQuote?.checkoutAllowed === false || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
                   >
                     {isPlacing ? (
                       <>
