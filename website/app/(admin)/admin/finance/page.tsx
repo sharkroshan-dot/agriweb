@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link2, Loader2, RefreshCw, ShieldAlert, AlertTriangle, ArrowRight } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
@@ -10,6 +10,19 @@ import { api } from "../../../lib/api/client";
 const inr = (v: number) => `Rs ${Number(v || 0).toLocaleString("en-IN")}`;
 
 export default function AdminFinancePage() {
+  const queryClient = useQueryClient();
+  const { data: settlementOverviewData, refetch: refetchSettlementOverview } = useQuery({
+    queryKey: ["adminFinanceSettlementOverview"],
+    queryFn: () => api.get("/admin/finance/settlement-overview"),
+  });
+  const collectionReview = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: "approved" | "rejected" }) => api.put("/admin/finance/collection-expenses/" + id, { status }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["adminFinanceSettlementOverview"] });
+      refetchSettlementOverview();
+    },
+  });
+
   const { data: paymentStatsData, refetch: refetchPayments, isFetching: fetchingPayments } = useQuery({
     queryKey: ["adminFinancePaymentStats"],
     queryFn: () => api.get("/payments/admin/stats"),
@@ -44,12 +57,15 @@ export default function AdminFinancePage() {
   const fraudAlerts = risk.fraudAlerts ?? [];
   const anomalies = risk.anomalies ?? [];
   const highFraud = fraudAlerts.filter((f: any) => f.riskLevel === "HIGH").length;
+  const finance = settlementOverviewData?.data?.data ?? {};
+  const collectionExpenses = finance.collectionTransportExpenses ?? [];
 
   const totalOutstanding = partners.reduce((sum: number, p: any) => sum + (p.outstanding || 0), 0);
 
   const handleRefresh = () => {
     refetchPayments();
     refetchCod();
+    refetchSettlementOverview();
   };
 
   return (
@@ -92,6 +108,29 @@ export default function AdminFinancePage() {
           <div className="rounded-lg border p-4 text-center"><p className="text-xl font-bold text-orange-600">{inr(cod.inVerification)}</p><p className="text-xs text-muted-foreground">In Verification</p></div>
           <div className="rounded-lg border p-4 text-center"><p className="text-xl font-bold text-green-600">{inr(cod.settled)}</p><p className="text-xs text-muted-foreground">Settled</p></div>
           <div className="rounded-lg border p-4 text-center"><p className="text-xl font-bold text-red-600">{inr(cod.overdue)}</p><p className="text-xs text-muted-foreground">Overdue</p></div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Farmer Collection Charges & Payment Reconciliation</CardTitle>
+          <CardDescription>Review farm-to-warehouse collection costs separately from the 5% farmer commission. Approving a cost allows the farmer deduction and Local Hub transporter payment. Direct farmer-paid costs must never be deducted again.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Farmer product value</p><p className="text-lg font-bold">{inr(finance.farmerProductValue)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">5% farmer commission</p><p className="text-lg font-bold">{inr(finance.farmerCommission5Percent)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Customer delivery collections</p><p className="text-lg font-bold">{inr(finance.customerDeliveryCollections)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Farm collection transporter cost</p><p className="text-lg font-bold">{inr(finance.farmCollectionTransportRecorded)}</p></div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Approved farmer deduction</p><p className="text-lg font-bold">{inr(finance.farmerCollectionDeductionApproved)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Already deducted</p><p className="text-lg font-bold">{inr(finance.farmerCollectionDeductionApplied)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery partner payable</p><p className="text-lg font-bold">{inr(finance.deliveryPartnerPayable)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Partner paid</p><p className="text-lg font-bold">{inr(finance.deliveryPartnerPaid)}</p></div>
+          </div>
+          {collectionExpenses.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No farm collection transport expenses recorded.</p> : <div className="space-y-3">{collectionExpenses.map((row: any) => <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"><div><p className="font-semibold">{row.farmerName || "Farmer"} · {row.transporterName || "Collection transporter"}</p><p className="text-xs text-muted-foreground">{row.productName || "Farm produce"} · {row.quantity || 0} kg · {row.collectionReference || row.orderNumber || "Collection trip"}</p><p className="text-xs text-muted-foreground">Farmer deduction: {(row.farmerDeductionStatus || "pending").replaceAll("_", " ")} · Transporter payment: {row.status}</p>{row.farmerPaidDirectly && <p className="text-xs text-emerald-700">Paid directly by farmer · Ref {row.farmerPaymentReference || "recorded"}</p>}</div><div className="flex items-center gap-2"><p className="font-bold">{inr(row.amount)}</p>{row.status === "pending" && row.farmerDeductionStatus === "pending_approval" && <><Button size="sm" disabled={collectionReview.isPending} onClick={() => collectionReview.mutate({id: row.id, status: "approved"})}>Approve deduction</Button><Button size="sm" variant="outline" disabled={collectionReview.isPending} onClick={() => collectionReview.mutate({id: row.id, status: "rejected"})}>Reject</Button></>}{row.status === "paid_directly" && <Badge variant="success">Farmer paid</Badge>}{row.status === "paid" && <Badge variant="success">Paid</Badge>}</div></div>)}</div>}
+          <p className="text-xs text-muted-foreground">Delivery charge allocations: AgriConnect internal ₹1/kg contribution {inr(finance.agriconnectWeightContribution)} · Transport contribution {inr(finance.deliveryTransportContribution)}. These are allocations within customer delivery charges, not additional checkout fees. Remaining platform balance must be reconciled against all expenses, refunds, taxes and reserves before warehouse maintenance approval.</p>
         </CardContent>
       </Card>
 
