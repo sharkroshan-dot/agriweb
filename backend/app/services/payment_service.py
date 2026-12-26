@@ -1266,6 +1266,51 @@ class PaymentService:
         return None
 
     @staticmethod
+    async def _apply_collection_transport_deductions(split_doc: Dict[str, Any], split_id: str) -> None:
+        """Consume approved farm-collection deductions after the farmer wallet credit succeeds."""
+        farmer_split = next((item for item in (split_doc.get("splits") or []) if item.get("party") == "farmer"), {})
+        allocations = farmer_split.get("collectionTransportDeductions") or []
+        if not allocations:
+            return
+        expenses = MongoDB.get_collection("hub_transport_expenses")
+        for allocation in allocations:
+            expense_id = str(allocation.get("expenseId") or "")
+            if not ObjectId.is_valid(expense_id):
+                continue
+            requested = round(float(allocation.get("amount") or 0), 2)
+            if requested <= 0:
+                continue
+            expense = await expenses.find_one({
+                "_id": ObjectId(expense_id),
+                "farmerDeductionStatus": {"$in": ["approved", "partially_deducted"]},
+                "deletedAt": None,
+            })
+            if not expense:
+                continue
+            remaining = round(float(expense.get("farmerDeductionRemaining") or 0), 2)
+            applied = min(requested, remaining)
+            if applied <= 0:
+                continue
+            new_remaining = round(remaining - applied, 2)
+            result = await expenses.update_one(
+                {
+                    "_id": ObjectId(expense_id),
+                    "farmerDeductionStatus": expense.get("farmerDeductionStatus"),
+                    "farmerDeductionRemaining": remaining,
+                },
+                {"$set": {
+                    "farmerDeductionRemaining": new_remaining,
+                    "farmerDeductedAmount": round(float(expense.get("farmerDeductedAmount") or 0) + applied, 2),
+                    "farmerDeductionStatus": "deducted" if new_remaining <= 0 else "partially_deducted",
+                    "lastDeductedPaymentSplitId": ObjectId(split_id),
+                    "lastDeductedAt": datetime.utcnow(),
+                    "updatedAt": datetime.utcnow(),
+                }},
+            )
+            if result.modified_count != 1:
+                logger.warning("Farm collection deduction %s changed concurrently; leaving it for next farmer settlement", expense_id)
+
+    @staticmethod
     async def create_payment_splits(payment_id: str) -> bool:
         """Create payment splits for farmer, delivery, platform and credit the farmer's wallet."""
         payment = await payment_repository.get_by_id(payment_id)
@@ -1432,6 +1477,7 @@ class PaymentService:
                 )
                 if credited:
                     await payment_split_repository.update_split_status(str(existing["_id"]), "farmer", "paid")
+                    await PaymentService._apply_collection_transport_deductions(existing, str(existing["_id"]))
             # For cash-on-delivery the payment is only now fully received.
             if is_cash:
                 await payment_repository.update_payment_status(payment_id, PaymentStatus.SUCCESS)
@@ -1471,26 +1517,7 @@ class PaymentService:
             )
             if credited:
                 await payment_split_repository.update_split_status(split_id, "farmer", "paid")
-                for allocation in collection_deduction_allocations if order.get("settlementModelVersion") == "daily-hub-v1" else []:
-                    expense_id = allocation["expenseId"]
-                    expense_collection = MongoDB.get_collection("hub_transport_expenses")
-                    expense = await expense_collection.find_one({"_id": ObjectId(expense_id), "farmerDeductionStatus": "approved", "deletedAt": None})
-                    if not expense:
-                        continue
-                    remaining_cost = round(float(expense.get("farmerDeductionRemaining") or 0), 2)
-                    applied = min(remaining_cost, float(allocation["amount"]))
-                    new_remaining = round(max(0.0, remaining_cost - applied), 2)
-                    await expense_collection.update_one(
-                        {"_id": ObjectId(expense_id), "farmerDeductionStatus": "approved", "farmerDeductionRemaining": remaining_cost},
-                        {"$set": {
-                            "farmerDeductionRemaining": new_remaining,
-                            "farmerDeductedAmount": round(float(expense.get("farmerDeductedAmount") or 0) + applied, 2),
-                            "farmerDeductionStatus": "deducted" if new_remaining <= 0 else "partially_deducted",
-                            "lastDeductedPaymentSplitId": ObjectId(split_id),
-                            "lastDeductedAt": datetime.utcnow(),
-                            "updatedAt": datetime.utcnow(),
-                        }},
-                    )
+                await PaymentService._apply_collection_transport_deductions(split_data, split_id)
 
         # Cash on delivery: finalise the payment and record the cash the
         # delivery partner collected so it is settled back to the platform.
