@@ -1310,7 +1310,11 @@ class PaymentService:
                 # partner pay is a separate Local Hub daily-shift settlement.
                 product_value = round(float(order.get("subtotal") or 0), 2)
                 commission = round(float(order.get("farmerCommissionAmount") or order.get("platformCommission") or product_value * 0.05), 2)
-                farmer_share = round(max(product_value - commission, 0), 2)
+                # Discounts reduce the amount available for product settlement.
+                # Cap farmer payout at the actual customer product collection
+                # (delivery charge is reserved for logistics allocations).
+                collected_product_amount = max(round(float(amount or 0) - float(order.get("deliveryCharge") or 0), 2), 0)
+                farmer_share = round(min(max(product_value - commission, 0), collected_product_amount), 2)
                 delivery_share = 0.0
                 platform_share = round(max(float(amount or 0) - farmer_share, 0), 2)
             else:
@@ -1484,7 +1488,8 @@ class PaymentService:
             delivery_fee = 0.0
             product_value = round(float(order.get("subtotal") or 0), 2)
             commission = round(float(order.get("farmerCommissionAmount") or order.get("platformCommission") or product_value * 0.05), 2)
-            farmer_share = round(max(product_value - commission, 0), 2)
+            collected_product_amount = max(round(amount - float(order.get("deliveryCharge") or 0), 2), 0)
+            farmer_share = round(min(max(product_value - commission, 0), collected_product_amount), 2)
             platform_share = round(max(amount - farmer_share, 0), 2)
             amount_to_remit = amount
         else:
