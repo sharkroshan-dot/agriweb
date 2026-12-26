@@ -4113,6 +4113,45 @@ async def admin_assign_delivery(
         "message": "Delivery assigned successfully"
     }
 
+@router.post("/admin/route-payouts")
+async def create_admin_route_payout(
+    payload: Dict[str, Any] = Body(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """Admin verifies GPS, vehicle and rate inputs before creating one route payout."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can approve route payouts")
+    from app.services.route_payout_service import RoutePayoutService, RoutePayoutError
+    try:
+        result = await RoutePayoutService.create_verified_payout(payload, str(current_user["_id"]))
+    except RoutePayoutError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "success": True,
+        "data": _serialize_delivery_data(result),
+        "message": "Verified route payout saved",
+    }
+
+
+@router.get("/admin/route-payouts")
+async def list_admin_route_payouts(
+    provider_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can view route payouts")
+    from app.repositories.base_repository import BaseRepository
+    query = {"deletedAt": None}
+    if provider_id:
+        if not ObjectId.is_valid(provider_id):
+            raise HTTPException(status_code=400, detail="Provider ID is invalid")
+        query["providerId"] = ObjectId(provider_id)
+    rows = await BaseRepository("route_payouts").find_many(query, sort=[("createdAt", -1)], limit=500)
+    return {"success": True, "data": _serialize_delivery_data(rows), "count": len(rows)}
+
+
 @router.get("/admin/stats")
 async def get_delivery_stats(
     period: str = Query("week", description="day, week, month"),
