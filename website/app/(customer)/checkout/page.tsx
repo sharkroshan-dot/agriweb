@@ -45,6 +45,10 @@ type DeliveryQuote = {
   deliverySlab?: string | null;
   nextDeliverySlabThreshold?: number | null;
   deliveryRateTable?: Array<{ minimum: number; maximum: number | null; fee: number }> | null;
+  nearbyFreeRadiusKm?: number;
+  nearbyBaseFee?: number;
+  nearbyPerKmRate?: number;
+  nearbyMinimumFee?: number;
 };
 
 type DeliveryAvailability = {
@@ -1357,25 +1361,53 @@ if (!cartHydrated) {
                 </div>
               ) : null}
 
-              {deliveryQuote?.routeType === "INTER_DISTRICT_WAREHOUSE_TRANSFER" && (
+              {deliveryQuote && ["NEARBY_DIRECT_DELIVERY", "SAME_DISTRICT_LOCAL_HUB", "INTER_DISTRICT_WAREHOUSE_TRANSFER", "ROUTE_REVIEW_REQUIRED"].includes(deliveryQuote.routeType || "") && (
                 <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
                   <div>
-                    <p className="font-semibold text-amber-950">Inter-District Warehouse Transfer</p>
-                    <p className="mt-1 text-sm text-amber-900">Your order travels between districts before final delivery. Farm-to-warehouse collection is handled separately and is not charged to you.</p>
-                    <p className="mt-1 text-xs text-amber-800">{deliveryQuote.sourceDistrict || "Source district"} → {deliveryQuote.destinationDistrict || "Delivery district"}</p>
+                    <p className="font-semibold text-amber-950">
+                      {deliveryQuote.routeType === "NEARBY_DIRECT_DELIVERY" ? "Nearby Direct Delivery" :
+                        deliveryQuote.routeType === "SAME_DISTRICT_LOCAL_HUB" ? "Same-District Local Hub" :
+                        deliveryQuote.routeType === "INTER_DISTRICT_WAREHOUSE_TRANSFER" ? "Inter-District Warehouse Transfer" : "Delivery Route Review Required"}
+                    </p>
+                    <p className="mt-1 text-sm text-amber-900">
+                      {deliveryQuote.routeType === "NEARBY_DIRECT_DELIVERY"
+                        ? "Same-district delivery within 15 km. The charge is calculated by road distance."
+                        : deliveryQuote.routeType === "SAME_DISTRICT_LOCAL_HUB"
+                          ? "Same-district delivery over 15 km. The order is handled through the Local Hub using the product-subtotal tariff."
+                          : deliveryQuote.routeType === "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+                            ? "Your order travels between districts before final delivery. The product-subtotal tariff applies."
+                            : "We could not verify the district or road distance. Please correct your delivery address before placing the order."}
+                    </p>
+                    {deliveryQuote.sourceDistrict && deliveryQuote.destinationDistrict && (
+                      <p className="mt-1 text-xs text-amber-800">{deliveryQuote.sourceDistrict} → {deliveryQuote.destinationDistrict}</p>
+                    )}
                   </div>
-                  <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
-                    <div className="grid grid-cols-2 gap-2 border-b bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-950"><span>Product subtotal</span><span className="text-right">Delivery charge</span></div>
-                    {[
-                      ["₹100–₹199", "₹40"],
-                      ["₹200–₹499", "₹35"],
-                      ["₹500–₹999", "₹30"],
-                      ["₹1,000+", "₹25"],
-                    ].map(([range, fee]) => <div key={range} className="grid grid-cols-2 gap-2 border-b last:border-0 px-3 py-2 text-sm"><span>{range}</span><span className="text-right font-medium">{fee}</span></div>)}
-                  </div>
-                  {deliveryQuote.checkoutAllowed === false && (
+                  {deliveryQuote.routeType === "NEARBY_DIRECT_DELIVERY" ? (
+                    <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+                      <div className="grid grid-cols-2 gap-2 border-b bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-950"><span>Road distance</span><span className="text-right">Delivery charge</span></div>
+                      <div className="grid grid-cols-2 gap-2 border-b px-3 py-2 text-sm"><span>0–5 km</span><span className="text-right font-medium">FREE</span></div>
+                      <div className="grid grid-cols-2 gap-2 px-3 py-2 text-sm"><span>Above 5 km</span><span className="text-right font-medium">₹10 base + ₹4/km after 5 km (minimum ₹15)</span></div>
+                    </div>
+                  ) : ["SAME_DISTRICT_LOCAL_HUB", "INTER_DISTRICT_WAREHOUSE_TRANSFER"].includes(deliveryQuote.routeType || "") ? (
+                    <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+                      <div className="grid grid-cols-2 gap-2 border-b bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-950"><span>Product subtotal</span><span className="text-right">Delivery charge</span></div>
+                      {[
+                        ["Below ₹100", "Not allowed"],
+                        ["₹100–₹199", "₹40"],
+                        ["₹200–₹499", "₹35"],
+                        ["₹500–₹999", "₹30"],
+                        ["₹1,000+", "₹25"],
+                      ].map(([range, fee]) => <div key={range} className="grid grid-cols-2 gap-2 border-b last:border-0 px-3 py-2 text-sm"><span>{range}</span><span className="text-right font-medium">{fee}</span></div>)}
+                    </div>
+                  ) : null}
+                  {deliveryQuote.checkoutAllowed === false && deliveryQuote.routeType !== "ROUTE_REVIEW_REQUIRED" && (
                     <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
-                      Inter-district orders require a minimum product subtotal of ₹100. Add {formatPrice(Math.max(0, 100 - displayTotal))} more to continue.
+                      Same-District Local Hub and inter-district orders require a minimum product subtotal of ₹100. Add {formatPrice(Math.max(0, 100 - displayTotal))} more to continue.
+                    </div>
+                  )}
+                  {deliveryQuote.routeType === "ROUTE_REVIEW_REQUIRED" && (
+                    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                      Delivery pricing is unavailable until the source district, delivery district and road distance can be verified.
                     </div>
                   )}
                   {deliveryQuote.checkoutAllowed !== false && deliveryQuote.nextDeliverySlabThreshold && (
