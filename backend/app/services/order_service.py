@@ -676,17 +676,24 @@ class OrderService:
                 "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
             }
-        if is_pickup:
-            # Farm pickup: the customer pays only the product value. The platform
-            # commission (PICKUP_COMMISSION_RATE) is taken out of the farmer's
-            # settlement instead of being added on top of the customer's bill.
-            platform_fee = 0
-            total_amount = subtotal - discount
-            platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
-        else:
-            platform_fee = subtotal * 0.05
-            total_amount = subtotal + delivery_charge + platform_fee - discount
-            platform_commission = platform_fee
+        # AgriConnect payment model (2026-12-26):
+        # - No separately charged/displayed platform fee.
+        # - Farmer commission is 5% of the agreed product subtotal and is
+        #   deducted from the farmer's settlement, not added to checkout.
+        # - ₹1/kg is an internal allocation inside the combined delivery charge.
+        #   It is never added on top of the delivery quote.
+        platform_fee = 0.0
+        platform_commission = round(subtotal * 0.05, 2)
+        total_amount = round(subtotal + delivery_charge - discount, 2)
+        total_weight_kg = round(float(sum(it.get("quantity", 0) or 0 for it in items_data)), 3)
+        agric_connect_weight_contribution = round(total_weight_kg * 1.0, 2)
+        delivery_charge_allocation = {
+            "totalWeightKg": total_weight_kg,
+            "agriconnectPerKgRate": 1.0,
+            "agriconnectContribution": min(agriconnect_weight_contribution, delivery_charge),
+            "transportationContribution": round(max(delivery_charge - agriconnect_weight_contribution, 0), 2),
+            "includedInDeliveryCharge": True,
+        }
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
@@ -764,6 +771,11 @@ class OrderService:
             "deliveryCharge": delivery_charge,
             "platformFee": platform_fee,
             "platformCommission": platform_commission,
+            "farmerCommissionRate": 0.05,
+            "farmerCommissionAmount": platform_commission,
+            "farmerNetProductAmount": round(max(subtotal - platform_commission, 0), 2),
+            "deliveryChargeAllocation": delivery_charge_allocation,
+            "settlementModelVersion": "daily-hub-v1",
             "discount": discount,
             "couponDiscount": coupon_discount,
             "pointsRedeemed": redeem_points,
