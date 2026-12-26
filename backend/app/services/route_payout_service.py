@@ -2,6 +2,8 @@
 from datetime import datetime
 from typing import Any, Dict
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
+import math
 from app.repositories.base_repository import BaseRepository
 from app.services.financial_rules_service import calculate_route_payout
 
@@ -26,19 +28,30 @@ class RoutePayoutService:
         if not ObjectId.is_valid(provider_id):
             raise RoutePayoutError("Provider ID is invalid.")
         gps = payload.get("gps") or {}
-        start = gps.get("start")
-        completed = gps.get("completed")
-        if not isinstance(start, dict) or not isinstance(completed, dict):
-            raise RoutePayoutError("Starting and completed GPS points are required.")
-        for point in (start, completed):
-            if point.get("lat") is None or point.get("lng") is None:
-                raise RoutePayoutError("GPS points must contain latitude and longitude.")
-            if not (-90 <= float(point["lat"]) <= 90 and -180 <= float(point["lng"]) <= 180):
+        points = gps.get("points")
+        if not isinstance(points, list) or len(points) < 2:
+            raise RoutePayoutError("At least two timestamped GPS track points are required to verify a completed route.")
+        def haversine_km(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+            lat1, lon1 = math.radians(float(a["lat"])), math.radians(float(a["lng"]))
+            lat2, lon2 = math.radians(float(b["lat"])), math.radians(float(b["lng"]))
+            dlat, dlon = lat2 - lat1, lon2 - lon1
+            h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+            return 6371.0088 * 2 * math.asin(math.sqrt(min(1.0, h)))
+        actual_km = 0.0
+        for point in points:
+            if not isinstance(point, dict) or point.get("lat") is None or point.get("lng") is None:
+                raise RoutePayoutError("Every GPS track point must contain latitude and longitude.")
+            lat, lng = float(point["lat"]), float(point["lng"])
+            if not (-90 <= lat <= 90 and -180 <= lng <= 180):
                 raise RoutePayoutError("GPS coordinates are outside valid ranges.")
+        for previous, current in zip(points, points[1:]):
+            actual_km += haversine_km(previous, current)
+        start, completed = points[0], points[-1]
         approved_km = float(payload.get("approvedDistanceKm") or 0)
-        actual_km = float(payload.get("actualGpsDistanceKm") or 0)
         if approved_km <= 0 or actual_km <= 0:
             raise RoutePayoutError("Approved and GPS-recorded route distances must be greater than zero.")
+        if actual_km > approved_km * 2.5 and not payload.get("detourApproved"):
+            raise RoutePayoutError("GPS track is implausibly longer than the approved route; admin review is required.")
         if abs(actual_km - approved_km) / approved_km > 0.15 and not payload.get("detourApproved"):
             raise RoutePayoutError("GPS distance differs from the approved route by more than 15%; admin detour approval is required.")
         rules_doc = await BaseRepository("platform_settings").find_one({"_id": "platform"})
@@ -65,6 +78,11 @@ class RoutePayoutService:
         base_route_amount = float(payload.get("baseRouteAmount") if payload.get("baseRouteAmount") is not None else default_base)
         if mileage <= 0 or fuel_price <= 0:
             raise RoutePayoutError("Admin must configure valid vehicle mileage and fuel price for this vehicle/fuel type.")
+        # A unique compound index closes the race between simultaneous retries.
+        await route_payout_repository.collection.create_index(
+            [("routeId", 1), ("tripId", 1)], unique=True,
+            name="uniq_route_payout_route_trip",
+        )
         existing = await route_payout_repository.find_one({
             "routeId": route_id, "tripId": trip_id, "deletedAt": None
         })
@@ -102,7 +120,7 @@ class RoutePayoutService:
             "fuelType": fuel_type,
             "vehicleType": vehicle_type,
             "approvedDistanceKm": approved_km,
-            "actualGpsDistanceKm": actual_km,
+            "actualGpsDistanceKm": round(actual_km, 3),
             "vehicleMileage": mileage,
             "fuelPrice": fuel_price,
             "weightKg": weight_kg,
@@ -117,7 +135,15 @@ class RoutePayoutService:
             "createdAt": datetime.utcnow(),
             "updatedAt": datetime.utcnow(),
         }
-        payout_id = await route_payout_repository.create(doc)
+        try:
+            payout_id = await route_payout_repository.create(doc)
+        except DuplicateKeyError:
+            existing = await route_payout_repository.find_one({
+                "routeId": route_id, "tripId": trip_id, "deletedAt": None
+            })
+            if existing:
+                return existing
+            raise RoutePayoutError("This route/trip payout has already been recorded.")
         if not payout_id:
             raise RoutePayoutError("Could not save route payout.")
         doc["_id"] = ObjectId(payout_id)
