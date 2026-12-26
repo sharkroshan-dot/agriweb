@@ -101,6 +101,9 @@ class NotificationService:
 
         notification_id = await notification_repository.create_notification(notification_data)
         if notification_id:
+            # Email is the platform-wide external communication channel.
+            # Keep notification creation successful even if SMTP is unavailable.
+            await NotificationService.send_user_email(user_id, title, message, data or {})
             return await notification_repository.get_by_id(notification_id)
         return None
 
@@ -261,7 +264,7 @@ class NotificationService:
     ) -> bool:
         try:
             msg = MIMEMultipart("alternative")
-            msg["From"] = f"AgriConnect AI <{settings.SMTP_USER}>"
+            msg["From"] = f"AgriConnect AI <{settings.EMAIL_FROM or settings.SMTP_USER}>"
             msg["To"] = to
             msg["Subject"] = subject
             msg["Reply-To"] = settings.SMTP_USER
@@ -424,26 +427,21 @@ class NotificationService:
                 return False
 
     @staticmethod
-    async def send_whatsapp(to: str, message: str) -> bool:
-        """Send a message via the Meta WhatsApp Cloud API (free tier).
-
-        Prefers an approved template when WHATSAPP_TEMPLATE_NAME is configured
-        (required for business-initiated messages outside the 24h window),
-        otherwise sends a plain text message.
-        """
+    async def send_whatsapp_result(to: str, message: str) -> Dict[str, Any]:
+        """Send via Meta Cloud API and return a sanitized provider diagnostic."""
         if aiohttp is None:
-            return False
+            return {"accepted": False, "error": "aiohttp is not installed"}
         token = settings.WHATSAPP_ACCESS_TOKEN
         phone_id = settings.WHATSAPP_PHONE_NUMBER_ID
         if not (token and phone_id):
-            return False
-        normalized_to = normalize_phone_number(to)
+            return {"accepted": False, "error": "Meta access token or phone number ID is missing"}
+        try:
+            normalized_to = normalize_phone_number(to)
+        except Exception:
+            return {"accepted": False, "error": "Recipient phone number is invalid"}
         wa_number = normalized_to.lstrip("+")
         url = f"https://graph.facebook.com/{settings.WHATSAPP_GRAPH_VERSION}/{phone_id}/messages"
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         if settings.WHATSAPP_TEMPLATE_NAME:
             payload = {
                 "messaging_product": "whatsapp",
@@ -453,9 +451,6 @@ class NotificationService:
                 "template": {
                     "name": settings.WHATSAPP_TEMPLATE_NAME,
                     "language": {"code": settings.WHATSAPP_TEMPLATE_LANGUAGE},
-                    "components": [
-                        {"type": "body", "parameters": [{"type": "text", "text": message}]}
-                    ],
                 },
             }
         else:
@@ -469,18 +464,68 @@ class NotificationService:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as response:
-                    text = await response.text()
+                    body = await response.text()
                     try:
-                        response_data = json.loads(text)
+                        data = json.loads(body)
                     except (json.JSONDecodeError, ValueError):
-                        response_data = text
+                        data = {}
                     if response.status in (200, 201):
-                        logger.info(f"WhatsApp message sent to {normalized_to}: {response_data.get('messages', [{}])[0].get('id')}")
+                        message_id = (data.get("messages") or [{}])[0].get("id")
+                        logger.info("Meta WhatsApp accepted message_id=%s", message_id)
+                        return {"accepted": True, "messageId": message_id}
+                    error = data.get("error", {}) if isinstance(data, dict) else {}
+                    code = error.get("code")
+                    subcode = error.get("error_subcode")
+                    message_text = error.get("message") or "Meta rejected the request"
+                    logger.warning("Meta WhatsApp rejected request HTTP=%s code=%s subcode=%s message=%s", response.status, code, subcode, message_text)
+                    return {"accepted": False, "error": message_text, "code": code, "subcode": subcode, "httpStatus": response.status}
+        except Exception as exc:
+            logger.exception("Meta WhatsApp request failed")
+            return {"accepted": False, "error": str(exc)[:300]}
+
+    @staticmethod
+    async def send_whatsapp(to: str, message: str) -> bool:
+        """Backward-compatible boolean wrapper for existing callers."""
+        result = await NotificationService.send_whatsapp_result(to, message)
+        return bool(result.get("accepted"))
+
+
+    @staticmethod
+    async def send_textbee_test_sms(to: str, message: str) -> bool:
+        """Development-only Textbee adapter; never used as production fallback."""
+        if settings.ENVIRONMENT.lower() not in {"development", "dev", "test"}:
+            logger.error("Textbee SMS blocked outside development/test")
+            return False
+        if not settings.DEBUG or not settings.TEXTBEE_ENABLED:
+            logger.warning("Textbee test SMS is disabled")
+            return False
+        if aiohttp is None or not settings.TEXTBEE_API_KEY:
+            logger.error("Textbee requires aiohttp and TEXTBEE_API_KEY")
+            return False
+        try:
+            normalized_to = normalize_phone_number(to)
+            url = settings.TEXTBEE_BASE_URL.rstrip("/") + "/gateway/send-sms"
+            headers = {
+                "x-api-key": settings.TEXTBEE_API_KEY,
+                "Content-Type": "application/json",
+            }
+            payload = {"recipients": [normalized_to], "message": message}
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=20),
+                ) as response:
+                    body = await response.text()
+                    if response.status in (200, 201, 202):
+                        logger.info("Textbee accepted a development test SMS")
                         return True
-                    logger.warning(f"WhatsApp send failed for {normalized_to}: {response.status} {response_data}")
-        except Exception as e:
-            logger.error(f"WhatsApp send error for {normalized_to}: {str(e)}")
-        return False
+                    logger.warning("Textbee test SMS failed with HTTP %s", response.status)
+                    return False
+        except Exception:
+            logger.exception("Textbee development SMS request failed")
+            return False
 
     @staticmethod
     async def send_sms(to: str, message: str) -> bool:
@@ -593,6 +638,34 @@ class NotificationService:
     async def send_otp(phone: str, otp: str) -> bool:
         message = f"Your AgriConnect OTP is: {otp}. Valid for 5 minutes."
         return await NotificationService.send_sms(phone, message)
+
+    @staticmethod
+    async def send_user_email(user_id: str, subject: str, message: str, details: Optional[Dict[str, Any]] = None) -> bool:
+        """Send operational communication to a user's registered email address."""
+        if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
+            logger.info("Email not sent: SMTP is not configured")
+            return False
+        try:
+            from app.services.user_service import UserService
+            user = await UserService.get_user_by_id(str(user_id))
+            email = (user or {}).get("email") or (user or {}).get("emailAddress")
+            if not email:
+                logger.info("Email not sent: user has no registered email")
+                return False
+            safe_message = str(message).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            detail_html = "".join(
+                f"<li><strong>{str(k).replace('<','').replace('>','')}:</strong> {str(v).replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')}</li>"
+                for k, v in (details or {}).items() if v is not None
+            )
+            body = f"""<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937">
+            <h2 style="color:#26743b">AgriConnect Update</h2><p>{safe_message}</p>
+            {f'<ul>{detail_html}</ul>' if detail_html else ''}
+            <p>Sign in to AgriConnect to view the latest details.</p>
+            </body></html>"""
+            return await NotificationService.send_email(str(email), subject, body, plain_text=message)
+        except Exception:
+            logger.exception("Failed to send AgriConnect email for user %s", str(user_id))
+            return False
 
     @staticmethod
     async def send_order_workflow_update(

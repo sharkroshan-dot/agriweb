@@ -18,6 +18,7 @@ from app.schemas.notification import (
 )
 from app.services.notification_service import NotificationService, _json_safe
 from app.services.sms_rating_service import SMSRatingService
+from app.core.config import settings
 from app.repositories.notification_repository import notification_repository
 from app.repositories.order_repository import order_repository
 from app.repositories.device_token_repository import device_token_repository
@@ -442,3 +443,94 @@ async def send_bulk_notification(
             "failed": failed_count
         }
     }
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp communication (free manual click-to-chat mode)
+# ---------------------------------------------------------------------------
+from app.schemas.communication import CommunicationCreate
+from app.services.communication_service import communication_service, CommunicationError
+from urllib.parse import quote
+
+
+@router.post("/whatsapp/prepare")
+async def prepare_whatsapp_communication(
+    data: CommunicationCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Prepare a WhatsApp chat link. Admin-only until each workflow adds its
+    own order/recipient ownership check; this prevents arbitrary-user messaging.
+    """
+    if str(current_user.get("role") or "").lower() != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="WhatsApp preparation is restricted to administrators until workflow-specific authorization is connected.",
+        )
+    try:
+        result = await communication_service.prepare_whatsapp(
+            event_id=data.event_id,
+            order_id=data.order_id,
+            order_number=data.order_number,
+            recipient_id=data.recipient_id,
+            recipient_role=data.recipient_role,
+            event_type=data.event_type,
+            message=data.message,
+            actor_id=str(current_user["_id"]),
+            metadata=data.metadata,
+        )
+        return {"success": True, "data": result}
+    except CommunicationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.get("/communications/mine")
+async def get_my_communications(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    result = await communication_service.list_mine(str(current_user["_id"]), skip, limit)
+    return {"success": True, "data": result}
+
+
+@router.post("/communications/{communication_id}/status")
+async def update_my_communication_status(
+    communication_id: str,
+    data: Dict[str, str],
+    current_user: dict = Depends(get_current_user),
+):
+    requested_status = str(data.get("status") or "")
+    try:
+        updated = await communication_service.update_mine_status(
+            communication_id, str(current_user["_id"]), requested_status
+        )
+    except CommunicationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Communication not found or not owned by the current user.",
+        )
+    return {"success": True, "data": {"status": requested_status}}
+
+
+@router.post("/communications/test-sms")
+async def send_textbee_test_sms(
+    data: Dict[str, str],
+    current_user: dict = Depends(get_current_user),
+):
+    """Development-only Textbee smoke test; never a production fallback."""
+    if settings.ENVIRONMENT.lower() not in {"development", "dev", "test"}:
+        raise HTTPException(status_code=403, detail="Textbee SMS is disabled in production.")
+    if not settings.DEBUG or not settings.TEXTBEE_ENABLED:
+        raise HTTPException(status_code=403, detail="Textbee testing is not enabled.")
+    if str(current_user.get("role") or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="Only administrators can run SMS tests.")
+    phone = str(data.get("to") or "").strip()
+    message = str(data.get("message") or "").strip()
+    if not phone or not message or len(message) > 1000:
+        raise HTTPException(status_code=400, detail="A valid recipient and message are required.")
+    sent = await NotificationService.send_textbee_test_sms(phone, message)
+    if not sent:
+        raise HTTPException(status_code=502, detail="Textbee did not accept the test SMS.")
+    return {"success": True, "data": {"status": "provider_accepted", "deliveryConfirmed": False}}

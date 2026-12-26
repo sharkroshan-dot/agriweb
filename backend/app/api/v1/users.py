@@ -178,6 +178,61 @@ async def update_my_profile(
     response_payload["phone_updated"] = phone_updated
     return response_payload
 
+@router.get("/me/whatsapp-consent")
+async def get_my_whatsapp_consent(
+    current_user: dict = Depends(get_current_user)
+):
+    """Read WhatsApp consent directly from the authenticated customer record."""
+    if (current_user.get("role") or "").lower() != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="WhatsApp customer consent is only available for customer accounts",
+        )
+    user = await user_repository.get_by_id(str(current_user["_id"]))
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return {
+        "success": True,
+        "data": {"whatsappOptIn": user.get("whatsappOptIn") is True},
+    }
+
+
+@router.put("/me/whatsapp-consent")
+async def update_my_whatsapp_consent(
+    payload: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Save the customer's explicit WhatsApp notification opt-in."""
+    if (current_user.get("role") or "").lower() != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="WhatsApp customer consent is only available for customer accounts",
+        )
+    if not isinstance(payload.get("whatsappOptIn"), bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="whatsappOptIn must be true or false",
+        )
+
+    user_id = str(current_user["_id"])
+    consent = payload["whatsappOptIn"]
+    updated = await user_repository.update_user(user_id, {
+        "whatsappOptIn": consent,
+        "whatsappOptInUpdatedAt": __import__("datetime").datetime.utcnow(),
+        "whatsappOptInSource": "customer_settings",
+    })
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save WhatsApp consent",
+        )
+    return {
+        "success": True,
+        "data": {"whatsappOptIn": consent},
+        "message": "WhatsApp preference saved",
+    }
+
+
 @router.post("/me/change-password")
 async def change_password(
     request: ChangePasswordRequest,

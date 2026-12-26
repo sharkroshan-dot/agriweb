@@ -15,6 +15,8 @@ from app.services.order_service import (
 from app.repositories.order_repository import order_repository
 from app.services.product_service import ProductService
 from app.services.user_service import UserService
+from app.services.communication_service import communication_service, CommunicationError
+from app.core.config import settings
 import logging
 
 logger = logging.getLogger(__name__)
@@ -92,9 +94,65 @@ async def create_order(
             detail="Failed to create order. Please check product availability."
         )
     
+    # Send the customer order confirmation through the central WhatsApp engine.
+    # Communication failures must never roll back a successfully created order.
+    communication_result = {"status": "not_configured"}
+    try:
+        if settings.WHATSAPP_CLOUD_API_ENABLED or settings.WHATSAPP_MANUAL_ENABLED:
+            order_number = order.get("orderNumber", "")
+            message = (
+                f"Hello! Your AgriConnect order #{order_number} has been placed successfully. "
+                f"Order total: ₹{order.get('totalAmount', 0)}. "
+                f"Current status: {str(order.get('orderStatus', 'pending')).replace('_', ' ')}. "
+                "You can track your order from the AgriConnect app."
+            )
+            result = await communication_service.prepare_whatsapp(
+                event_id=f"customer_order_created:{str(order['_id'])}",
+                order_id=str(order["_id"]),
+                order_number=order_number,
+                recipient_id=str(current_user["_id"]),
+                recipient_role="customer",
+                event_type="customer_order_created",
+                message=message,
+                actor_id=str(current_user["_id"]),
+                metadata={"source": "customer_order_creation"},
+            )
+            provider_accepted = bool(result.get("providerAccepted"))
+            send_mode = result.get("sendMode")
+            communication_result = {
+                "status": (
+                    "provider_accepted"
+                    if provider_accepted
+                    else "manual_confirmation_required"
+                    if send_mode == "manual_user_confirmation"
+                    else "not_sent"
+                ),
+                "sendMode": send_mode,
+                "providerAccepted": provider_accepted,
+                "deliveryTracking": bool(result.get("deliveryTracking", False)),
+            }
+            # In manual mode the service only prepares a wa.me link. Returning
+            # that link is essential: no WhatsApp message is sent automatically.
+            if result.get("whatsappUrl"):
+                communication_result["whatsappUrl"] = result["whatsappUrl"]
+            logger.info(
+                "Order WhatsApp result order_id=%s mode=%s provider_accepted=%s",
+                str(order["_id"]), send_mode, provider_accepted,
+            )
+    except CommunicationError as exc:
+        # Consent, missing phone, or provider configuration should be visible in
+        # server logs while preserving the successful order response.
+        logger.info("Order %s WhatsApp confirmation skipped: %s", order.get("orderNumber"), str(exc))
+        communication_result = {"status": "skipped", "reason": str(exc)}
+        logger.warning("Order WhatsApp skipped order_id=%s reason=%s", str(order["_id"]), str(exc))
+    except Exception:
+        logger.exception("Unexpected WhatsApp confirmation error for order %s", order.get("orderNumber"))
+        communication_result = {"status": "failed", "reason": "Unexpected server error; check backend logs."}
+
     return {
         "id": str(order["_id"]),
         "orderNumber": order.get("orderNumber", ""),
+        "communication": {"whatsapp": communication_result},
         "totalAmount": order.get("totalAmount", 0),
         "discount": order.get("discount", 0),
         "couponDiscount": order.get("couponDiscount", 0),

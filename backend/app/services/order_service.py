@@ -978,6 +978,34 @@ class OrderService:
         except Exception:
             logger.exception("Failed to calculate initial delivery priority for order %s", order_id)
         
+        # Send the customer an order-placed WhatsApp notification through the
+        # central communication service. This is separate from the existing
+        # in-app/push notifications and respects the customer's WhatsApp opt-in.
+        try:
+            if settings.WHATSAPP_CLOUD_API_ENABLED:
+                from app.services.communication_service import communication_service
+                customer_message = (
+                    f"Hello! We received your AgriConnect order "
+                    f"{order_id}. "
+                    f"Order total: Rs. {total_amount:.2f}. "
+                    "We will notify you when its status changes."
+                )
+                await communication_service.prepare_whatsapp(
+                    event_id=f"order:{order_id}:customer_order_placed",
+                    recipient_id=customer_id,
+                    recipient_role="customer",
+                    event_type="customer_order_placed",
+                    message=customer_message,
+                    actor_id=customer_id,
+                    order_id=order_id,
+                    metadata={"orderStatus": "pending"},
+                )
+        except Exception:
+            logger.exception(
+                "Customer WhatsApp order-placed notification failed for order %s",
+                order_id,
+            )
+
         await NotificationService.send_new_order_notification(
             farmer_id,
             order_id
