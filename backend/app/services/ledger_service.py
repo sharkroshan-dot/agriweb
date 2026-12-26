@@ -35,6 +35,10 @@ ENTRY_TYPES = {
     "farmer_settlement",     # farmer's share
     "partner_earning",       # delivery partner's share
     "delivery_liability",    # customer-funded delivery amount awaiting verified route payout
+    "route_payout",          # verified base + fuel + handling route payout
+    "transport_earning",     # transport provider route earning
+    "fuel_reimbursement",    # verified route fuel component
+    "weight_handling",       # approved route weight handling
     "wallet_topup",          # wallet funded
     "wallet_debit",          # wallet used for payment
     "withdrawal",            # money moved out to a bank
