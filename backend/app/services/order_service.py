@@ -310,7 +310,11 @@ class OrderService:
             if preorder.get("orderId"):
                 raise OrderCreationError("This pre-order has already been converted to an order.")
         items_data = []
-        subtotal = 0
+        # subtotal is the customer-facing amount; farmer_subtotal preserves the
+        # farmer's original listed-price basis for settlement and commission.
+        subtotal = 0.0
+        farmer_subtotal = 0.0
+        customer_platform_contribution_total = 0.0
         farmer_id = None
         warehouse_id = None
         warehouse_selection = None
@@ -472,16 +476,23 @@ class OrderService:
                 # as the authoritative figure so pricing can never drift.
                 effective_unit_price = base_unit_price
             
-            item_total = effective_unit_price * item.quantity
+            price_unit = str(stock_unit or product.get("unit") or "kg").strip().lower()
+            contribution_per_unit = 1.0 if price_unit in ("kg", "kilogram", "kilograms") else 0.0
+            farmer_item_total = effective_unit_price * item.quantity
+            item_contribution = contribution_per_unit * float(item.quantity or 0)
+            customer_unit_price = effective_unit_price + contribution_per_unit
+            item_total = customer_unit_price * item.quantity
+            farmer_subtotal += farmer_item_total
+            customer_platform_contribution_total += item_contribution
             subtotal += item_total
-            
+
             items_data.append({
                 "productId": ObjectId(item.productId),
                 "variantId": ObjectId(item.variantId) if item.variantId else None,
                 "productName": product["name"],
                 "productImage": next((url for url in (product.get("images") or []) if isinstance(url, str) and url.strip()), None) or product.get("image") or product.get("imageUrl"),
                 "quantity": item.quantity,
-                "unitPrice": effective_unit_price,
+                "unitPrice": customer_unit_price,
                 "batchId": str(product.get("batchId")) if product.get("batchId") else None,
                 "harvestedAt": product.get("harvestedAt"),
                 "harvestDate": product.get("harvestDate"),
@@ -491,7 +502,11 @@ class OrderService:
                 "safeDeliveryDate": product.get("safeDeliveryDate"),
                 "shelfLifeDays": product.get("shelfLifeDays"),
                 "masterCropId": str(product.get("masterCropId")) if product.get("masterCropId") else None,
-                "originalUnitPrice": base_unit_price,
+                "originalUnitPrice": effective_unit_price,
+                "farmerUnitPrice": effective_unit_price,
+                "platformContributionPerUnit": contribution_per_unit,
+                "platformContributionTotal": round(item_contribution, 2),
+                "farmerTotalPrice": round(farmer_item_total, 2),
                 "totalPrice": item_total,
                 "attributes": product.get("attributes", {}),
                 "pickupAvailable": product.get("pickupAvailable", False),
@@ -695,14 +710,14 @@ class OrderService:
             # settlement instead of being added on top of the customer's bill.
             platform_fee = 0
             total_amount = subtotal - discount
-            platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
+            platform_commission = round(farmer_subtotal * settings.PICKUP_COMMISSION_RATE, 2)
         else:
-            # Customer's ₹1/kg contribution is already included in delivery_charge.
-            # The farmer's 5% commission is deducted from farmer settlement,
-            # not added as a separate customer checkout fee.
+            # Product subtotal already includes the customer-facing ₹1/kg
+            # contribution. The farmer's 5% commission is calculated only on
+            # the farmer's original product value.
             platform_fee = 0.0
             total_amount = subtotal + delivery_charge - discount
-            platform_commission = round(subtotal * 0.05, 2)
+            platform_commission = round(farmer_subtotal * 0.05, 2)
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
@@ -776,7 +791,10 @@ class OrderService:
             "fulfillmentStage": FulfillmentStage.PENDING.value,
             "fulfillmentRouteSelected": False,
             "items": items_data,
-            "subtotal": subtotal,
+            "subtotal": round(subtotal, 2),
+            "farmerSubtotal": round(farmer_subtotal, 2),
+            "customerPlatformContribution": round(customer_platform_contribution_total, 2),
+            "platformContributionPerKg": 1.0,
             "deliveryCharge": delivery_charge,
             "platformFee": platform_fee,
             "platformCommission": platform_commission,
