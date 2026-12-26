@@ -612,12 +612,23 @@ async def delivery_fee_estimate(
     if method not in ("farmer", "partner", "pickup", "bulk"):
         method = "farmer"
 
+    farmer_profile = None
+    if farmer_id:
+        try:
+            farmer_profile = await FarmerService.get_farmer_profile(str(farmer_id))
+        except Exception:
+            farmer_profile = None
+    farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip().casefold()
+    customer_district = str((address or {}).get("district") or (address or {}).get("city") or "").strip().casefold()
+    normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\\s+district$", "", value))
+    route_type = "same_district" if farm_district and customer_district and normalize_district(farm_district) == normalize_district(customer_district) else "inter_district" if farm_district and customer_district else None
     quote = await delivery_fee_service.calculate_delivery_fee(
         from_location=origin,
         to_location=destination,
         weight_kg=weight_kg,
         method=method,
         order_amount=order_amount,
+        route_type=route_type,
     )
     return {
         "success": True,
@@ -633,6 +644,8 @@ async def delivery_fee_estimate(
             "freeDelivery": quote["freeDelivery"],
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
+            "routeType": quote.get("routeType"),
+            "pricingBand": quote.get("pricingBand"),
             **(await get_delivery_service_availability(destination=destination)),
             **estimate_fastest_eligibility(distance_km=quote.get("distanceKm")),
         },
