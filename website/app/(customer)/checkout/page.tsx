@@ -617,8 +617,9 @@ export default function CheckoutPage() {
   };
 
   const deliveryFeeValue = deliveryQuote?.fee ?? 0;
-  const platformFeeValue = Math.max(0, displayTotal * 0.05);
-  const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue + platformFeeValue);
+  // Customer commission is embedded in the server-priced product unit price.
+  // Do not add a separate platform fee at checkout.
+  const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
     Number(deliveryQuote?.estimatedDeliveryMinutes) <= 30 &&
@@ -1861,10 +1862,6 @@ if (!cartHydrated) {
                       "Select address"
                     )}
                   </span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span>Platform fee</span>
-                  <span className="text-muted-foreground">{formatPrice(platformFeeValue)}</span>
                 </div>
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
                   <span>Estimated total</span>
