@@ -482,6 +482,7 @@ class OrderService:
                 "productName": product["name"],
                 "productImage": next((url for url in (product.get("images") or []) if isinstance(url, str) and url.strip()), None) or product.get("image") or product.get("imageUrl"),
                 "quantity": item.quantity,
+                "unit": stock_unit,
                 "unitPrice": effective_unit_price,
                 "batchId": str(product.get("batchId")) if product.get("batchId") else None,
                 "harvestedAt": product.get("harvestedAt"),
