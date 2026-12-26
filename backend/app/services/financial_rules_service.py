@@ -23,6 +23,10 @@ def _rate(value: Any, default: float) -> float:
         parsed = float(value)
     except (TypeError, ValueError):
         return default
+    # Admin UI stores percentage values (e.g. 5), while calculation
+    # functions consume fractions (e.g. 0.05). Accept both representations.
+    if parsed > 1 and parsed <= 100:
+        parsed = parsed / 100.0
     if parsed < 0 or parsed > 1:
         return default
     return parsed
