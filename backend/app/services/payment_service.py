@@ -1441,26 +1441,26 @@ class PaymentService:
                 await ledger_service.record(
                     amount=split_amount, direction="credit", entry_type="farmer_settlement",
                     user_id=str(split["partyId"]), order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id, reference=f"payment_split:{payment_id}",
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:farmer:{split.get('partyId')}",
                 )
             elif party == "delivery" and split.get("partyId"):
                 await ledger_service.record(
                     amount=split_amount, direction="credit", entry_type="partner_earning",
                     user_id=str(split["partyId"]), order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id, reference=f"payment_split:{payment_id}",
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:delivery:{split.get('partyId')}",
                 )
             elif party == "platform":
                 await ledger_service.record(
                     amount=split_amount, direction="credit", entry_type="platform_commission",
                     order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id, reference=f"payment_split:{payment_id}",
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:platform",
                     metadata={"grossCommission": True},
                 )
             elif party == "delivery_liability":
                 await ledger_service.record(
                     amount=split_amount, direction="credit", entry_type="delivery_liability",
                     order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id, reference=f"payment_split:{payment_id}",
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:delivery_liability",
                 )
 
         existing = await payment_split_repository.get_by_payment_id(payment_id)
