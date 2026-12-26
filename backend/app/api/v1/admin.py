@@ -655,8 +655,8 @@ async def admin_update_collection_transport_expense(
 ):
     if not ObjectId.is_valid(expense_id):
         raise HTTPException(status_code=400, detail="Invalid collection expense reference")
-    if status not in ("paid", "rejected"):
-        raise HTTPException(status_code=400, detail="Status must be paid or rejected")
+    if status not in ("approved", "paid", "rejected"):
+        raise HTTPException(status_code=400, detail="Status must be approved, paid or rejected")
     if status == "paid" and not (paymentReference or "").strip():
         raise HTTPException(status_code=400, detail="Enter the bank, UPI or cash transaction reference before marking paid")
     collection = MongoDB.get_collection("hub_transport_expenses")
@@ -665,12 +665,15 @@ async def admin_update_collection_transport_expense(
         raise HTTPException(status_code=404, detail="Farm collection transport expense not found")
     if row.get("status") == "paid":
         raise HTTPException(status_code=409, detail="This expense is already marked as paid")
+    if status == "paid" and row.get("status") != "approved":
+        raise HTTPException(status_code=409, detail="Approve the expense before recording transporter payment")
     now = datetime.utcnow()
     from pymongo import ReturnDocument
     updated_row = await collection.find_one_and_update(
         {"_id": row["_id"], "status": row.get("status")},
         {"$set": {
             "status": status,
+            "farmerDeductionStatus": "approved" if status == "approved" else ("rejected" if status == "rejected" else row.get("farmerDeductionStatus", "approved")),
             "paymentReference": (paymentReference or "").strip() or None,
             "adminNote": note,
             "reviewedBy": ObjectId(str(current_user["_id"])),
