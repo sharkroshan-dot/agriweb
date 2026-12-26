@@ -94,10 +94,13 @@ export default function CheckoutPage() {
   const removeItem = useCartStore((state) => state.removeItem);
   const clearCart = useCartStore((state) => state.clearCart);
   const updateItem = useCartStore((state) => state.updateItem);
-  const displayTotal = useMemo(
+  const displayBaseTotal = useMemo(
     () => items.reduce((sum, i) => sum + (i.originalPrice || i.price) * i.quantity, 0),
     [items]
   );
+  // Initial checkout estimate uses the configured default 5% customer share.
+  // The backend catalog calculation remains authoritative at order creation.
+  const displayTotal = useMemo(() => displayBaseTotal * 1.05, [displayBaseTotal]);
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>("");
   const [paymentMethod, setPaymentMethod] = useState("upi");
