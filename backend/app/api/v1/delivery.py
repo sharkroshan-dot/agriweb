@@ -619,9 +619,17 @@ async def delivery_fee_estimate(
         method=method,
         order_amount=order_amount,
     )
+    from app.services.financial_rules_service import load_financial_rules
+    financial_rules = await load_financial_rules()
+    customer_product_total = round(
+        float(order_amount or 0) * (1 + float(financial_rules["customerCommissionRate"])), 2
+    )
     return {
         "success": True,
         "data": {
+            "customerCommissionRate": financial_rules["customerCommissionRate"],
+            "farmerCommissionRate": financial_rules["farmerCommissionRate"],
+            "customerProductTotal": customer_product_total,
             "method": quote["method"],
             "distanceKm": quote["distanceKm"],
             "weightKg": quote["weightKg"],
