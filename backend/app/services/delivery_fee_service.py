@@ -263,6 +263,20 @@ class DeliveryFeeService:
         }
 
 
+def get_interdistrict_delivery_tariff(order_amount: float) -> Dict[str, Any]:
+    """Customer tariff for inter-district warehouse transfer orders."""
+    amount = max(0.0, _number(order_amount, 0.0))
+    if amount < 100:
+        return {"allowed": False, "minimumOrderValue": 100.0, "fee": 0.0, "slab": "below_minimum", "nextThreshold": 100.0}
+    if amount < 200:
+        return {"allowed": True, "minimumOrderValue": 100.0, "fee": 40.0, "slab": "100-199", "nextThreshold": 200.0}
+    if amount < 500:
+        return {"allowed": True, "minimumOrderValue": 100.0, "fee": 35.0, "slab": "200-499", "nextThreshold": 500.0}
+    if amount < 1000:
+        return {"allowed": True, "minimumOrderValue": 100.0, "fee": 30.0, "slab": "500-999", "nextThreshold": 1000.0}
+    return {"allowed": True, "minimumOrderValue": 100.0, "fee": 25.0, "slab": "1000_plus", "nextThreshold": None}
+
+
 delivery_fee_service = DeliveryFeeService()
 
 

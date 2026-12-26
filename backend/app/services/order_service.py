@@ -413,9 +413,12 @@ class OrderService:
                 if not selected:
                     raise OrderCreationError("Warehouse fulfillment was selected, but no suitable nearby warehouse has enough capacity and compatible storage.")
                 warehouse_id = str(selected["_id"])
+                selected_address = selected.get("address") or {}
                 warehouse_selection = {
                     "warehouseId": warehouse_id,
                     "warehouseName": selected.get("name"),
+                    "district": selected.get("district") or selected.get("deliveryDistrict") or (selected_address.get("district") if isinstance(selected_address, dict) else None) or (selected_address.get("city") if isinstance(selected_address, dict) else None),
+                    "state": selected.get("state") or (selected_address.get("state") if isinstance(selected_address, dict) else None),
                     "distanceKm": selected.get("selectionDistanceKm"),
                     "availableCapacity": selected.get("availableCapacity"),
                     "reason": selected.get("selectionReason"),
@@ -662,31 +665,70 @@ class OrderService:
                 method=delivery_method,
                 order_amount=subtotal,
             )
-            delivery_charge = quote["fee"]
+            # Compare the selected source warehouse district with the customer district.
+            source_district = (warehouse_selection or {}).get("district") or ""
+            destination_district = (
+                (delivery_address or {}).get("district")
+                or (delivery_address or {}).get("deliveryDistrict")
+                or (delivery_address or {}).get("city")
+                or ""
+            )
+            def _district_key(value):
+                key = re.sub(r"\s+district$", "", str(value or "").strip().lower())
+                key = re.sub(r"[^a-z0-9]", "", key)
+                aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
+                return aliases.get(key, key)
+            route_type = "SAME_DISTRICT"
+            if source_district and destination_district and _district_key(source_district) != _district_key(destination_district):
+                route_type = "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+            tariff = None
+            if route_type == "INTER_DISTRICT_WAREHOUSE_TRANSFER":
+                from app.services.delivery_fee_service import get_interdistrict_delivery_tariff
+                tariff = get_interdistrict_delivery_tariff(subtotal)
+                if not tariff["allowed"]:
+                    raise OrderCreationError("Inter-district warehouse transfer requires a minimum product order of ₹100. Add more products to continue.")
+                delivery_charge = round(float(tariff["fee"]), 2)
+            else:
+                delivery_charge = round(max(float(quote["fee"] or 0), weight_kg), 2)
             delivery_details = {
                 "method": quote["method"],
+                "routeType": route_type,
+                "sourceDistrict": source_district or None,
+                "destinationDistrict": destination_district or None,
+                "minimumOrderValue": 100.0 if tariff else None,
+                "deliverySlab": tariff["slab"] if tariff else None,
                 "distanceKm": quote["distanceKm"],
                 "weightKg": quote["weightKg"],
                 "baseFee": quote["baseFee"],
                 "distanceFee": quote["distanceFee"],
                 "weightFee": quote["weightFee"],
                 "minimumApplied": quote["minimumApplied"],
-                "fee": quote["fee"],
-                "freeDelivery": quote["freeDelivery"],
+                "fee": delivery_charge,
+                "agriconnectPerKgRate": 1.0,
+                "agriconnectContribution": min(round(weight_kg, 2), delivery_charge),
+                "transportationContribution": round(max(delivery_charge - weight_kg, 0), 2),
+                "freeDelivery": bool(quote["freeDelivery"]) and delivery_charge <= 0,
                 "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
             }
-        if is_pickup:
-            # Farm pickup: the customer pays only the product value. The platform
-            # commission (PICKUP_COMMISSION_RATE) is taken out of the farmer's
-            # settlement instead of being added on top of the customer's bill.
-            platform_fee = 0
-            total_amount = subtotal - discount
-            platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
-        else:
-            platform_fee = subtotal * 0.05
-            total_amount = subtotal + delivery_charge + platform_fee - discount
-            platform_commission = platform_fee
+        # AgriConnect payment model (2026-12-26):
+        # - No separately charged/displayed platform fee.
+        # - Farmer commission is 5% of the agreed product subtotal and is
+        #   deducted from the farmer's settlement, not added to checkout.
+        # - ₹1/kg is an internal allocation inside the combined delivery charge.
+        #   It is never added on top of the delivery quote.
+        platform_fee = 0.0
+        platform_commission = round(subtotal * 0.05, 2)
+        total_amount = round(subtotal + delivery_charge - discount, 2)
+        total_weight_kg = round(float(sum(it.get("quantity", 0) or 0 for it in items_data)), 3)
+        agric_connect_weight_contribution = round(total_weight_kg * 1.0, 2)
+        delivery_charge_allocation = {
+            "totalWeightKg": total_weight_kg,
+            "agriconnectPerKgRate": 1.0,
+            "agriconnectContribution": min(agriconnect_weight_contribution, delivery_charge),
+            "transportationContribution": round(max(delivery_charge - agriconnect_weight_contribution, 0), 2),
+            "includedInDeliveryCharge": True,
+        }
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
@@ -764,6 +806,11 @@ class OrderService:
             "deliveryCharge": delivery_charge,
             "platformFee": platform_fee,
             "platformCommission": platform_commission,
+            "farmerCommissionRate": 0.05,
+            "farmerCommissionAmount": platform_commission,
+            "farmerNetProductAmount": round(max(subtotal - platform_commission, 0), 2),
+            "deliveryChargeAllocation": delivery_charge_allocation,
+            "settlementModelVersion": "daily-hub-v1",
             "discount": discount,
             "couponDiscount": coupon_discount,
             "pointsRedeemed": redeem_points,

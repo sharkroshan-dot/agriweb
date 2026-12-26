@@ -612,16 +612,71 @@ async def delivery_fee_estimate(
     if method not in ("farmer", "partner", "pickup", "bulk"):
         method = "farmer"
 
-    quote = await delivery_fee_service.calculate_delivery_fee(
-        from_location=origin,
-        to_location=destination,
-        weight_kg=weight_kg,
-        method=method,
-        order_amount=order_amount,
-    )
+    # Identify whether the selected source warehouse and customer are in
+    # different districts. The customer tariff is based on product subtotal.
+    source_district = ""
+    destination_district = ""
+    try:
+        from app.services.warehouse_service import WarehouseService
+        source_warehouse = await WarehouseService.find_best_warehouse(origin, required_capacity=weight_kg) if origin else None
+        if source_warehouse:
+            source_address = source_warehouse.get("address") or {}
+            source_district = (
+                source_warehouse.get("district")
+                or source_warehouse.get("deliveryDistrict")
+                or (source_address.get("district") if isinstance(source_address, dict) else "")
+                or (source_address.get("city") if isinstance(source_address, dict) else "")
+                or ""
+            )
+    except Exception:
+        source_district = ""
+    if address:
+        destination_district = address.get("district") or address.get("deliveryDistrict") or address.get("city") or ""
+    def _district_key(value):
+        key = re.sub(r"\s+district$", "", str(value or "").strip().lower())
+        key = re.sub(r"[^a-z0-9]", "", key)
+        aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
+        return aliases.get(key, key)
+    route_type = "SAME_DISTRICT"
+    if source_district and destination_district and _district_key(source_district) != _district_key(destination_district):
+        route_type = "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+
+    tariff = None
+    if route_type == "INTER_DISTRICT_WAREHOUSE_TRANSFER":
+        from app.services.delivery_fee_service import get_interdistrict_delivery_tariff
+        tariff = get_interdistrict_delivery_tariff(order_amount or 0)
+        quote = {
+            "method": "inter_district_warehouse_transfer",
+            "distanceKm": 0.0, "weightKg": round(weight_kg, 2),
+            "baseFee": 0.0, "distanceFee": 0.0, "weightFee": 0.0,
+            "minimumApplied": False, "fee": tariff["fee"],
+            "freeDelivery": False, "subsidy": 0.0,
+            "distanceAvailable": bool(destination),
+        }
+    else:
+        quote = await delivery_fee_service.calculate_delivery_fee(
+            from_location=origin,
+            to_location=destination,
+            weight_kg=weight_kg,
+            method=method,
+            order_amount=order_amount,
+        )
     return {
         "success": True,
         "data": {
+            "routeType": route_type,
+            "sourceDistrict": source_district or None,
+            "destinationDistrict": destination_district or None,
+            "minimumOrderValue": 100.0 if tariff else None,
+            "checkoutAllowed": tariff["allowed"] if tariff else True,
+            "deliverySlab": tariff["slab"] if tariff else None,
+            "nextDeliverySlabThreshold": tariff["nextThreshold"] if tariff else None,
+            "deliveryRateTable": [
+                {"minimum": 100, "maximum": 199, "fee": 40},
+                {"minimum": 200, "maximum": 499, "fee": 35},
+                {"minimum": 500, "maximum": 999, "fee": 30},
+                {"minimum": 1000, "maximum": None, "fee": 25},
+            ] if tariff else None,
             "method": quote["method"],
             "distanceKm": quote["distanceKm"],
             "weightKg": quote["weightKg"],
