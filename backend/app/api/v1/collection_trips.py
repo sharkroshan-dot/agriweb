@@ -70,6 +70,23 @@ class CompleteTripInput(BaseModel):
     note: Optional[str] = Field(None, max_length=500)
 
 
+class FarmerRecoveryInput(BaseModel):
+    farmerId: str = Field(..., min_length=1)
+    recoveryAmount: float = Field(..., ge=0, le=1000000)
+
+
+class ReconcileTripInput(BaseModel):
+    farmerRecoveries: List[FarmerRecoveryInput] = Field(default_factory=list, max_length=100)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class RecordRecoveryInput(BaseModel):
+    farmerId: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0, le=1000000)
+    reference: str = Field(..., min_length=3, max_length=160)
+    note: Optional[str] = Field(None, max_length=500)
+
+
 class HubTripPaymentInput(BaseModel):
     paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
     paymentReference: str = Field(..., min_length=3, max_length=160)
@@ -264,7 +281,7 @@ async def admin_approve_collection_trip(trip_id: str, current_user: dict = Depen
 
 
 @router.put("/admin/finance/collection-trips/{trip_id}/reconcile")
-async def admin_reconcile_collection_trip(trip_id: str, current_user: dict = Depends(get_current_user)):
+async def admin_reconcile_collection_trip(trip_id: str, payload: ReconcileTripInput, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     trips = MongoDB.get_collection("farm_collection_trips")
@@ -273,16 +290,68 @@ async def admin_reconcile_collection_trip(trip_id: str, current_user: dict = Dep
         raise HTTPException(status_code=404, detail="Completed trip awaiting reconciliation not found")
     now = datetime.utcnow()
     allocations = row.get("farmerAllocations") or []
-    total_shares = round(sum(float(item.get("shareAmount") or 0) for item in allocations), 2)
     cost = round(float(row.get("actualCost") or 0), 2)
-    shortfall = round(max(cost - total_shares, 0), 2)
+    supplied = {item.farmerId: round(float(item.recoveryAmount), 2) for item in payload.farmerRecoveries}
+    known_farmer_ids = {str(item.get("farmerId")) for item in allocations}
+    if supplied and set(supplied) != known_farmer_ids:
+        raise HTTPException(status_code=422, detail="Provide one recovery amount for every farmer in this trip")
+    expected = 0.0
+    for item in allocations:
+        farmer_id = str(item.get("farmerId") or "")
+        share = round(float(item.get("shareAmount") or 0), 2)
+        recovery = supplied.get(farmer_id, share)
+        if recovery < 0 or recovery > share:
+            raise HTTPException(status_code=422, detail=f"Recovery for farmer {farmer_id} cannot exceed their allocated share of ₹{share:.2f}")
+        item["approvedRecoveryAmount"] = recovery
+        item["recoveredAmount"] = 0.0
+        item["remainingRecovery"] = recovery
+        item["recoveryStatus"] = "pending" if recovery > 0 else "waived"
+        expected += recovery
+    expected = round(expected, 2)
+    shortfall = round(max(cost - expected, 0), 2)
     await trips.update_one({"_id": row["_id"], "status": "pending_admin_reconciliation"}, {"$set": {
         "status": "reconciled", "adminReconciliationStatus": "approved",
         "adminReconciledBy": ObjectId(str(current_user["_id"])), "adminReconciledAt": now,
-        "farmerRecoveryExpected": total_shares, "recoveryShortfall": shortfall,
-        "shortfallWarning": shortfall > 0, "updatedAt": now,
+        "farmerAllocations": allocations, "farmerRecoveryExpected": expected,
+        "farmerRecoveryCollected": 0.0, "recoveryOutstanding": expected,
+        "recoveryShortfall": shortfall, "shortfallWarning": shortfall > 0,
+        "recoveryNote": payload.note, "updatedAt": now,
     }})
-    return {"success": True, "data": {"id": trip_id, "status": "reconciled", "actualCost": cost, "farmerRecoveryExpected": total_shares, "recoveryShortfall": shortfall, "shortfallWarning": shortfall > 0}, "message": "Actual farm collection trip cost reconciled"}
+    return {"success": True, "data": {"id": trip_id, "status": "reconciled", "actualCost": cost, "farmerRecoveryExpected": expected, "recoveryOutstanding": expected, "recoveryShortfall": shortfall, "shortfallWarning": shortfall > 0, "farmerAllocations": allocations}, "message": "Actual trip cost reconciled with farmer recovery plan"}
+
+
+@router.post("/admin/finance/collection-trips/{trip_id}/recoveries")
+async def admin_record_collection_trip_recovery(trip_id: str, payload: RecordRecoveryInput, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    trips = MongoDB.get_collection("farm_collection_trips")
+    row = await trips.find_one({"_id": _oid(trip_id, "trip id"), "status": "reconciled", "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Reconciled collection trip not found")
+    allocations = row.get("farmerAllocations") or []
+    target = next((item for item in allocations if str(item.get("farmerId")) == payload.farmerId), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Farmer is not part of this collection trip")
+    remaining = round(float(target.get("remainingRecovery") or 0), 2)
+    if payload.amount > remaining:
+        raise HTTPException(status_code=422, detail=f"Recovery exceeds the remaining farmer amount of ₹{remaining:.2f}")
+    now = datetime.utcnow()
+    target["recoveredAmount"] = round(float(target.get("recoveredAmount") or 0) + payload.amount, 2)
+    target["remainingRecovery"] = round(remaining - payload.amount, 2)
+    target["recoveryStatus"] = "recovered" if target["remainingRecovery"] == 0 else "partially_recovered"
+    total_recovered = round(sum(float(item.get("recoveredAmount") or 0) for item in allocations), 2)
+    total_expected = round(float(row.get("farmerRecoveryExpected") or 0), 2)
+    await trips.update_one({"_id": row["_id"], "status": "reconciled"}, {"$set": {
+        "farmerAllocations": allocations, "farmerRecoveryCollected": total_recovered,
+        "recoveryOutstanding": round(max(total_expected - total_recovered, 0), 2),
+        "lastRecoveryReference": payload.reference.strip(), "lastRecoveryNote": payload.note,
+        "lastRecoveryRecordedBy": ObjectId(str(current_user["_id"])), "lastRecoveryRecordedAt": now,
+        "updatedAt": now,
+    }, "$push": {"recoveryEntries": {
+        "farmerId": payload.farmerId, "amount": payload.amount, "reference": payload.reference.strip(),
+        "note": payload.note, "recordedBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+    }}})
+    return {"success": True, "data": {"tripId": trip_id, "farmerId": payload.farmerId, "recoveredAmount": target["recoveredAmount"], "remainingRecovery": target["remainingRecovery"], "tripRecoveryCollected": total_recovered, "tripRecoveryOutstanding": round(max(total_expected-total_recovered,0),2)}, "message": "Farmer collection transport recovery recorded. This records a payment already collected; it does not debit a wallet automatically."}
 
 
 @router.get("/hub/me/finance/collection-trips")
