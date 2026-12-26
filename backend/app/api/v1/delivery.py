@@ -419,16 +419,31 @@ def _delivery_completed_at(item: dict) -> Optional[datetime]:
 
 
 async def _available_delivery_balance(partner_id: str, user_id: str) -> float:
-    """Withdrawable balance = lifetime earned delivery fees minus withdrawals."""
-    completed = await _partner_completed_deliveries(partner_id, user_id)
-    total_earned = 0.0
-    for item in completed:
-        total_earned += await _delivery_charge(item.get("orderId"))
+    """Withdrawable verified route earnings minus completed/pending withdrawals."""
+    payout_repo = BaseRepository("route_payouts")
+    route_payouts = await payout_repo.find_many({
+        "$or": [
+            {"providerUserId": ObjectId(user_id)},
+            {"providerId": ObjectId(partner_id)},
+        ],
+        "providerType": "delivery",
+        "status": {"$in": ["approved", "paid"]},
+        "deletedAt": None,
+    }, limit=5000)
+    total_earned = sum(float(row.get("totalPayout") or 0) for row in route_payouts)
+    # Existing delivered-order fees remain available for routes that pre-date
+    # the verified route-payout model. Do not count an order already represented
+    # by a route payout.
+    represented_routes = {str(row.get("routeId")) for row in route_payouts}
+    if not route_payouts:
+        completed = await _partner_completed_deliveries(partner_id, user_id)
+        for item in completed:
+            total_earned += await _delivery_charge(item.get("orderId"))
     total_withdrawn = 0.0
-    for w in await withdrawal_repository.get_by_user_id(user_id, limit=1000):
-        if w.get("status") not in ("failed", "cancelled"):
-            total_withdrawn += float(w.get("amount", 0))
-    return max(0.0, total_earned - total_withdrawn)
+    for withdrawal in await withdrawal_repository.get_by_user_id(user_id, limit=1000):
+        if withdrawal.get("status") not in ("failed", "cancelled"):
+            total_withdrawn += float(withdrawal.get("amount", 0))
+    return max(0.0, round(total_earned - total_withdrawn, 2))
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -1872,27 +1887,57 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
     month_start = today.replace(day=1, microsecond=0)
 
     completed = await _partner_completed_deliveries(partner_id, user_id)
+    payout_rows = await BaseRepository("route_payouts").find_many({
+        "$or": [
+            {"providerUserId": ObjectId(user_id)},
+            {"providerId": ObjectId(partner_id)},
+        ],
+        "providerType": "delivery",
+        "status": {"$in": ["approved", "paid"]},
+        "deletedAt": None,
+    }, sort=[("approvedAt", -1)], limit=5000)
 
-    today_earnings = 0
-    week_earnings = 0
-    month_earnings = 0
+    today_earnings = 0.0
+    week_earnings = 0.0
+    month_earnings = 0.0
     transactions = []
-
-    for item in completed:
-        amt = await _delivery_charge(item.get("orderId"))
-        completed_at = _delivery_completed_at(item)
-        transactions.append({
-            "amount": amt,
-            "type": "earnings",
-            "description": f"Delivery {item.get('orderNumber', '') or str(item.get('orderId', ''))[-6:]}",
-            "createdAt": completed_at,
-        })
-        if completed_at and completed_at >= today:
-            today_earnings += amt
-        if completed_at and completed_at >= week_start:
-            week_earnings += amt
-        if completed_at and completed_at >= month_start:
-            month_earnings += amt
+    if payout_rows:
+        for payout in payout_rows:
+            amount = float(payout.get("totalPayout") or 0)
+            completed_at = payout.get("approvedAt") or payout.get("createdAt")
+            transactions.append({
+                "amount": amount,
+                "type": "route_payout",
+                "description": f"Verified route payout {payout.get('routeId', '')}",
+                "createdAt": completed_at,
+                "baseRoute": payout.get("baseRoute", 0),
+                "fuelReimbursement": payout.get("fuelReimbursement", 0),
+                "weightHandling": payout.get("weightHandling", 0),
+            })
+            if completed_at and completed_at >= today:
+                today_earnings += amount
+            if completed_at and completed_at >= week_start:
+                week_earnings += amount
+            if completed_at and completed_at >= month_start:
+                month_earnings += amount
+    else:
+        # Backward compatibility for completed deliveries before route payout
+        # activation. New verified routes use the single route-level payout.
+        for item in completed:
+            amount = await _delivery_charge(item.get("orderId"))
+            completed_at = _delivery_completed_at(item)
+            transactions.append({
+                "amount": amount,
+                "type": "legacy_delivery_earning",
+                "description": f"Delivery {item.get('orderNumber', '') or str(item.get('orderId', ''))[-6:]}",
+                "createdAt": completed_at,
+            })
+            if completed_at and completed_at >= today:
+                today_earnings += amount
+            if completed_at and completed_at >= week_start:
+                week_earnings += amount
+            if completed_at and completed_at >= month_start:
+                month_earnings += amount
 
     weekly_change = 0
     prev_week_ear = 0
