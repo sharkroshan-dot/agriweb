@@ -904,8 +904,8 @@ async def create_hub_collection_transport_expense(payload: HubCollectionTranspor
     })
     if not job:
         raise HTTPException(status_code=404, detail="Select a farm collection job that has arrived at this Local Hub")
-    if not job.get("farmerId") or not job.get("orderId"):
-        raise HTTPException(status_code=400, detail="This collection job is missing its farmer or customer order link")
+    if not job.get("farmerId"):
+        raise HTTPException(status_code=400, detail="This collection job is missing its farmer link. Correct the farmer assignment before recording a farmer-funded collection cost.")
     if payload.paymentMethod == "upi" and not (payload.upiId or "").strip():
         raise HTTPException(status_code=400, detail="Enter the transporter UPI ID")
     if payload.paymentMethod == "bank_transfer" and not all((payload.bankAccountName or "").strip(), (payload.bankAccountNumber or "").strip(), (payload.bankIfsc or "").strip()):
