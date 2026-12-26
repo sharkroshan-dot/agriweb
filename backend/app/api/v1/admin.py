@@ -681,7 +681,7 @@ async def admin_update_collection_transport_expense(
         {"_id": row["_id"], "status": row.get("status")},
         {"$set": {
             "status": status,
-            "farmerDeductionStatus": "approved" if status == "approved" else ("rejected" if status == "rejected" else row.get("farmerDeductionStatus", "approved")),
+            "farmerDeductionStatus": ("not_applicable" if row.get("costOwner") == "warehouse" or row.get("warehouseId") else ("approved" if status == "approved" else ("rejected" if status == "rejected" else row.get("farmerDeductionStatus", "approved")))),
             "paymentReference": (paymentReference or "").strip() or None,
             "adminNote": note,
             "reviewedBy": ObjectId(str(current_user["_id"])),
@@ -701,7 +701,7 @@ async def admin_update_collection_transport_expense(
             reference=f"hub_transport_expense:{expense_id}",
             metadata={"warehouseId": str(row.get("warehouseId") or ""), "hubId": str(row.get("hubId") or ""), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip(), "costOwner": row.get("costOwner") or "legacy"},
         )
-    elif status == "rejected":
+    elif status == "rejected" and not (row.get("costOwner") == "warehouse" or row.get("warehouseId")):
         await collection.update_one({"_id": row["_id"]}, {"$set": {"farmerDeductionStatus": "rejected", "farmerDeductionRemaining": 0.0, "updatedAt": now}})
     updated_row = await collection.find_one({"_id": row["_id"]})
     updated = dict(updated_row or {})
