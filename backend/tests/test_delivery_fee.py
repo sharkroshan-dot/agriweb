@@ -303,11 +303,9 @@ async def test_same_district_subtotal_tariff(monkeypatch, amount, expected):
         return DeliveryFeeService.get_rules()
     monkeypatch.setattr(DeliveryFeeService, "load_rules", no_admin_rules)
     quote = await DeliveryFeeService.calculate_delivery_fee(
-        from_location=FARM, to_location=FAR_8KM, method="farmer",
+        from_location=FARM, to_location={"type": "Point", "coordinates": [77.12, 11.0168]}, method="farmer",
         order_amount=amount, route_type="same_district",
     )
-    # This coordinate pair is beyond 15 km only for route slabs; nearby bands
-    # are separately tested below with a true >15 km fixture.
     assert quote["fee"] == expected
 
 
