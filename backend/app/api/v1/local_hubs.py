@@ -872,3 +872,55 @@ async def create_hub_collection_transport_expense(payload: HubCollectionTranspor
     }
     result = await collection.insert_one(doc)
     return {"success": True, "data": {"id": str(result.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport expense recorded for admin reconciliation."}
+
+
+@router.post("/hub/me/finance/delivery-settlements/{settlement_id}/pay")
+async def pay_hub_delivery_settlement(settlement_id: str, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(settlement_id):
+        raise HTTPException(status_code=400, detail="Invalid settlement reference")
+    collection = MongoDB.get_collection("hub_daily_partner_settlements")
+    settlement = await collection.find_one({"_id": ObjectId(settlement_id), "hubId": ObjectId(hub_id), "deletedAt": None})
+    if not settlement:
+        raise HTTPException(status_code=404, detail="Daily partner settlement not found for this hub")
+    if settlement.get("status") == "paid":
+        return {"success": True, "data": _finance_safe(settlement), "message": "This daily payment was already recorded as paid"}
+    if settlement.get("status") not in ("pending", "approved"):
+        raise HTTPException(status_code=409, detail="This settlement cannot be paid from its current status")
+    now = datetime.utcnow()
+    claim = await collection.update_one(
+        {"_id": settlement["_id"], "hubId": ObjectId(hub_id), "status": settlement.get("status")},
+        {"$set": {"status": "processing", "paymentStartedAt": now, "paidBy": ObjectId(str(current_user["_id"])), "updatedAt": now}},
+    )
+    if not claim.modified_count:
+        raise HTTPException(status_code=409, detail="Another user is already processing this settlement")
+    try:
+        from app.services.payment_service import PaymentService
+        credited = await PaymentService._credit_wallet(
+            str(settlement["partnerUserId"]),
+            round(float(settlement.get("totalPayable") or 0), 2),
+            f"Local Hub daily shift payment for {settlement.get('workDate').strftime('%Y-%m-%d') if settlement.get('workDate') else 'work date'}",
+            settlement_id,
+            "hub_daily_partner_settlement",
+        )
+        if not credited:
+            await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "pending", "updatedAt": datetime.utcnow()}})
+            raise HTTPException(status_code=503, detail="Partner wallet credit failed. Settlement remains pending.")
+        await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "paid", "paidAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}})
+        from app.services.ledger_service import ledger_service
+        await ledger_service.record(
+            amount=round(float(settlement.get("totalPayable") or 0), 2),
+            direction="debit",
+            entry_type="hub_daily_partner_payout",
+            user_id=str(settlement["partnerUserId"]),
+            reference=f"hub_daily_partner_settlement:{settlement_id}",
+            metadata={"hubId": hub_id, "settlementId": settlement_id},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Local Hub daily partner payout failed")
+        await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "pending", "updatedAt": datetime.utcnow()}})
+        raise HTTPException(status_code=503, detail="Could not complete the partner wallet payout; settlement remains pending")
+    updated = await collection.find_one({"_id": settlement["_id"]})
+    return {"success": True, "data": _finance_safe(updated), "message": "Daily payment credited to the delivery partner wallet"}
