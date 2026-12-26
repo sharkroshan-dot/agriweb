@@ -80,8 +80,48 @@ async def update_platform_settings(
     if size > MAX_SETTINGS_BYTES:
         raise HTTPException(status_code=413, detail="Settings payload too large")
 
-    ok = await platform_settings_repository.upsert(payload)
+    # Enforce financial policy on the server; clients cannot turn subsidy
+    # back on or submit invalid commission, fuel, mileage or weight tiers.
+    saved_payload = dict(payload)
+    fees = dict(saved_payload.get("fees") or {})
+    old_doc = await platform_settings_repository.get_single()
+    old_fees = ((old_doc or {}).get("data") or {}).get("fees") or {}
+    for key in ("customerCommissionRate", "farmerCommissionRate"):
+        value = float(fees.get(key, 5))
+        if not 0 <= value <= 100:
+            raise HTTPException(status_code=400, detail=f"{key} must be between 0 and 100 percent")
+    for key in (
+        "deliveryBaseRouteAmount", "transportBaseRouteAmount",
+        "petrolPricePerLitre", "dieselPricePerLitre", "evPricePerKwh",
+        "bikeMileageKmPerUnit", "carMileageKmPerUnit",
+        "vanMileageKmPerUnit", "truckMileageKmPerUnit",
+        "customerDeliveryContribution", "farmerDeliveryContribution",
+    ):
+        if float(fees.get(key, 0) or 0) < 0:
+            raise HTTPException(status_code=400, detail=f"{key} cannot be negative")
+    slabs = fees.get("weightHandlingSlabs") or []
+    previous_limit = 0.0
+    for slab in slabs:
+        limit = float(slab.get("upToKg") or 0)
+        amount = float(slab.get("amount") or 0)
+        if limit <= previous_limit or amount < 0:
+            raise HTTPException(status_code=400, detail="Weight handling slabs must have increasing weight limits and non-negative amounts")
+        previous_limit = limit
+    fees["platformSubsidyEnabled"] = False
+    fees["freeDeliveryMinOrderAmount"] = 0
+    fees["freeDeliveryMaxDistanceKm"] = 0
+    fees["financialRateVersion"] = int(old_fees.get("financialRateVersion") or 1) + (
+        1 if any(fees.get(key) != old_fees.get(key) for key in (
+            "customerCommissionRate", "farmerCommissionRate",
+            "deliveryBaseRouteAmount", "transportBaseRouteAmount",
+            "petrolPricePerLitre", "dieselPricePerLitre", "evPricePerKwh",
+            "bikeMileageKmPerUnit", "carMileageKmPerUnit",
+            "vanMileageKmPerUnit", "truckMileageKmPerUnit", "weightHandlingSlabs",
+        )) else 0
+    )
+    saved_payload["fees"] = fees
+    ok = await platform_settings_repository.upsert(saved_payload)
     if not ok:
         raise HTTPException(status_code=500, detail="Failed to save platform settings")
 
-    return {"success": True, "message": "Platform settings saved", "data": payload}
+    return {"success": True, "message": "Platform settings saved", "data": saved_payload}

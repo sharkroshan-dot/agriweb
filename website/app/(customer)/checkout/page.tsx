@@ -94,9 +94,16 @@ export default function CheckoutPage() {
   const removeItem = useCartStore((state) => state.removeItem);
   const clearCart = useCartStore((state) => state.clearCart);
   const updateItem = useCartStore((state) => state.updateItem);
-  const displayTotal = useMemo(
+  const displayBaseTotal = useMemo(
     () => items.reduce((sum, i) => sum + (i.originalPrice || i.price) * i.quantity, 0),
     [items]
+  );
+  // Initial checkout estimate uses the configured default 5% customer share.
+  // The backend catalog calculation remains authoritative at order creation.
+  const [customerCommissionRate, setCustomerCommissionRate] = useState(0.05);
+  const displayTotal = useMemo(
+    () => displayBaseTotal * (1 + customerCommissionRate),
+    [displayBaseTotal, customerCommissionRate]
   );
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>("");
@@ -333,7 +340,12 @@ export default function CheckoutPage() {
         if (cancelled) return;
         const body = res?.data || res;
         const quote = body?.data || body;
-        if (quote && typeof quote.fee === "number") setDeliveryQuote(quote);
+        if (quote && typeof quote.fee === "number") {
+          setDeliveryQuote(quote);
+          if (Number.isFinite(Number(quote.customerCommissionRate))) {
+            setCustomerCommissionRate(Number(quote.customerCommissionRate));
+          }
+        }
         else setDeliveryQuote(null);
       })
       .catch(() => {
@@ -617,8 +629,9 @@ export default function CheckoutPage() {
   };
 
   const deliveryFeeValue = deliveryQuote?.fee ?? 0;
-  const platformFeeValue = Math.max(0, displayTotal * 0.05);
-  const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue + platformFeeValue);
+  // Customer commission is embedded in the server-priced product unit price.
+  // Do not add a separate platform fee at checkout.
+  const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
     Number(deliveryQuote?.estimatedDeliveryMinutes) <= 30 &&
@@ -906,7 +919,9 @@ export default function CheckoutPage() {
     const alternatePhone = address.alternativePhoneNumber || address.alternative_phone_number || address.alternativePhone || "";
     const subtotal = Number(order.subtotal ?? order.subTotal ?? order.totalBeforeDelivery ?? orderItems.reduce((sum: number, item: any) => sum + Number(item.totalPrice ?? (Number(item.unitPrice || 0) * Number(item.quantity || 0))), 0));
     const deliveryCharge = Number(order.deliveryCharge ?? order.deliveryFee ?? 0);
-    const platformFee = Number(order.platformFee ?? 0);
+    // Platform commission is embedded in the product price; legacy fee fields
+    // are intentionally ignored for customer-facing order confirmation.
+    const platformFee = 0;
     const discount = Number(order.discount ?? 0);
     const total = Number(order.totalAmount ?? order.total ?? (subtotal + deliveryCharge + platformFee - discount));
     const stages = [
@@ -1024,7 +1039,7 @@ export default function CheckoutPage() {
               <CardContent className="space-y-3 p-4">
                 <div className="flex justify-between text-sm text-slate-600"><span>Subtotal ({totalQuantity || items.reduce((sum, item) => sum + item.quantity, 0)} items)</span><span>{formatPrice(subtotal)}</span></div>
                 <div className="flex justify-between text-sm text-slate-600"><span>Delivery charge</span><span>{formatPrice(deliveryCharge)}</span></div>
-                {platformFee > 0 && <div className="flex justify-between text-sm text-slate-600"><span>Platform fee</span><span>{formatPrice(platformFee)}</span></div>}
+                
                 {Number(order.couponDiscount ?? 0) > 0 && <div className="flex justify-between text-sm font-semibold text-emerald-700"><span>Coupon discount</span><span>−{formatPrice(Number(order.couponDiscount))}</span></div>}
                 {Number(order.pointsRedeemed ?? 0) > 0 && <div className="flex justify-between text-sm font-semibold text-emerald-700"><span>AgriPoints used ({Number(order.pointsRedeemed).toLocaleString("en-IN")} pts)</span><span>−{formatPrice(Number(order.pointsDiscount ?? Number(order.pointsRedeemed) / 100))}</span></div>}
                 {discount > 0 && Number(order.couponDiscount ?? 0) === 0 && Number(order.pointsRedeemed ?? 0) === 0 && <div className="flex justify-between text-sm font-semibold text-emerald-700"><span>Discount</span><span>−{formatPrice(discount)}</span></div>}
@@ -1761,11 +1776,11 @@ if (!cartHydrated) {
                     </div>
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <span>{formatPrice(item.originalPrice || item.price)} / unit</span>
+                        <span>{formatPrice((item.originalPrice || item.price) * (1 + customerCommissionRate))} / unit</span>
                         <span className="text-slate-300">|</span>
                         <span>Qty: {item.quantity}</span>
                       </div>
-                      <span className="text-base font-bold text-emerald-700">{formatPrice((item.originalPrice || item.price) * item.quantity)}</span>
+                      <span className="text-base font-bold text-emerald-700">{formatPrice((item.originalPrice || item.price) * (1 + customerCommissionRate) * item.quantity)}</span>
                     </div>
                   </div>
                 </div>
@@ -1861,10 +1876,6 @@ if (!cartHydrated) {
                       "Select address"
                     )}
                   </span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span>Platform fee</span>
-                  <span className="text-muted-foreground">{formatPrice(platformFeeValue)}</span>
                 </div>
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
                   <span>Estimated total</span>

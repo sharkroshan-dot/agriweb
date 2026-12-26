@@ -17,6 +17,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.inventory_service import inventory_service, broadcast_stock_update, InventoryService
 from app.core.config import settings
+from app.services.financial_rules_service import load_financial_rules, calculate_product_pricing
 from app.repositories.reservation_repository import reservation_repository
 from app.repositories.base_repository import BaseRepository
 from app.services.delivery_availability_service import get_delivery_service_availability, estimate_fastest_eligibility
@@ -328,8 +329,13 @@ class OrderService:
         if fulfillment_method not in (FulfillmentMethod.FARM_DIRECT.value, FulfillmentMethod.WAREHOUSE.value):
             fulfillment_method = None
         order_farmer_ids = set()
+        farmer_financial_totals = {}
         is_bulk_order = False
         bulk_discount_applied = 0
+        financial_rules = await load_financial_rules()
+        customer_commission_total = 0.0
+        farmer_commission_total = 0.0
+        farmer_base_subtotal = 0.0
         farm_address = None
         pickup_instructions = None
         
@@ -388,17 +394,24 @@ class OrderService:
             
             product_farmer_id = str(product["farmerId"])
             order_farmer_ids.add(product_farmer_id)
-            if len(order_farmer_ids) > 1:
-                raise OrderCreationError(
-                    "Products from different farmers must be checked out separately."
-                )
-            farmer_id = product_farmer_id
+            # Keep the first farmer in the legacy scalar field for older pages;
+            # each line and the financial allocation ledger retain its owner.
+            if not farmer_id:
+                farmer_id = product_farmer_id
+            farmer_financial_totals.setdefault(product_farmer_id, {
+                "farmerId": ObjectId(product_farmer_id),
+                "baseSubtotal": 0.0,
+                "customerCommissionAmount": 0.0,
+                "farmerCommissionAmount": 0.0,
+                "logisticsContribution": 0.0,
+            })
             if fulfillment_method == FulfillmentMethod.WAREHOUSE.value:
                 # Select the nearest suitable warehouse from the farm location.
                 origin = await _resolve_tracking_origin({
-                    "farmerId": farmer_id,
+                    "farmerId": product_farmer_id,
                     "items": [{
                         "productId": str(item.productId),
+                        "farmerId": product_farmer_id,
                         "farmAddress": product.get("farmAddress") or "",
                         "farmCity": product.get("farmCity") or "",
                         "farmState": product.get("farmState") or "",
@@ -472,16 +485,35 @@ class OrderService:
                 # as the authoritative figure so pricing can never drift.
                 effective_unit_price = base_unit_price
             
-            item_total = effective_unit_price * item.quantity
+            pricing = calculate_product_pricing(
+                base_unit_price=effective_unit_price,
+                quantity=item.quantity,
+                customer_rate=financial_rules["customerCommissionRate"],
+                farmer_rate=financial_rules["farmerCommissionRate"],
+            )
+            item_total = pricing["customerProductTotal"]
             subtotal += item_total
-            
+            customer_commission_total += pricing["customerCommissionAmount"]
+            farmer_commission_total += pricing["farmerCommissionAmount"]
+            farmer_base_subtotal += round(effective_unit_price * item.quantity, 2)
+            farmer_financial_totals[product_farmer_id]["baseSubtotal"] += round(effective_unit_price * item.quantity, 2)
+            farmer_financial_totals[product_farmer_id]["customerCommissionAmount"] += pricing["customerCommissionAmount"]
+            farmer_financial_totals[product_farmer_id]["farmerCommissionAmount"] += pricing["farmerCommissionAmount"]
+
             items_data.append({
                 "productId": ObjectId(item.productId),
+                "farmerId": ObjectId(product_farmer_id),
                 "variantId": ObjectId(item.variantId) if item.variantId else None,
                 "productName": product["name"],
                 "productImage": next((url for url in (product.get("images") or []) if isinstance(url, str) and url.strip()), None) or product.get("image") or product.get("imageUrl"),
                 "quantity": item.quantity,
-                "unitPrice": effective_unit_price,
+                "unitPrice": pricing["unitPrice"],
+                "farmerBaseUnitPrice": pricing["baseUnitPrice"],
+                "customerCommissionRate": pricing["customerCommissionRate"],
+                "farmerCommissionRate": pricing["farmerCommissionRate"],
+                "customerCommissionPerUnit": pricing["customerCommissionPerUnit"],
+                "farmerCommissionPerUnit": pricing["farmerCommissionPerUnit"],
+                "farmerCommissionAmount": pricing["farmerCommissionAmount"],
                 "batchId": str(product.get("batchId")) if product.get("batchId") else None,
                 "harvestedAt": product.get("harvestedAt"),
                 "harvestDate": product.get("harvestDate"),
@@ -492,6 +524,7 @@ class OrderService:
                 "shelfLifeDays": product.get("shelfLifeDays"),
                 "masterCropId": str(product.get("masterCropId")) if product.get("masterCropId") else None,
                 "originalUnitPrice": base_unit_price,
+                "baseLineTotal": round(effective_unit_price * item.quantity, 2),
                 "totalPrice": item_total,
                 "attributes": product.get("attributes", {}),
                 "pickupAvailable": product.get("pickupAvailable", False),
@@ -512,6 +545,8 @@ class OrderService:
             raise OrderCreationError("No farmer associated with the products in this order")
         
         selected_delivery_slot = None
+        if data.deliverySlotId and len(order_farmer_ids) > 1:
+            raise OrderCreationError("A cart with products from multiple farmers uses automatic delivery scheduling. Remove the single-farmer delivery slot to continue.")
         if data.deliverySlotId:
             if not ObjectId.is_valid(str(data.deliverySlotId)):
                 raise OrderCreationError("Invalid delivery slot selection.")
@@ -645,24 +680,67 @@ class OrderService:
         delivery_details = None
         if not is_pickup:
             from app.services.delivery_fee_service import delivery_fee_service
-            origin = await _resolve_tracking_origin({
-                "farmerId": farmer_id,
-                "items": items_data,
-            })
             weight_kg = float(sum(it.get("quantity", 0) or 0 for it in items_data))
-            # Customer checkout no longer submits a legacy deliveryMethod field.
-            # Delivery Partner is a downstream transport option, not a third
-            # fulfillment route. Use the selected fulfillment route only to
-            # determine the initial delivery-fee schedule.
             delivery_method = "partner" if fulfillment_method == FulfillmentMethod.WAREHOUSE.value else "farmer"
-            quote = await delivery_fee_service.calculate_delivery_fee(
-                from_location=origin,
-                to_location=(delivery_address or {}).get("location"),
-                weight_kg=weight_kg,
-                method=delivery_method,
-                order_amount=subtotal,
-            )
-            delivery_charge = quote["fee"]
+            # Every farmer origin is priced as a separate collection leg. This
+            # supports mixed-farmer baskets without pretending one farm's route
+            # covers products sourced from other farms.
+            route_legs = []
+            for farmer_key in sorted(order_farmer_ids):
+                farmer_items = [line for line in items_data if str(line.get("farmerId")) == farmer_key]
+                origin = await _resolve_tracking_origin({"farmerId": farmer_key, "items": farmer_items})
+                leg_weight = float(sum(float(line.get("quantity", 0) or 0) for line in farmer_items))
+                quote_leg = await delivery_fee_service.calculate_delivery_fee(
+                    from_location=origin,
+                    to_location=(delivery_address or {}).get("location"),
+                    weight_kg=leg_weight,
+                    method=delivery_method,
+                    order_amount=sum(float(line.get("totalPrice", 0) or 0) for line in farmer_items),
+                )
+                if not quote_leg.get("distanceAvailable") or quote_leg.get("distanceKm") is None:
+                    raise OrderCreationError(
+                        "The delivery route for one or more farmers could not be verified. Please correct the farm and delivery addresses before checkout."
+                    )
+                route_legs.append({
+                    "farmerId": ObjectId(farmer_key),
+                    "distanceKm": quote_leg["distanceKm"],
+                    "weightKg": quote_leg["weightKg"],
+                    "baseFee": quote_leg["baseFee"],
+                    "distanceFee": quote_leg["distanceFee"],
+                    "weightFee": quote_leg["weightFee"],
+                    "fee": quote_leg["fee"],
+                    "minimumApplied": quote_leg["minimumApplied"],
+                })
+            delivery_charge = round(sum(float(leg["fee"]) for leg in route_legs), 2)
+            quote = {
+                "method": delivery_method,
+                "distanceKm": round(sum(float(leg["distanceKm"]) for leg in route_legs), 2),
+                "weightKg": weight_kg,
+                "baseFee": round(sum(float(leg["baseFee"]) for leg in route_legs), 2),
+                "distanceFee": round(sum(float(leg["distanceFee"]) for leg in route_legs), 2),
+                "weightFee": round(sum(float(leg["weightFee"]) for leg in route_legs), 2),
+                "minimumApplied": any(leg["minimumApplied"] for leg in route_legs),
+                "fee": delivery_charge,
+                "freeDelivery": False,
+                "subsidy": 0.0,
+                "distanceAvailable": True,
+                "routeLegs": route_legs,
+            }
+            # No farmer logistics deduction is made without an explicit farmer
+            # agreement. Until route consolidation is connected, the verified
+            # delivery estimate is fully customer-funded, so the platform never
+            # silently subsidises an order.
+            delivery_funding = {
+                "status": "funded",
+                "deliveryCostEstimate": delivery_charge,
+                "customerContribution": delivery_charge,
+                "farmerContribution": 0.0,
+                "farmerContributionAgreed": False,
+                "platformSubsidy": 0.0,
+                "fundingGap": 0.0,
+                "routeOptimized": False,
+                "fundingPolicy": "customer_funds_verified_estimate_until_optimized_route",
+            }
             delivery_details = {
                 "method": quote["method"],
                 "distanceKm": quote["distanceKm"],
@@ -675,6 +753,7 @@ class OrderService:
                 "freeDelivery": quote["freeDelivery"],
                 "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
+                "routeLegs": quote.get("routeLegs", []),
             }
         if is_pickup:
             # Farm pickup: the customer pays only the product value. The platform
@@ -684,9 +763,11 @@ class OrderService:
             total_amount = subtotal - discount
             platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
         else:
-            platform_fee = subtotal * 0.05
-            total_amount = subtotal + delivery_charge + platform_fee - discount
-            platform_commission = platform_fee
+            # Customer commission is already embedded in each catalog-derived
+            # product selling price. Never add a second checkout platform fee.
+            platform_fee = 0.0
+            total_amount = subtotal + delivery_charge - discount
+            platform_commission = round(customer_commission_total + farmer_commission_total, 2)
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
@@ -746,11 +827,24 @@ class OrderService:
             effective_requested_delivery_date = selected_delivery_slot.get("date")
             effective_delivery_time_slot = selected_delivery_slot.get("startTime")
 
+        farmer_allocations = []
+        for farmer_key, allocation in farmer_financial_totals.items():
+            farmer_allocations.append({
+                "farmerId": allocation["farmerId"],
+                "baseSubtotal": round(allocation["baseSubtotal"], 2),
+                "customerCommissionAmount": round(allocation["customerCommissionAmount"], 2),
+                "farmerCommissionAmount": round(allocation["farmerCommissionAmount"], 2),
+                "logisticsContribution": 0.0,
+                "logisticsContributionAgreed": False,
+            })
+
         order_data = {
             "customerId": ObjectId(customer_id),
             "idempotencyKey": data.idempotencyKey,
             "preorderId": ObjectId(data.preorderId) if data.preorderId else None,
             "farmerId": ObjectId(farmer_id),
+            "farmerIds": [ObjectId(value) for value in sorted(order_farmer_ids)],
+            "farmerAllocations": farmer_allocations,
             "warehouseId": ObjectId(warehouse_id) if fulfillment_method == FulfillmentMethod.WAREHOUSE.value and warehouse_id else None,
             "warehouseSelection": warehouse_selection,
             "warehouseIds": [ObjectId(value) for value in warehouse_ids],
@@ -761,9 +855,24 @@ class OrderService:
             "fulfillmentRouteSelected": False,
             "items": items_data,
             "subtotal": subtotal,
+            "farmerBaseSubtotal": round(farmer_base_subtotal, 2),
+            "customerCommissionAmount": round(customer_commission_total, 2),
+            "farmerCommissionAmount": round(farmer_commission_total, 2),
+            "grossPlatformCommission": round(customer_commission_total + farmer_commission_total, 2),
+            "financialRateSnapshot": {
+                "rateVersion": financial_rules["rateVersion"],
+                "customerCommissionRate": financial_rules["customerCommissionRate"],
+                "farmerCommissionRate": financial_rules["farmerCommissionRate"],
+                "platformSubsidyEnabled": False,
+                "capturedAt": datetime.utcnow(),
+            },
+            "farmerAgreedLogisticsContribution": 0.0,
+            "farmerLogisticsContributionAgreed": False,
+            "deliveryFundingStatus": "funded",
+            "deliveryFunding": delivery_funding,
             "deliveryCharge": delivery_charge,
-            "platformFee": platform_fee,
-            "platformCommission": platform_commission,
+            "platformFee": 0.0,
+            "platformCommission": round(customer_commission_total + farmer_commission_total, 2),
             "discount": discount,
             "couponDiscount": coupon_discount,
             "pointsRedeemed": redeem_points,

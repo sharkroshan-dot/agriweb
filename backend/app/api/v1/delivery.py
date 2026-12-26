@@ -419,16 +419,31 @@ def _delivery_completed_at(item: dict) -> Optional[datetime]:
 
 
 async def _available_delivery_balance(partner_id: str, user_id: str) -> float:
-    """Withdrawable balance = lifetime earned delivery fees minus withdrawals."""
-    completed = await _partner_completed_deliveries(partner_id, user_id)
-    total_earned = 0.0
-    for item in completed:
-        total_earned += await _delivery_charge(item.get("orderId"))
+    """Withdrawable verified route earnings minus completed/pending withdrawals."""
+    payout_repo = BaseRepository("route_payouts")
+    route_payouts = await payout_repo.find_many({
+        "$or": [
+            {"providerUserId": ObjectId(user_id)},
+            {"providerId": ObjectId(partner_id)},
+        ],
+        "providerType": "delivery",
+        "status": {"$in": ["approved", "paid"]},
+        "deletedAt": None,
+    }, limit=5000)
+    total_earned = sum(float(row.get("totalPayout") or 0) for row in route_payouts)
+    # Existing delivered-order fees remain available for routes that pre-date
+    # the verified route-payout model. Do not count an order already represented
+    # by a route payout.
+    represented_routes = {str(row.get("routeId")) for row in route_payouts}
+    if not route_payouts:
+        completed = await _partner_completed_deliveries(partner_id, user_id)
+        for item in completed:
+            total_earned += await _delivery_charge(item.get("orderId"))
     total_withdrawn = 0.0
-    for w in await withdrawal_repository.get_by_user_id(user_id, limit=1000):
-        if w.get("status") not in ("failed", "cancelled"):
-            total_withdrawn += float(w.get("amount", 0))
-    return max(0.0, total_earned - total_withdrawn)
+    for withdrawal in await withdrawal_repository.get_by_user_id(user_id, limit=1000):
+        if withdrawal.get("status") not in ("failed", "cancelled"):
+            total_withdrawn += float(withdrawal.get("amount", 0))
+    return max(0.0, round(total_earned - total_withdrawn, 2))
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -576,52 +591,92 @@ async def delivery_fee_estimate(
         except Exception:
             destination = None
 
-    farmer_id = None
+    farmer_groups: Dict[str, Dict[str, Any]] = {}
     weight_kg = 0.0
-    order_amount = None
-    product_ids = []
+    order_amount = 0.0
+    has_price = False
     for item in request.items:
         try:
             product = await product_repository.get_by_id(item.productId)
         except Exception:
             product = None
         if not product:
-            continue
-        farmer_id = farmer_id or product.get("farmerId")
-        product_ids.append(item.productId)
-        qty = float(item.quantity or 0)
-        weight_kg += qty
+            raise HTTPException(status_code=400, detail=f"Product {item.productId} is unavailable for delivery estimation.")
+        farmer_id = str(product.get("farmerId") or "")
+        if not farmer_id:
+            raise HTTPException(status_code=400, detail=f"Product {item.productId} has no verified farmer origin.")
+        group = farmer_groups.setdefault(farmer_id, {"farmerId": farmer_id, "productIds": [], "weightKg": 0.0})
+        group["productIds"].append(item.productId)
+        quantity = max(0.0, float(item.quantity or 0))
+        group["weightKg"] += quantity
+        weight_kg += quantity
         price = product.get("price") or product.get("salePrice") or product.get("pricePerKg")
         if price is not None:
-            order_amount = (order_amount or 0.0) + float(price) * qty
+            order_amount += float(price) * quantity
+            has_price = True
 
     if request.orderAmount is not None:
         order_amount = float(request.orderAmount)
-
-    origin = None
-    if farmer_id or product_ids:
-        try:
-            origin = await _resolve_tracking_origin({
-                "farmerId": farmer_id,
-                "items": [{"productId": pid} for pid in product_ids],
-            })
-        except Exception:
-            origin = None
+        has_price = True
 
     method = (request.method or "farmer").lower()
     if method not in ("farmer", "partner", "pickup", "bulk"):
         method = "farmer"
 
-    quote = await delivery_fee_service.calculate_delivery_fee(
-        from_location=origin,
-        to_location=destination,
-        weight_kg=weight_kg,
-        method=method,
-        order_amount=order_amount,
+    route_legs = []
+    for farmer_id, group in sorted(farmer_groups.items()):
+        origin = await _resolve_tracking_origin({
+            "farmerId": farmer_id,
+            "items": [{"productId": pid} for pid in group["productIds"]],
+        })
+        quote_leg = await delivery_fee_service.calculate_delivery_fee(
+            from_location=origin,
+            to_location=destination,
+            weight_kg=group["weightKg"],
+            method=method,
+            order_amount=(order_amount / max(1, len(farmer_groups))),
+        )
+        if not quote_leg.get("distanceAvailable") or quote_leg.get("distanceKm") is None:
+            raise HTTPException(
+                status_code=400,
+                detail="The delivery route for one or more farmers could not be verified. Please check the farm and delivery addresses.",
+            )
+        route_legs.append({
+            "farmerId": farmer_id,
+            "distanceKm": quote_leg["distanceKm"],
+            "weightKg": quote_leg["weightKg"],
+            "baseFee": quote_leg["baseFee"],
+            "distanceFee": quote_leg["distanceFee"],
+            "weightFee": quote_leg["weightFee"],
+            "minimumApplied": quote_leg["minimumApplied"],
+            "fee": quote_leg["fee"],
+        })
+
+    quote = {
+        "method": method,
+        "distanceKm": round(sum(float(leg["distanceKm"]) for leg in route_legs), 2),
+        "weightKg": round(weight_kg, 2),
+        "baseFee": round(sum(float(leg["baseFee"]) for leg in route_legs), 2),
+        "distanceFee": round(sum(float(leg["distanceFee"]) for leg in route_legs), 2),
+        "weightFee": round(sum(float(leg["weightFee"]) for leg in route_legs), 2),
+        "minimumApplied": any(leg["minimumApplied"] for leg in route_legs),
+        "fee": round(sum(float(leg["fee"]) for leg in route_legs), 2),
+        "freeDelivery": False,
+        "subsidy": 0.0,
+        "distanceAvailable": bool(route_legs),
+        "routeLegs": route_legs,
+    }
+    from app.services.financial_rules_service import load_financial_rules
+    financial_rules = await load_financial_rules()
+    customer_product_total = round(
+        float(order_amount or 0), 2
     )
     return {
         "success": True,
         "data": {
+            "customerCommissionRate": financial_rules["customerCommissionRate"],
+            "farmerCommissionRate": financial_rules["farmerCommissionRate"],
+            "customerProductTotal": customer_product_total,
             "method": quote["method"],
             "distanceKm": quote["distanceKm"],
             "weightKg": quote["weightKg"],
@@ -633,6 +688,7 @@ async def delivery_fee_estimate(
             "freeDelivery": quote["freeDelivery"],
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
+            "routeLegs": quote["routeLegs"],
             **(await get_delivery_service_availability(destination=destination)),
             **estimate_fastest_eligibility(distance_km=quote.get("distanceKm")),
         },
@@ -1831,27 +1887,57 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
     month_start = today.replace(day=1, microsecond=0)
 
     completed = await _partner_completed_deliveries(partner_id, user_id)
+    payout_rows = await BaseRepository("route_payouts").find_many({
+        "$or": [
+            {"providerUserId": ObjectId(user_id)},
+            {"providerId": ObjectId(partner_id)},
+        ],
+        "providerType": "delivery",
+        "status": {"$in": ["approved", "paid"]},
+        "deletedAt": None,
+    }, sort=[("approvedAt", -1)], limit=5000)
 
-    today_earnings = 0
-    week_earnings = 0
-    month_earnings = 0
+    today_earnings = 0.0
+    week_earnings = 0.0
+    month_earnings = 0.0
     transactions = []
-
-    for item in completed:
-        amt = await _delivery_charge(item.get("orderId"))
-        completed_at = _delivery_completed_at(item)
-        transactions.append({
-            "amount": amt,
-            "type": "earnings",
-            "description": f"Delivery {item.get('orderNumber', '') or str(item.get('orderId', ''))[-6:]}",
-            "createdAt": completed_at,
-        })
-        if completed_at and completed_at >= today:
-            today_earnings += amt
-        if completed_at and completed_at >= week_start:
-            week_earnings += amt
-        if completed_at and completed_at >= month_start:
-            month_earnings += amt
+    if payout_rows:
+        for payout in payout_rows:
+            amount = float(payout.get("totalPayout") or 0)
+            completed_at = payout.get("approvedAt") or payout.get("createdAt")
+            transactions.append({
+                "amount": amount,
+                "type": "route_payout",
+                "description": f"Verified route payout {payout.get('routeId', '')}",
+                "createdAt": completed_at,
+                "baseRoute": payout.get("baseRoute", 0),
+                "fuelReimbursement": payout.get("fuelReimbursement", 0),
+                "weightHandling": payout.get("weightHandling", 0),
+            })
+            if completed_at and completed_at >= today:
+                today_earnings += amount
+            if completed_at and completed_at >= week_start:
+                week_earnings += amount
+            if completed_at and completed_at >= month_start:
+                month_earnings += amount
+    else:
+        # Backward compatibility for completed deliveries before route payout
+        # activation. New verified routes use the single route-level payout.
+        for item in completed:
+            amount = await _delivery_charge(item.get("orderId"))
+            completed_at = _delivery_completed_at(item)
+            transactions.append({
+                "amount": amount,
+                "type": "legacy_delivery_earning",
+                "description": f"Delivery {item.get('orderNumber', '') or str(item.get('orderId', ''))[-6:]}",
+                "createdAt": completed_at,
+            })
+            if completed_at and completed_at >= today:
+                today_earnings += amount
+            if completed_at and completed_at >= week_start:
+                week_earnings += amount
+            if completed_at and completed_at >= month_start:
+                month_earnings += amount
 
     weekly_change = 0
     prev_week_ear = 0
@@ -4104,6 +4190,45 @@ async def admin_assign_delivery(
         "data": assignment,
         "message": "Delivery assigned successfully"
     }
+
+@router.post("/admin/route-payouts")
+async def create_admin_route_payout(
+    payload: Dict[str, Any] = Body(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """Admin verifies GPS, vehicle and rate inputs before creating one route payout."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can approve route payouts")
+    from app.services.route_payout_service import RoutePayoutService, RoutePayoutError
+    try:
+        result = await RoutePayoutService.create_verified_payout(payload, str(current_user["_id"]))
+    except RoutePayoutError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "success": True,
+        "data": _serialize_delivery_data(result),
+        "message": "Verified route payout saved",
+    }
+
+
+@router.get("/admin/route-payouts")
+async def list_admin_route_payouts(
+    provider_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can view route payouts")
+    from app.repositories.base_repository import BaseRepository
+    query = {"deletedAt": None}
+    if provider_id:
+        if not ObjectId.is_valid(provider_id):
+            raise HTTPException(status_code=400, detail="Provider ID is invalid")
+        query["providerId"] = ObjectId(provider_id)
+    rows = await BaseRepository("route_payouts").find_many(query, sort=[("createdAt", -1)], limit=500)
+    return {"success": True, "data": _serialize_delivery_data(rows), "count": len(rows)}
+
 
 @router.get("/admin/stats")
 async def get_delivery_stats(

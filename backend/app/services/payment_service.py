@@ -1278,109 +1278,213 @@ class PaymentService:
         if not order:
             return False
         
-        amount = payment.get("amount", 0)
+        amount = round(float(payment.get("amount") or 0), 2)
         is_cash = (
             payment.get("paymentMethod") == "cash"
             or payment.get("type") == "cash_on_delivery"
         )
         is_pickup = order.get("deliveryType") == DeliveryType.PICKUP.value
         earnings_description = (
-            f"Cash on pickup earnings for order {order.get('orderNumber', '')}"
-            if is_cash and is_pickup
-            else f"Cash on delivery earnings for order {order.get('orderNumber', '')}"
-            if is_cash
-            else f"Sale earnings for order {order.get('orderNumber', '')}"
+            f"Cash on delivery earnings for order {order.get('orderNumber', '')}"
+            if is_cash else f"Sale earnings for order {order.get('orderNumber', '')}"
         )
         farmer_user_id = str(order.get("farmerId")) if order.get("farmerId") else None
 
-        if is_pickup:
-            # Farm pickup. The customer paid only the product value; the platform
-            # keeps its commission (order.platformCommission) and the farmer the
-            # remainder. No delivery partner is involved.
+        # New orders carry an immutable pricing snapshot. Split the actual
+        # collected amount using that snapshot, never legacy COD percentages.
+        if order.get("financialRateSnapshot"):
+            customer_commission = round(float(order.get("customerCommissionAmount") or 0), 2)
+            farmer_commission = round(float(order.get("farmerCommissionAmount") or 0), 2)
+            base_subtotal = round(float(order.get("farmerBaseSubtotal") or 0), 2)
+            farmer_logistics = (
+                round(float(order.get("farmerAgreedLogisticsContribution") or 0), 2)
+                if order.get("farmerLogisticsContributionAgreed") else 0.0
+            )
+            delivery_charge = round(float(order.get("deliveryCharge") or 0), 2)
+            order_discount = round(float(order.get("discount") or 0), 2)
+            gross_commission = round(customer_commission + farmer_commission, 2)
+            # Allocate checkout discounts against gross platform commission
+            # first; any excess is deducted from farmer proceeds. This keeps
+            # every payment split equal to the amount actually collected.
+            commission_discount = min(order_discount, gross_commission)
+            net_platform_commission = round(gross_commission - commission_discount, 2)
+            excess_discount = round(max(0.0, order_discount - commission_discount), 2)
+            farmer_allocations = order.get("farmerAllocations") or []
+            # Order lines store farmer profile IDs. Wallets and settlement
+            # accounts belong to the linked login user, so resolve each profile
+            # before constructing payment splits.
+            from app.repositories.farmer_repository import farmer_repository
+            resolved_farmer_allocations = []
+            for allocation in farmer_allocations:
+                allocation = dict(allocation)
+                profile_id = str(allocation.get("farmerId") or "")
+                if profile_id and ObjectId.is_valid(profile_id):
+                    profile = await farmer_repository.get_by_id(profile_id)
+                    login_user_id = str((profile or {}).get("userId") or (profile or {}).get("user_id") or "")
+                    if login_user_id and ObjectId.is_valid(login_user_id):
+                        allocation["farmerProfileId"] = profile_id
+                        allocation["farmerId"] = login_user_id
+                resolved_farmer_allocations.append(allocation)
+            farmer_allocations = resolved_farmer_allocations
+            if not farmer_allocations and farmer_user_id:
+                farmer_allocations = [{
+                    "farmerId": farmer_user_id,
+                    "baseSubtotal": base_subtotal,
+                    "farmerCommissionAmount": farmer_commission,
+                    "logisticsContribution": farmer_logistics,
+                    "logisticsContributionAgreed": bool(order.get("farmerLogisticsContributionAgreed")),
+                }]
+            allocation_base_total = sum(float(item.get("baseSubtotal") or 0) for item in farmer_allocations)
+            farmer_split_items = []
+            farmer_share = 0.0
+            for allocation in farmer_allocations:
+                allocation_farmer_id = str(allocation.get("farmerId") or "")
+                if not allocation_farmer_id:
+                    continue
+                allocation_base = round(float(allocation.get("baseSubtotal") or 0), 2)
+                allocation_commission = round(float(allocation.get("farmerCommissionAmount") or 0), 2)
+                allocation_logistics = (
+                    round(float(allocation.get("logisticsContribution") or 0), 2)
+                    if allocation.get("logisticsContributionAgreed") else 0.0
+                )
+                allocation_discount = (
+                    round(excess_discount * allocation_base / allocation_base_total, 2)
+                    if allocation_base_total > 0 else 0.0
+                )
+                allocation_net = round(max(0.0, allocation_base - allocation_commission - allocation_logistics - allocation_discount), 2)
+                farmer_share = round(farmer_share + allocation_net, 2)
+                farmer_split_items.append({
+                    "party": "farmer",
+                    "partyId": allocation_farmer_id,
+                    "amount": allocation_net,
+                    "percentage": int(round(allocation_net / amount * 100)) if amount else 0,
+                    "status": "pending",
+                    "baseSubtotal": allocation_base,
+                    "commission": allocation_commission,
+                    "logisticsContribution": allocation_logistics,
+                })
+            delivery_party_user_id = None
+            if order.get("deliveryPartnerId"):
+                from app.repositories.delivery_repository import delivery_repository
+                delivery_profile = await delivery_repository.get_by_id(str(order["deliveryPartnerId"]))
+                delivery_party_user_id = str((delivery_profile or {}).get("userId") or "")
+                if not delivery_party_user_id and ObjectId.is_valid(str(order["deliveryPartnerId"])):
+                    # Legacy assignments may already store the login user ID.
+                    delivery_party_user_id = str(order["deliveryPartnerId"])
+            delivery_share = round(delivery_charge + farmer_logistics, 2) if delivery_party_user_id else 0.0
+            # Until a provider is assigned, the delivery amount remains an
+            # unsettled platform liability; it is not treated as platform profit.
+            platform_share = net_platform_commission
+            unassigned_delivery_liability = round(delivery_charge + farmer_logistics - delivery_share, 2)
+            splits = farmer_split_items
+            if delivery_share > 0:
+                splits.append({"party": "delivery", "partyId": delivery_party_user_id,
+                               "amount": delivery_share,
+                               "percentage": int(round(delivery_share / amount * 100)) if amount else 0})
+            splits.append({"party": "platform", "partyId": None, "amount": platform_share,
+                           "percentage": int(round(platform_share / amount * 100)) if amount else 0})
+            if unassigned_delivery_liability > 0:
+                splits.append({"party": "delivery_liability", "partyId": None,
+                               "amount": unassigned_delivery_liability,
+                               "percentage": int(round(unassigned_delivery_liability / amount * 100)) if amount else 0})
+            allocated = round(sum(float(item["amount"]) for item in splits), 2)
+            if abs(allocated - amount) > 0.02:
+                logger.error("Financial split mismatch payment=%s amount=%.2f allocated=%.2f", payment_id, amount, allocated)
+                return False
+        elif is_pickup:
             commission = round(float(order.get("platformCommission") or 0), 2)
             if commission <= 0:
                 commission = round(amount * settings.PICKUP_COMMISSION_RATE, 2)
             farmer_share = round(max(amount - commission, 0), 2)
             delivery_share = 0.0
-            platform_share = round(commission, 2)
+            platform_share = commission
+            splits = [
+                {"party": "farmer", "partyId": farmer_user_id, "amount": farmer_share,
+                 "percentage": int(round(farmer_share / amount * 100)) if amount else 0},
+                {"party": "platform", "partyId": None, "amount": platform_share,
+                 "percentage": int(round(platform_share / amount * 100)) if amount else 0},
+            ]
         else:
-            # Home delivery model: farmer/delivery/platform percentages of the
-            # amount collected.
-            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)  # % to farmer
-            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)  # % to delivery
-            platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)  # remainder to platform
+            # Legacy orders retain their original allocation policy.
+            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)
+            platform_share = round(amount - farmer_share - delivery_share, 2)
+            splits = [
+                {"party": "farmer", "partyId": farmer_user_id, "amount": farmer_share,
+                 "percentage": int(round(farmer_share / amount * 100)) if amount else 0}
+            ]
+            if delivery_share > 0 and order.get("deliveryPartnerId"):
+                splits.append({"party": "delivery", "partyId": str(order.get("deliveryPartnerId")),
+                               "amount": delivery_share,
+                               "percentage": int(round(delivery_share / amount * 100)) if amount else 0})
+            splits.append({"party": "platform", "partyId": None, "amount": platform_share,
+                           "percentage": int(round(platform_share / amount * 100)) if amount else 0})
 
-            # Optional delivery-fee split: when the admin has configured
-            # partnerDeliveryEarningRate, the partner's earning is derived from
-            # the actual delivery fee (rate x deliveryCharge) and the platform
-            # keeps the logistics remainder. Opt-in; unchanged by default.
-            if order.get("deliveryPartnerId"):
-                delivery_charge = float(order.get("deliveryCharge") or 0)
-                if delivery_charge > 0:
-                    from app.services.delivery_fee_service import get_partner_earning_rate
-                    rate = await get_partner_earning_rate()
-                    if rate is not None:
-                        partner_earning = round(delivery_charge * rate, 2)
-                        delivery_share = min(partner_earning, max(amount - farmer_share, 0))
-                        platform_share = round(amount - farmer_share - delivery_share, 2)
-        
-        splits = [
-            {
-                "party": "farmer",
-                "partyId": farmer_user_id,
-                "amount": farmer_share,
-                "percentage": int(round(farmer_share / amount * 100)) if amount else 0
-            }
-        ]
-        if delivery_share > 0 and order.get("deliveryPartnerId"):
-            splits.append({
-                "party": "delivery",
-                "partyId": str(order.get("deliveryPartnerId")),
-                "amount": delivery_share,
-                "percentage": int(settings.COD_PARTNER_COMMISSION_RATE * 100)
-            })
-        splits.append({
-            "party": "platform",
-            "partyId": None,
-            "amount": platform_share,
-            "percentage": int(round(platform_share / amount * 100)) if amount else 0
-        })
-        
         from app.repositories.payment_split_repository import payment_split_repository
         from app.repositories.pickup_commission_repository import pickup_commission_repository
 
-        # Financial ledger: record the derived splits as advisory entries.
+        # Check idempotency before writing any ledger entries. A retried
+        # payment callback must never create duplicate credits/debits.
+        existing = await payment_split_repository.get_by_payment_id(payment_id)
+        if existing:
+            if not (is_pickup and is_cash):
+                for farmer_split in (existing.get("splits") or []):
+                    if farmer_split.get("party") != "farmer" or farmer_split.get("status") == "paid":
+                        continue
+                    allocation_farmer_id = str(farmer_split.get("partyId") or "")
+                    allocation_amount = round(float(farmer_split.get("amount") or 0), 2)
+                    if allocation_farmer_id and allocation_amount > 0:
+                        credited = await PaymentService._credit_wallet_with_commission_recovery(
+                            allocation_farmer_id, allocation_amount, earnings_description,
+                            str(existing["_id"]), "payment_split"
+                        )
+                        if credited:
+                            await payment_split_repository.update_split_status_for_party(
+                                str(existing["_id"]), "farmer", allocation_farmer_id, "paid"
+                            )
+            if is_cash:
+                await payment_repository.update_payment_status(payment_id, PaymentStatus.SUCCESS)
+                if is_pickup:
+                    await PaymentService._record_pickup_commission(existing, order)
+                else:
+                    await PaymentService._record_cash_settlement(payment, order)
+            try:
+                from app.services.settlement_service import SettlementService
+                await SettlementService.create_for_payment(payment_id)
+            except Exception as exc:
+                logger.warning("Settlement creation skipped: %s", exc)
+            return True
+
         from app.services.ledger_service import ledger_service
         for split in splits:
             party = split.get("party")
-            if party == "farmer" and split.get("partyId") and float(split.get("amount") or 0) > 0:
+            split_amount = float(split.get("amount") or 0)
+            if split_amount <= 0:
+                continue
+            if party == "farmer" and split.get("partyId"):
                 await ledger_service.record(
-                    amount=split["amount"],
-                    direction="credit",
-                    entry_type="farmer_settlement",
-                    user_id=str(split["partyId"]),
-                    order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id,
-                    reference=f"payment_split:{payment_id}",
+                    amount=split_amount, direction="credit", entry_type="farmer_settlement",
+                    user_id=str(split["partyId"]), order_id=str(order["_id"]) if order.get("_id") else None,
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:farmer:{split.get('partyId')}",
                 )
-            elif party == "delivery" and split.get("partyId") and float(split.get("amount") or 0) > 0:
+            elif party == "delivery" and split.get("partyId"):
                 await ledger_service.record(
-                    amount=split["amount"],
-                    direction="credit",
-                    entry_type="partner_earning",
-                    user_id=str(split["partyId"]),
-                    order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id,
-                    reference=f"payment_split:{payment_id}",
+                    amount=split_amount, direction="credit", entry_type="partner_earning",
+                    user_id=str(split["partyId"]), order_id=str(order["_id"]) if order.get("_id") else None,
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:delivery:{split.get('partyId')}",
                 )
-            elif party == "platform" and float(split.get("amount") or 0) > 0:
+            elif party == "platform":
                 await ledger_service.record(
-                    amount=split["amount"],
-                    direction="debit",
-                    entry_type="platform_commission",
+                    amount=split_amount, direction="credit", entry_type="platform_commission",
                     order_id=str(order["_id"]) if order.get("_id") else None,
-                    payment_id=payment_id,
-                    reference=f"payment_split:{payment_id}",
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:platform",
+                    metadata={"grossCommission": True},
+                )
+            elif party == "delivery_liability":
+                await ledger_service.record(
+                    amount=split_amount, direction="credit", entry_type="delivery_liability",
+                    order_id=str(order["_id"]) if order.get("_id") else None,
+                    payment_id=payment_id, reference=f"payment_split:{payment_id}:delivery_liability",
                 )
 
         existing = await payment_split_repository.get_by_payment_id(payment_id)
@@ -1425,13 +1529,21 @@ class PaymentService:
         # Credit the farmer's wallet immediately with their share of the sale.
         # For pickup cash-on-pickup the farmer already holds the cash, so no
         # wallet credit happens — the commission debt is recorded instead.
-        if farmer_user_id and farmer_share > 0 and not (is_pickup and is_cash):
-            credited = await PaymentService._credit_wallet_with_commission_recovery(
-                farmer_user_id, farmer_share, earnings_description,
-                split_id, "payment_split"
-            )
-            if credited:
-                await payment_split_repository.update_split_status(split_id, "farmer", "paid")
+        if not (is_pickup and is_cash):
+            for farmer_split in splits:
+                if farmer_split.get("party") != "farmer":
+                    continue
+                allocation_farmer_id = str(farmer_split.get("partyId") or "")
+                allocation_amount = round(float(farmer_split.get("amount") or 0), 2)
+                if allocation_farmer_id and allocation_amount > 0:
+                    credited = await PaymentService._credit_wallet_with_commission_recovery(
+                        allocation_farmer_id, allocation_amount, earnings_description,
+                        split_id, "payment_split"
+                    )
+                    if credited:
+                        await payment_split_repository.update_split_status_for_party(
+                            split_id, "farmer", allocation_farmer_id, "paid"
+                        )
 
         # Cash on delivery: finalise the payment and record the cash the
         # delivery partner collected so it is settled back to the platform.

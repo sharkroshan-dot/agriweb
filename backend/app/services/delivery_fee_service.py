@@ -142,10 +142,8 @@ class DeliveryFeeService:
         method: "pickup" (always free), "farmer" (self-delivery rules),
                 "partner" (delivery-partner rules) or "bulk" (base + km + kg).
 
-        order_amount: optional basket subtotal used by the platform-funded free
-                delivery tier. If the tier is enabled and the amount qualifies,
-                the fee becomes 0 and the original fee is recorded as a subsidy
-                so it never disappears from the ledger.
+        order_amount: retained for API compatibility; legacy free-delivery
+                subsidy settings are ignored under the current settlement model.
         """
         method = (method or "farmer").lower()
         if method == "pickup":
@@ -180,8 +178,10 @@ class DeliveryFeeService:
                         {"type": "Point", "coordinates": from_coords},
                         {"type": "Point", "coordinates": to_coords},
                     )
+                    if distance_km is None or float(distance_km) <= 0:
+                        distance_km = None
                 except Exception as e:
-                    logger.warning("Distance calculation failed, using base fee only: %s", e)
+                    logger.warning("Distance calculation failed; a verified delivery quote is unavailable: %s", e)
                     distance_km = None
             else:
                 # Same coordinates (e.g. farm and customer at the same point):
@@ -204,20 +204,21 @@ class DeliveryFeeService:
                 chargeable_distance = True
         elif distance_km is not None:
             if method == "farmer":
-                free_radius = _number(method_rules.get("freeRadiusKm"), 5.0)
-                if distance_km > free_radius:
-                    base_fee = _number(method_rules.get("baseFee"), 10.0)
-                    distance_fee = (distance_km - free_radius) * _number(method_rules.get("perKmRate"), 4.0)
-                    chargeable_distance = True
+                # The new no-subsidy policy has no free-radius delivery tier.
+                # Every route carries a base and route-distance charge.
+                base_fee = _number(method_rules.get("baseFee"), 10.0)
+                distance_fee = distance_km * _number(method_rules.get("perKmRate"), 4.0)
+                chargeable_distance = True
             else:
                 base_fee = _number(method_rules.get("baseFee"), 15.0)
                 distance_fee = distance_km * _number(method_rules.get("perKmRate"), 5.0)
                 chargeable_distance = True
         else:
-            # No GPS coords available: charge the base fee only so delivery is
-            # never silently free.
-            base_fee = _number(method_rules.get("baseFee"), 10.0)
-            chargeable_distance = True
+            # Do not turn missing GPS or a failed distance lookup into an
+            # arbitrary base-only quote. Order creation must wait for a verified
+            # route distance so the delivery is never underfunded by assumption.
+            base_fee = 0.0
+            chargeable_distance = False
 
         total = base_fee + distance_fee + weight_fee
         minimum_applied = False
@@ -234,19 +235,11 @@ class DeliveryFeeService:
             if max_fee > 0 and total > max_fee:
                 total = max_fee
 
-        # Platform-funded free delivery tier (farmer self-delivery / partner only).
+        # Platform subsidy is disabled in the current financial model.
+        # Legacy Admin free-delivery settings are intentionally ignored; a
+        # delivery must be funded by explicit customer/farmer contributions.
         free_delivery = False
         subsidy = 0.0
-        if method in ("farmer", "partner"):
-            free_min = _number(rules.get("freeDeliveryMinOrderAmount"), 0.0)
-            free_max_km = _number(rules.get("freeDeliveryMaxDistanceKm"), 5.0)
-            qualifies_amount = free_min > 0 and order_amount is not None and float(order_amount) >= free_min
-            qualifies_distance = distance_km is None or distance_km <= free_max_km
-            if qualifies_amount and qualifies_distance:
-                free_delivery = True
-                subsidy = round(total, 2)
-                total = 0.0
-                minimum_applied = False
 
         return {
             "method": method,
@@ -260,6 +253,7 @@ class DeliveryFeeService:
             "freeDelivery": free_delivery,
             "subsidy": round(subsidy, 2),
             "distanceAvailable": distance_available,
+            "distanceVerified": distance_km is not None,
         }
 
 
