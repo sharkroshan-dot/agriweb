@@ -767,6 +767,187 @@ async def change_local_hub_password(payload: HubPasswordChange, current_user: di
     return {"success": True, "message": "Password changed successfully"}
 
 
+
+# ---------------------------------------------------------------------------
+# Warehouse farm-collection expenses and Local Hub COD cash custody
+# ---------------------------------------------------------------------------
+class WarehouseCollectionExpenseRequest(BaseModel):
+    collectionJobId: str = Field(..., min_length=1)
+    transporterName: str = Field(..., min_length=2, max_length=120)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    amount: float = Field(..., gt=0, le=1000000)
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    paymentReference: Optional[str] = Field(None, max_length=160)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class HubCodAdminHandoverRequest(BaseModel):
+    method: str = Field(..., pattern="^(cash|upi|bank_transfer)$")
+    reference: Optional[str] = Field(None, max_length=160)
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+def _finance_doc(row):
+    result = dict(row or {})
+    for key, value in list(result.items()):
+        if isinstance(value, ObjectId):
+            result[key] = str(value)
+        elif isinstance(value, datetime):
+            result[key] = value.isoformat()
+        elif isinstance(value, list):
+            result[key] = [str(v) if isinstance(v, ObjectId) else v for v in value]
+    if result.get("_id") is not None:
+        result["id"] = str(result.pop("_id"))
+    return result
+
+
+@router.get("/warehouse/me/finance/collection-expenses")
+async def warehouse_collection_expense_summary(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can manage farm-collection transport expenses")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    rows = await expenses.find({"warehouseId": warehouse["_id"], "deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    jobs = await MongoDB.get_collection("warehouse_collections").find({"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}, "deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    existing = {str(row.get("collectionJobId")) for row in rows}
+    job_options = [{
+        "id": str(job["_id"]),
+        "reference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "farmerId": str(job.get("farmerId") or ""),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "status": job.get("status"),
+    } for job in jobs if job.get("status") in ("arrived_warehouse", "completed", "received") and str(job["_id"]) not in existing]
+    total = round(sum(float(row.get("amount") or 0) for row in rows), 2)
+    pending = round(sum(float(row.get("amount") or 0) for row in rows if row.get("status") != "paid"), 2)
+    return {"success": True, "data": {"expenses": [_finance_doc(row) for row in rows], "availableCollectionJobs": job_options, "totals": {"recorded": total, "pending": pending, "paid": round(total-pending, 2)}}}
+
+
+@router.post("/warehouse/me/finance/collection-expenses")
+async def create_warehouse_collection_expense(payload: WarehouseCollectionExpenseRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can record farm-collection transport expenses")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    if not ObjectId.is_valid(payload.collectionJobId):
+        raise HTTPException(status_code=400, detail="Invalid farm collection job")
+    job = await MongoDB.get_collection("warehouse_collections").find_one({
+        "_id": ObjectId(payload.collectionJobId),
+        "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+        "status": {"$in": ["arrived_warehouse", "completed", "received"]},
+        "deletedAt": None,
+    })
+    if not job:
+        raise HTTPException(status_code=404, detail="Select a completed farm collection assigned to your warehouse")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    if await expenses.find_one({"collectionJobId": job["_id"], "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="Transport cost is already recorded for this farm collection")
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
+    now = datetime.utcnow()
+    doc = {
+        "warehouseId": warehouse["_id"],
+        "costOwner": "warehouse",
+        "collectionJobId": job["_id"],
+        "collectionReference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "farmerId": None,
+        "orderId": job.get("orderId"),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber"),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "workDate": work_date,
+        "transporterName": payload.transporterName.strip(),
+        "amount": round(payload.amount, 2),
+        "paymentMethod": payload.paymentMethod,
+        "paymentReference": (payload.paymentReference or "").strip() or None,
+        "note": payload.note,
+        "status": "pending",
+        "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now,
+        "updatedAt": now,
+        "deletedAt": None,
+    }
+    inserted = await expenses.insert_one(doc)
+    return {"success": True, "data": {"id": str(inserted.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport expense recorded under the warehouse. No farmer deduction is created."}
+
+
+@router.get("/hub/me/cod-handovers")
+async def hub_cod_handovers(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    rows = await MongoDB.get_collection("hub_cod_handovers").find({"hubId": ObjectId(hub_id), "deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    return {"success": True, "data": {"handovers": [_finance_doc(row) for row in rows]}}
+
+
+@router.post("/hub/me/cod-handovers/{handover_id}/receive")
+async def hub_receive_partner_cod(handover_id: str, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(handover_id):
+        raise HTTPException(status_code=400, detail="Invalid COD handover")
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    row = await handovers.find_one({"_id": ObjectId(handover_id), "hubId": ObjectId(hub_id), "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="COD handover not found for this Local Hub")
+    if row.get("status") != "awaiting_hub_receipt":
+        raise HTTPException(status_code=409, detail="Only cash awaiting Local Hub receipt can be confirmed")
+    now = datetime.utcnow()
+    changed = await handovers.update_one({"_id": row["_id"], "status": "awaiting_hub_receipt"}, {"$set": {"status": "received_by_hub", "receivedByHubAt": now, "receivedByHubUserId": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="COD handover was updated by another user")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": row.get("settlementIds", [])}, "status": "awaiting_hub_receipt"}, {"$set": {"status": "received_by_hub", "receivedByHubAt": now, "updatedAt": now}})
+    return {"success": True, "data": {"id": handover_id, "status": "received_by_hub"}, "message": "COD cash receipt confirmed by Local Hub"}
+
+
+@router.post("/hub/me/cod-handovers/{handover_id}/handover-admin")
+async def hub_handover_cod_to_admin(handover_id: str, payload: HubCodAdminHandoverRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(handover_id):
+        raise HTTPException(status_code=400, detail="Invalid COD handover")
+    if payload.method in ("upi", "bank_transfer") and not (payload.reference or "").strip():
+        raise HTTPException(status_code=422, detail="Enter the UPI or bank transaction reference")
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    row = await handovers.find_one({"_id": ObjectId(handover_id), "hubId": ObjectId(hub_id), "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="COD handover not found for this Local Hub")
+    if row.get("status") != "received_by_hub":
+        raise HTTPException(status_code=409, detail="Confirm receipt from the delivery partner before handing COD to Admin")
+    now = datetime.utcnow()
+    changed = await handovers.update_one({"_id": row["_id"], "status": "received_by_hub"}, {"$set": {"status": "handed_to_admin", "adminHandoverMethod": payload.method, "adminHandoverReference": (payload.reference or "").strip() or None, "adminHandoverNotes": payload.notes, "handedToAdminAt": now, "handedToAdminBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="COD handover was updated by another user")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": row.get("settlementIds", [])}, "status": "received_by_hub"}, {"$set": {"status": "handed_to_admin", "updatedAt": now}})
+    return {"success": True, "data": {"id": handover_id, "status": "handed_to_admin"}, "message": "COD cash handover recorded for AgriConnect Admin verification"}
+
+
+@router.get("/admin/finance/cod-handovers")
+async def admin_cod_handovers(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can reconcile Local Hub COD handovers")
+    rows = await MongoDB.get_collection("hub_cod_handovers").find({"status": "handed_to_admin", "deletedAt": None}).sort("handedToAdminAt", -1).to_list(length=500)
+    return {"success": True, "data": {"handovers": [_finance_doc(row) for row in rows]}}
+
+
+@router.post("/admin/finance/cod-handovers/{handover_id}/verify")
+async def admin_verify_cod_handover(handover_id: str, payload: HubCodAdminHandoverRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can verify COD handovers")
+    if not ObjectId.is_valid(handover_id):
+        raise HTTPException(status_code=400, detail="Invalid COD handover")
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    row = await handovers.find_one({"_id": ObjectId(handover_id), "status": "handed_to_admin", "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Only COD cash handed over by a Local Hub can be verified")
+    now = datetime.utcnow()
+    changed = await handovers.update_one({"_id": row["_id"], "status": "handed_to_admin"}, {"$set": {"status": "verified", "adminVerifiedAt": now, "adminVerifiedBy": ObjectId(str(current_user["_id"])), "adminVerificationNotes": payload.notes, "updatedAt": now}})
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="COD handover was updated by another admin")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": row.get("settlementIds", [])}, "status": "handed_to_admin"}, {"$set": {"status": "verified", "verifiedAt": now, "verifiedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    return {"success": True, "data": {"id": handover_id, "status": "verified"}, "message": "COD cash reconciled by AgriConnect Admin"}
+
 # ---------------------------------------------------------------------------
 # Local Hub finance: daily partner and farm-collection settlements
 # ---------------------------------------------------------------------------
