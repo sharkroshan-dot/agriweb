@@ -1310,6 +1310,22 @@ class PaymentService:
             net_platform_commission = round(gross_commission - commission_discount, 2)
             excess_discount = round(max(0.0, order_discount - commission_discount), 2)
             farmer_allocations = order.get("farmerAllocations") or []
+            # Order lines store farmer profile IDs. Wallets and settlement
+            # accounts belong to the linked login user, so resolve each profile
+            # before constructing payment splits.
+            from app.services.farmer_service import FarmerService
+            resolved_farmer_allocations = []
+            for allocation in farmer_allocations:
+                allocation = dict(allocation)
+                profile_id = str(allocation.get("farmerId") or "")
+                if profile_id and ObjectId.is_valid(profile_id):
+                    profile = await FarmerService.get_farmer_profile(profile_id)
+                    login_user_id = str((profile or {}).get("userId") or (profile or {}).get("user_id") or "")
+                    if login_user_id and ObjectId.is_valid(login_user_id):
+                        allocation["farmerProfileId"] = profile_id
+                        allocation["farmerId"] = login_user_id
+                resolved_farmer_allocations.append(allocation)
+            farmer_allocations = resolved_farmer_allocations
             if not farmer_allocations and farmer_user_id:
                 farmer_allocations = [{
                     "farmerId": farmer_user_id,
