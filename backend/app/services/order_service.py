@@ -653,63 +653,93 @@ class OrderService:
                 "items": items_data,
             })
             weight_kg = float(sum(it.get("quantity", 0) or 0 for it in items_data))
-            # The customer pays the published route-based delivery tariff.
-            # The ₹1/kg AgriConnect contribution is allocated inside this charge;
-            # the Local Hub separately pays the partner's daily shift settlement.
+            # District first: inter-district orders always transfer between warehouses.
+            # Same-district orders use road distance: <=15 km direct, >15 km Local Hub.
             delivery_method = "partner"
             quote = await delivery_fee_service.calculate_delivery_fee(
-                from_location=origin,
-                to_location=(delivery_address or {}).get("location"),
-                weight_kg=weight_kg,
-                method=delivery_method,
-                order_amount=subtotal,
+                from_location=origin, to_location=(delivery_address or {}).get("location"),
+                weight_kg=weight_kg, method=delivery_method, order_amount=subtotal,
             )
-            # Compare the selected source warehouse district with the customer district.
-            source_district = (warehouse_selection or {}).get("district") or ""
+            source_address = (warehouse_selection or {}).get("address") or {}
+            source_district = (
+                (warehouse_selection or {}).get("district") or (warehouse_selection or {}).get("deliveryDistrict")
+                or (source_address.get("district") if isinstance(source_address, dict) else "")
+                or (source_address.get("city") if isinstance(source_address, dict) else "") or ""
+            )
+            destination_address = (delivery_address or {}).get("address") or {}
             destination_district = (
-                (delivery_address or {}).get("district")
-                or (delivery_address or {}).get("deliveryDistrict")
-                or (delivery_address or {}).get("city")
-                or ""
+                (delivery_address or {}).get("district") or (delivery_address or {}).get("deliveryDistrict")
+                or (destination_address.get("district") if isinstance(destination_address, dict) else "")
+                or (destination_address.get("city") if isinstance(destination_address, dict) else "")
+                or (delivery_address or {}).get("city") or ""
             )
+
             def _district_key(value):
                 key = re.sub(r"\s+district$", "", str(value or "").strip().lower())
                 key = re.sub(r"[^a-z0-9]", "", key)
                 aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
                 return aliases.get(key, key)
-            route_type = "SAME_DISTRICT"
-            if source_district and destination_district and _district_key(source_district) != _district_key(destination_district):
-                route_type = "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+
             tariff = None
-            if route_type == "INTER_DISTRICT_WAREHOUSE_TRANSFER":
-                from app.services.delivery_fee_service import get_interdistrict_delivery_tariff
-                tariff = get_interdistrict_delivery_tariff(subtotal)
-                if not tariff["allowed"]:
-                    raise OrderCreationError("Inter-district warehouse transfer requires a minimum product order of ₹100. Add more products to continue.")
-                delivery_charge = round(float(tariff["fee"]), 2)
+            nearby_tariff = None
+            if not source_district or not destination_district:
+                raise OrderCreationError("We could not verify the source and delivery districts. Please update your delivery address or contact support before placing this order.")
+            elif _district_key(source_district) != _district_key(destination_district):
+                route_type = "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+                from app.services.delivery_fee_service import get_subtotal_delivery_tariff
+                tariff = get_subtotal_delivery_tariff(subtotal)
+            elif not quote.get("distanceAvailable") or quote.get("distanceKm") is None:
+                raise OrderCreationError("We could not calculate the road distance for this delivery. Please verify your address and try again.")
+            elif float(quote.get("distanceKm") or 0) <= 15.0:
+                route_type = "NEARBY_DIRECT_DELIVERY"
+                from app.services.delivery_fee_service import get_nearby_delivery_tariff
+                nearby_tariff = get_nearby_delivery_tariff(float(quote["distanceKm"]))
             else:
-                delivery_charge = round(max(float(quote["fee"] or 0), weight_kg), 2)
+                route_type = "SAME_DISTRICT_LOCAL_HUB"
+                from app.services.delivery_fee_service import get_subtotal_delivery_tariff
+                tariff = get_subtotal_delivery_tariff(subtotal)
+
+            if tariff:
+                if not tariff["allowed"]:
+                    raise OrderCreationError("Same-district Local Hub and inter-district orders require a minimum product subtotal of ₹100. Add more products to continue.")
+                delivery_charge = round(float(tariff["fee"]), 2)
+                quote.update({"method": "subtotal_tariff", "fee": delivery_charge, "baseFee": 0.0,
+                              "distanceFee": 0.0, "minimumApplied": False, "freeDelivery": False, "subsidy": 0.0})
+            else:
+                if not nearby_tariff or not nearby_tariff["allowed"]:
+                    raise OrderCreationError("We could not calculate the Nearby Direct Delivery charge. Please verify the delivery address.")
+                delivery_charge = round(float(nearby_tariff["fee"]), 2)
+                quote.update({"fee": delivery_charge, "baseFee": nearby_tariff["baseFee"],
+                              "distanceFee": nearby_tariff["distanceFee"], "minimumApplied": nearby_tariff["minimumApplied"],
+                              "freeDelivery": delivery_charge == 0, "subsidy": 0.0})
+
             delivery_details = {
-                "method": quote["method"],
-                "routeType": route_type,
-                "sourceDistrict": source_district or None,
-                "destinationDistrict": destination_district or None,
-                "minimumOrderValue": 100.0 if tariff else None,
-                "deliverySlab": tariff["slab"] if tariff else None,
-                "distanceKm": quote["distanceKm"],
-                "weightKg": quote["weightKg"],
-                "baseFee": quote["baseFee"],
-                "distanceFee": quote["distanceFee"],
-                "weightFee": quote["weightFee"],
-                "minimumApplied": quote["minimumApplied"],
-                "fee": delivery_charge,
-                "agriconnectPerKgRate": 1.0,
+                "method": quote["method"], "routeType": route_type,
+                "sourceDistrict": source_district, "destinationDistrict": destination_district,
+                "minimumOrderValue": tariff["minimumOrderValue"] if tariff else None,
+                "checkoutAllowed": True,
+                "deliverySlab": tariff["slab"] if tariff else nearby_tariff["slab"],
+                "nextDeliverySlabThreshold": tariff["nextThreshold"] if tariff else None,
+                "deliveryRateTable": [
+                    {"minimum": 100, "maximum": 199, "fee": 40},
+                    {"minimum": 200, "maximum": 499, "fee": 35},
+                    {"minimum": 500, "maximum": 999, "fee": 30},
+                    {"minimum": 1000, "maximum": None, "fee": 25},
+                ] if tariff else None,
+                "nearbyFreeRadiusKm": 5.0 if nearby_tariff else None,
+                "nearbyBaseFee": 10.0 if nearby_tariff else None,
+                "nearbyPerKmRate": 4.0 if nearby_tariff else None,
+                "nearbyMinimumFee": 15.0 if nearby_tariff else None,
+                "distanceKm": quote["distanceKm"], "weightKg": quote["weightKg"],
+                "baseFee": quote["baseFee"], "distanceFee": quote["distanceFee"],
+                "weightFee": quote["weightFee"], "minimumApplied": quote["minimumApplied"],
+                "fee": delivery_charge, "agriconnectPerKgRate": 1.0,
                 "agriconnectContribution": min(round(weight_kg, 2), delivery_charge),
                 "transportationContribution": round(max(delivery_charge - weight_kg, 0), 2),
-                "freeDelivery": bool(quote["freeDelivery"]) and delivery_charge <= 0,
-                "subsidy": quote["subsidy"],
+                "freeDelivery": delivery_charge == 0, "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
             }
+
         # AgriConnect payment model (2026-12-26):
         # - No separately charged/displayed platform fee.
         # - Farmer commission is 5% of the agreed product subtotal and is
@@ -2649,13 +2679,21 @@ class OrderService:
         customer_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
         destination_district = str(delivery_address.get("district") or customer_nested.get("district") or customer_address.get("district") or customer_address.get("city") or delivery_address.get("city") or order.get("destinationDistrict") or "").strip()
         threshold_km = float(order.get("nearbyDeliveryThresholdKm") or warehouse.get("nearbyDeliveryThresholdKm") or 15.0)
-        if distance_km is not None and distance_km <= threshold_km:
+        def _district_key(value):
+            key = re.sub(r"\s+district$", "", str(value or "").strip().lower())
+            key = re.sub(r"[^a-z0-9]", "", key)
+            aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
+            return aliases.get(key, key)
+
+        same_district = bool(source_district and destination_district) and _district_key(source_district) == _district_key(destination_district)
+        different_districts = bool(source_district and destination_district) and not same_district
+        if different_districts:
+            logistics_mode = "farmer_to_source_warehouse_to_destination_warehouse_to_delivery_partner"
+            route_category = "inter_district"
+        elif same_district and distance_km is not None and distance_km <= threshold_km:
             logistics_mode = "farmer_to_delivery_partner"
             route_category = "nearby"
-        elif source_district and destination_district and source_district.casefold() != destination_district.casefold():
-            logistics_mode = "farmer_to_source_warehouse_to_destination_warehouse_to_local_hub_to_delivery_partner"
-            route_category = "inter_district"
-        elif source_district and destination_district and source_district.casefold() == destination_district.casefold() and distance_km is not None:
+        elif same_district and distance_km is not None:
             logistics_mode = "farmer_to_warehouse_to_local_hub_to_delivery_partner"
             route_category = "same_district"
         else:
