@@ -415,6 +415,53 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
         "createdAt": x.get("createdAt"),
     } for x in farmer_expenses]
 
+    # Trip-based farm collection allocations. These are displayed separately
+    # from legacy individual expense records to prevent duplicate deductions.
+    trip_collection = MongoDB.get_collection("farm_collection_trips")
+    trip_rows = await trip_collection.find({
+        "farmerAllocations.farmerId": user_id,
+        "status": {"$in": ["reconciled", "paid"]},
+        "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=500)
+    trip_history = []
+    trip_expected = trip_recovered = trip_remaining = trip_shortfall = 0.0
+    for trip in trip_rows:
+        allocation = next((item for item in (trip.get("farmerAllocations") or []) if str(item.get("farmerId")) == user_id), None)
+        if not allocation:
+            continue
+        expected = round(float(allocation.get("approvedRecoveryAmount") or 0), 2)
+        recovered = round(float(allocation.get("recoveredAmount") or 0), 2)
+        remaining = round(float(allocation.get("remainingRecovery") or max(expected - recovered, 0)), 2)
+        trip_expected += expected
+        trip_recovered += recovered
+        trip_remaining += remaining
+        trip_shortfall += round(float(trip.get("recoveryShortfall") or 0) * (float(allocation.get("weightKg") or 0) / max(float(trip.get("totalWeightKg") or 1), 1)), 2)
+        trip_history.append({
+            "id": str(trip["_id"]),
+            "vehicle": trip.get("vehicleLabel") or trip.get("vehicleType") or "Collection vehicle",
+            "transporterName": trip.get("transporterName") or "Collection transporter",
+            "collectionReferences": allocation.get("references") or [],
+            "weightKg": round(float(allocation.get("weightKg") or 0), 2),
+            "actualTripCost": round(float(trip.get("actualCost") or 0), 2),
+            "allocatedShare": round(float(allocation.get("shareAmount") or 0), 2),
+            "approvedRecovery": expected,
+            "recoveredAmount": recovered,
+            "remainingRecovery": remaining,
+            "recoveryStatus": allocation.get("recoveryStatus") or "pending",
+            "recoveryShortfall": round(float(trip.get("recoveryShortfall") or 0), 2),
+            "shortfallWarning": bool(trip.get("shortfallWarning")),
+            "status": trip.get("status"),
+            "createdAt": trip.get("createdAt"),
+        })
+    trip_collection_summary = {
+        "allocatedShare": round(sum(float((next((item for item in (trip.get("farmerAllocations") or []) if str(item.get("farmerId")) == user_id), {}) or {}).get("shareAmount") or 0) for trip in trip_rows), 2),
+        "approvedRecovery": round(trip_expected, 2),
+        "recoveredAmount": round(trip_recovered, 2),
+        "remainingRecovery": round(trip_remaining, 2),
+        "unrecoveredTripShortfall": round(trip_shortfall, 2),
+        "history": trip_history,
+    }
+
     withdrawals = await withdrawal_repository.get_by_user_id(user_id, limit=20)
     withdrawal_list = []
     for w in withdrawals:
@@ -440,6 +487,7 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
             "totalWithdrawn": total_withdrawn,
             "outstandingPickupCommission": outstanding_pickup_commission,
             "farmCollectionTransport": {
+                "tripBased": trip_collection_summary,
                 "totalRecorded": collection_total,
                 "deductedFromSettlements": collection_deducted,
                 "approvedPendingDeduction": collection_remaining,
