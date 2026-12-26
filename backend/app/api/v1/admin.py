@@ -666,14 +666,21 @@ async def admin_update_collection_transport_expense(
     if row.get("status") == "paid":
         raise HTTPException(status_code=409, detail="This expense is already marked as paid")
     now = datetime.utcnow()
-    await collection.update_one({"_id": row["_id"], "status": row.get("status")}, {"$set": {
-        "status": status,
-        "paymentReference": (paymentReference or "").strip() or None,
-        "adminNote": note,
-        "reviewedBy": ObjectId(str(current_user["_id"])),
-        "reviewedAt": now,
-        "updatedAt": now,
-    }})
+    from pymongo import ReturnDocument
+    updated_row = await collection.find_one_and_update(
+        {"_id": row["_id"], "status": row.get("status")},
+        {"$set": {
+            "status": status,
+            "paymentReference": (paymentReference or "").strip() or None,
+            "adminNote": note,
+            "reviewedBy": ObjectId(str(current_user["_id"])),
+            "reviewedAt": now,
+            "updatedAt": now,
+        }},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not updated_row:
+        raise HTTPException(status_code=409, detail="This collection expense was changed by another admin. Refresh and try again.")
     from app.services.ledger_service import ledger_service
     if status == "paid":
         await ledger_service.record(
@@ -683,6 +690,18 @@ async def admin_update_collection_transport_expense(
             reference=f"hub_transport_expense:{expense_id}",
             metadata={"hubId": str(row.get("hubId")), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip()},
         )
+    elif status == "rejected":
+        await collection.update_one({"_id": row["_id"]}, {"$set": {"farmerDeductionStatus": "rejected", "farmerDeductionRemaining": 0.0, "updatedAt": now}})
+    updated_row = await collection.find_one({"_id": row["_id"]})
+    updated = dict(updated_row or {})
+    if updated.get("_id") is not None:
+        updated["id"] = str(updated.pop("_id"))
+    for key, value in list(updated.items()):
+        if isinstance(value, ObjectId):
+            updated[key] = str(value)
+        elif isinstance(value, datetime):
+            updated[key] = value.isoformat()
+    return {"success": True, "data": updated, "message": f"Farm collection transport expense marked {status}"}
     updated = await collection.find_one({"_id": row["_id"]})
     safe_updated = dict(updated or {})
     if safe_updated.get("_id") is not None:
