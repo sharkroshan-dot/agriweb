@@ -183,3 +183,27 @@ def calculate_delivery_charge_allocation(
         "transportFundingPool": round(max(0.0, total - kg_contribution), 2),
         "deliveryCharge": total,
     }
+
+
+
+def quantity_to_kg(quantity: float, unit: str = "", product: Optional[Dict[str, Any]] = None) -> float:
+    """Convert a product quantity to kg only when its unit/pack weight is known."""
+    qty = max(0.0, float(quantity or 0))
+    normalized = str(unit or "").strip().lower().replace(" ", "")
+    if normalized in ("kg", "kgs", "kilogram", "kilograms"):
+        return round(qty, 3)
+    if normalized in ("g", "gm", "gms", "gram", "grams"):
+        return round(qty / 1000.0, 3)
+    if normalized in ("ton", "tonne", "tonnes", "metricton"):
+        return round(qty * 1000.0, 3)
+    details = product or {}
+    unit_weight = (
+        details.get("weightPerUnitKg")
+        or details.get("unitWeightKg")
+        or details.get("netWeightKg")
+        or details.get("weightKg")
+    )
+    try:
+        return round(qty * max(0.0, float(unit_weight)), 3) if unit_weight is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
