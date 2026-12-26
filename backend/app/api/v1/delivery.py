@@ -2292,55 +2292,64 @@ async def submit_cash_settlement(
     data: SubmitSettlementRequest,
     current_user: dict = Depends(get_current_user)
 ):
-    """File a COD cash settlement for verification.
-
-    The partner transfers the outstanding cash to the platform collection
-    account, then submits the transfer's UTR/reference. This does NOT settle
-    the debt - finance must verify the reference against the bank statement
-    first (status becomes ``submitted`` -> ``verified``).
-    """
+    """Delivery partner records a physical COD cash handover to their Local Hub."""
     if current_user.get("role") != "delivery":
-        raise HTTPException(status_code=403, detail="Only delivery partners can access this endpoint")
+        raise HTTPException(status_code=403, detail="Only delivery partners can hand over COD cash")
     if not data.settlementIds:
         raise HTTPException(status_code=400, detail="Provide at least one settlementId")
-    if data.method not in ("upi", "bank_transfer", "collection_center"):
-        raise HTTPException(status_code=400, detail="method must be upi, bank_transfer or collection_center")
-    if data.method != "collection_center" and not data.reference.strip():
-        raise HTTPException(status_code=400, detail="Provide the transaction reference / UTR number")
-
     user_id = str(current_user["_id"])
-    submitted = 0.0
-    count = 0
+    groups = {}
+    settlements = MongoDB.get_collection("cash_settlements")
+    orders = MongoDB.get_collection("orders")
     for sid in data.settlementIds:
-        settlement = await cash_settlement_repository.get_by_id(sid)
-        if not settlement:
+        if not ObjectId.is_valid(sid):
             continue
-        # Ensure the settlement belongs to this partner and is still owing.
-        owner = settlement.get("deliveryPartnerId")
-        owner_str = str(owner) if owner else None
-        if owner_str and owner_str != user_id:
+        settlement = await cash_settlement_repository.get_by_id(sid)
+        if not settlement or str(settlement.get("deliveryPartnerId") or "") != user_id:
             continue
         if settlement.get("status") not in ("pending_remit", "rejected"):
             continue
-        ok = await cash_settlement_repository.submit_settlement(
-            sid, data.method, data.reference.strip(), user_id
+        order_id = settlement.get("orderId")
+        order = await orders.find_one({"_id": order_id}) if isinstance(order_id, ObjectId) else await orders.find_one({"_id": ObjectId(str(order_id))}) if ObjectId.is_valid(str(order_id or "")) else None
+        hub_id = (order or {}).get("nearbyFulfillmentLocationId") or (order or {}).get("localHubId")
+        if isinstance(hub_id, dict):
+            hub_id = hub_id.get("id") or hub_id.get("_id")
+        if not hub_id or not ObjectId.is_valid(str(hub_id)):
+            raise HTTPException(status_code=409, detail=f"Order {settlement.get('orderNumber') or sid} has no assigned Local Hub. It cannot be settled directly to Admin.")
+        groups.setdefault(str(hub_id), []).append(settlement)
+    if not groups:
+        raise HTTPException(status_code=409, detail="No eligible COD cash is awaiting handover to a Local Hub")
+    total = 0.0
+    created = 0
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    for hub_id, rows in groups.items():
+        ids = [row["_id"] for row in rows]
+        amount = round(sum(float(row.get("amount") or 0) for row in rows), 2)
+        now = datetime.utcnow()
+        result = await settlements.update_many(
+            {"_id": {"$in": ids}, "deliveryPartnerId": ObjectId(user_id), "status": {"$in": ["pending_remit", "rejected"]}},
+            {"$set": {"status": "awaiting_hub_receipt", "handedOverToHubAt": now, "handedOverToHubBy": ObjectId(user_id), "updatedAt": now}}
         )
-        if ok:
-            submitted += float(settlement.get("amountToRemit", 0))
-            count += 1
-
-    remaining = await cash_settlement_repository.get_partner_totals(user_id)
-    return {
-        "success": True,
-        "data": {
-            "submittedCount": count,
-            "submittedAmount": round(submitted, 2),
-            "remainingToSettle": round(remaining["pendingRemit"], 2),
-            "status": "submitted",
-            "message": "Settlement submitted. Finance will verify the reference before it is marked settled.",
-        },
-        "message": f"Settlement of Rs {round(submitted, 2)} submitted for verification.",
-    }
+        if not result.modified_count:
+            continue
+        # Persist one immutable handover batch per partner and hub.
+        inserted = await handovers.insert_one({
+            "hubId": ObjectId(hub_id),
+            "deliveryPartnerUserId": ObjectId(user_id),
+            "settlementIds": ids,
+            "orderNumbers": [row.get("orderNumber") for row in rows if row.get("orderNumber")],
+            "amount": amount,
+            "status": "awaiting_hub_receipt",
+            "partnerHandedOverAt": now,
+            "createdAt": now,
+            "updatedAt": now,
+            "deletedAt": None,
+        })
+        created += 1
+        total = round(total + amount, 2)
+    if not created:
+        raise HTTPException(status_code=409, detail="COD cash was already handed over by another request")
+    return {"success": True, "data": {"handoverBatches": created, "amount": total, "status": "awaiting_hub_receipt"}, "message": "COD handover submitted to Local Hub. Admin cannot reconcile it until the hub confirms receipt and hands it over."}
 
 
 @router.get("/me/stats")
