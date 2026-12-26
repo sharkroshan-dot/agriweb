@@ -178,8 +178,10 @@ class DeliveryFeeService:
                         {"type": "Point", "coordinates": from_coords},
                         {"type": "Point", "coordinates": to_coords},
                     )
+                    if distance_km is None or float(distance_km) <= 0:
+                        distance_km = None
                 except Exception as e:
-                    logger.warning("Distance calculation failed, using base fee only: %s", e)
+                    logger.warning("Distance calculation failed; a verified delivery quote is unavailable: %s", e)
                     distance_km = None
             else:
                 # Same coordinates (e.g. farm and customer at the same point):
@@ -212,10 +214,11 @@ class DeliveryFeeService:
                 distance_fee = distance_km * _number(method_rules.get("perKmRate"), 5.0)
                 chargeable_distance = True
         else:
-            # No GPS coords available: charge the base fee only so delivery is
-            # never silently free.
-            base_fee = _number(method_rules.get("baseFee"), 10.0)
-            chargeable_distance = True
+            # Do not turn missing GPS or a failed distance lookup into an
+            # arbitrary base-only quote. Order creation must wait for a verified
+            # route distance so the delivery is never underfunded by assumption.
+            base_fee = 0.0
+            chargeable_distance = False
 
         total = base_fee + distance_fee + weight_fee
         minimum_applied = False
