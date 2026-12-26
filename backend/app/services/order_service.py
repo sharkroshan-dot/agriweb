@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.repositories.reservation_repository import reservation_repository
 from app.repositories.base_repository import BaseRepository
 from app.services.delivery_availability_service import get_delivery_service_availability, estimate_fastest_eligibility
+from app.services.agriconnect_payment_model import calculate_customer_platform_fee, calculate_farmer_commission
 delivery_slot_repository = BaseRepository("delivery_slots")
 delivery_slot_booking_repository = BaseRepository("delivery_slot_bookings")
 import httpx
@@ -676,17 +677,13 @@ class OrderService:
                 "subsidy": quote["subsidy"],
                 "distanceAvailable": quote["distanceAvailable"],
             }
-        if is_pickup:
-            # Farm pickup: the customer pays only the product value. The platform
-            # commission (PICKUP_COMMISSION_RATE) is taken out of the farmer's
-            # settlement instead of being added on top of the customer's bill.
-            platform_fee = 0
-            total_amount = subtotal - discount
-            platform_commission = round(subtotal * settings.PICKUP_COMMISSION_RATE, 2)
-        else:
-            platform_fee = subtotal * 0.05
-            total_amount = subtotal + delivery_charge + platform_fee - discount
-            platform_commission = platform_fee
+        # Customer platform fee is a fixed ₹1 per chargeable kg. The
+        # farmer's 5% commission is a separate deduction from farmer earnings;
+        # it is never added as a customer-side percentage fee.
+        platform_fee = calculate_customer_platform_fee(items_data)
+        farmer_commission = calculate_farmer_commission(subtotal)
+        total_amount = subtotal + delivery_charge + platform_fee - discount
+        platform_commission = farmer_commission
         
         # Delivery mode is derived from the server-side timing/availability
         # decision. The client may request Fastest, but it can never force a
