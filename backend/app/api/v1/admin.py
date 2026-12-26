@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Body
 from typing import Optional, List
 from datetime import datetime, timedelta
 from bson import ObjectId
@@ -582,3 +582,150 @@ async def respond_to_complaint(
     if not result:
         raise HTTPException(404, "Complaint not found")
     return {"message": "Response submitted", "complaintId": complaint_id}
+
+
+@router.get("/finance/settlement-overview")
+async def admin_finance_settlement_overview(current_user: dict = Depends(require_role("admin"))):
+    """Admin reconciliation view for farmer commissions, hub transport and payouts."""
+    orders = MongoDB.get_collection("orders")
+    partner_settlements = MongoDB.get_collection("hub_daily_partner_settlements")
+    collection_expenses = MongoDB.get_collection("hub_transport_expenses")
+    farmer_rows = await orders.aggregate([
+        {"$match": {"settlementModelVersion": "daily-hub-v1", "deletedAt": None}},
+        {"$group": {
+            "_id": None,
+            "productValue": {"$sum": {"$ifNull": ["$subtotal", 0]}},
+            "farmerCommission": {"$sum": {"$ifNull": ["$farmerCommissionAmount", "$platformCommission"]}},
+            "farmerPayable": {"$sum": {"$ifNull": ["$farmerNetProductAmount", 0]}},
+            "customerDeliveryCollections": {"$sum": {"$ifNull": ["$deliveryCharge", 0]}},
+            "agriconnectWeightContribution": {"$sum": {"$ifNull": ["$deliveryChargeAllocation.agriconnectContribution", 0]}},
+            "deliveryTransportContribution": {"$sum": {"$ifNull": ["$deliveryChargeAllocation.transportationContribution", 0]}},
+        }},
+    ]).to_list(length=1)
+    partner_rows = await partner_settlements.find({"deletedAt": None}).to_list(length=5000)
+    collection_rows = await collection_expenses.find({"deletedAt": None}).to_list(length=5000)
+    partner_payable = round(sum(float(row.get("totalPayable") or 0) for row in partner_rows), 2)
+    partner_paid = round(sum(float(row.get("totalPayable") or 0) for row in partner_rows if row.get("status") == "paid"), 2)
+    collection_total = round(sum(float(row.get("amount") or 0) for row in collection_rows), 2)
+    collection_paid_by_hub = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid"), 2)
+    collection_paid_by_farmer = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid_directly" or row.get("farmerDeductionStatus") == "settled_directly"), 2)
+    collection_paid = round(collection_paid_by_hub + collection_paid_by_farmer, 2)
+    collection_deduction_approved = round(sum(float(row.get("farmerDeductedAmount") or 0) + float(row.get("farmerDeductionRemaining") or 0) for row in collection_rows if row.get("farmerDeductionStatus") in ("approved", "partially_deducted", "deducted")), 2)
+    collection_deduction_applied = round(sum(float(row.get("farmerDeductedAmount") or 0) for row in collection_rows), 2)
+    collection_deduction_remaining = round(sum(float(row.get("farmerDeductionRemaining") or 0) for row in collection_rows), 2)
+    data = farmer_rows[0] if farmer_rows else {}
+    partner_detail_rows = await partner_settlements.find({"deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    collection_detail_rows = await collection_expenses.find({"deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    def _finance_row(row):
+        result = dict(row)
+        if result.get("_id") is not None:
+            result["id"] = str(result.pop("_id"))
+        for key in ("hubId", "partnerUserId", "createdBy", "paidBy"):
+            if result.get(key) is not None:
+                result[key] = str(result[key])
+        for key, value in list(result.items()):
+            if isinstance(value, datetime):
+                result[key] = value.isoformat()
+            elif isinstance(value, ObjectId):
+                result[key] = str(value)
+        return result
+    return {"success": True, "data": {
+        "farmerProductValue": round(float(data.get("productValue") or 0), 2),
+        "farmerCommission5Percent": round(float(data.get("farmerCommission") or 0), 2),
+        "farmerPayable": round(float(data.get("farmerPayable") or 0), 2),
+        "customerDeliveryCollections": round(float(data.get("customerDeliveryCollections") or 0), 2),
+        "agriconnectWeightContribution": round(float(data.get("agriconnectWeightContribution") or 0), 2),
+        "deliveryTransportContribution": round(float(data.get("deliveryTransportContribution") or 0), 2),
+        "deliveryPartnerPayable": partner_payable,
+        "deliveryPartnerPaid": partner_paid,
+        "deliveryPartnerPending": round(partner_payable - partner_paid, 2),
+        "farmCollectionTransportRecorded": collection_total,
+        "farmCollectionTransportPaid": collection_paid,
+        "farmCollectionTransportPaidByLocalHub": collection_paid_by_hub,
+        "farmCollectionTransportPaidDirectlyByFarmer": collection_paid_by_farmer,
+        "farmCollectionTransportPending": round(max(collection_total - collection_paid, 0), 2),
+        "farmerCollectionDeductionApproved": collection_deduction_approved,
+        "farmerCollectionDeductionApplied": collection_deduction_applied,
+        "farmerCollectionDeductionRemaining": collection_deduction_remaining,
+        "partnerSettlementCount": len(partner_rows),
+        "collectionExpenseCount": len(collection_rows),
+        "partnerSettlements": [_finance_row(row) for row in partner_detail_rows],
+        "collectionTransportExpenses": [_finance_row(row) for row in collection_detail_rows],
+        "note": "Gross allocations are not net profit. Admin must reconcile refunds, gateway fees, taxes, reserves and other operating expenses before approving warehouse maintenance budgets.",
+    }}
+
+
+@router.put("/finance/collection-expenses/{expense_id}")
+async def admin_update_collection_transport_expense(
+    expense_id: str,
+    status: str = Body(..., embed=True),
+    paymentReference: Optional[str] = Body(None, embed=True),
+    note: Optional[str] = Body(None, embed=True),
+    current_user: dict = Depends(require_role("admin")),
+):
+    if not ObjectId.is_valid(expense_id):
+        raise HTTPException(status_code=400, detail="Invalid collection expense reference")
+    if status not in ("approved", "paid", "rejected"):
+        raise HTTPException(status_code=400, detail="Status must be approved, paid or rejected")
+    if status == "paid" and not (paymentReference or "").strip():
+        raise HTTPException(status_code=400, detail="Enter the bank, UPI or cash transaction reference before marking paid")
+    collection = MongoDB.get_collection("hub_transport_expenses")
+    row = await collection.find_one({"_id": ObjectId(expense_id), "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Farm collection transport expense not found")
+    if row.get("status") == "paid":
+        raise HTTPException(status_code=409, detail="This expense is already marked as paid")
+    if status == "paid" and (row.get("costOwner") == "farmer" or row.get("farmerDeductionStatus") in ("pending_approval", "approved", "partially_deducted", "deducted")):
+        raise HTTPException(status_code=409, detail="Admin approves the farmer-funded collection deduction. The Local Hub must record the actual transporter payment after verification.")
+    if status == "rejected" and float(row.get("farmerDeductedAmount") or 0) > 0:
+        raise HTTPException(status_code=409, detail="A collection expense cannot be rejected after any part has already been deducted from farmer earnings")
+    if status == "paid" and row.get("status") != "approved":
+        raise HTTPException(status_code=409, detail="Approve the expense before recording transporter payment")
+    now = datetime.utcnow()
+    from pymongo import ReturnDocument
+    updated_row = await collection.find_one_and_update(
+        {"_id": row["_id"], "status": row.get("status")},
+        {"$set": {
+            "status": status,
+            "farmerDeductionStatus": ("not_applicable" if row.get("costOwner") == "warehouse" else ("approved" if status == "approved" else ("rejected" if status == "rejected" else row.get("farmerDeductionStatus", "approved")))),
+            "paymentReference": (paymentReference or "").strip() or None,
+            "adminNote": note,
+            "reviewedBy": ObjectId(str(current_user["_id"])),
+            "reviewedAt": now,
+            "updatedAt": now,
+        }},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not updated_row:
+        raise HTTPException(status_code=409, detail="This collection expense was changed by another admin. Refresh and try again.")
+    from app.services.ledger_service import ledger_service
+    if status == "paid":
+        await ledger_service.record(
+            amount=round(float(row.get("amount") or 0), 2),
+            direction="debit",
+            entry_type="farm_collection_transport_payout",
+            reference=f"hub_transport_expense:{expense_id}",
+            metadata={"warehouseId": str(row.get("warehouseId") or ""), "hubId": str(row.get("hubId") or ""), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip(), "costOwner": row.get("costOwner") or "legacy"},
+        )
+    elif status == "rejected" and not (row.get("costOwner") == "warehouse" or row.get("warehouseId")):
+        await collection.update_one({"_id": row["_id"]}, {"$set": {"farmerDeductionStatus": "rejected", "farmerDeductionRemaining": 0.0, "updatedAt": now}})
+    updated_row = await collection.find_one({"_id": row["_id"]})
+    updated = dict(updated_row or {})
+    if updated.get("_id") is not None:
+        updated["id"] = str(updated.pop("_id"))
+    for key, value in list(updated.items()):
+        if isinstance(value, ObjectId):
+            updated[key] = str(value)
+        elif isinstance(value, datetime):
+            updated[key] = value.isoformat()
+    return {"success": True, "data": updated, "message": f"Farm collection transport expense marked {status}"}
+    updated = await collection.find_one({"_id": row["_id"]})
+    safe_updated = dict(updated or {})
+    if safe_updated.get("_id") is not None:
+        safe_updated["id"] = str(safe_updated.pop("_id"))
+    for key, value in list(safe_updated.items()):
+        if isinstance(value, ObjectId):
+            safe_updated[key] = str(value)
+        elif isinstance(value, datetime):
+            safe_updated[key] = value.isoformat()
+    return {"success": True, "data": safe_updated, "message": f"Farm collection transport expense marked {status}"}

@@ -37,6 +37,18 @@ type DeliveryQuote = {
   availabilityStatus?: string;
   availabilityMessage?: string;
   nextDeliveryServiceAt?: string | null;
+  routeType?: string;
+  sourceDistrict?: string | null;
+  destinationDistrict?: string | null;
+  minimumOrderValue?: number | null;
+  checkoutAllowed?: boolean;
+  deliverySlab?: string | null;
+  nextDeliverySlabThreshold?: number | null;
+  deliveryRateTable?: Array<{ minimum: number; maximum: number | null; fee: number }> | null;
+  nearbyFreeRadiusKm?: number;
+  nearbyBaseFee?: number;
+  nearbyPerKmRate?: number;
+  nearbyMinimumFee?: number;
 };
 
 type DeliveryAvailability = {
@@ -326,7 +338,7 @@ export default function CheckoutPage() {
       .post("/delivery/fee-estimate", {
         items: items.map((item) => ({ productId: item.id, quantity: item.quantity })),
         deliveryAddressId: estimatedDeliveryAddressId,
-        method: "farmer",
+        method: "partner", // Customer delivery tariff uses the published route-based delivery rate.
         orderAmount: displayTotal,
       })
       .then((res) => {
@@ -617,8 +629,9 @@ export default function CheckoutPage() {
   };
 
   const deliveryFeeValue = deliveryQuote?.fee ?? 0;
-  const platformFeeValue = Math.max(0, displayTotal * 0.05);
-  const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue + platformFeeValue);
+  // Platform contribution is allocated internally from the combined delivery charge.
+  // Customers are not charged or shown a separate platform fee.
+  const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
     Number(deliveryQuote?.estimatedDeliveryMinutes) <= 30 &&
@@ -762,6 +775,7 @@ export default function CheckoutPage() {
         deliveryAddressId: addressId,
         paymentMethod,
         deliveryType: "delivery",
+        fulfillmentMethod: "warehouse",
         requestedDeliveryDate: new Date(`${deliveryDate}T00:00:00`).toISOString(),
         idempotencyKey: idempotencyKeyRef.current,
         deliveryTimeSlot,
@@ -906,9 +920,8 @@ export default function CheckoutPage() {
     const alternatePhone = address.alternativePhoneNumber || address.alternative_phone_number || address.alternativePhone || "";
     const subtotal = Number(order.subtotal ?? order.subTotal ?? order.totalBeforeDelivery ?? orderItems.reduce((sum: number, item: any) => sum + Number(item.totalPrice ?? (Number(item.unitPrice || 0) * Number(item.quantity || 0))), 0));
     const deliveryCharge = Number(order.deliveryCharge ?? order.deliveryFee ?? 0);
-    const platformFee = Number(order.platformFee ?? 0);
     const discount = Number(order.discount ?? 0);
-    const total = Number(order.totalAmount ?? order.total ?? (subtotal + deliveryCharge + platformFee - discount));
+    const total = Number(order.totalAmount ?? order.total ?? (subtotal + deliveryCharge - discount));
     const stages = [
       { label: "Order placed", keys: ["pending", "placed"], icon: ClipboardList },
       { label: "Order confirmed", keys: ["confirmed"], icon: CheckCircle2 },
@@ -1024,7 +1037,6 @@ export default function CheckoutPage() {
               <CardContent className="space-y-3 p-4">
                 <div className="flex justify-between text-sm text-slate-600"><span>Subtotal ({totalQuantity || items.reduce((sum, item) => sum + item.quantity, 0)} items)</span><span>{formatPrice(subtotal)}</span></div>
                 <div className="flex justify-between text-sm text-slate-600"><span>Delivery charge</span><span>{formatPrice(deliveryCharge)}</span></div>
-                {platformFee > 0 && <div className="flex justify-between text-sm text-slate-600"><span>Platform fee</span><span>{formatPrice(platformFee)}</span></div>}
                 {Number(order.couponDiscount ?? 0) > 0 && <div className="flex justify-between text-sm font-semibold text-emerald-700"><span>Coupon discount</span><span>−{formatPrice(Number(order.couponDiscount))}</span></div>}
                 {Number(order.pointsRedeemed ?? 0) > 0 && <div className="flex justify-between text-sm font-semibold text-emerald-700"><span>AgriPoints used ({Number(order.pointsRedeemed).toLocaleString("en-IN")} pts)</span><span>−{formatPrice(Number(order.pointsDiscount ?? Number(order.pointsRedeemed) / 100))}</span></div>}
                 {discount > 0 && Number(order.couponDiscount ?? 0) === 0 && Number(order.pointsRedeemed ?? 0) === 0 && <div className="flex justify-between text-sm font-semibold text-emerald-700"><span>Discount</span><span>−{formatPrice(discount)}</span></div>}
@@ -1349,6 +1361,60 @@ if (!cartHydrated) {
                 </div>
               ) : null}
 
+              {deliveryQuote && ["NEARBY_DIRECT_DELIVERY", "SAME_DISTRICT_LOCAL_HUB", "INTER_DISTRICT_WAREHOUSE_TRANSFER", "ROUTE_REVIEW_REQUIRED"].includes(deliveryQuote.routeType || "") && (
+                <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                  <div>
+                    <p className="font-semibold text-amber-950">
+                      {deliveryQuote.routeType === "NEARBY_DIRECT_DELIVERY" ? "Nearby Direct Delivery" :
+                        deliveryQuote.routeType === "SAME_DISTRICT_LOCAL_HUB" ? "Same-District Local Hub" :
+                        deliveryQuote.routeType === "INTER_DISTRICT_WAREHOUSE_TRANSFER" ? "Inter-District Warehouse Transfer" : "Delivery Route Review Required"}
+                    </p>
+                    <p className="mt-1 text-sm text-amber-900">
+                      {deliveryQuote.routeType === "NEARBY_DIRECT_DELIVERY"
+                        ? "Same-district delivery within 15 km. The charge is calculated by road distance."
+                        : deliveryQuote.routeType === "SAME_DISTRICT_LOCAL_HUB"
+                          ? "Same-district delivery over 15 km. The order is handled through the Local Hub using the product-subtotal tariff."
+                          : deliveryQuote.routeType === "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+                            ? "Your order travels between districts before final delivery. The product-subtotal tariff applies."
+                            : "We could not verify the district or road distance. Please correct your delivery address before placing the order."}
+                    </p>
+                    {deliveryQuote.sourceDistrict && deliveryQuote.destinationDistrict && (
+                      <p className="mt-1 text-xs text-amber-800">{deliveryQuote.sourceDistrict} → {deliveryQuote.destinationDistrict}</p>
+                    )}
+                  </div>
+                  {deliveryQuote.routeType === "NEARBY_DIRECT_DELIVERY" ? (
+                    <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+                      <div className="grid grid-cols-2 gap-2 border-b bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-950"><span>Road distance</span><span className="text-right">Delivery charge</span></div>
+                      <div className="grid grid-cols-2 gap-2 border-b px-3 py-2 text-sm"><span>0–5 km</span><span className="text-right font-medium">FREE</span></div>
+                      <div className="grid grid-cols-2 gap-2 px-3 py-2 text-sm"><span>Above 5 km</span><span className="text-right font-medium">₹10 base + ₹4/km after 5 km (minimum ₹15)</span></div>
+                    </div>
+                  ) : ["SAME_DISTRICT_LOCAL_HUB", "INTER_DISTRICT_WAREHOUSE_TRANSFER"].includes(deliveryQuote.routeType || "") ? (
+                    <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+                      <div className="grid grid-cols-2 gap-2 border-b bg-amber-100/60 px-3 py-2 text-xs font-semibold text-amber-950"><span>Product subtotal</span><span className="text-right">Delivery charge</span></div>
+                      {[
+                        ["Below ₹100", "Not allowed"],
+                        ["₹100–₹199", "₹40"],
+                        ["₹200–₹499", "₹35"],
+                        ["₹500–₹999", "₹30"],
+                        ["₹1,000+", "₹25"],
+                      ].map(([range, fee]) => <div key={range} className="grid grid-cols-2 gap-2 border-b last:border-0 px-3 py-2 text-sm"><span>{range}</span><span className="text-right font-medium">{fee}</span></div>)}
+                    </div>
+                  ) : null}
+                  {deliveryQuote.checkoutAllowed === false && deliveryQuote.routeType !== "ROUTE_REVIEW_REQUIRED" && (
+                    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                      Same-District Local Hub and inter-district orders require a minimum product subtotal of ₹100. Add {formatPrice(Math.max(0, 100 - displayTotal))} more to continue.
+                    </div>
+                  )}
+                  {deliveryQuote.routeType === "ROUTE_REVIEW_REQUIRED" && (
+                    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                      Delivery pricing is unavailable until the source district, delivery district and road distance can be verified.
+                    </div>
+                  )}
+                  {deliveryQuote.checkoutAllowed !== false && deliveryQuote.nextDeliverySlabThreshold && (
+                    <p className="text-xs text-amber-900">Add {formatPrice(Math.max(0, deliveryQuote.nextDeliverySlabThreshold - displayTotal))} more to reach the next lower delivery-charge slab.</p>
+                  )}
+                </div>
+              )}
               {deliveryQuote && (
                 <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
                   <div>
@@ -1862,10 +1928,7 @@ if (!cartHydrated) {
                     )}
                   </span>
                 </div>
-                <div className="flex justify-between text-sm">
-                  <span>Platform fee</span>
-                  <span className="text-muted-foreground">{formatPrice(platformFeeValue)}</span>
-                </div>
+
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
                   <span>Estimated total</span>
                   <span>{formatPrice(estimatedTotal)}</span>
@@ -1894,7 +1957,7 @@ if (!cartHydrated) {
                     className="mt-4 h-12 w-full bg-emerald-800 text-base font-bold text-white shadow-sm hover:bg-emerald-900"
                     size="lg"
                     onClick={() => handlePlaceOrder()}
-                    disabled={isPlacing || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
+                    disabled={isPlacing || deliveryQuote?.checkoutAllowed === false || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
                   >
                     {isPlacing ? (
                       <>

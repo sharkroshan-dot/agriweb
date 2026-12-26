@@ -90,7 +90,7 @@ export default function AdminSettlementsPage() {
         <p className="text-sm font-medium text-primary">Finance</p>
         <h1 className="text-3xl font-semibold tracking-tight">Cash Settlement</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Track COD cash collected by delivery partners. A settlement only becomes verified after finance reconciles the partner&apos;s UTR/reference against the bank statement.
+          Current COD process: Delivery Partner → Local Hub → AgriConnect Admin. Use Payment Reconciliation to confirm the Local Hub handover. This page is retained for historical direct-settlement records only.
         </p>
       </div>
 
@@ -117,8 +117,8 @@ export default function AdminSettlementsPage() {
       {tab === "overview" ? (
         <Card>
           <CardHeader>
-            <CardTitle>Outstanding by Delivery Partner</CardTitle>
-            <CardDescription>COD cash each partner still owes to the platform (including pending verification).</CardDescription>
+            <CardTitle>Legacy direct-settlement records</CardTitle>
+            <CardDescription>Historical partner-to-platform settlements created before the Local Hub handover workflow. New COD cash must be reconciled from Payment Reconciliation.</CardDescription>
           </CardHeader>
           <CardContent>
             {partners.length === 0 ? (

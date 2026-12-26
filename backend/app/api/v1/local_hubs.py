@@ -765,3 +765,549 @@ async def change_local_hub_password(payload: HubPasswordChange, current_user: di
     now = datetime.utcnow()
     await users.update_one({"_id": ObjectId(str(current_user["_id"]))}, {"$set": {"passwordHash": Security.get_password_hash(payload.newPassword), "mustChangePassword": False, "passwordChangedAt": now, "updatedAt": now}})
     return {"success": True, "message": "Password changed successfully"}
+
+
+
+# ---------------------------------------------------------------------------
+# Warehouse farm-collection expenses and Local Hub COD cash custody
+# ---------------------------------------------------------------------------
+class WarehouseCollectionExpenseRequest(BaseModel):
+    collectionJobId: str = Field(..., min_length=1)
+    transporterName: str = Field(..., min_length=2, max_length=120)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    amount: float = Field(..., gt=0, le=1000000)
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    paymentReference: Optional[str] = Field(None, max_length=160)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class HubCodAdminHandoverRequest(BaseModel):
+    method: str = Field(..., pattern="^(cash|upi|bank_transfer)$")
+    reference: Optional[str] = Field(None, max_length=160)
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+def _finance_doc(row):
+    result = dict(row or {})
+    for key, value in list(result.items()):
+        if isinstance(value, ObjectId):
+            result[key] = str(value)
+        elif isinstance(value, datetime):
+            result[key] = value.isoformat()
+        elif isinstance(value, list):
+            result[key] = [str(v) if isinstance(v, ObjectId) else v for v in value]
+    if result.get("_id") is not None:
+        result["id"] = str(result.pop("_id"))
+    return result
+
+
+@router.get("/warehouse/me/finance/collection-expenses")
+async def warehouse_collection_expense_summary(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can manage farm-collection transport expenses")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    rows = await expenses.find({"warehouseId": warehouse["_id"], "deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    jobs = await MongoDB.get_collection("warehouse_collections").find({"warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]}, "deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    existing = {str(row.get("collectionJobId")) for row in rows}
+    job_options = [{
+        "id": str(job["_id"]),
+        "reference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "farmerId": str(job.get("farmerId") or ""),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "status": job.get("status"),
+    } for job in jobs if job.get("status") in ("arrived_warehouse", "completed", "received") and str(job["_id"]) not in existing]
+    total = round(sum(float(row.get("amount") or 0) for row in rows), 2)
+    pending = round(sum(float(row.get("amount") or 0) for row in rows if row.get("status") != "paid"), 2)
+    return {"success": True, "data": {"expenses": [_finance_doc(row) for row in rows], "availableCollectionJobs": job_options, "totals": {"recorded": total, "pending": pending, "paid": round(total-pending, 2)}}}
+
+
+@router.post("/warehouse/me/finance/collection-expenses")
+async def create_warehouse_collection_expense(payload: WarehouseCollectionExpenseRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can record farm-collection transport expenses")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    if not ObjectId.is_valid(payload.collectionJobId):
+        raise HTTPException(status_code=400, detail="Invalid farm collection job")
+    job = await MongoDB.get_collection("warehouse_collections").find_one({
+        "_id": ObjectId(payload.collectionJobId),
+        "warehouseId": {"$in": [warehouse["_id"], str(warehouse["_id"])]},
+        "status": {"$in": ["arrived_warehouse", "completed", "received"]},
+        "deletedAt": None,
+    })
+    if not job:
+        raise HTTPException(status_code=404, detail="Select a completed farm collection assigned to your warehouse")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    if await expenses.find_one({"collectionJobId": job["_id"], "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="Transport cost is already recorded for this farm collection")
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
+    now = datetime.utcnow()
+    doc = {
+        "warehouseId": warehouse["_id"],
+        "costOwner": "warehouse",
+        "collectionJobId": job["_id"],
+        "collectionReference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "farmerId": None,
+        "orderId": job.get("orderId"),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber"),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "workDate": work_date,
+        "transporterName": payload.transporterName.strip(),
+        "amount": round(payload.amount, 2),
+        "paymentMethod": payload.paymentMethod,
+        "paymentReference": (payload.paymentReference or "").strip() or None,
+        "note": payload.note,
+        "status": "pending",
+        "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now,
+        "updatedAt": now,
+        "deletedAt": None,
+    }
+    inserted = await expenses.insert_one(doc)
+    return {"success": True, "data": {"id": str(inserted.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport expense recorded under the warehouse. No farmer deduction is created."}
+
+
+@router.get("/hub/me/cod-handovers")
+async def hub_cod_handovers(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    rows = await MongoDB.get_collection("hub_cod_handovers").find({"hubId": ObjectId(hub_id), "deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    return {"success": True, "data": {"handovers": [_finance_doc(row) for row in rows]}}
+
+
+@router.post("/hub/me/cod-handovers/{handover_id}/receive")
+async def hub_receive_partner_cod(handover_id: str, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(handover_id):
+        raise HTTPException(status_code=400, detail="Invalid COD handover")
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    row = await handovers.find_one({"_id": ObjectId(handover_id), "hubId": ObjectId(hub_id), "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="COD handover not found for this Local Hub")
+    if row.get("status") != "awaiting_hub_receipt":
+        raise HTTPException(status_code=409, detail="Only cash awaiting Local Hub receipt can be confirmed")
+    now = datetime.utcnow()
+    changed = await handovers.update_one({"_id": row["_id"], "status": "awaiting_hub_receipt"}, {"$set": {"status": "received_by_hub", "receivedByHubAt": now, "receivedByHubUserId": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="COD handover was updated by another user")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": row.get("settlementIds", [])}, "status": "awaiting_hub_receipt"}, {"$set": {"status": "received_by_hub", "receivedByHubAt": now, "updatedAt": now}})
+    return {"success": True, "data": {"id": handover_id, "status": "received_by_hub"}, "message": "COD cash receipt confirmed by Local Hub"}
+
+
+@router.post("/hub/me/cod-handovers/{handover_id}/handover-admin")
+async def hub_handover_cod_to_admin(handover_id: str, payload: HubCodAdminHandoverRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(handover_id):
+        raise HTTPException(status_code=400, detail="Invalid COD handover")
+    if payload.method in ("upi", "bank_transfer") and not (payload.reference or "").strip():
+        raise HTTPException(status_code=422, detail="Enter the UPI or bank transaction reference")
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    row = await handovers.find_one({"_id": ObjectId(handover_id), "hubId": ObjectId(hub_id), "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="COD handover not found for this Local Hub")
+    if row.get("status") != "received_by_hub":
+        raise HTTPException(status_code=409, detail="Confirm receipt from the delivery partner before handing COD to Admin")
+    now = datetime.utcnow()
+    changed = await handovers.update_one({"_id": row["_id"], "status": "received_by_hub"}, {"$set": {"status": "handed_to_admin", "adminHandoverMethod": payload.method, "adminHandoverReference": (payload.reference or "").strip() or None, "adminHandoverNotes": payload.notes, "handedToAdminAt": now, "handedToAdminBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="COD handover was updated by another user")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": row.get("settlementIds", [])}, "status": "received_by_hub"}, {"$set": {"status": "handed_to_admin", "updatedAt": now}})
+    return {"success": True, "data": {"id": handover_id, "status": "handed_to_admin"}, "message": "COD cash handover recorded for AgriConnect Admin verification"}
+
+
+@router.get("/admin/finance/cod-handovers")
+async def admin_cod_handovers(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can reconcile Local Hub COD handovers")
+    rows = await MongoDB.get_collection("hub_cod_handovers").find({"status": "handed_to_admin", "deletedAt": None}).sort("handedToAdminAt", -1).to_list(length=500)
+    return {"success": True, "data": {"handovers": [_finance_doc(row) for row in rows]}}
+
+
+@router.post("/admin/finance/cod-handovers/{handover_id}/verify")
+async def admin_verify_cod_handover(handover_id: str, payload: HubCodAdminHandoverRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can verify COD handovers")
+    if not ObjectId.is_valid(handover_id):
+        raise HTTPException(status_code=400, detail="Invalid COD handover")
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    row = await handovers.find_one({"_id": ObjectId(handover_id), "status": "handed_to_admin", "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Only COD cash handed over by a Local Hub can be verified")
+    now = datetime.utcnow()
+    changed = await handovers.update_one({"_id": row["_id"], "status": "handed_to_admin"}, {"$set": {"status": "verified", "adminVerifiedAt": now, "adminVerifiedBy": ObjectId(str(current_user["_id"])), "adminVerificationNotes": payload.notes, "updatedAt": now}})
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="COD handover was updated by another admin")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": row.get("settlementIds", [])}, "status": "handed_to_admin"}, {"$set": {"status": "verified", "verifiedAt": now, "verifiedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    return {"success": True, "data": {"id": handover_id, "status": "verified"}, "message": "COD cash reconciled by AgriConnect Admin"}
+
+# ---------------------------------------------------------------------------
+# Local Hub finance: daily partner and farm-collection settlements
+# ---------------------------------------------------------------------------
+class HubDailyDeliverySettlementRequest(BaseModel):
+    partnerUserId: str = Field(..., min_length=1)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    completedDeliveries: int = Field(default=0, ge=0, le=500)
+    shiftPayment: float = Field(default=1000, ge=0, le=100000)
+    approvedFuel: float = Field(default=0, ge=0, le=50000)
+    approvedOtherExpenses: float = Field(default=0, ge=0, le=50000)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class WarehouseCollectionTransportExpenseRequest(BaseModel):
+    collectionJobId: str = Field(..., min_length=1)
+    transporterName: str = Field(..., min_length=2, max_length=120)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    amount: float = Field(..., gt=0, le=100000)
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    paymentReference: Optional[str] = Field(None, max_length=120)
+    farmerPaidDirectly: bool = False
+    farmerPaymentReference: Optional[str] = Field(None, max_length=120)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class HubCollectionTransportPaymentRequest(BaseModel):
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    paymentReference: str = Field(..., min_length=3, max_length=120)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class HubCollectionTransportExpenseRequest(BaseModel):
+    collectionJobId: str = Field(..., min_length=1)
+    collectionReference: str = Field(..., min_length=1, max_length=120)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    transporterName: str = Field(..., min_length=2, max_length=120)
+    amount: float = Field(..., gt=0, le=100000)
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    upiId: Optional[str] = Field(None, max_length=120)
+    bankAccountName: Optional[str] = Field(None, max_length=120)
+    bankAccountNumber: Optional[str] = Field(None, max_length=40)
+    bankIfsc: Optional[str] = Field(None, max_length=20)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+def _finance_safe(row):
+    result = dict(row or {})
+    for key, value in list(result.items()):
+        if isinstance(value, ObjectId):
+            result[key] = str(value)
+        elif isinstance(value, datetime):
+            result[key] = value.isoformat()
+    if result.get("_id") is not None:
+        result["id"] = str(result.pop("_id"))
+    return result
+
+
+@router.get("/warehouse/me/finance/collection-expenses")
+async def warehouse_collection_expense_summary(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can record farm collection costs")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found for this manager")
+    warehouse_id = warehouse["_id"]
+    warehouse_refs = [warehouse_id, str(warehouse_id)]
+    jobs = await MongoDB.get_collection("warehouse_collections").find({
+        "warehouseId": {"$in": warehouse_refs},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+        "farmerId": {"$ne": None},
+    }).sort("createdAt", -1).to_list(length=500)
+    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+    expenses = await expense_collection.find({
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=500)
+    existing_job_ids = {str(row.get("collectionJobId")) for row in expenses if row.get("collectionJobId")}
+    farmer_ids = list({row.get("farmerId") for row in jobs if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=500) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
+    available_jobs = [{
+        "id": str(job["_id"]),
+        "reference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "farmerId": str(job.get("farmerId") or ""),
+        "farmerName": farmer_names.get(str(job.get("farmerId")), "Farmer"),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "status": job.get("status"),
+    } for job in jobs if str(job["_id"]) not in existing_job_ids]
+    expense_rows = []
+    for row in expenses:
+        item = _finance_safe(row)
+        item["farmerName"] = farmer_names.get(str(row.get("farmerId")), "Farmer")
+        expense_rows.append(item)
+    return {"success": True, "data": {
+        "warehouseId": str(warehouse_id),
+        "availableCollectionJobs": available_jobs,
+        "expenses": expense_rows,
+        "totals": {
+            "recorded": round(sum(float(row.get("amount") or 0) for row in expenses), 2),
+            "pending": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") in ("pending", "approved", "processing")), 2),
+            "paid": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") in ("paid", "paid_directly")), 2),
+            "paidDirectlyByFarmers": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") == "paid_directly"), 2),
+        },
+    }}
+
+
+@router.post("/warehouse/me/finance/collection-expenses")
+async def create_warehouse_collection_transport_expense(payload: WarehouseCollectionTransportExpenseRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can record farm collection costs")
+    if not ObjectId.is_valid(payload.collectionJobId):
+        raise HTTPException(status_code=400, detail="Invalid farm collection job")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found for this manager")
+    warehouse_id = warehouse["_id"]
+    job = await MongoDB.get_collection("warehouse_collections").find_one({
+        "_id": ObjectId(payload.collectionJobId),
+        "warehouseId": {"$in": [warehouse_id, str(warehouse_id)]},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+    })
+    if not job:
+        raise HTTPException(status_code=404, detail="The collection job must be received at this warehouse before its cost can be recorded")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    if await expenses.find_one({"collectionJobId": ObjectId(payload.collectionJobId), "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="A transport expense is already recorded for this collection trip")
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Collection date must use YYYY-MM-DD")
+    farmer_id = job.get("farmerId")
+    if not farmer_id or not ObjectId.is_valid(str(farmer_id)):
+        raise HTTPException(status_code=409, detail="This collection job has no valid farmer account for collection-cost allocation")
+    farmer = await MongoDB.get_collection("users").find_one({"_id": ObjectId(str(farmer_id)), "deletedAt": None})
+    farmer_name = (f"{(farmer or {}).get('firstName') or ''} {(farmer or {}).get('lastName') or ''}".strip() or (farmer or {}).get("username") or "Farmer")
+    amount = round(float(payload.amount), 2)
+    now = datetime.utcnow()
+    doc = {
+        "warehouseId": warehouse_id,
+        "collectionJobId": ObjectId(payload.collectionJobId),
+        "collectionReference": str(job.get("orderNumber") or job.get("collectionReference") or payload.collectionJobId),
+        "orderId": job.get("orderId"),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber"),
+        "incomingStockId": job.get("incomingStockId"),
+        "farmerId": ObjectId(str(farmer_id)),
+        "farmerName": farmer_name,
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "transporterName": payload.transporterName.strip(),
+        "workDate": work_date,
+        "amount": amount,
+        "paymentMethod": payload.paymentMethod,
+        "preferredPaymentMethod": payload.paymentMethod,
+        "warehouseReference": (payload.paymentReference or "").strip() or None,
+        "farmerPaidDirectly": bool(payload.farmerPaidDirectly),
+        "farmerPaymentReference": (payload.farmerPaymentReference or "").strip() or None,
+        "farmerPaidAt": now if payload.farmerPaidDirectly else None,
+        "note": payload.note,
+        "costOwner": "farmer",
+        "farmerDeductionStatus": "settled_directly" if payload.farmerPaidDirectly else "pending_approval",
+        "farmerDeductionRemaining": 0.0 if payload.farmerPaidDirectly else amount,
+        "farmerDeductedAmount": 0.0,
+        "status": "paid_directly" if payload.farmerPaidDirectly else "pending",
+        "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now,
+        "updatedAt": now,
+        "deletedAt": None,
+    }
+    result = await expenses.insert_one(doc)
+    return {"success": True, "data": {"id": str(result.inserted_id), "amount": amount, "status": "paid_directly" if payload.farmerPaidDirectly else "pending", "farmerDeductionStatus": "settled_directly" if payload.farmerPaidDirectly else "pending_approval"}, "message": "Farmer direct payment recorded; no future farmer deduction or Local Hub payout will be made." if payload.farmerPaidDirectly else "Farmer-funded collection transport cost recorded. Admin approval is required before it is deducted from the farmer's next settlement; Local Hub will pay the verified transporter."}
+
+
+@router.get("/hub/me/finance")
+async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    settlements = MongoDB.get_collection("hub_daily_partner_settlements")
+    hub_filter = {"hubId": ObjectId(hub_id), "deletedAt": None}
+    partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
+    partner_users = await MongoDB.get_collection("users").find({"role": "delivery", "deletedAt": None}).sort("firstName", 1).to_list(length=500)
+    partner_options = [{
+        "id": str(user["_id"]),
+        "name": f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Delivery partner",
+        "phone": user.get("phone") or "",
+    } for user in partner_users]
+    hub_record = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
+    parent_warehouse_id = (hub_record or {}).get("parentWarehouseId")
+    warehouse_refs = [parent_warehouse_id, str(parent_warehouse_id)] if parent_warehouse_id else [ObjectId(hub_id), hub_id]
+    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+    expense_rows = await expense_collection.find({"warehouseId": {"$in": warehouse_refs}, "deletedAt": None}).sort("createdAt", -1).to_list(length=300)
+    farmer_ids = list({row.get("farmerId") for row in expense_rows if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=300) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
+    collection_jobs = await MongoDB.get_collection("warehouse_collections").find({
+        "warehouseId": {"$in": warehouse_refs},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+        "farmerId": {"$ne": None},
+    }).sort("createdAt", -1).to_list(length=300)
+    farmer_ids = list({row.get("farmerId") for row in collection_jobs + expense_rows if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=500) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
+    collection_job_options = [{
+        "id": str(job["_id"]),
+        "collectionReference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "orderId": str(job.get("orderId") or ""),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber") or "",
+        "incomingStockId": str(job.get("incomingStockId") or ""),
+        "farmerId": str(job.get("farmerId") or ""),
+        "farmerName": farmer_names.get(str(job.get("farmerId")), "Farmer"),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+    } for job in collection_jobs]
+    total_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows), 2)
+    total_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows), 2)
+    pending_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows if x.get("status") in ("pending", "approved", "processing")), 2)
+    pending_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows if x.get("status") in ("pending", "approved")), 2)
+    return {"success": True, "data": {
+        "hubId": hub_id,
+        "dailyPartnerSettlements": [_finance_safe(x) for x in partner_rows],
+        "collectionTransportExpenses": [{**_finance_safe(x), "farmerName": farmer_names.get(str(x.get("farmerId")), x.get("farmerName") or "Farmer")} for x in expense_rows],
+        "deliveryPartners": partner_options,
+        "availableCollectionJobs": collection_job_options,
+        "totals": {"partnerPayable": total_partner, "collectionTransport": total_collection, "pendingCollectionTransport": pending_collection, "pendingPartnerPayable": pending_partner},
+        "defaultDailyShiftPayment": 1000,
+    }}
+
+
+@router.post("/hub/me/finance/delivery-settlements")
+async def create_hub_daily_delivery_settlement(payload: HubDailyDeliverySettlementRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(payload.partnerUserId):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner account")
+    partner = await MongoDB.get_collection("users").find_one({"_id": ObjectId(payload.partnerUserId), "role": "delivery", "deletedAt": None})
+    if not partner:
+        raise HTTPException(status_code=404, detail="Delivery partner not found")
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
+    collection = MongoDB.get_collection("hub_daily_partner_settlements")
+    existing = await collection.find_one({"hubId": ObjectId(hub_id), "partnerUserId": ObjectId(payload.partnerUserId), "workDate": work_date, "deletedAt": None})
+    if existing:
+        raise HTTPException(status_code=409, detail="A daily settlement already exists for this partner and date")
+    total = round(float(payload.shiftPayment) + float(payload.approvedFuel) + float(payload.approvedOtherExpenses), 2)
+    now = datetime.utcnow()
+    doc = {
+        "hubId": ObjectId(hub_id), "partnerUserId": ObjectId(payload.partnerUserId),
+        "partnerName": f"{partner.get('firstName') or ''} {partner.get('lastName') or ''}".strip() or partner.get("username") or "Delivery partner",
+        "workDate": work_date, "completedDeliveries": payload.completedDeliveries,
+        "shiftPayment": round(payload.shiftPayment, 2), "approvedFuel": round(payload.approvedFuel, 2),
+        "approvedOtherExpenses": round(payload.approvedOtherExpenses, 2), "totalPayable": total,
+        "status": "pending", "note": payload.note, "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now, "updatedAt": now, "deletedAt": None,
+    }
+    result = await collection.insert_one(doc)
+    return {"success": True, "data": {"id": str(result.inserted_id), "totalPayable": total, "status": "pending"}, "message": "Daily delivery partner settlement recorded for review. This records the payable; it does not itself transfer money."}
+
+
+@router.post("/hub/me/finance/collection-expenses/{expense_id}/pay")
+async def pay_hub_collection_transport_expense(expense_id: str, payload: HubCollectionTransportPaymentRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
+    parent_warehouse_id = (hub or {}).get("parentWarehouseId")
+    if not parent_warehouse_id or not ObjectId.is_valid(expense_id):
+        raise HTTPException(status_code=400, detail="Invalid collection expense or Local Hub assignment")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    row = await expenses.find_one({"_id": ObjectId(expense_id), "warehouseId": {"$in": [parent_warehouse_id, str(parent_warehouse_id)]}, "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Farm collection expense was not found under this Local Hub's parent warehouse")
+    if row.get("status") == "paid":
+        return {"success": True, "data": _finance_safe(row), "message": "This transporter payment was already recorded"}
+    if row.get("status") != "approved" or row.get("farmerDeductionStatus") not in ("approved", "partially_deducted", "deducted"):
+        raise HTTPException(status_code=409, detail="Admin must approve the farmer-funded collection cost before the Local Hub can pay the transporter")
+    now = datetime.utcnow()
+    claim = await expenses.update_one(
+        {"_id": row["_id"], "status": "approved"},
+        {"$set": {"status": "processing", "paymentStartedAt": now, "paymentStartedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}},
+    )
+    if not claim.modified_count:
+        raise HTTPException(status_code=409, detail="Another Local Hub user is already processing this transporter payment")
+    try:
+        from app.services.ledger_service import ledger_service
+        await ledger_service.record(
+            amount=round(float(row.get("amount") or 0), 2),
+            direction="debit",
+            entry_type="farm_collection_transport_payout",
+            reference=f"hub_transport_expense:{expense_id}",
+            metadata={"warehouseId": str(parent_warehouse_id), "hubId": hub_id, "expenseId": expense_id, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip()},
+        )
+        result = await expenses.update_one(
+            {"_id": row["_id"], "status": "processing"},
+            {"$set": {"status": "paid", "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "paymentNote": payload.note, "paidBy": ObjectId(str(current_user["_id"])), "paidAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}},
+        )
+        if not result.modified_count:
+            raise RuntimeError("Could not finalize the collection transporter payment record")
+    except Exception:
+        logger = __import__("logging").getLogger(__name__)
+        logger.exception("Local Hub collection transporter payout failed")
+        await expenses.update_one({"_id": row["_id"], "status": "processing"}, {"$set": {"status": "approved", "updatedAt": datetime.utcnow()}})
+        raise HTTPException(status_code=503, detail="Could not record the transporter payment. The expense remains approved.")
+    updated = await expenses.find_one({"_id": row["_id"]})
+    return {"success": True, "data": _finance_safe(updated), "message": "Farm collection transporter payment recorded by Local Hub"}
+
+
+@router.post("/hub/me/finance/delivery-settlements/{settlement_id}/pay")
+async def pay_hub_delivery_settlement(settlement_id: str, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(settlement_id):
+        raise HTTPException(status_code=400, detail="Invalid settlement reference")
+    collection = MongoDB.get_collection("hub_daily_partner_settlements")
+    settlement = await collection.find_one({"_id": ObjectId(settlement_id), "hubId": ObjectId(hub_id), "deletedAt": None})
+    if not settlement:
+        raise HTTPException(status_code=404, detail="Daily partner settlement not found for this hub")
+    if settlement.get("status") == "paid":
+        return {"success": True, "data": _finance_safe(settlement), "message": "This daily payment was already recorded as paid"}
+    if settlement.get("status") not in ("pending", "approved"):
+        raise HTTPException(status_code=409, detail="This settlement cannot be paid from its current status")
+    now = datetime.utcnow()
+    claim = await collection.update_one(
+        {"_id": settlement["_id"], "hubId": ObjectId(hub_id), "status": settlement.get("status")},
+        {"$set": {"status": "processing", "paymentStartedAt": now, "paidBy": ObjectId(str(current_user["_id"])), "updatedAt": now}},
+    )
+    if not claim.modified_count:
+        raise HTTPException(status_code=409, detail="Another user is already processing this settlement")
+    try:
+        from app.repositories.wallet_repository import wallet_transaction_repository
+        prior_credit = await wallet_transaction_repository.get_by_reference_id(settlement_id, "hub_daily_partner_settlement")
+        if prior_credit:
+            await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "paid", "paidAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}})
+            updated = await collection.find_one({"_id": settlement["_id"]})
+            return {"success": True, "data": _finance_safe(updated), "message": "Previously recorded wallet credit reconciled; no duplicate payment was made"}
+        from app.services.payment_service import PaymentService
+        credited = await PaymentService._credit_wallet(
+            str(settlement["partnerUserId"]),
+            round(float(settlement.get("totalPayable") or 0), 2),
+            f"Local Hub daily shift payment for {settlement.get('workDate').strftime('%Y-%m-%d') if settlement.get('workDate') else 'work date'}",
+            settlement_id,
+            "hub_daily_partner_settlement",
+        )
+        if not credited:
+            await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "pending", "updatedAt": datetime.utcnow()}})
+            raise HTTPException(status_code=503, detail="Partner wallet credit failed. Settlement remains pending.")
+        await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "paid", "paidAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}})
+        from app.services.ledger_service import ledger_service
+        await ledger_service.record(
+            amount=round(float(settlement.get("totalPayable") or 0), 2),
+            direction="debit",
+            entry_type="hub_daily_partner_payout",
+            user_id=str(settlement["partnerUserId"]),
+            reference=f"hub_daily_partner_settlement:{settlement_id}",
+            metadata={"hubId": hub_id, "settlementId": settlement_id},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Local Hub daily partner payout failed")
+        await collection.update_one({"_id": settlement["_id"], "status": "processing"}, {"$set": {"status": "pending", "updatedAt": datetime.utcnow()}})
+        raise HTTPException(status_code=503, detail="Could not complete the partner wallet payout; settlement remains pending")
+    updated = await collection.find_one({"_id": settlement["_id"]})
+    return {"success": True, "data": _finance_safe(updated), "message": "Daily payment credited to the delivery partner wallet"}

@@ -72,6 +72,7 @@ const navSections = [
       { name: "Transfers", href: "/transfers", icon: ArrowLeftRight },
       { name: "Analytics", href: "/warehouse/analytics", icon: BarChart },
       { name: "Payments", href: "/warehouse/payments", icon: CreditCard },
+      { name: "Farm Collection Expenses", href: "/warehouse/collection-expenses", icon: Truck },
     ],
   },
 ];
@@ -87,6 +88,7 @@ export function WarehouseSidebar() {
       { name: "Dashboard", href: "/hub-management", icon: LayoutDashboard },
       { name: "Incoming Orders", href: "/hub-management?view=incoming", icon: PackageCheck },
       { name: "Delivery Status", href: "/hub-management?view=delivery", icon: Truck },
+      { name: "Daily Delivery Partner Payments", href: "/hub-management/finance", icon: CreditCard },
     ] },
   ] : [{ title: "Local Hub Management", items: [
     { name: "Manage Local Hubs", href: "/hub-management", icon: Warehouse },

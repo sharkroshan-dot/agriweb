@@ -125,7 +125,6 @@ export default function OrderInvoicePage() {
           <div className="space-y-1.5 text-sm">
             <div className="flex justify-between"><span className="text-gray-500">Subtotal</span><span>{formatPrice(inv.subtotal)}</span></div>
             <div className="flex justify-between"><span className="text-gray-500">Delivery charge</span><span>{formatPrice(inv.deliveryCharge)}</span></div>
-            <div className="flex justify-between"><span className="text-gray-500">Platform fee</span><span>{formatPrice(inv.platformFee)}</span></div>
             {inv.discount > 0 && (
               <div className="flex justify-between text-emerald-600"><span>Discount</span><span>-{formatPrice(inv.discount)}</span></div>
             )}

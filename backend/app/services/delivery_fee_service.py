@@ -263,6 +263,43 @@ class DeliveryFeeService:
         }
 
 
+def get_subtotal_delivery_tariff(order_amount: float) -> Dict[str, Any]:
+    """Shared customer tariff for same-district Local Hub and inter-district routes."""
+    amount = max(0.0, _number(order_amount, 0.0))
+    if amount < 100:
+        return {"allowed": False, "minimumOrderValue": 100.0, "fee": 0.0, "slab": "below_minimum", "nextThreshold": 100.0}
+    if amount < 200:
+        return {"allowed": True, "minimumOrderValue": 100.0, "fee": 40.0, "slab": "100-199", "nextThreshold": 200.0}
+    if amount < 500:
+        return {"allowed": True, "minimumOrderValue": 100.0, "fee": 35.0, "slab": "200-499", "nextThreshold": 500.0}
+    if amount < 1000:
+        return {"allowed": True, "minimumOrderValue": 100.0, "fee": 30.0, "slab": "500-999", "nextThreshold": 1000.0}
+    return {"allowed": True, "minimumOrderValue": 100.0, "fee": 25.0, "slab": "1000_plus", "nextThreshold": None}
+
+
+def get_interdistrict_delivery_tariff(order_amount: float) -> Dict[str, Any]:
+    """Backward-compatible name for the shared subtotal-based delivery tariff."""
+    return get_subtotal_delivery_tariff(order_amount)
+
+
+def get_nearby_delivery_tariff(distance_km: Optional[float]) -> Dict[str, Any]:
+    """Distance tariff for same-district Nearby Direct Delivery (up to 15 km)."""
+    if distance_km is None:
+        return {"allowed": False, "fee": 0.0, "slab": "distance_unavailable",
+                "baseFee": 0.0, "distanceFee": 0.0, "minimumApplied": False}
+    distance = max(0.0, _number(distance_km, 0.0))
+    if distance <= 5.0:
+        return {"allowed": True, "fee": 0.0, "slab": "free_0_5_km",
+                "baseFee": 0.0, "distanceFee": 0.0, "minimumApplied": False}
+    base_fee = 10.0
+    distance_fee = round((distance - 5.0) * 4.0, 2)
+    raw_fee = base_fee + distance_fee
+    fee = round(max(15.0, raw_fee), 2)
+    return {"allowed": True, "fee": fee, "slab": "above_5_km",
+            "baseFee": base_fee, "distanceFee": distance_fee,
+            "minimumApplied": fee > raw_fee}
+
+
 delivery_fee_service = DeliveryFeeService()
 
 

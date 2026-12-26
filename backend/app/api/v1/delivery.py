@@ -608,20 +608,90 @@ async def delivery_fee_estimate(
         except Exception:
             origin = None
 
-    method = (request.method or "farmer").lower()
-    if method not in ("farmer", "partner", "pickup", "bulk"):
-        method = "farmer"
+    # District is checked first; road distance classifies same-district routes.
+    method = "partner"
+    source_district = ""
+    destination_district = ""
+    try:
+        from app.services.warehouse_service import WarehouseService
+        source_warehouse = await WarehouseService.find_best_warehouse(origin, required_capacity=weight_kg) if origin else None
+        if source_warehouse:
+            source_address = source_warehouse.get("address") or {}
+            source_district = (
+                source_warehouse.get("district") or source_warehouse.get("deliveryDistrict")
+                or (source_address.get("district") if isinstance(source_address, dict) else "")
+                or (source_address.get("city") if isinstance(source_address, dict) else "") or ""
+            )
+    except Exception:
+        source_district = ""
+    if address:
+        destination_district = address.get("district") or address.get("deliveryDistrict") or address.get("city") or ""
+
+    def _district_key(value):
+        key = re.sub(r"\s+district$", "", str(value or "").strip().lower())
+        key = re.sub(r"[^a-z0-9]", "", key)
+        aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
+        return aliases.get(key, key)
 
     quote = await delivery_fee_service.calculate_delivery_fee(
-        from_location=origin,
-        to_location=destination,
-        weight_kg=weight_kg,
-        method=method,
-        order_amount=order_amount,
+        from_location=origin, to_location=destination, weight_kg=weight_kg,
+        method=method, order_amount=order_amount,
     )
+    tariff = None
+    nearby_tariff = None
+    checkout_allowed = True
+    if not source_district or not destination_district:
+        route_type = "ROUTE_REVIEW_REQUIRED"
+        checkout_allowed = False
+        quote.update({"fee": 0.0, "baseFee": 0.0, "distanceFee": 0.0, "minimumApplied": False, "freeDelivery": False})
+    elif _district_key(source_district) != _district_key(destination_district):
+        route_type = "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+        from app.services.delivery_fee_service import get_subtotal_delivery_tariff
+        tariff = get_subtotal_delivery_tariff(order_amount or 0)
+    elif quote.get("distanceKm") is None or not quote.get("distanceAvailable"):
+        route_type = "ROUTE_REVIEW_REQUIRED"
+        checkout_allowed = False
+        quote.update({"fee": 0.0, "baseFee": 0.0, "distanceFee": 0.0, "minimumApplied": False, "freeDelivery": False})
+    elif float(quote.get("distanceKm") or 0) <= 15.0:
+        route_type = "NEARBY_DIRECT_DELIVERY"
+        from app.services.delivery_fee_service import get_nearby_delivery_tariff
+        nearby_tariff = get_nearby_delivery_tariff(float(quote["distanceKm"]))
+        checkout_allowed = nearby_tariff["allowed"]
+    else:
+        route_type = "SAME_DISTRICT_LOCAL_HUB"
+        from app.services.delivery_fee_service import get_subtotal_delivery_tariff
+        tariff = get_subtotal_delivery_tariff(order_amount or 0)
+
+    if tariff:
+        checkout_allowed = tariff["allowed"]
+        quote.update({"method": "subtotal_tariff", "fee": tariff["fee"], "baseFee": 0.0,
+                      "distanceFee": 0.0, "minimumApplied": False, "freeDelivery": False, "subsidy": 0.0})
+    elif nearby_tariff:
+        quote.update({"fee": nearby_tariff["fee"], "baseFee": nearby_tariff["baseFee"],
+                      "distanceFee": nearby_tariff["distanceFee"], "minimumApplied": nearby_tariff["minimumApplied"],
+                      "freeDelivery": nearby_tariff["fee"] == 0, "subsidy": 0.0})
+    customer_delivery_fee = round(float(quote.get("fee") or 0), 2)
+
     return {
         "success": True,
         "data": {
+            "routeType": route_type,
+            "sourceDistrict": source_district or None,
+            "destinationDistrict": destination_district or None,
+            "minimumOrderValue": tariff["minimumOrderValue"] if tariff else None,
+            "checkoutAllowed": checkout_allowed,
+            "deliverySlab": tariff["slab"] if tariff else (nearby_tariff["slab"] if nearby_tariff else None),
+            "nextDeliverySlabThreshold": tariff["nextThreshold"] if tariff else None,
+            "nearbyFreeRadiusKm": 5.0,
+            "nearbyBaseFee": 10.0,
+            "nearbyPerKmRate": 4.0,
+            "nearbyMinimumFee": 15.0,
+            "deliveryRateTable": [
+                {"minimum": 100, "maximum": 199, "fee": 40},
+                {"minimum": 200, "maximum": 499, "fee": 35},
+                {"minimum": 500, "maximum": 999, "fee": 30},
+                {"minimum": 1000, "maximum": None, "fee": 25},
+            ] if tariff else None,
             "method": quote["method"],
             "distanceKm": quote["distanceKm"],
             "weightKg": quote["weightKg"],
@@ -629,7 +699,7 @@ async def delivery_fee_estimate(
             "distanceFee": quote["distanceFee"],
             "weightFee": quote["weightFee"],
             "minimumApplied": quote["minimumApplied"],
-            "fee": quote["fee"],
+            "fee": customer_delivery_fee,
             "freeDelivery": quote["freeDelivery"],
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
@@ -2237,55 +2307,64 @@ async def submit_cash_settlement(
     data: SubmitSettlementRequest,
     current_user: dict = Depends(get_current_user)
 ):
-    """File a COD cash settlement for verification.
-
-    The partner transfers the outstanding cash to the platform collection
-    account, then submits the transfer's UTR/reference. This does NOT settle
-    the debt - finance must verify the reference against the bank statement
-    first (status becomes ``submitted`` -> ``verified``).
-    """
+    """Delivery partner records a physical COD cash handover to their Local Hub."""
     if current_user.get("role") != "delivery":
-        raise HTTPException(status_code=403, detail="Only delivery partners can access this endpoint")
+        raise HTTPException(status_code=403, detail="Only delivery partners can hand over COD cash")
     if not data.settlementIds:
         raise HTTPException(status_code=400, detail="Provide at least one settlementId")
-    if data.method not in ("upi", "bank_transfer", "collection_center"):
-        raise HTTPException(status_code=400, detail="method must be upi, bank_transfer or collection_center")
-    if data.method != "collection_center" and not data.reference.strip():
-        raise HTTPException(status_code=400, detail="Provide the transaction reference / UTR number")
-
     user_id = str(current_user["_id"])
-    submitted = 0.0
-    count = 0
+    groups = {}
+    settlements = MongoDB.get_collection("cash_settlements")
+    orders = MongoDB.get_collection("orders")
     for sid in data.settlementIds:
-        settlement = await cash_settlement_repository.get_by_id(sid)
-        if not settlement:
+        if not ObjectId.is_valid(sid):
             continue
-        # Ensure the settlement belongs to this partner and is still owing.
-        owner = settlement.get("deliveryPartnerId")
-        owner_str = str(owner) if owner else None
-        if owner_str and owner_str != user_id:
+        settlement = await cash_settlement_repository.get_by_id(sid)
+        if not settlement or str(settlement.get("deliveryPartnerId") or "") != user_id:
             continue
         if settlement.get("status") not in ("pending_remit", "rejected"):
             continue
-        ok = await cash_settlement_repository.submit_settlement(
-            sid, data.method, data.reference.strip(), user_id
+        order_id = settlement.get("orderId")
+        order = await orders.find_one({"_id": order_id}) if isinstance(order_id, ObjectId) else await orders.find_one({"_id": ObjectId(str(order_id))}) if ObjectId.is_valid(str(order_id or "")) else None
+        hub_id = (order or {}).get("nearbyFulfillmentLocationId") or (order or {}).get("localHubId")
+        if isinstance(hub_id, dict):
+            hub_id = hub_id.get("id") or hub_id.get("_id")
+        if not hub_id or not ObjectId.is_valid(str(hub_id)):
+            raise HTTPException(status_code=409, detail=f"Order {settlement.get('orderNumber') or sid} has no assigned Local Hub. It cannot be settled directly to Admin.")
+        groups.setdefault(str(hub_id), []).append(settlement)
+    if not groups:
+        raise HTTPException(status_code=409, detail="No eligible COD cash is awaiting handover to a Local Hub")
+    total = 0.0
+    created = 0
+    handovers = MongoDB.get_collection("hub_cod_handovers")
+    for hub_id, rows in groups.items():
+        ids = [row["_id"] for row in rows]
+        amount = round(sum(float(row.get("amount") or 0) for row in rows), 2)
+        now = datetime.utcnow()
+        result = await settlements.update_many(
+            {"_id": {"$in": ids}, "status": {"$in": ["pending_remit", "rejected"]}},
+            {"$set": {"status": "awaiting_hub_receipt", "handedOverToHubAt": now, "handedOverToHubBy": ObjectId(user_id), "updatedAt": now}}
         )
-        if ok:
-            submitted += float(settlement.get("amountToRemit", 0))
-            count += 1
-
-    remaining = await cash_settlement_repository.get_partner_totals(user_id)
-    return {
-        "success": True,
-        "data": {
-            "submittedCount": count,
-            "submittedAmount": round(submitted, 2),
-            "remainingToSettle": round(remaining["pendingRemit"], 2),
-            "status": "submitted",
-            "message": "Settlement submitted. Finance will verify the reference before it is marked settled.",
-        },
-        "message": f"Settlement of Rs {round(submitted, 2)} submitted for verification.",
-    }
+        if not result.modified_count:
+            continue
+        # Persist one immutable handover batch per partner and hub.
+        inserted = await handovers.insert_one({
+            "hubId": ObjectId(hub_id),
+            "deliveryPartnerUserId": ObjectId(user_id),
+            "settlementIds": ids,
+            "orderNumbers": [row.get("orderNumber") for row in rows if row.get("orderNumber")],
+            "amount": amount,
+            "status": "awaiting_hub_receipt",
+            "partnerHandedOverAt": now,
+            "createdAt": now,
+            "updatedAt": now,
+            "deletedAt": None,
+        })
+        created += 1
+        total = round(total + amount, 2)
+    if not created:
+        raise HTTPException(status_code=409, detail="COD cash was already handed over by another request")
+    return {"success": True, "data": {"handoverBatches": created, "amount": total, "status": "awaiting_hub_receipt"}, "message": "COD handover submitted to Local Hub. Admin cannot reconcile it until the hub confirms receipt and hands it over."}
 
 
 @router.get("/me/stats")

@@ -5,6 +5,7 @@ import json
 import stripe
 import razorpay
 from app.core.config import settings
+from app.database.mongodb import MongoDB
 from app.repositories.payment_repository import payment_repository
 from app.repositories.wallet_repository import wallet_repository, wallet_transaction_repository
 from app.repositories.order_repository import order_repository
@@ -1265,6 +1266,51 @@ class PaymentService:
         return None
 
     @staticmethod
+    async def _apply_collection_transport_deductions(split_doc: Dict[str, Any], split_id: str) -> None:
+        """Consume approved farm-collection deductions after the farmer wallet credit succeeds."""
+        farmer_split = next((item for item in (split_doc.get("splits") or []) if item.get("party") == "farmer"), {})
+        allocations = farmer_split.get("collectionTransportDeductions") or []
+        if not allocations:
+            return
+        expenses = MongoDB.get_collection("hub_transport_expenses")
+        for allocation in allocations:
+            expense_id = str(allocation.get("expenseId") or "")
+            if not ObjectId.is_valid(expense_id):
+                continue
+            requested = round(float(allocation.get("amount") or 0), 2)
+            if requested <= 0:
+                continue
+            expense = await expenses.find_one({
+                "_id": ObjectId(expense_id),
+                "farmerDeductionStatus": {"$in": ["approved", "partially_deducted"]},
+                "deletedAt": None,
+            })
+            if not expense:
+                continue
+            remaining = round(float(expense.get("farmerDeductionRemaining") or 0), 2)
+            applied = min(requested, remaining)
+            if applied <= 0:
+                continue
+            new_remaining = round(remaining - applied, 2)
+            result = await expenses.update_one(
+                {
+                    "_id": ObjectId(expense_id),
+                    "farmerDeductionStatus": expense.get("farmerDeductionStatus"),
+                    "farmerDeductionRemaining": remaining,
+                },
+                {"$set": {
+                    "farmerDeductionRemaining": new_remaining,
+                    "farmerDeductedAmount": round(float(expense.get("farmerDeductedAmount") or 0) + applied, 2),
+                    "farmerDeductionStatus": "deducted" if new_remaining <= 0 else "partially_deducted",
+                    "lastDeductedPaymentSplitId": ObjectId(split_id),
+                    "lastDeductedAt": datetime.utcnow(),
+                    "updatedAt": datetime.utcnow(),
+                }},
+            )
+            if result.modified_count != 1:
+                logger.warning("Farm collection deduction %s changed concurrently; leaving it for next farmer settlement", expense_id)
+
+    @staticmethod
     async def create_payment_splits(payment_id: str) -> bool:
         """Create payment splits for farmer, delivery, platform and credit the farmer's wallet."""
         payment = await payment_repository.get_by_id(payment_id)
@@ -1304,31 +1350,69 @@ class PaymentService:
             delivery_share = 0.0
             platform_share = round(commission, 2)
         else:
-            # Home delivery model: farmer/delivery/platform percentages of the
-            # amount collected.
-            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)  # % to farmer
-            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)  # % to delivery
-            platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)  # remainder to platform
+            if order.get("settlementModelVersion") == "daily-hub-v1":
+                # Farmer commission is calculated only against product value.
+                # Delivery collections remain in the platform operating pool;
+                # partner pay is a separate Local Hub daily-shift settlement.
+                product_value = round(float(order.get("subtotal") or 0), 2)
+                commission = round(float(order.get("farmerCommissionAmount") or order.get("platformCommission") or product_value * 0.05), 2)
+                # Discounts reduce the amount available for product settlement.
+                # Cap farmer payout at the actual customer product collection
+                # (delivery charge is reserved for logistics allocations).
+                collected_product_amount = max(round(float(amount or 0) - float(order.get("deliveryCharge") or 0), 2), 0)
+                gross_farmer_share = round(min(max(product_value - commission, 0), collected_product_amount), 2)
+                # Only admin-approved farm collection costs can reduce a farmer's
+                # unpaid settlement. Keep a per-expense allocation so partial
+                # deductions are auditable and can never be applied twice.
+                approved_collection_expenses = []
+                if farmer_user_id and ObjectId.is_valid(farmer_user_id):
+                    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+                    approved_collection_expenses = await expense_collection.find({
+                        "farmerId": {"$in": [ObjectId(farmer_user_id), farmer_user_id]},
+                        "farmerDeductionStatus": {"$in": ["approved", "partially_deducted"]},
+                        "farmerDeductionRemaining": {"$gt": 0},
+                        "deletedAt": None,
+                    }).sort("createdAt", 1).to_list(length=500)
+                collection_deduction = 0.0
+                collection_deduction_allocations = []
+                remaining_farmer_share = gross_farmer_share
+                for expense in approved_collection_expenses:
+                    if remaining_farmer_share <= 0:
+                        break
+                    remaining_cost = round(float(expense.get("farmerDeductionRemaining") or 0), 2)
+                    applied = round(min(remaining_cost, remaining_farmer_share), 2)
+                    if applied <= 0:
+                        continue
+                    collection_deduction = round(collection_deduction + applied, 2)
+                    remaining_farmer_share = round(remaining_farmer_share - applied, 2)
+                    collection_deduction_allocations.append({"expenseId": str(expense["_id"]), "amount": applied})
+                farmer_share = round(remaining_farmer_share, 2)
+                delivery_share = 0.0
+                platform_share = round(max(float(amount or 0) - farmer_share, 0), 2)
+            else:
+                # Preserve legacy split behavior for historical orders.
+                farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+                delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)
+                platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)
 
-            # Optional delivery-fee split: when the admin has configured
-            # partnerDeliveryEarningRate, the partner's earning is derived from
-            # the actual delivery fee (rate x deliveryCharge) and the platform
-            # keeps the logistics remainder. Opt-in; unchanged by default.
-            if order.get("deliveryPartnerId"):
-                delivery_charge = float(order.get("deliveryCharge") or 0)
-                if delivery_charge > 0:
-                    from app.services.delivery_fee_service import get_partner_earning_rate
-                    rate = await get_partner_earning_rate()
-                    if rate is not None:
-                        partner_earning = round(delivery_charge * rate, 2)
-                        delivery_share = min(partner_earning, max(amount - farmer_share, 0))
-                        platform_share = round(amount - farmer_share - delivery_share, 2)
+                if order.get("deliveryPartnerId"):
+                    delivery_charge = float(order.get("deliveryCharge") or 0)
+                    if delivery_charge > 0:
+                        from app.services.delivery_fee_service import get_partner_earning_rate
+                        rate = await get_partner_earning_rate()
+                        if rate is not None:
+                            partner_earning = round(delivery_charge * rate, 2)
+                            delivery_share = min(partner_earning, max(amount - farmer_share, 0))
+                            platform_share = round(amount - farmer_share - delivery_share, 2)
         
         splits = [
             {
                 "party": "farmer",
                 "partyId": farmer_user_id,
                 "amount": farmer_share,
+                "grossAmount": gross_farmer_share if order.get("settlementModelVersion") == "daily-hub-v1" else farmer_share,
+                "collectionTransportDeduction": collection_deduction if order.get("settlementModelVersion") == "daily-hub-v1" else 0.0,
+                "collectionTransportDeductions": collection_deduction_allocations if order.get("settlementModelVersion") == "daily-hub-v1" else [],
                 "percentage": int(round(farmer_share / amount * 100)) if amount else 0
             }
         ]
@@ -1385,14 +1469,21 @@ class PaymentService:
 
         existing = await payment_split_repository.get_by_payment_id(payment_id)
         if existing:
-            # Idempotent: credit only if the farmer's share hasn't been paid out yet.
-            if farmer_user_id and farmer_share > 0 and await PaymentService._farmer_split_status(existing) != "paid" and not (is_pickup and is_cash):
-                credited = await PaymentService._credit_wallet_with_commission_recovery(
-                    farmer_user_id, farmer_share, earnings_description,
-                    str(existing["_id"]), "payment_split"
-                )
+            # Existing splits are authoritative: never recalculate or alter a
+            # previously-created payable because a later collection cost was approved.
+            existing_farmer_split = next((item for item in (existing.get("splits") or []) if item.get("party") == "farmer"), {})
+            existing_farmer_amount = round(float(existing_farmer_split.get("amount") or 0), 2)
+            if farmer_user_id and await PaymentService._farmer_split_status(existing) != "paid" and not (is_pickup and is_cash):
+                if existing_farmer_amount > 0:
+                    credited = await PaymentService._credit_wallet_with_commission_recovery(
+                        farmer_user_id, existing_farmer_amount, earnings_description,
+                        str(existing["_id"]), "payment_split"
+                    )
+                else:
+                    credited = bool(existing_farmer_split.get("collectionTransportDeductions"))
                 if credited:
                     await payment_split_repository.update_split_status(str(existing["_id"]), "farmer", "paid")
+                    await PaymentService._apply_collection_transport_deductions(existing, str(existing["_id"]))
             # For cash-on-delivery the payment is only now fully received.
             if is_cash:
                 await payment_repository.update_payment_status(payment_id, PaymentStatus.SUCCESS)
@@ -1425,13 +1516,17 @@ class PaymentService:
         # Credit the farmer's wallet immediately with their share of the sale.
         # For pickup cash-on-pickup the farmer already holds the cash, so no
         # wallet credit happens — the commission debt is recorded instead.
-        if farmer_user_id and farmer_share > 0 and not (is_pickup and is_cash):
-            credited = await PaymentService._credit_wallet_with_commission_recovery(
-                farmer_user_id, farmer_share, earnings_description,
-                split_id, "payment_split"
-            )
+        if farmer_user_id and not (is_pickup and is_cash):
+            if farmer_share > 0:
+                credited = await PaymentService._credit_wallet_with_commission_recovery(
+                    farmer_user_id, farmer_share, earnings_description,
+                    split_id, "payment_split"
+                )
+            else:
+                credited = bool(collection_deduction_allocations)
             if credited:
                 await payment_split_repository.update_split_status(split_id, "farmer", "paid")
+                await PaymentService._apply_collection_transport_deductions(split_data, split_id)
 
         # Cash on delivery: finalise the payment and record the cash the
         # delivery partner collected so it is settled back to the platform.
@@ -1472,10 +1567,22 @@ class PaymentService:
             else None
         )
         amount = round(float(payment.get("amount", 0)), 2)
-        delivery_fee = round(float(order.get("deliveryCharge", 0) or 0), 2)
-        farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
-        platform_share = round(max(amount - farmer_share - delivery_fee, 0), 2)
-        amount_to_remit = round(max(amount - delivery_fee, 0), 2)
+        if order.get("settlementModelVersion") == "daily-hub-v1":
+            # Under the daily Local Hub model the delivery partner does not
+            # retain cash per parcel; their shift is paid separately by the hub.
+            # The full COD collection must therefore be remitted to AgriConnect.
+            delivery_fee = 0.0
+            product_value = round(float(order.get("subtotal") or 0), 2)
+            commission = round(float(order.get("farmerCommissionAmount") or order.get("platformCommission") or product_value * 0.05), 2)
+            collected_product_amount = max(round(amount - float(order.get("deliveryCharge") or 0), 2), 0)
+            farmer_share = round(min(max(product_value - commission, 0), collected_product_amount), 2)
+            platform_share = round(max(amount - farmer_share, 0), 2)
+            amount_to_remit = amount
+        else:
+            delivery_fee = round(float(order.get("deliveryCharge", 0) or 0), 2)
+            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+            platform_share = round(max(amount - farmer_share - delivery_fee, 0), 2)
+            amount_to_remit = round(max(amount - delivery_fee, 0), 2)
         due_at = datetime.utcnow() + timedelta(hours=settings.COD_SETTLEMENT_DUE_HOURS)
 
         await cash_settlement_repository.create({

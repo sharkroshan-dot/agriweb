@@ -19,17 +19,21 @@ const inr = (v: number) => `Rs ${Number(v || 0).toLocaleString("en-IN")}`;
 const STATUS_VARIANT: Record<string, "success" | "warning" | "destructive" | "secondary"> = {
   verified: "success",
   remitted: "success",
-  submitted: "warning",
+  handed_to_admin: "warning",
+  received_by_hub: "warning",
+  awaiting_hub_receipt: "warning",
   pending_remit: "secondary",
   rejected: "destructive",
 };
 
 const STATUS_LABEL: Record<string, string> = {
-  verified: "Verified",
-  remitted: "Settled",
-  submitted: "In verification",
-  pending_remit: "Pending",
-  rejected: "Rejected",
+  verified: "Received by Admin",
+  remitted: "Legacy settled",
+  handed_to_admin: "Handed to Admin",
+  received_by_hub: "Received by Local Hub",
+  awaiting_hub_receipt: "Awaiting Local Hub receipt",
+  pending_remit: "Cash with partner",
+  rejected: "Handover needs retry",
 };
 
 export default function DeliverySettlementPage() {
@@ -51,7 +55,7 @@ export default function DeliverySettlementPage() {
 
   const { data: pendingData } = useQuery({
     queryKey: ["deliveryPendingSettlements"],
-    queryFn: () => api.get("/delivery/me/cash-settlements", { params: { status: "pending_remit", limit: 100 } }),
+    queryFn: () => api.get("/delivery/me/cash-settlements", { params: { limit: 100 } }),
     enabled: Boolean(accessToken),
   });
 
@@ -65,20 +69,20 @@ export default function DeliverySettlementPage() {
   const today = d.today || {};
   const todaySettlements: any[] = d.todaySettlements || [];
   const account = d.collectionAccount || {};
-  const pending: any[] = pendingData?.data?.settlements || [];
+  const pending: any[] = (pendingData?.data?.settlements || []).filter((s: any) => ["pending_remit", "rejected"].includes(String(s.status || "").toLowerCase()));
   const history: any[] = historyData?.data?.settlements || [];
 
-  const pendingTotal = pending.reduce((s: number, x: any) => s + (Number(x.amountToRemit) || 0), 0);
+  const pendingTotal = pending.reduce((s: number, x: any) => s + (Number(x.amount) || 0), 0);
 
   const submitMutation = useMutation({
     mutationFn: () =>
       api.post("/delivery/me/cash-settlements/submit", {
         settlementIds: pending.map((s) => s.id),
-        method,
-        reference,
+        method: "collection_center",
+        reference: "Local Hub physical cash handover",
       }),
     onSuccess: (res: any) => {
-      toast.success(res?.message || "Settlement submitted for verification");
+      toast.success(res?.message || "COD handover submitted to Local Hub");
       setSettleOpen(false);
       setReference("");
       refetch();
@@ -89,10 +93,6 @@ export default function DeliverySettlementPage() {
   });
 
   const handleSubmit = () => {
-    if (method !== "collection_center" && !reference.trim()) {
-      toast.error("Enter the transaction reference / UTR number");
-      return;
-    }
     submitMutation.mutate();
   };
 
@@ -100,7 +100,7 @@ export default function DeliverySettlementPage() {
     <div className="space-y-6">
       <header className="delivery-theme-banner relative isolate flex min-h-[112px] items-center overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-[#effbe9] via-[#e9f8df] to-[#d5efc2] px-5 py-4 shadow-sm sm:px-7">
         <div className="pointer-events-none absolute inset-y-0 right-0 w-[48%] bg-gradient-to-l from-emerald-300/25 to-transparent"/>
-        <div className="relative z-10 flex items-center gap-4"><div className="rounded-xl bg-emerald-600 p-3 text-white shadow"><Banknote className="h-8 w-8"/></div><div className="h-12 w-px bg-emerald-700/50"/><div><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Cash on delivery</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">COD Collection</h1><p className="text-xs text-slate-600 sm:text-sm">Track customer cash collections, deposits and reconciliation.</p></div></div>
+        <div className="relative z-10 flex items-center gap-4"><div className="rounded-xl bg-emerald-600 p-3 text-white shadow"><Banknote className="h-8 w-8"/></div><div className="h-12 w-px bg-emerald-700/50"/><div><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Cash on delivery</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">COD Collection</h1><p className="text-xs text-slate-600 sm:text-sm">Record cash collected from customers and hand it to your assigned Local Hub. Do not transfer COD directly to Admin.</p></div></div>
         <div className="relative z-10 ml-auto hidden sm:block"><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>
       </header>
 
@@ -184,17 +184,17 @@ export default function DeliverySettlementPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Send className="h-5 w-5 text-primary" /> Settle collected cash</CardTitle>
-              <CardDescription>Submit the transfer reference for finance to verify.</CardDescription>
+              <CardTitle className="flex items-center gap-2"><Send className="h-5 w-5 text-primary" /> Hand over collected cash to Local Hub</CardTitle>
+              <CardDescription>Submit the COD cash amount you physically hand to your Local Hub. The hub must confirm receipt.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <p className="text-sm text-muted-foreground">Total to settle ({pending.length} order{pending.length === 1 ? "" : "s"})</p>
+                <p className="text-sm text-muted-foreground">Cash to hand over ({pending.length} order{pending.length === 1 ? "" : "s"})</p>
                 <p className="text-3xl font-bold text-primary">{inr(pendingTotal)}</p>
-                <p className="mt-1 text-xs text-muted-foreground">Cash collected minus your delivery fee. The farmer is paid from this.</p>
+                <p className="mt-1 text-xs text-muted-foreground">Hand over the complete COD cash amount. Your Local Hub records receipt and sends it to Admin.</p>
               </div>
               <Button onClick={() => setSettleOpen(true)} disabled={pending.length === 0}>
-                Submit settlement for verification
+                Confirm handover to Local Hub
               </Button>
             </CardContent>
           </Card>
@@ -283,26 +283,11 @@ export default function DeliverySettlementPage() {
           <DialogHeader>
             <DialogTitle>Submit settlement</DialogTitle>
             <DialogDescription>
-              You will transfer {inr(pendingTotal)} to the agriConnect platform and it will be pending verification by finance.
+              You are handing {inr(pendingTotal)} in physical cash to your assigned Local Hub. The Local Hub will confirm receipt.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            <div>
-              <label className="text-sm font-medium">Settlement method</label>
-              <Select className="mt-1" value={method} onValueChange={(v) => setMethod(v)}>
-                <SelectContent>
-                  <SelectItem value="upi">UPI transfer</SelectItem>
-                  <SelectItem value="bank_transfer">Bank transfer</SelectItem>
-                  <SelectItem value="collection_center">Collection center</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {method !== "collection_center" && (
-              <div>
-                <label className="text-sm font-medium">Transaction reference / UTR</label>
-                <Input className="mt-1" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="e.g. 404812345678" />
-              </div>
-            )}
+            <p className="rounded-lg bg-muted/40 p-3 text-sm text-muted-foreground">Confirm only after physically handing the cash to the Local Hub. The hub manager will record the receipt.</p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setSettleOpen(false)}>Cancel</Button>
               <Button onClick={handleSubmit} disabled={submitMutation.isPending}>

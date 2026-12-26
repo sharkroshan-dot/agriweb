@@ -111,6 +111,7 @@ export function AdminSidebar() {
         { name: "Payments", href: "/admin/payments", icon: CreditCard },
         { name: "Refunds", href: "/admin/refunds", icon: Banknote, badge: pendingRefunds ? String(pendingRefunds) : undefined },
         { name: "COD Settlement", href: "/admin/settlements", icon: Banknote },
+        { name: "Payment Reconciliation", href: "/admin/finance/settlements", icon: Landmark },
         { name: "Reports", href: "/admin/reports", icon: FileText },
       ],
     },

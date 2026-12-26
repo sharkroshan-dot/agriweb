@@ -385,6 +385,83 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
         await pickup_commission_repository.get_outstanding_total(user_id), 2
     )
 
+    # Show the farmer-funded farm-to-warehouse collection charge separately
+    # from the 5% commission. Direct farmer payments are already settled and
+    # therefore excluded from future deductions.
+    collection_expenses = MongoDB.get_collection("hub_transport_expenses")
+    farmer_expenses = await collection_expenses.find({
+        "farmerId": {"$in": [ObjectId(user_id), user_id]},
+        "costOwner": "farmer",
+        "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=500)
+    collection_total = round(sum(float(x.get("amount") or 0) for x in farmer_expenses), 2)
+    collection_deducted = round(sum(float(x.get("farmerDeductedAmount") or 0) for x in farmer_expenses), 2)
+    collection_remaining = round(sum(float(x.get("farmerDeductionRemaining") or 0) for x in farmer_expenses if x.get("farmerDeductionStatus") in ("approved", "partially_deducted")), 2)
+    collection_pending = round(sum(float(x.get("amount") or 0) for x in farmer_expenses if x.get("farmerDeductionStatus") == "pending_approval"), 2)
+    collection_direct_paid = round(sum(float(x.get("amount") or 0) for x in farmer_expenses if x.get("farmerDeductionStatus") == "settled_directly" or x.get("status") == "paid_directly"), 2)
+    collection_history = [{
+        "id": str(x["_id"]),
+        "collectionReference": x.get("collectionReference") or x.get("orderNumber") or "Farm collection",
+        "transporterName": x.get("transporterName") or "Collection transporter",
+        "productName": x.get("productName") or "Farm produce",
+        "quantity": round(float(x.get("quantity") or 0), 2),
+        "amount": round(float(x.get("amount") or 0), 2),
+        "deductedAmount": round(float(x.get("farmerDeductedAmount") or 0), 2),
+        "remainingDeduction": round(float(x.get("farmerDeductionRemaining") or 0), 2),
+        "deductionStatus": x.get("farmerDeductionStatus") or "pending_approval",
+        "paymentStatus": x.get("status") or "pending",
+        "farmerPaidDirectly": bool(x.get("farmerPaidDirectly")),
+        "farmerPaymentReference": x.get("farmerPaymentReference"),
+        "createdAt": x.get("createdAt"),
+    } for x in farmer_expenses]
+
+    # Trip-based farm collection allocations. These are displayed separately
+    # from legacy individual expense records to prevent duplicate deductions.
+    trip_collection = MongoDB.get_collection("farm_collection_trips")
+    trip_rows = await trip_collection.find({
+        "farmerAllocations.farmerId": user_id,
+        "status": {"$in": ["reconciled", "paid"]},
+        "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=500)
+    trip_history = []
+    trip_expected = trip_recovered = trip_remaining = trip_shortfall = 0.0
+    for trip in trip_rows:
+        allocation = next((item for item in (trip.get("farmerAllocations") or []) if str(item.get("farmerId")) == user_id), None)
+        if not allocation:
+            continue
+        expected = round(float(allocation.get("approvedRecoveryAmount") or 0), 2)
+        recovered = round(float(allocation.get("recoveredAmount") or 0), 2)
+        remaining = round(float(allocation.get("remainingRecovery") or max(expected - recovered, 0)), 2)
+        trip_expected += expected
+        trip_recovered += recovered
+        trip_remaining += remaining
+        trip_shortfall += round(float(trip.get("recoveryShortfall") or 0) * (float(allocation.get("weightKg") or 0) / max(float(trip.get("totalWeightKg") or 1), 1)), 2)
+        trip_history.append({
+            "id": str(trip["_id"]),
+            "vehicle": trip.get("vehicleLabel") or trip.get("vehicleType") or "Collection vehicle",
+            "transporterName": trip.get("transporterName") or "Collection transporter",
+            "collectionReferences": allocation.get("references") or [],
+            "weightKg": round(float(allocation.get("weightKg") or 0), 2),
+            "actualTripCost": round(float(trip.get("actualCost") or 0), 2),
+            "allocatedShare": round(float(allocation.get("shareAmount") or 0), 2),
+            "approvedRecovery": expected,
+            "recoveredAmount": recovered,
+            "remainingRecovery": remaining,
+            "recoveryStatus": allocation.get("recoveryStatus") or "pending",
+            "recoveryShortfall": round(float(trip.get("recoveryShortfall") or 0), 2),
+            "shortfallWarning": bool(trip.get("shortfallWarning")),
+            "status": trip.get("status"),
+            "createdAt": trip.get("createdAt"),
+        })
+    trip_collection_summary = {
+        "allocatedShare": round(sum(float((next((item for item in (trip.get("farmerAllocations") or []) if str(item.get("farmerId")) == user_id), {}) or {}).get("shareAmount") or 0) for trip in trip_rows), 2),
+        "approvedRecovery": round(trip_expected, 2),
+        "recoveredAmount": round(trip_recovered, 2),
+        "remainingRecovery": round(trip_remaining, 2),
+        "unrecoveredTripShortfall": round(trip_shortfall, 2),
+        "history": trip_history,
+    }
+
     withdrawals = await withdrawal_repository.get_by_user_id(user_id, limit=20)
     withdrawal_list = []
     for w in withdrawals:
@@ -409,6 +486,15 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
             "availableBalance": available_balance,
             "totalWithdrawn": total_withdrawn,
             "outstandingPickupCommission": outstanding_pickup_commission,
+            "farmCollectionTransport": {
+                "tripBased": trip_collection_summary,
+                "totalRecorded": collection_total,
+                "deductedFromSettlements": collection_deducted,
+                "approvedPendingDeduction": collection_remaining,
+                "awaitingAdminApproval": collection_pending,
+                "paidDirectlyByFarmer": collection_direct_paid,
+                "history": collection_history,
+            },
             "recentTransactions": recent,
             "withdrawals": withdrawal_list,
         }

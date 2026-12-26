@@ -69,7 +69,6 @@ export default function OrderDetailPage() {
     })),
     subtotal: Number(raw.subtotal || 0),
     delivery: Number(raw.deliveryCharge || 0),
-    platformFee: Number(raw.platformFee || 0),
     discount: Number(raw.discount || 0),
     total: Number(raw.totalAmount || 0),
     paymentMethod: raw.paymentMethod || "Not specified",
@@ -160,7 +159,6 @@ export default function OrderDetailPage() {
               <div className="ml-auto max-w-sm space-y-2 px-5 py-4 text-sm">
                 <div className="flex justify-between text-slate-600"><span>Subtotal</span><span>{formatPrice(order.subtotal)}</span></div>
                 <div className="flex justify-between text-slate-600"><span>Delivery Charge</span><span>{formatPrice(order.delivery)}</span></div>
-                <div className="flex justify-between text-slate-600"><span>Platform Fee</span><span>{formatPrice(order.platformFee)}</span></div>
                 {order.discount > 0 && <div className="flex justify-between text-emerald-700"><span>Discount</span><span>-{formatPrice(order.discount)}</span></div>}
                 <div className="flex justify-between rounded-lg bg-emerald-50 px-3 py-3 text-base font-extrabold text-slate-950"><span>Total Amount</span><span>{formatPrice(order.total)}</span></div>
               </div>
