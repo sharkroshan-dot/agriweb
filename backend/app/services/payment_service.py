@@ -1294,9 +1294,7 @@ class PaymentService:
         farmer_user_id = str(order.get("farmerId")) if order.get("farmerId") else None
 
         if is_pickup:
-            # Farm pickup. The customer paid only the product value; the platform
-            # keeps its commission (order.platformCommission) and the farmer the
-            # remainder. No delivery partner is involved.
+            # Legacy pickup records remain readable for historical payments.
             commission = round(float(order.get("platformCommission") or 0), 2)
             if commission <= 0:
                 commission = round(amount * settings.PICKUP_COMMISSION_RATE, 2)
@@ -1304,25 +1302,38 @@ class PaymentService:
             delivery_share = 0.0
             platform_share = round(commission, 2)
         else:
-            # Home delivery model: farmer/delivery/platform percentages of the
-            # amount collected.
-            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)  # % to farmer
-            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)  # % to delivery
-            platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)  # remainder to platform
-
-            # Optional delivery-fee split: when the admin has configured
-            # partnerDeliveryEarningRate, the partner's earning is derived from
-            # the actual delivery fee (rate x deliveryCharge) and the platform
-            # keeps the logistics remainder. Opt-in; unchanged by default.
-            if order.get("deliveryPartnerId"):
-                delivery_charge = float(order.get("deliveryCharge") or 0)
-                if delivery_charge > 0:
-                    from app.services.delivery_fee_service import get_partner_earning_rate
-                    rate = await get_partner_earning_rate()
-                    if rate is not None:
-                        partner_earning = round(delivery_charge * rate, 2)
-                        delivery_share = min(partner_earning, max(amount - farmer_share, 0))
-                        platform_share = round(amount - farmer_share - delivery_share, 2)
+            # Home-delivery settlements use explicit money components. The old
+            # COD_FARMER_COMMISSION_RATE / COD_PARTNER_COMMISSION_RATE split is
+            # not a valid representation of the AgriConnect payment model.
+            from app.services.agriconnect_payment_model import calculate_order_payment_allocation
+            funding = order.get("deliveryFunding") or {}
+            customer_delivery = float(
+                funding.get("customerContribution", order.get("deliveryCharge") or 0) or 0
+            )
+            farmer_delivery = float(funding.get("farmerContribution", 0) or 0)
+            farmer_logistics = float(order.get("farmerLogisticsDeduction", 0) or 0)
+            allocation = calculate_order_payment_allocation(
+                product_subtotal=float(order.get("subtotal") or 0),
+                discount=float(order.get("discount") or 0),
+                platform_fee=float(order.get("platformFee") or 0),
+                farmer_commission=float(
+                    order.get("farmerCommissionAmount")
+                    or order.get("platformCommission")
+                    or 0
+                ),
+                customer_delivery_contribution=customer_delivery,
+                farmer_delivery_contribution=farmer_delivery,
+                farmer_logistics_deduction=farmer_logistics,
+            )
+            if abs(float(amount or 0) - allocation["customerTotal"]) > 0.01:
+                logger.error(
+                    "Payment allocation mismatch for order %s: payment %.2f vs expected %.2f",
+                    order.get("orderNumber"), float(amount or 0), allocation["customerTotal"]
+                )
+                return False
+            farmer_share = allocation["farmerNet"]
+            delivery_share = allocation["providerPayout"]
+            platform_share = allocation["platformRevenue"]
         
         splits = [
             {
@@ -1332,12 +1343,13 @@ class PaymentService:
                 "percentage": int(round(farmer_share / amount * 100)) if amount else 0
             }
         ]
-        if delivery_share > 0 and order.get("deliveryPartnerId"):
+        if delivery_share > 0:
             splits.append({
                 "party": "delivery",
-                "partyId": str(order.get("deliveryPartnerId")),
+                "partyId": str(order.get("deliveryPartnerId")) if order.get("deliveryPartnerId") else None,
                 "amount": delivery_share,
-                "percentage": int(settings.COD_PARTNER_COMMISSION_RATE * 100)
+                "percentage": 0,
+                "funding": order.get("deliveryFunding") or {},
             })
         splits.append({
             "party": "platform",
@@ -1413,6 +1425,15 @@ class PaymentService:
         split_data = {
             "paymentId": ObjectId(payment_id),
             "orderId": order["_id"],
+            "allocationModel": "component_based_v1",
+            "financialBreakdown": ({
+                "productSubtotal": float(order.get("subtotal") or 0),
+                "platformFee": float(order.get("platformFee") or 0),
+                "farmerCommission": float(order.get("farmerCommissionAmount") or order.get("platformCommission") or 0),
+                "discount": float(order.get("discount") or 0),
+                "deliveryFunding": order.get("deliveryFunding") or {},
+                "farmerLogisticsDeduction": float(order.get("farmerLogisticsDeduction") or 0),
+            } if not is_pickup else {}),
             "splits": splits,
             "status": "pending",
             "createdAt": datetime.utcnow()
