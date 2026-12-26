@@ -991,10 +991,9 @@ def _finance_safe(row):
 async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
     settlements = MongoDB.get_collection("hub_daily_partner_settlements")
-    expenses = MongoDB.get_collection("hub_transport_expenses")
     hub_filter = {"hubId": ObjectId(hub_id), "deletedAt": None}
     partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
-    expense_rows = await expenses.find(hub_filter).sort("createdAt", -1).to_list(length=300)
+    expense_rows = []
     partner_users = await MongoDB.get_collection("users").find({"role": "delivery", "deletedAt": None}).sort("firstName", 1).to_list(length=500)
     partner_options = [{
         "id": str(user["_id"]),
@@ -1070,60 +1069,9 @@ async def create_hub_daily_delivery_settlement(payload: HubDailyDeliverySettleme
 
 
 @router.post("/hub/me/finance/collection-expenses")
-async def create_hub_collection_transport_expense(payload: HubCollectionTransportExpenseRequest, current_user: dict = Depends(get_current_user)):
-    hub_id = _hub_id(current_user)
-    try:
-        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
-    jobs = MongoDB.get_collection("warehouse_collections")
-    job = await jobs.find_one({
-        "_id": ObjectId(payload.collectionJobId),
-        "warehouseId": {"$in": [ObjectId(hub_id), hub_id]},
-        "status": "arrived_warehouse",
-        "deletedAt": None,
-    })
-    if not job:
-        raise HTTPException(status_code=404, detail="Select a farm collection job that has arrived at this Local Hub")
-    if not job.get("farmerId"):
-        raise HTTPException(status_code=400, detail="This collection job is missing its farmer link. Correct the farmer assignment before recording a farmer-funded collection cost.")
-    if payload.paymentMethod == "upi" and not (payload.upiId or "").strip():
-        raise HTTPException(status_code=400, detail="Enter the transporter UPI ID")
-    if payload.paymentMethod == "bank_transfer" and not all((payload.bankAccountName or "").strip(), (payload.bankAccountNumber or "").strip(), (payload.bankIfsc or "").strip()):
-        raise HTTPException(status_code=400, detail="Enter account holder name, account number and IFSC")
-    collection = MongoDB.get_collection("hub_transport_expenses")
-    existing = await collection.find_one({"collectionJobId": job["_id"], "deletedAt": None})
-    if existing:
-        raise HTTPException(status_code=409, detail="A farm collection transport expense is already recorded for this collection job")
-    now = datetime.utcnow()
-    doc = {
-        "hubId": ObjectId(hub_id),
-        "collectionJobId": job["_id"],
-        "collectionReference": payload.collectionReference,
-        "orderId": job.get("orderId"),
-        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber"),
-        "incomingStockId": job.get("incomingStockId"),
-        "farmerId": job.get("farmerId"),
-        "farmerName": job.get("farmerName"),
-        "productName": job.get("productName"),
-        "quantity": float(job.get("quantity") or 0),
-        "workDate": work_date,
-        "transporterName": payload.transporterName,
-        "amount": round(payload.amount, 2),
-        "farmerDeductionRemaining": round(payload.amount, 2),
-        "farmerDeductionStatus": "pending_approval",
-        "paymentMethod": payload.paymentMethod,
-        "upiId": (payload.upiId or "").strip() or None,
-        "bankAccountName": (payload.bankAccountName or "").strip() or None,
-        "bankAccountNumber": (payload.bankAccountNumber or "").strip() or None,
-        "bankIfsc": (payload.bankIfsc or "").strip().upper() or None,
-        "note": payload.note,
-        "status": "pending",
-        "createdBy": ObjectId(str(current_user["_id"])),
-        "createdAt": now, "updatedAt": now, "deletedAt": None,
-    }
-    result = await collection.insert_one(doc)
-    return {"success": True, "data": {"id": str(result.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport cost linked to its farmer and order. Admin approval is required before the cost is deducted from farmer earnings and paid to the transporter."}
+async def reject_local_hub_collection_expense(current_user: dict = Depends(get_current_user)):
+    _hub_id(current_user)
+    raise HTTPException(status_code=410, detail="Farm collection transport expenses are now managed by the parent Warehouse. Open Warehouse Finance → Farm Collection Transport Expenses.")
 
 
 @router.post("/hub/me/finance/delivery-settlements/{settlement_id}/pay")
