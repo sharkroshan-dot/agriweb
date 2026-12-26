@@ -608,10 +608,9 @@ async def delivery_fee_estimate(
         except Exception:
             origin = None
 
-    # This endpoint returns the customer checkout tariff. Delivery partners
-    # are compensated separately by Local Hub; clients cannot select the
-    # internal partner payout rate as a customer delivery charge.
-    method = "farmer"
+    # Customer checkout uses the published route-based delivery tariff.
+    # The partner daily shift payment is a separate Local Hub settlement.
+    method = "partner"
 
     # Identify whether the selected source warehouse and customer are in
     # different districts. The customer tariff is based on product subtotal.
