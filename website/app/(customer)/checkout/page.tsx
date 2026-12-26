@@ -98,6 +98,8 @@ export default function CheckoutPage() {
     () => items.reduce((sum, i) => sum + (i.originalPrice || i.price) * i.quantity, 0),
     [items]
   );
+  const minimumOrderAmount = 75;
+  const minimumOrderShortfall = Math.max(0, minimumOrderAmount - displayTotal);
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>("");
   const [paymentMethod, setPaymentMethod] = useState("upi");
@@ -633,6 +635,10 @@ export default function CheckoutPage() {
 
 
   const handlePlaceOrder = async () => {
+    if (displayTotal < minimumOrderAmount) {
+      toast.error(`Minimum product purchase is ₹75. Add ₹${minimumOrderShortfall.toFixed(2)} more to continue.`);
+      return;
+    }
     const addressId = selectedAddressId || defaultAddress?.id;
 
     if (!addressId) {
@@ -1894,7 +1900,7 @@ if (!cartHydrated) {
                     className="mt-4 h-12 w-full bg-emerald-800 text-base font-bold text-white shadow-sm hover:bg-emerald-900"
                     size="lg"
                     onClick={() => handlePlaceOrder()}
-                    disabled={isPlacing || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
+                    disabled={isPlacing || minimumOrderShortfall > 0 || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
                   >
                     {isPlacing ? (
                       <>
