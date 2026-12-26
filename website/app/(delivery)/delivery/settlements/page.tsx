@@ -55,7 +55,7 @@ export default function DeliverySettlementPage() {
 
   const { data: pendingData } = useQuery({
     queryKey: ["deliveryPendingSettlements"],
-    queryFn: () => api.get("/delivery/me/cash-settlements", { params: { status: "pending_remit", limit: 100 } }),
+    queryFn: () => api.get("/delivery/me/cash-settlements", { params: { limit: 100 } }),
     enabled: Boolean(accessToken),
   });
 
@@ -69,7 +69,7 @@ export default function DeliverySettlementPage() {
   const today = d.today || {};
   const todaySettlements: any[] = d.todaySettlements || [];
   const account = d.collectionAccount || {};
-  const pending: any[] = pendingData?.data?.settlements || [];
+  const pending: any[] = (pendingData?.data?.settlements || []).filter((s: any) => ["pending_remit", "rejected"].includes(String(s.status || "").toLowerCase()));
   const history: any[] = historyData?.data?.settlements || [];
 
   const pendingTotal = pending.reduce((s: number, x: any) => s + (Number(x.amount) || 0), 0);
