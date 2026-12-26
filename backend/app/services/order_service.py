@@ -662,12 +662,38 @@ class OrderService:
                 method=delivery_method,
                 order_amount=subtotal,
             )
-            # The combined delivery charge must contain at least ₹1/kg for
-            # AgriConnect. If the distance quote is lower, apply the per-kg
-            # minimum rather than silently omitting the agreed contribution.
-            delivery_charge = round(max(float(quote["fee"] or 0), weight_kg), 2)
+            # Compare the selected source warehouse district with the customer district.
+            source_district = (warehouse_selection or {}).get("district") or ""
+            destination_district = (
+                (delivery_address or {}).get("district")
+                or (delivery_address or {}).get("deliveryDistrict")
+                or (delivery_address or {}).get("city")
+                or ""
+            )
+            def _district_key(value):
+                key = re.sub(r"\\s+district$", "", str(value or "").strip().lower())
+                key = re.sub(r"[^a-z0-9]", "", key)
+                aliases = {"trichy": "tiruchirappalli", "trichirapalli": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}
+                return aliases.get(key, key)
+            route_type = "SAME_DISTRICT"
+            if source_district and destination_district and _district_key(source_district) != _district_key(destination_district):
+                route_type = "INTER_DISTRICT_WAREHOUSE_TRANSFER"
+            tariff = None
+            if route_type == "INTER_DISTRICT_WAREHOUSE_TRANSFER":
+                from app.services.delivery_fee_service import get_interdistrict_delivery_tariff
+                tariff = get_interdistrict_delivery_tariff(subtotal)
+                if not tariff["allowed"]:
+                    raise OrderCreationError("Inter-district warehouse transfer requires a minimum product order of ₹100. Add more products to continue.")
+                delivery_charge = round(float(tariff["fee"]), 2)
+            else:
+                delivery_charge = round(max(float(quote["fee"] or 0), weight_kg), 2)
             delivery_details = {
                 "method": quote["method"],
+                "routeType": route_type,
+                "sourceDistrict": source_district or None,
+                "destinationDistrict": destination_district or None,
+                "minimumOrderValue": 100.0 if tariff else None,
+                "deliverySlab": tariff["slab"] if tariff else None,
                 "distanceKm": quote["distanceKm"],
                 "weightKg": quote["weightKg"],
                 "baseFee": quote["baseFee"],
