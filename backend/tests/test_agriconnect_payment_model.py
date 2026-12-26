@@ -38,3 +38,16 @@ def test_provider_trip_payout_has_only_base_fuel_and_weight_handling():
         "approvedRouteKm": 100.0,
         "mileageKmPerLitre": 40.0,
     }
+
+
+def test_platform_fee_ignores_non_weight_units():
+    assert calculate_customer_platform_fee([
+        {"quantity": 2, "unit": "kg"},
+        {"quantity": 3, "unit": "piece"},
+        {"quantity": 1, "unit": "packet"},
+        {"quantity": 0.5, "unit": "kilogram"},
+    ]) == 2.5
+
+
+def test_platform_fee_keeps_legacy_missing_unit_as_kg():
+    assert calculate_customer_platform_fee([{"quantity": 2}]) == 2.0
