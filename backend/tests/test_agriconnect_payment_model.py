@@ -65,10 +65,12 @@ def test_order_allocation_uses_components_not_percentages():
         customer_delivery_contribution=120,
         farmer_delivery_contribution=30,
         farmer_logistics_deduction=100,
+        upstream_logistics_payout=100,
     )
     assert result["customerTotal"] == 630.0
     assert result["farmerNet"] == 345.0
     assert result["providerPayout"] == 150.0
+    assert result["upstreamLogisticsPayout"] == 100.0
     assert result["platformRevenue"] == 35.0
     assert result["allocatedTotal"] == 630.0
 
