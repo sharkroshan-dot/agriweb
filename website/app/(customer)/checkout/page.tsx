@@ -100,7 +100,11 @@ export default function CheckoutPage() {
   );
   // Initial checkout estimate uses the configured default 5% customer share.
   // The backend catalog calculation remains authoritative at order creation.
-  const displayTotal = useMemo(() => displayBaseTotal * 1.05, [displayBaseTotal]);
+  const [customerCommissionRate, setCustomerCommissionRate] = useState(0.05);
+  const displayTotal = useMemo(
+    () => displayBaseTotal * (1 + customerCommissionRate),
+    [displayBaseTotal, customerCommissionRate]
+  );
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>("");
   const [paymentMethod, setPaymentMethod] = useState("upi");
@@ -336,7 +340,12 @@ export default function CheckoutPage() {
         if (cancelled) return;
         const body = res?.data || res;
         const quote = body?.data || body;
-        if (quote && typeof quote.fee === "number") setDeliveryQuote(quote);
+        if (quote && typeof quote.fee === "number") {
+          setDeliveryQuote(quote);
+          if (Number.isFinite(Number(quote.customerCommissionRate))) {
+            setCustomerCommissionRate(Number(quote.customerCommissionRate));
+          }
+        }
         else setDeliveryQuote(null);
       })
       .catch(() => {
@@ -1765,11 +1774,11 @@ if (!cartHydrated) {
                     </div>
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <span>{formatPrice((item.originalPrice || item.price) * 1.05)} / unit</span>
+                        <span>{formatPrice((item.originalPrice || item.price) * (1 + customerCommissionRate))} / unit</span>
                         <span className="text-slate-300">|</span>
                         <span>Qty: {item.quantity}</span>
                       </div>
-                      <span className="text-base font-bold text-emerald-700">{formatPrice((item.originalPrice || item.price) * 1.05 * item.quantity)}</span>
+                      <span className="text-base font-bold text-emerald-700">{formatPrice((item.originalPrice || item.price) * (1 + customerCommissionRate) * item.quantity)}</span>
                     </div>
                   </div>
                 </div>
