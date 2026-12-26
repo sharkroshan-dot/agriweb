@@ -1765,11 +1765,11 @@ if (!cartHydrated) {
                     </div>
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <span>{formatPrice(item.originalPrice || item.price)} / unit</span>
+                        <span>{formatPrice((item.originalPrice || item.price) * 1.05)} / unit</span>
                         <span className="text-slate-300">|</span>
                         <span>Qty: {item.quantity}</span>
                       </div>
-                      <span className="text-base font-bold text-emerald-700">{formatPrice((item.originalPrice || item.price) * item.quantity)}</span>
+                      <span className="text-base font-bold text-emerald-700">{formatPrice((item.originalPrice || item.price) * 1.05 * item.quantity)}</span>
                     </div>
                   </div>
                 </div>
