@@ -185,15 +185,13 @@ class DeliveryFeeService:
                 index = 0 if amount < 200 else 1 if amount < 500 else 2 if amount < 1000 else 3
                 fee = slabs[index]
                 band = "inter_district_subtotal" if route_type == "inter_district" else "same_district_subtotal"
-            customer_platform_contribution = round(max(0.0, weight_kg), 2) if method in ("farmer", "partner") else 0.0
-            combined_fee = fee + customer_platform_contribution
             return {
                 "method": method, "distanceKm": round(distance_km or 0.0, 2),
                 "weightKg": round(max(0.0, weight_kg), 2),
                 "baseFee": round(fee, 2), "distanceFee": 0.0,
-                "weightFee": round(customer_platform_contribution, 2),
-                "minimumApplied": False, "fee": round(combined_fee, 2),
-                "customerPlatformContribution": round(customer_platform_contribution, 2),
+                "weightFee": 0.0,
+                "minimumApplied": False, "fee": round(fee, 2),
+                "customerPlatformContribution": 0.0,
                 "freeDelivery": False, "subsidy": 0.0,
                 "distanceAvailable": distance_available,
                 "routeType": route_type, "pricingBand": band,
@@ -243,16 +241,14 @@ class DeliveryFeeService:
             free_max_km = _number(rules.get("freeDeliveryMaxDistanceKm"), 5.0)
             if free_min > 0 and order_amount is not None and float(order_amount) >= free_min and (distance_km is None or distance_km <= free_max_km):
                 free_delivery, subsidy, total, minimum_applied = True, round(total, 2), 0.0, False
-        # ₹1 per kg is collected from the customer as part of the delivery
-        # amount; it is not a separate checkout platform-fee line.
-        customer_platform_contribution = round(max(0.0, weight_kg), 2) if method in ("farmer", "partner") else 0.0
-        total += customer_platform_contribution
+        # Customer contribution is already included in the product unit price.
+        # Keep this service strictly responsible for delivery charges.
         return {
             "method": method, "distanceKm": round(distance_km or 0.0, 2),
             "weightKg": round(max(0.0, weight_kg), 2),
             "baseFee": round(base_fee, 2), "distanceFee": round(distance_fee, 2),
-            "weightFee": round(weight_fee + customer_platform_contribution, 2), "minimumApplied": minimum_applied,
-            "fee": round(total, 2), "customerPlatformContribution": round(customer_platform_contribution, 2),
+            "weightFee": round(weight_fee, 2), "minimumApplied": minimum_applied,
+            "fee": round(total, 2), "customerPlatformContribution": 0.0,
             "freeDelivery": free_delivery,
             "subsidy": round(subsidy, 2), "distanceAvailable": distance_available,
         }
