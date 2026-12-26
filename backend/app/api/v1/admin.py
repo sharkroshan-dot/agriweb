@@ -671,6 +671,8 @@ async def admin_update_collection_transport_expense(
         raise HTTPException(status_code=404, detail="Farm collection transport expense not found")
     if row.get("status") == "paid":
         raise HTTPException(status_code=409, detail="This expense is already marked as paid")
+    if status == "rejected" and float(row.get("farmerDeductedAmount") or 0) > 0:
+        raise HTTPException(status_code=409, detail="A collection expense cannot be rejected after any part has already been deducted from farmer earnings")
     if status == "paid" and row.get("status") != "approved":
         raise HTTPException(status_code=409, detail="Approve the expense before recording transporter payment")
     now = datetime.utcnow()
