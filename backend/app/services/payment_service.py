@@ -1313,13 +1313,13 @@ class PaymentService:
             # Order lines store farmer profile IDs. Wallets and settlement
             # accounts belong to the linked login user, so resolve each profile
             # before constructing payment splits.
-            from app.services.farmer_service import FarmerService
+            from app.repositories.farmer_repository import farmer_repository
             resolved_farmer_allocations = []
             for allocation in farmer_allocations:
                 allocation = dict(allocation)
                 profile_id = str(allocation.get("farmerId") or "")
                 if profile_id and ObjectId.is_valid(profile_id):
-                    profile = await FarmerService.get_farmer_profile(profile_id)
+                    profile = await farmer_repository.get_by_id(profile_id)
                     login_user_id = str((profile or {}).get("userId") or (profile or {}).get("user_id") or "")
                     if login_user_id and ObjectId.is_valid(login_user_id):
                         allocation["farmerProfileId"] = profile_id
