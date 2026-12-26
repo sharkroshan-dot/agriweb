@@ -1361,8 +1361,9 @@ if (!cartHydrated) {
               ) : null}
 
               {deliveryQuote && (
-                (deliveryQuote.pricingBand === "nearby_0_5_km" || deliveryQuote.pricingBand === "nearby_5_15_km" ||
-                  (deliveryQuote.routeType === "same_district" && deliveryQuote.distanceKm <= 15)) ? (
+                (deliveryQuote.routeType === "same_district" &&
+                  (deliveryQuote.pricingBand === "nearby_0_5_km" || deliveryQuote.pricingBand === "nearby_5_15_km" ||
+                    (deliveryQuote.distanceAvailable === true && deliveryQuote.distanceKm <= 15))) ? (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
                     <p className="text-sm font-semibold text-emerald-900">Minimum order value: ₹75</p>
                   </div>
@@ -1858,10 +1859,6 @@ if (!cartHydrated) {
                   <span>Product total</span>
                   <span>{formatPrice(displayTotal)}</span>
                 </div>
-                <div className="flex justify-between text-xs text-slate-500">
-                  <span>Minimum order value</span>
-                  <span className="font-semibold text-slate-700">₹75</span>
-                </div>
                 {couponDiscount > 0 && (
                   <div className="flex justify-between text-sm text-emerald-600">
                     <span>Coupon discount</span>
@@ -1874,8 +1871,9 @@ if (!cartHydrated) {
                     <span>−{formatPrice(agriPointsDiscount)}</span>
                   </div>
                 )}
-                {!((deliveryQuote?.pricingBand === "nearby_0_5_km" || deliveryQuote?.pricingBand === "nearby_5_15_km" ||
-                  (deliveryQuote?.routeType === "same_district" && Number(deliveryQuote?.distanceKm) <= 15))) && (
+                {!((deliveryQuote?.routeType === "same_district" &&
+                  (deliveryQuote?.pricingBand === "nearby_0_5_km" || deliveryQuote?.pricingBand === "nearby_5_15_km" ||
+                    (deliveryQuote?.distanceAvailable === true && Number(deliveryQuote?.distanceKm) <= 15)))) && (
                   <div className="flex justify-between text-sm">
                     <span>Delivery</span>
                     <span className="text-muted-foreground">
