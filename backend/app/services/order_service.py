@@ -683,7 +683,26 @@ class OrderService:
                 method=delivery_method,
                 order_amount=subtotal,
             )
-            delivery_charge = quote["fee"]
+            if not quote.get("distanceAvailable") or quote.get("distanceKm") is None:
+                raise OrderCreationError(
+                    "Delivery route distance could not be verified. Please check the farm and delivery addresses before placing this order."
+                )
+            delivery_charge = round(float(quote["fee"]), 2)
+            # No farmer logistics deduction is made without an explicit farmer
+            # agreement. Until route consolidation is connected, the verified
+            # delivery estimate is fully customer-funded, so the platform never
+            # silently subsidises an order.
+            delivery_funding = {
+                "status": "funded",
+                "deliveryCostEstimate": delivery_charge,
+                "customerContribution": delivery_charge,
+                "farmerContribution": 0.0,
+                "farmerContributionAgreed": False,
+                "platformSubsidy": 0.0,
+                "fundingGap": 0.0,
+                "routeOptimized": False,
+                "fundingPolicy": "customer_funds_verified_estimate_until_optimized_route",
+            }
             delivery_details = {
                 "method": quote["method"],
                 "distanceKm": quote["distanceKm"],
@@ -797,7 +816,8 @@ class OrderService:
             },
             "farmerAgreedLogisticsContribution": 0.0,
             "farmerLogisticsContributionAgreed": False,
-            "deliveryFundingStatus": "awaiting_route_optimization",
+            "deliveryFundingStatus": "funded",
+            "deliveryFunding": delivery_funding,
             "deliveryCharge": delivery_charge,
             "platformFee": 0.0,
             "platformCommission": round(customer_commission_total + farmer_commission_total, 2),
