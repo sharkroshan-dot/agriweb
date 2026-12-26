@@ -218,6 +218,14 @@ async def complete_collection_trip(trip_id: str, payload: CompleteTripInput, cur
     return {"success": True, "data": {"tripId": trip_id, "estimatedCost": row.get("estimatedCost"), "calculatedActualCost": calculated, "actualCost": actual_cost, "varianceAmount": round(actual_cost - float(row.get("estimatedCost") or 0), 2), "farmerAllocations": farmer_allocations}, "message": "Actual trip details submitted for Admin reconciliation"}
 
 
+@router.get("/admin/finance/collection-trips")
+async def admin_collection_trips(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    rows = await MongoDB.get_collection("farm_collection_trips").find({"deletedAt": None}).sort("createdAt", -1).to_list(length=500)
+    return {"success": True, "data": {"trips": [_safe(row) for row in rows]}}
+
+
 @router.get("/admin/finance/collection-trip-rates")
 async def admin_collection_trip_rates(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "admin":
