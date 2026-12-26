@@ -46,6 +46,7 @@ from app.repositories.delivery_job_repository import (
     JOB_NO_PARTNER_FOUND,
 )
 from app.services.farmer_settings_service import farmer_settings_service
+from app.services.settlement_service import SettlementService
 from app.services.logistics_routing_service import apply_partner_route, is_packed_farmer_order
 from app.services.delivery_priority_service import calculate_order_delivery_priority
 from app.ai.models.route_optimization import route_optimization_model
@@ -339,6 +340,7 @@ async def get_my_dashboard(
 
 @router.get("/me/earnings")
 async def get_my_earnings(current_user: dict = Depends(get_current_user)):
+    """Return farmer earnings from settlement records, with legacy wallet fallback."""
     _ensure_farmer(current_user)
     user_id = str(current_user["_id"])
 
@@ -349,35 +351,65 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
     week_start = today - timedelta(days=today.weekday())
     month_start = today.replace(day=1, microsecond=0)
 
+    # Settlement records are the authoritative source for order earnings.
+    # Wallet transactions represent wallet movements and must not be mistaken
+    # for the farmer's full sales earnings.
+    settlements = await SettlementService.list_for_user(user_id)
+    eligible = [
+        row for row in settlements
+        if str(row.get("status") or "").lower() not in ("failed", "reversed", "cancelled")
+    ]
+
+    total_earnings = round(sum(float(row.get("amount") or 0) for row in eligible), 2)
+    pending_statuses = ("pending", "approved", "processing")
+    pending_earnings = round(
+        sum(float(row.get("amount") or 0) for row in eligible
+            if str(row.get("status") or "").lower() in pending_statuses),
+        2,
+    )
+    paid_earnings = round(
+        sum(float(row.get("amount") or 0) for row in eligible
+            if str(row.get("status") or "").lower() == "paid"),
+        2,
+    )
+
+    # Keep the wallet transaction history visible as a separate cash/wallet
+    # activity list; do not use it as the source of total sales earnings.
     transactions = await wallet_transaction_repository.get_by_user_id(user_id, limit=100)
-    total_earnings = 0.0
+    recent = []
+    for txn in transactions[:20]:
+        recent.append({
+            "id": str(txn.get("_id")) if txn.get("_id") else None,
+            "amount": round(float(txn.get("amount", 0) or 0), 2),
+            "type": txn.get("type"),
+            "description": txn.get("description"),
+            "createdAt": txn.get("createdAt"),
+        })
+
+    # Period earnings are based on dated settlement records.
     today_earnings = 0.0
     week_earnings = 0.0
     month_earnings = 0.0
-    recent = []
+    for row in eligible:
+        created_at = row.get("paidAt") or row.get("approvedAt") or row.get("createdAt")
+        if not created_at:
+            continue
+        if created_at >= today:
+            today_earnings += float(row.get("amount") or 0)
+        if created_at >= week_start:
+            week_earnings += float(row.get("amount") or 0)
+        if created_at >= month_start:
+            month_earnings += float(row.get("amount") or 0)
 
-    for txn in transactions:
-        amt = float(txn.get("amount", 0))
-        created_at = txn.get("createdAt")
-        if txn.get("type") == "credit":
-            total_earnings += amt
-            if created_at:
-                if created_at >= today:
-                    today_earnings += amt
-                if created_at >= week_start:
-                    week_earnings += amt
-                if created_at >= month_start:
-                    month_earnings += amt
-        recent.append({
-            "amount": round(amt, 2),
-            "type": txn.get("type"),
-            "description": txn.get("description"),
-            "createdAt": created_at,
-        })
-        if len(recent) >= 20:
-            break
+    # Legacy installations may have wallet earnings but no settlement rows yet.
+    if not settlements:
+        total_earnings = round(sum(
+            float(txn.get("amount", 0) or 0)
+            for txn in transactions if txn.get("type") == "credit"
+        ), 2)
+        pending_earnings = round(await payment_split_repository.get_farmer_pending(user_id), 2)
+        paid_earnings = total_earnings
 
-    pending_earnings = round(await payment_split_repository.get_farmer_pending(user_id), 2)
     total_withdrawn = round(await withdrawal_repository.get_pending_total(user_id), 2)
 
     from app.repositories.pickup_commission_repository import pickup_commission_repository
@@ -401,7 +433,8 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
     return {
         "success": True,
         "data": {
-            "totalEarnings": round(total_earnings, 2),
+            "totalEarnings": total_earnings,
+            "paidEarnings": paid_earnings,
             "todayEarnings": round(today_earnings, 2),
             "weekEarnings": round(week_earnings, 2),
             "monthEarnings": round(month_earnings, 2),
@@ -413,7 +446,6 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
             "withdrawals": withdrawal_list,
         }
     }
-
 
 @router.get("/me/orders")
 async def get_my_orders(
