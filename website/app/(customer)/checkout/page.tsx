@@ -1365,37 +1365,44 @@ if (!cartHydrated) {
                 <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹75 to place an order.</p>
               </div>
 
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-                  <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
-                    <h3 className="text-sm font-bold text-slate-900">Same-district delivery charges</h3>
-                    <p className="mt-1 text-xs text-slate-500">Warehouse / Local Hub delivery</p>
-                  </div>
-                  <div className="p-4">
-                    <div className="grid grid-cols-[1fr_auto] gap-y-3 text-sm">
-                      <span className="text-slate-600">₹75–₹199</span><span className="font-semibold text-slate-900">₹35</span>
-                      <span className="text-slate-600">₹200–₹499</span><span className="font-semibold text-slate-900">₹30</span>
-                      <span className="text-slate-600">₹500–₹999</span><span className="font-semibold text-slate-900">₹25</span>
-                      <span className="text-slate-600">₹1,000 and above</span><span className="font-semibold text-slate-900">₹20</span>
-                    </div>
-                  </div>
-                </div>
+              {deliveryQuote && (() => {
+                const isNearby =
+                  deliveryQuote.routeType === "same_district" &&
+                  (deliveryQuote.pricingBand === "nearby_0_5_km" ||
+                    deliveryQuote.pricingBand === "nearby_5_15_km" ||
+                    (deliveryQuote.distanceAvailable === true && deliveryQuote.distanceKm <= 15));
+                const isInterDistrict = deliveryQuote.routeType === "inter_district";
+                if (isNearby) return null;
 
-                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-                  <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
-                    <h3 className="text-sm font-bold text-slate-900">Inter-district delivery charges</h3>
-                    <p className="mt-1 text-xs text-slate-500">Warehouse transfer delivery</p>
-                  </div>
-                  <div className="p-4">
-                    <div className="grid grid-cols-[1fr_auto] gap-y-3 text-sm">
-                      <span className="text-slate-600">₹75–₹199</span><span className="font-semibold text-slate-900">₹40</span>
-                      <span className="text-slate-600">₹200–₹499</span><span className="font-semibold text-slate-900">₹35</span>
-                      <span className="text-slate-600">₹500–₹999</span><span className="font-semibold text-slate-900">₹30</span>
-                      <span className="text-slate-600">₹1,000 and above</span><span className="font-semibold text-slate-900">₹25</span>
+                const title = isInterDistrict
+                  ? "Inter-district delivery charges"
+                  : "Same-district delivery charges";
+                const subtitle = isInterDistrict
+                  ? "Warehouse transfer delivery"
+                  : "Warehouse / Local Hub delivery";
+                const rows = isInterDistrict
+                  ? [["₹75–₹199", "₹40"], ["₹200–₹499", "₹35"], ["₹500–₹999", "₹30"], ["₹1,000 and above", "₹25"]]
+                  : [["₹75–₹199", "₹35"], ["₹200–₹499", "₹30"], ["₹500–₹999", "₹25"], ["₹1,000 and above", "₹20"]];
+
+                return (
+                  <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                      <h3 className="text-sm font-bold text-slate-900">{title}</h3>
+                      <p className="mt-1 text-xs text-slate-500">{subtitle}</p>
+                    </div>
+                    <div className="p-4">
+                      <div className="grid grid-cols-[1fr_auto] gap-y-3 text-sm">
+                        {rows.map(([range, charge]) => (
+                          <React.Fragment key={range}>
+                            <span className="text-slate-600">{range}</span>
+                            <span className="font-semibold text-slate-900">{charge}</span>
+                          </React.Fragment>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
+                );
+              })()}
             </CardContent>
           </Card>
 
