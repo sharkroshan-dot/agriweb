@@ -683,7 +683,7 @@ async def admin_update_collection_transport_expense(
         {"_id": row["_id"], "status": row.get("status")},
         {"$set": {
             "status": status,
-            "farmerDeductionStatus": ("not_applicable" if row.get("costOwner") == "warehouse" or row.get("warehouseId") else ("approved" if status == "approved" else ("rejected" if status == "rejected" else row.get("farmerDeductionStatus", "approved")))),
+            "farmerDeductionStatus": ("not_applicable" if row.get("costOwner") == "warehouse" else ("approved" if status == "approved" else ("rejected" if status == "rejected" else row.get("farmerDeductionStatus", "approved")))),
             "paymentReference": (paymentReference or "").strip() or None,
             "adminNote": note,
             "reviewedBy": ObjectId(str(current_user["_id"])),
