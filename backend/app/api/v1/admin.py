@@ -699,7 +699,7 @@ async def admin_update_collection_transport_expense(
             direction="debit",
             entry_type="farm_collection_transport_payout",
             reference=f"hub_transport_expense:{expense_id}",
-            metadata={"hubId": str(row.get("hubId")), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip()},
+            metadata={"warehouseId": str(row.get("warehouseId") or ""), "hubId": str(row.get("hubId") or ""), "expenseId": expense_id, "paymentReference": (paymentReference or "").strip(), "costOwner": row.get("costOwner") or "legacy"},
         )
     elif status == "rejected":
         await collection.update_one({"_id": row["_id"]}, {"$set": {"farmerDeductionStatus": "rejected", "farmerDeductionRemaining": 0.0, "updatedAt": now}})
