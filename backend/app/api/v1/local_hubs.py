@@ -968,6 +968,8 @@ class WarehouseCollectionTransportExpenseRequest(BaseModel):
     amount: float = Field(..., gt=0, le=100000)
     paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
     paymentReference: Optional[str] = Field(None, max_length=120)
+    farmerPaidDirectly: bool = False
+    farmerPaymentReference: Optional[str] = Field(None, max_length=120)
     note: Optional[str] = Field(None, max_length=500)
 
 
@@ -1048,7 +1050,8 @@ async def warehouse_collection_expense_summary(current_user: dict = Depends(get_
         "totals": {
             "recorded": round(sum(float(row.get("amount") or 0) for row in expenses), 2),
             "pending": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") in ("pending", "approved", "processing")), 2),
-            "paid": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") == "paid"), 2),
+            "paid": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") in ("paid", "paid_directly")), 2),
+            "paidDirectlyByFarmers": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") == "paid_directly"), 2),
         },
     }}
 
@@ -1102,19 +1105,22 @@ async def create_warehouse_collection_transport_expense(payload: WarehouseCollec
         "paymentMethod": payload.paymentMethod,
         "preferredPaymentMethod": payload.paymentMethod,
         "warehouseReference": (payload.paymentReference or "").strip() or None,
+        "farmerPaidDirectly": bool(payload.farmerPaidDirectly),
+        "farmerPaymentReference": (payload.farmerPaymentReference or "").strip() or None,
+        "farmerPaidAt": now if payload.farmerPaidDirectly else None,
         "note": payload.note,
         "costOwner": "farmer",
-        "farmerDeductionStatus": "pending_approval",
-        "farmerDeductionRemaining": amount,
+        "farmerDeductionStatus": "settled_directly" if payload.farmerPaidDirectly else "pending_approval",
+        "farmerDeductionRemaining": 0.0 if payload.farmerPaidDirectly else amount,
         "farmerDeductedAmount": 0.0,
-        "status": "pending",
+        "status": "paid_directly" if payload.farmerPaidDirectly else "pending",
         "createdBy": ObjectId(str(current_user["_id"])),
         "createdAt": now,
         "updatedAt": now,
         "deletedAt": None,
     }
     result = await expenses.insert_one(doc)
-    return {"success": True, "data": {"id": str(result.inserted_id), "amount": amount, "status": "pending", "farmerDeductionStatus": "pending_approval"}, "message": "Farmer-funded collection transport cost recorded. Admin approval is required before it is deducted from the farmer's next settlement; Local Hub will pay the verified transporter."}
+    return {"success": True, "data": {"id": str(result.inserted_id), "amount": amount, "status": "paid_directly" if payload.farmerPaidDirectly else "pending", "farmerDeductionStatus": "settled_directly" if payload.farmerPaidDirectly else "pending_approval"}, "message": "Farmer direct payment recorded; no future farmer deduction or Local Hub payout will be made." if payload.farmerPaidDirectly else "Farmer-funded collection transport cost recorded. Admin approval is required before it is deducted from the farmer's next settlement; Local Hub will pay the verified transporter."}
 
 
 @router.get("/hub/me/finance")
