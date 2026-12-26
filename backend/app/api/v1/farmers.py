@@ -385,6 +385,36 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
         await pickup_commission_repository.get_outstanding_total(user_id), 2
     )
 
+    # Show the farmer-funded farm-to-warehouse collection charge separately
+    # from the 5% commission. Direct farmer payments are already settled and
+    # therefore excluded from future deductions.
+    collection_expenses = MongoDB.get_collection("hub_transport_expenses")
+    farmer_expenses = await collection_expenses.find({
+        "farmerId": {"$in": [ObjectId(user_id), user_id]},
+        "costOwner": "farmer",
+        "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=500)
+    collection_total = round(sum(float(x.get("amount") or 0) for x in farmer_expenses), 2)
+    collection_deducted = round(sum(float(x.get("farmerDeductedAmount") or 0) for x in farmer_expenses), 2)
+    collection_remaining = round(sum(float(x.get("farmerDeductionRemaining") or 0) for x in farmer_expenses if x.get("farmerDeductionStatus") in ("approved", "partially_deducted")), 2)
+    collection_pending = round(sum(float(x.get("amount") or 0) for x in farmer_expenses if x.get("farmerDeductionStatus") == "pending_approval"), 2)
+    collection_direct_paid = round(sum(float(x.get("amount") or 0) for x in farmer_expenses if x.get("farmerDeductionStatus") == "settled_directly" or x.get("status") == "paid_directly"), 2)
+    collection_history = [{
+        "id": str(x["_id"]),
+        "collectionReference": x.get("collectionReference") or x.get("orderNumber") or "Farm collection",
+        "transporterName": x.get("transporterName") or "Collection transporter",
+        "productName": x.get("productName") or "Farm produce",
+        "quantity": round(float(x.get("quantity") or 0), 2),
+        "amount": round(float(x.get("amount") or 0), 2),
+        "deductedAmount": round(float(x.get("farmerDeductedAmount") or 0), 2),
+        "remainingDeduction": round(float(x.get("farmerDeductionRemaining") or 0), 2),
+        "deductionStatus": x.get("farmerDeductionStatus") or "pending_approval",
+        "paymentStatus": x.get("status") or "pending",
+        "farmerPaidDirectly": bool(x.get("farmerPaidDirectly")),
+        "farmerPaymentReference": x.get("farmerPaymentReference"),
+        "createdAt": x.get("createdAt"),
+    } for x in farmer_expenses]
+
     withdrawals = await withdrawal_repository.get_by_user_id(user_id, limit=20)
     withdrawal_list = []
     for w in withdrawals:
@@ -409,6 +439,14 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
             "availableBalance": available_balance,
             "totalWithdrawn": total_withdrawn,
             "outstandingPickupCommission": outstanding_pickup_commission,
+            "farmCollectionTransport": {
+                "totalRecorded": collection_total,
+                "deductedFromSettlements": collection_deducted,
+                "approvedPendingDeduction": collection_remaining,
+                "awaitingAdminApproval": collection_pending,
+                "paidDirectlyByFarmer": collection_direct_paid,
+                "history": collection_history,
+            },
             "recentTransactions": recent,
             "withdrawals": withdrawal_list,
         }
