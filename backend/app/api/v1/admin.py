@@ -607,7 +607,9 @@ async def admin_finance_settlement_overview(current_user: dict = Depends(require
     partner_payable = round(sum(float(row.get("totalPayable") or 0) for row in partner_rows), 2)
     partner_paid = round(sum(float(row.get("totalPayable") or 0) for row in partner_rows if row.get("status") == "paid"), 2)
     collection_total = round(sum(float(row.get("amount") or 0) for row in collection_rows), 2)
-    collection_paid = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid"), 2)
+    collection_paid_by_hub = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid"), 2)
+    collection_paid_by_farmer = round(sum(float(row.get("amount") or 0) for row in collection_rows if row.get("status") == "paid_directly" or row.get("farmerDeductionStatus") == "settled_directly"), 2)
+    collection_paid = round(collection_paid_by_hub + collection_paid_by_farmer, 2)
     collection_deduction_approved = round(sum(float(row.get("farmerDeductedAmount") or 0) + float(row.get("farmerDeductionRemaining") or 0) for row in collection_rows if row.get("farmerDeductionStatus") in ("approved", "partially_deducted", "deducted")), 2)
     collection_deduction_applied = round(sum(float(row.get("farmerDeductedAmount") or 0) for row in collection_rows), 2)
     collection_deduction_remaining = round(sum(float(row.get("farmerDeductionRemaining") or 0) for row in collection_rows), 2)
@@ -639,7 +641,9 @@ async def admin_finance_settlement_overview(current_user: dict = Depends(require
         "deliveryPartnerPending": round(partner_payable - partner_paid, 2),
         "farmCollectionTransportRecorded": collection_total,
         "farmCollectionTransportPaid": collection_paid,
-        "farmCollectionTransportPending": round(collection_total - collection_paid, 2),
+        "farmCollectionTransportPaidByLocalHub": collection_paid_by_hub,
+        "farmCollectionTransportPaidDirectlyByFarmer": collection_paid_by_farmer,
+        "farmCollectionTransportPending": round(max(collection_total - collection_paid, 0), 2),
         "farmerCollectionDeductionApproved": collection_deduction_approved,
         "farmerCollectionDeductionApplied": collection_deduction_applied,
         "farmerCollectionDeductionRemaining": collection_deduction_remaining,
