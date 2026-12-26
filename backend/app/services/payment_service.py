@@ -1324,6 +1324,7 @@ class PaymentService:
                 customer_delivery_contribution=customer_delivery,
                 farmer_delivery_contribution=farmer_delivery,
                 farmer_logistics_deduction=farmer_logistics,
+                upstream_logistics_payout=float(order.get("upstreamLogisticsPayout") or 0),
             )
             if abs(float(amount or 0) - allocation["customerTotal"]) > 0.01:
                 logger.error(
@@ -1350,6 +1351,14 @@ class PaymentService:
                 "amount": delivery_share,
                 "percentage": 0,
                 "funding": order.get("deliveryFunding") or {},
+            })
+        upstream_share = round(float((order.get("upstreamLogisticsPayout") or 0) if not is_pickup else 0), 2)
+        if upstream_share > 0:
+            splits.append({
+                "party": "transport",
+                "partyId": str(order.get("transportProviderId")) if order.get("transportProviderId") else None,
+                "amount": upstream_share,
+                "percentage": 0,
             })
         splits.append({
             "party": "platform",
@@ -1384,6 +1393,16 @@ class PaymentService:
                     order_id=str(order["_id"]) if order.get("_id") else None,
                     payment_id=payment_id,
                     reference=f"payment_split:{payment_id}",
+                )
+            elif party == "transport" and split.get("partyId") and float(split.get("amount") or 0) > 0:
+                await ledger_service.record(
+                    amount=split["amount"],
+                    direction="credit",
+                    entry_type="partner_earning",
+                    user_id=str(split["partyId"]),
+                    order_id=str(order["_id"]) if order.get("_id") else None,
+                    payment_id=payment_id,
+                    reference=f"payment_split:{payment_id}:transport",
                 )
             elif party == "platform" and float(split.get("amount") or 0) > 0:
                 await ledger_service.record(
