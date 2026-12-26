@@ -198,6 +198,22 @@ export default function FarmerEarningsPage() {
 
       <PickupCommissionBanner amount={Number(earnings.outstandingPickupCommission ?? 0)} />
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Farm Collection Transportation</CardTitle>
+          <CardDescription>This is separate from your 5% AgriConnect commission. Only Admin-approved costs are deducted from your settlement. If you paid the transporter directly, the amount is marked settled and will not be deducted again.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Total collection cost</p><p className="text-lg font-bold">{formatPrice(earnings.farmCollectionTransport?.totalRecorded ?? 0)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Already deducted</p><p className="text-lg font-bold">{formatPrice(earnings.farmCollectionTransport?.deductedFromSettlements ?? 0)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Approved, pending deduction</p><p className="text-lg font-bold">{formatPrice(earnings.farmCollectionTransport?.approvedPendingDeduction ?? 0)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Paid directly by you</p><p className="text-lg font-bold">{formatPrice(earnings.farmCollectionTransport?.paidDirectlyByFarmer ?? 0)}</p></div>
+          </div>
+          {(earnings.farmCollectionTransport?.history ?? []).length === 0 ? <p className="py-4 text-center text-sm text-muted-foreground">No farm collection transport costs recorded.</p> : <div className="divide-y">{earnings.farmCollectionTransport.history.map((x: any) => <div key={x.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="text-sm font-semibold">{x.transporterName} · {x.collectionReference}</p><p className="text-xs text-muted-foreground">{x.productName} · {x.quantity} kg · {x.deductionStatus.replaceAll("_", " ")}</p>{x.farmerPaidDirectly && <p className="text-xs text-emerald-700">Paid directly by you · Ref {x.farmerPaymentReference || "recorded"}</p>}</div><div className="text-right"><p className="font-semibold">{formatPrice(x.amount)}</p><p className="text-xs text-muted-foreground">Deducted {formatPrice(x.deductedAmount)} · Remaining {formatPrice(x.remainingDeduction)}</p></div></div>)}</div>}
+        </CardContent>
+      </Card>
+
       <div className="grid gap-4 md:grid-cols-3">
         {PERIOD_CARDS.map(({ key, label }) => (
           <Card key={key}>
