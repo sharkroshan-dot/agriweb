@@ -765,3 +765,110 @@ async def change_local_hub_password(payload: HubPasswordChange, current_user: di
     now = datetime.utcnow()
     await users.update_one({"_id": ObjectId(str(current_user["_id"]))}, {"$set": {"passwordHash": Security.get_password_hash(payload.newPassword), "mustChangePassword": False, "passwordChangedAt": now, "updatedAt": now}})
     return {"success": True, "message": "Password changed successfully"}
+
+
+# ---------------------------------------------------------------------------
+# Local Hub finance: daily partner and farm-collection settlements
+# ---------------------------------------------------------------------------
+class HubDailyDeliverySettlementRequest(BaseModel):
+    partnerUserId: str = Field(..., min_length=1)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    completedDeliveries: int = Field(default=0, ge=0, le=500)
+    shiftPayment: float = Field(default=1000, ge=0, le=100000)
+    approvedFuel: float = Field(default=0, ge=0, le=50000)
+    approvedOtherExpenses: float = Field(default=0, ge=0, le=50000)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class HubCollectionTransportExpenseRequest(BaseModel):
+    collectionReference: str = Field(..., min_length=1, max_length=120)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    transporterName: str = Field(..., min_length=2, max_length=120)
+    amount: float = Field(..., gt=0, le=100000)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+def _finance_safe(row):
+    result = dict(row or {})
+    for key, value in list(result.items()):
+        if isinstance(value, ObjectId):
+            result[key] = str(value)
+        elif isinstance(value, datetime):
+            result[key] = value.isoformat()
+    if result.get("_id") is not None:
+        result["id"] = str(result.pop("_id"))
+    return result
+
+
+@router.get("/hub/me/finance")
+async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    settlements = MongoDB.get_collection("hub_daily_partner_settlements")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    hub_filter = {"hubId": ObjectId(hub_id), "deletedAt": None}
+    partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
+    expense_rows = await expenses.find(hub_filter).sort("createdAt", -1).to_list(length=300)
+    total_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows), 2)
+    total_collection = round(sum(float(x.get("amount") or 0) for x in expense_rows), 2)
+    pending_partner = round(sum(float(x.get("totalPayable") or 0) for x in partner_rows if x.get("status") in ("pending", "approved")), 2)
+    return {"success": True, "data": {
+        "hubId": hub_id,
+        "dailyPartnerSettlements": [_finance_safe(x) for x in partner_rows],
+        "collectionTransportExpenses": [_finance_safe(x) for x in expense_rows],
+        "totals": {"partnerPayable": total_partner, "collectionTransport": total_collection, "pendingPartnerPayable": pending_partner},
+        "defaultDailyShiftPayment": 1000,
+    }}
+
+
+@router.post("/hub/me/finance/delivery-settlements")
+async def create_hub_daily_delivery_settlement(payload: HubDailyDeliverySettlementRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(payload.partnerUserId):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner account")
+    partner = await MongoDB.get_collection("users").find_one({"_id": ObjectId(payload.partnerUserId), "role": "delivery", "deletedAt": None})
+    if not partner:
+        raise HTTPException(status_code=404, detail="Delivery partner not found")
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
+    collection = MongoDB.get_collection("hub_daily_partner_settlements")
+    existing = await collection.find_one({"hubId": ObjectId(hub_id), "partnerUserId": ObjectId(payload.partnerUserId), "workDate": work_date, "deletedAt": None})
+    if existing:
+        raise HTTPException(status_code=409, detail="A daily settlement already exists for this partner and date")
+    total = round(float(payload.shiftPayment) + float(payload.approvedFuel) + float(payload.approvedOtherExpenses), 2)
+    now = datetime.utcnow()
+    doc = {
+        "hubId": ObjectId(hub_id), "partnerUserId": ObjectId(payload.partnerUserId),
+        "partnerName": f"{partner.get('firstName') or ''} {partner.get('lastName') or ''}".strip() or partner.get("username") or "Delivery partner",
+        "workDate": work_date, "completedDeliveries": payload.completedDeliveries,
+        "shiftPayment": round(payload.shiftPayment, 2), "approvedFuel": round(payload.approvedFuel, 2),
+        "approvedOtherExpenses": round(payload.approvedOtherExpenses, 2), "totalPayable": total,
+        "status": "pending", "note": payload.note, "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now, "updatedAt": now, "deletedAt": None,
+    }
+    result = await collection.insert_one(doc)
+    return {"success": True, "data": {"id": str(result.inserted_id), "totalPayable": total, "status": "pending"}, "message": "Daily delivery partner settlement recorded for review. This records the payable; it does not itself transfer money."}
+
+
+@router.post("/hub/me/finance/collection-expenses")
+async def create_hub_collection_transport_expense(payload: HubCollectionTransportExpenseRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Work date must use YYYY-MM-DD")
+    collection = MongoDB.get_collection("hub_transport_expenses")
+    existing = await collection.find_one({"hubId": ObjectId(hub_id), "collectionReference": payload.collectionReference, "deletedAt": None})
+    if existing:
+        raise HTTPException(status_code=409, detail="This farm collection transport expense is already recorded")
+    now = datetime.utcnow()
+    doc = {
+        "hubId": ObjectId(hub_id), "collectionReference": payload.collectionReference,
+        "workDate": work_date, "transporterName": payload.transporterName,
+        "amount": round(payload.amount, 2), "note": payload.note,
+        "status": "pending", "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now, "updatedAt": now, "deletedAt": None,
+    }
+    result = await collection.insert_one(doc)
+    return {"success": True, "data": {"id": str(result.inserted_id), "amount": doc["amount"], "status": "pending"}, "message": "Farm collection transport expense recorded for admin reconciliation."}
