@@ -608,9 +608,10 @@ async def delivery_fee_estimate(
         except Exception:
             origin = None
 
-    method = (request.method or "farmer").lower()
-    if method not in ("farmer", "partner", "pickup", "bulk"):
-        method = "farmer"
+    # This endpoint returns the customer checkout tariff. Delivery partners
+    # are compensated separately by Local Hub; clients cannot select the
+    # internal partner payout rate as a customer delivery charge.
+    method = "farmer"
 
     # Identify whether the selected source warehouse and customer are in
     # different districts. The customer tariff is based on product subtotal.
