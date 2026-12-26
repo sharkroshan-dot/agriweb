@@ -79,6 +79,7 @@ def calculate_order_payment_allocation(
     customer_delivery_contribution: float,
     farmer_delivery_contribution: float = 0.0,
     farmer_logistics_deduction: float = 0.0,
+    upstream_logistics_payout: float = 0.0,
 ) -> Dict[str, float]:
     """Allocate the customer payment using explicit financial components.
 
@@ -93,6 +94,7 @@ def calculate_order_payment_allocation(
     customer_delivery = money(customer_delivery_contribution)
     farmer_delivery = money(farmer_delivery_contribution)
     logistics = money(farmer_logistics_deduction)
+    upstream_payout = money(upstream_logistics_payout)
 
     if discount_value > subtotal:
         raise ValueError("Discount cannot exceed product subtotal.")
@@ -103,7 +105,7 @@ def calculate_order_payment_allocation(
     provider_payout = money(customer_delivery + farmer_delivery)
     platform_revenue = money(fee + commission)
     customer_total = money(subtotal - discount_value + fee + customer_delivery)
-    allocated_total = money(farmer_net + provider_payout + platform_revenue)
+    allocated_total = money(farmer_net + provider_payout + upstream_payout + platform_revenue)
     if abs(allocated_total - customer_total) > 0.01:
         raise ValueError("Payment allocation does not reconcile to the customer total.")
 
@@ -116,6 +118,7 @@ def calculate_order_payment_allocation(
         "customerDeliveryContribution": customer_delivery,
         "farmerDeliveryContribution": farmer_delivery,
         "providerPayout": provider_payout,
+        "upstreamLogisticsPayout": upstream_payout,
         "farmerLogisticsDeduction": logistics,
         "discount": discount_value,
         "allocatedTotal": allocated_total,
