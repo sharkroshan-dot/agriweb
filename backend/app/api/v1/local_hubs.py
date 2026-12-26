@@ -961,6 +961,22 @@ class HubDailyDeliverySettlementRequest(BaseModel):
     note: Optional[str] = Field(None, max_length=500)
 
 
+class WarehouseCollectionTransportExpenseRequest(BaseModel):
+    collectionJobId: str = Field(..., min_length=1)
+    transporterName: str = Field(..., min_length=2, max_length=120)
+    workDate: str = Field(..., min_length=10, max_length=10)
+    amount: float = Field(..., gt=0, le=100000)
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    paymentReference: Optional[str] = Field(None, max_length=120)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class HubCollectionTransportPaymentRequest(BaseModel):
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    paymentReference: str = Field(..., min_length=3, max_length=120)
+    note: Optional[str] = Field(None, max_length=500)
+
+
 class HubCollectionTransportExpenseRequest(BaseModel):
     collectionJobId: str = Field(..., min_length=1)
     collectionReference: str = Field(..., min_length=1, max_length=120)
@@ -987,13 +1003,128 @@ def _finance_safe(row):
     return result
 
 
+@router.get("/warehouse/me/finance/collection-expenses")
+async def warehouse_collection_expense_summary(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can record farm collection costs")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found for this manager")
+    warehouse_id = warehouse["_id"]
+    warehouse_refs = [warehouse_id, str(warehouse_id)]
+    jobs = await MongoDB.get_collection("warehouse_collections").find({
+        "warehouseId": {"$in": warehouse_refs},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+        "farmerId": {"$ne": None},
+    }).sort("createdAt", -1).to_list(length=500)
+    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+    expenses = await expense_collection.find({
+        "warehouseId": {"$in": warehouse_refs},
+        "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=500)
+    existing_job_ids = {str(row.get("collectionJobId")) for row in expenses if row.get("collectionJobId")}
+    farmer_ids = list({row.get("farmerId") for row in jobs if row.get("farmerId")})
+    farmer_users = await MongoDB.get_collection("users").find({"_id": {"$in": farmer_ids}}).to_list(length=500) if farmer_ids else []
+    farmer_names = {str(user["_id"]): (f"{user.get('firstName') or ''} {user.get('lastName') or ''}".strip() or user.get("username") or "Farmer") for user in farmer_users}
+    available_jobs = [{
+        "id": str(job["_id"]),
+        "reference": str(job.get("orderNumber") or job.get("collectionReference") or job["_id"]),
+        "farmerId": str(job.get("farmerId") or ""),
+        "farmerName": farmer_names.get(str(job.get("farmerId")), "Farmer"),
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "status": job.get("status"),
+    } for job in jobs if str(job["_id"]) not in existing_job_ids]
+    expense_rows = []
+    for row in expenses:
+        item = _finance_safe(row)
+        item["farmerName"] = farmer_names.get(str(row.get("farmerId")), "Farmer")
+        expense_rows.append(item)
+    return {"success": True, "data": {
+        "warehouseId": str(warehouse_id),
+        "availableCollectionJobs": available_jobs,
+        "expenses": expense_rows,
+        "totals": {
+            "recorded": round(sum(float(row.get("amount") or 0) for row in expenses), 2),
+            "pending": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") in ("pending", "approved", "processing")), 2),
+            "paid": round(sum(float(row.get("amount") or 0) for row in expenses if row.get("status") == "paid"), 2),
+        },
+    }}
+
+
+@router.post("/warehouse/me/finance/collection-expenses")
+async def create_warehouse_collection_transport_expense(payload: WarehouseCollectionTransportExpenseRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a parent warehouse manager can record farm collection costs")
+    if not ObjectId.is_valid(payload.collectionJobId):
+        raise HTTPException(status_code=400, detail="Invalid farm collection job")
+    warehouse = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found for this manager")
+    warehouse_id = warehouse["_id"]
+    job = await MongoDB.get_collection("warehouse_collections").find_one({
+        "_id": ObjectId(payload.collectionJobId),
+        "warehouseId": {"$in": [warehouse_id, str(warehouse_id)]},
+        "status": "arrived_warehouse",
+        "deletedAt": None,
+    })
+    if not job:
+        raise HTTPException(status_code=404, detail="The collection job must be received at this warehouse before its cost can be recorded")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    if await expenses.find_one({"collectionJobId": ObjectId(payload.collectionJobId), "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="A transport expense is already recorded for this collection trip")
+    try:
+        work_date = datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Collection date must use YYYY-MM-DD")
+    farmer_id = job.get("farmerId")
+    if not farmer_id or not ObjectId.is_valid(str(farmer_id)):
+        raise HTTPException(status_code=409, detail="This collection job has no valid farmer account for collection-cost allocation")
+    farmer = await MongoDB.get_collection("users").find_one({"_id": ObjectId(str(farmer_id)), "deletedAt": None})
+    farmer_name = (f"{(farmer or {}).get('firstName') or ''} {(farmer or {}).get('lastName') or ''}".strip() or (farmer or {}).get("username") or "Farmer")
+    amount = round(float(payload.amount), 2)
+    now = datetime.utcnow()
+    doc = {
+        "warehouseId": warehouse_id,
+        "collectionJobId": ObjectId(payload.collectionJobId),
+        "collectionReference": str(job.get("orderNumber") or job.get("collectionReference") or payload.collectionJobId),
+        "orderId": job.get("orderId"),
+        "orderNumber": job.get("orderNumber") or job.get("eventOrderNumber"),
+        "incomingStockId": job.get("incomingStockId"),
+        "farmerId": ObjectId(str(farmer_id)),
+        "farmerName": farmer_name,
+        "productName": job.get("productName") or "Farm produce",
+        "quantity": float(job.get("quantity") or 0),
+        "transporterName": payload.transporterName.strip(),
+        "workDate": work_date,
+        "amount": amount,
+        "paymentMethod": payload.paymentMethod,
+        "preferredPaymentMethod": payload.paymentMethod,
+        "warehouseReference": (payload.paymentReference or "").strip() or None,
+        "note": payload.note,
+        "costOwner": "farmer",
+        "farmerDeductionStatus": "pending_approval",
+        "farmerDeductionRemaining": amount,
+        "farmerDeductedAmount": 0.0,
+        "status": "pending",
+        "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now,
+        "updatedAt": now,
+        "deletedAt": None,
+    }
+    result = await expenses.insert_one(doc)
+    return {"success": True, "data": {"id": str(result.inserted_id), "amount": amount, "status": "pending", "farmerDeductionStatus": "pending_approval"}, "message": "Farmer-funded collection transport cost recorded. Admin approval is required before it is deducted from the farmer's next settlement; Local Hub will pay the verified transporter."}
+
+
 @router.get("/hub/me/finance")
 async def hub_finance_summary(current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
     settlements = MongoDB.get_collection("hub_daily_partner_settlements")
     hub_filter = {"hubId": ObjectId(hub_id), "deletedAt": None}
     partner_rows = await settlements.find(hub_filter).sort("createdAt", -1).to_list(length=300)
-    expense_rows = []
+    expense_collection = MongoDB.get_collection("hub_transport_expenses")
+    expense_rows = await expense_collection.find({"warehouseId": {"$in": warehouse_refs}, "deletedAt": None}).sort("createdAt", -1).to_list(length=300)
     partner_users = await MongoDB.get_collection("users").find({"role": "delivery", "deletedAt": None}).sort("firstName", 1).to_list(length=500)
     partner_options = [{
         "id": str(user["_id"]),
@@ -1068,10 +1199,50 @@ async def create_hub_daily_delivery_settlement(payload: HubDailyDeliverySettleme
     return {"success": True, "data": {"id": str(result.inserted_id), "totalPayable": total, "status": "pending"}, "message": "Daily delivery partner settlement recorded for review. This records the payable; it does not itself transfer money."}
 
 
-@router.post("/hub/me/finance/collection-expenses")
-async def reject_local_hub_collection_expense(current_user: dict = Depends(get_current_user)):
-    _hub_id(current_user)
-    raise HTTPException(status_code=410, detail="Farm collection transport expenses are now managed by the parent Warehouse. Open Warehouse Finance → Farm Collection Transport Expenses.")
+@router.post("/hub/me/finance/collection-expenses/{expense_id}/pay")
+async def pay_hub_collection_transport_expense(expense_id: str, payload: HubCollectionTransportPaymentRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
+    parent_warehouse_id = (hub or {}).get("parentWarehouseId")
+    if not parent_warehouse_id or not ObjectId.is_valid(expense_id):
+        raise HTTPException(status_code=400, detail="Invalid collection expense or Local Hub assignment")
+    expenses = MongoDB.get_collection("hub_transport_expenses")
+    row = await expenses.find_one({"_id": ObjectId(expense_id), "warehouseId": {"$in": [parent_warehouse_id, str(parent_warehouse_id)]}, "deletedAt": None})
+    if not row:
+        raise HTTPException(status_code=404, detail="Farm collection expense was not found under this Local Hub's parent warehouse")
+    if row.get("status") == "paid":
+        return {"success": True, "data": _finance_safe(row), "message": "This transporter payment was already recorded"}
+    if row.get("status") != "approved" or row.get("farmerDeductionStatus") not in ("approved", "partially_deducted", "deducted"):
+        raise HTTPException(status_code=409, detail="Admin must approve the farmer-funded collection cost before the Local Hub can pay the transporter")
+    now = datetime.utcnow()
+    claim = await expenses.update_one(
+        {"_id": row["_id"], "status": "approved"},
+        {"$set": {"status": "processing", "paymentStartedAt": now, "paymentStartedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}},
+    )
+    if not claim.modified_count:
+        raise HTTPException(status_code=409, detail="Another Local Hub user is already processing this transporter payment")
+    try:
+        from app.services.ledger_service import ledger_service
+        await ledger_service.record(
+            amount=round(float(row.get("amount") or 0), 2),
+            direction="debit",
+            entry_type="farm_collection_transport_payout",
+            reference=f"hub_transport_expense:{expense_id}",
+            metadata={"warehouseId": str(parent_warehouse_id), "hubId": hub_id, "expenseId": expense_id, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip()},
+        )
+        result = await expenses.update_one(
+            {"_id": row["_id"], "status": "processing"},
+            {"$set": {"status": "paid", "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "paymentNote": payload.note, "paidBy": ObjectId(str(current_user["_id"])), "paidAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}},
+        )
+        if not result.modified_count:
+            raise RuntimeError("Could not finalize the collection transporter payment record")
+    except Exception:
+        logger = __import__("logging").getLogger(__name__)
+        logger.exception("Local Hub collection transporter payout failed")
+        await expenses.update_one({"_id": row["_id"], "status": "processing"}, {"$set": {"status": "approved", "updatedAt": datetime.utcnow()}})
+        raise HTTPException(status_code=503, detail="Could not record the transporter payment. The expense remains approved.")
+    updated = await expenses.find_one({"_id": row["_id"]})
+    return {"success": True, "data": _finance_safe(updated), "message": "Farm collection transporter payment recorded by Local Hub"}
 
 
 @router.post("/hub/me/finance/delivery-settlements/{settlement_id}/pay")
