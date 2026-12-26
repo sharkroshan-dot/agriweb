@@ -167,7 +167,7 @@ export default function FarmerEarningsPage() {
 
   return (
     <div className="space-y-6">
-      <FarmerPageHeader title="Earnings & payouts" description="Track sale earnings, pickup commissions and the balance available for withdrawal.">
+      <FarmerPageHeader title="Earnings & payouts" description="Track order settlements, pending payments, wallet balance and completed payouts.">
         <Button
           onClick={() => setWithdrawOpen(true)}
           disabled={available <= 0}
@@ -215,18 +215,18 @@ export default function FarmerEarningsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Settlement Status</CardTitle>
-          <CardDescription>Sale shares move through approval and payout reconciliation.</CardDescription>
+          <CardDescription>Each paid order appears here with its settlement amount and current payout status. Pending and approved amounts are not yet transferred to your bank or wallet.</CardDescription>
         </CardHeader>
         <CardContent>
           {settlements.length === 0 ? (
-            <p className="py-5 text-center text-sm text-gray-500">No settlement records yet.</p>
+            <div className="py-6 text-center"><p className="text-sm font-medium text-gray-700">No order settlements recorded yet</p><p className="mt-1 text-xs text-gray-500">When an order payment is successfully reconciled and the farmer share is created, its amount and payout status will appear here. Unpaid or cancelled orders are not counted as earnings.</p></div>
           ) : (
             <div className="divide-y">
               {settlements.slice(0, 10).map((s: any) => (
                 <div key={s.id} className="flex items-center justify-between gap-3 py-3">
                   <div>
-                    <p className="text-sm font-medium">{formatPrice(s.amount ?? 0)}</p>
-                    <p className="text-xs text-gray-500">Order {s.orderId || "—"} · {formatDate(s.createdAt)}</p>
+                    <p className="text-sm font-semibold">{formatPrice(s.amount ?? 0)}</p>
+                    <p className="text-xs text-gray-500">Order {s.orderId || "—"} · {formatDate(s.createdAt)}{s.paymentId ? ` · Payment ${String(s.paymentId).slice(-8)}` : ""}</p>
                   </div>
                   <Badge variant={s.status === "paid" ? "success" : s.status === "failed" ? "destructive" : "warning"} className="capitalize">
                     {s.status}
@@ -241,7 +241,7 @@ export default function FarmerEarningsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Transaction History</CardTitle>
-          <CardDescription>Your recent wallet activity</CardDescription>
+          <CardDescription>Wallet credits, debits and withdrawals. Order settlement amounts are shown separately above.</CardDescription>
         </CardHeader>
         <CardContent>
           {transactions.length === 0 ? (
