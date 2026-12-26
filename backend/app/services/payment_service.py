@@ -1469,15 +1469,18 @@ class PaymentService:
 
         existing = await payment_split_repository.get_by_payment_id(payment_id)
         if existing:
-            # Idempotent: credit only if the farmer's share hasn't been paid out yet.
-            if farmer_user_id and farmer_share > 0 and await PaymentService._farmer_split_status(existing) != "paid" and not (is_pickup and is_cash):
+            # Existing splits are authoritative: never recalculate or alter a
+            # previously-created payable because a later collection cost was approved.
+            existing_farmer_split = next((item for item in (existing.get("splits") or []) if item.get("party") == "farmer"), {})
+            existing_farmer_amount = round(float(existing_farmer_split.get("amount") or 0), 2)
+            if farmer_user_id and existing_farmer_amount > 0 and await PaymentService._farmer_split_status(existing) != "paid" and not (is_pickup and is_cash):
                 credited = await PaymentService._credit_wallet_with_commission_recovery(
-                    farmer_user_id, farmer_share, earnings_description,
+                    farmer_user_id, existing_farmer_amount, earnings_description,
                     str(existing["_id"]), "payment_split"
                 )
                 if credited:
                     await payment_split_repository.update_split_status(str(existing["_id"]), "farmer", "paid")
-                    await PaymentService._apply_collection_transport_deductions(existing, str(existing["_id"]))
+                    await PaymentService._apply_collection_transport_deductions(existing, str(existing["_id"))
             # For cash-on-delivery the payment is only now fully received.
             if is_cash:
                 await payment_repository.update_payment_status(payment_id, PaymentStatus.SUCCESS)
