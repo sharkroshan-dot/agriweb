@@ -1304,16 +1304,19 @@ class PaymentService:
             delivery_share = 0.0
             platform_share = round(commission, 2)
         else:
-            # Home delivery model: farmer/delivery/platform percentages of the
-            # amount collected.
-            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)  # % to farmer
-            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)  # % to delivery
-            platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)  # remainder to platform
+            # The ₹1/kg customer contribution belongs to the platform and must
+            # never be included in the farmer or delivery-partner percentage split.
+            customer_contribution = min(
+                max(0.0, float(order.get("customerPlatformContribution") or 0)),
+                max(0.0, float(amount or 0)),
+            )
+            distributable_amount = max(0.0, float(amount or 0) - customer_contribution)
+            farmer_share = round(distributable_amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+            delivery_share = round(distributable_amount * settings.COD_PARTNER_COMMISSION_RATE, 2)
+            platform_share = round(float(amount or 0) - farmer_share - delivery_share, 2)
 
-            # Optional delivery-fee split: when the admin has configured
-            # partnerDeliveryEarningRate, the partner's earning is derived from
-            # the actual delivery fee (rate x deliveryCharge) and the platform
-            # keeps the logistics remainder. Opt-in; unchanged by default.
+            # Optional delivery-fee split: when configured, partner earnings are
+            # derived from the actual delivery fee; the platform retains the rest.
             if order.get("deliveryPartnerId"):
                 delivery_charge = float(order.get("deliveryCharge") or 0)
                 if delivery_charge > 0:
@@ -1321,8 +1324,8 @@ class PaymentService:
                     rate = await get_partner_earning_rate()
                     if rate is not None:
                         partner_earning = round(delivery_charge * rate, 2)
-                        delivery_share = min(partner_earning, max(amount - farmer_share, 0))
-                        platform_share = round(amount - farmer_share - delivery_share, 2)
+                        delivery_share = min(partner_earning, max(distributable_amount - farmer_share, 0))
+                        platform_share = round(float(amount or 0) - farmer_share - delivery_share, 2)
         
         splits = [
             {
