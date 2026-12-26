@@ -21,6 +21,9 @@ const emptyGeneral = {
 
 const emptyFees = {
   commissionRate: 5,
+  customerCommissionRate: 5,
+  farmerCommissionRate: 5,
+  financialRateVersion: 1,
   minimumOrderValue: 99,
   codEnabled: true,
   farmerBaseFee: 10,
@@ -171,10 +174,24 @@ export default function AdminSettingsPage() {
             <CardDescription>Commission and delivery pricing rules.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="rounded-lg border bg-muted/30 p-3">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Two-sided product commission</p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium leading-none">Customer contribution (%)</label>
+                  <Input type="number" min="0" max="100" step="0.1" value={fees.customerCommissionRate} onChange={(event) => setFees({ ...fees, customerCommissionRate: Number(event.target.value) })} />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium leading-none">Farmer commission (%)</label>
+                  <Input type="number" min="0" max="100" step="0.1" value={fees.farmerCommissionRate} onChange={(event) => setFees({ ...fees, farmerCommissionRate: Number(event.target.value) })} />
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">Customer contribution is included in the product price. Farmer commission is deducted from the agreed base price. Existing orders keep their saved rate snapshot.</p>
+            </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <label className="text-sm font-medium leading-none">Commission rate (%)</label>
-                <Input type="number" min="0" max="100" value={fees.commissionRate} onChange={(event) => setFees({ ...fees, commissionRate: Number(event.target.value) })} />
+                <label className="text-sm font-medium leading-none">Legacy commission rate (%)</label>
+                <Input type="number" min="0" max="100" value={fees.commissionRate} onChange={(event) => setFees({ ...fees, commissionRate: Number(event.target.value), farmerCommissionRate: Number(event.target.value) })} />
               </div>
               <div className="space-y-2">
                 <label className="text-sm font-medium leading-none">Minimum order value (₹)</label>
