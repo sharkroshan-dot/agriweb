@@ -295,6 +295,26 @@ class CashSettlementRepository(BaseRepository):
             logger.error(f"Error submitting cash settlement: {str(e)}")
             return False
 
+    async def request_handover(self, settlement_id: str, requested_by: str) -> bool:
+        """Record that the delivery partner has returned COD cash to the assigned Local Hub for physical verification."""
+        try:
+            return await self.update(
+                {
+                    "_id": ObjectId(settlement_id),
+                    "status": {"$in": ["pending_remit", "rejected"]},
+                    "handoverStatus": {"$nin": ["requested", "received"]},
+                },
+                {
+                    "handoverStatus": "requested",
+                    "handoverRequestedAt": datetime.utcnow(),
+                    "handoverRequestedBy": requested_by,
+                    "handoverAmount": None,
+                },
+            )
+        except Exception as e:
+            logger.error(f"Error requesting Local Hub COD handover: {str(e)}")
+            return False
+
     async def verify_settlement(
         self,
         settlement_id: str,
