@@ -3309,26 +3309,41 @@ async def get_my_farm_trip_settlements(
         # have used several field names over time, so inspect known top-level
         # and nested metrics without inventing a distance.
         distance_keys = (
-            "actualDistanceKm", "actualDistance", "distanceTravelledKm",
-            "distanceTravelled", "totalDistanceKm", "totalDistance",
+            "actualDistanceKm", "actualDistance", "actualTravelDistanceKm",
+            "distanceTravelledKm", "distanceTraveledKm", "distanceTravelled",
+            "distanceTraveled", "totalDistanceKm", "totalDistance",
             "routeDistanceKm", "distanceKm", "distance",
         )
         def find_distance(value, depth=0):
-            if not isinstance(value, dict) or depth > 3:
+            # Route schemas evolved over time; inspect nested tracking, route,
+            # navigation and summary objects instead of relying on one schema.
+            if depth > 6:
                 return None
-            for key in distance_keys:
-                candidate = value.get(key)
-                if candidate is not None and not isinstance(candidate, bool):
-                    try:
-                        number = float(candidate)
-                        if number > 0:
-                            return number
-                    except (TypeError, ValueError):
-                        pass
-            for key in ("routeMetrics", "metrics", "distanceSummary", "tracking", "tripDetails", "routeSummary"):
-                found = find_distance(value.get(key), depth + 1)
-                if found is not None:
-                    return found
+            if isinstance(value, dict):
+                for key, candidate in value.items():
+                    normalized_key = str(key).replace("_", "").replace("-", "").lower()
+                    if normalized_key in {item.replace("_", "").lower() for item in distance_keys} and candidate is not None and not isinstance(candidate, bool):
+                        try:
+                            if isinstance(candidate, str):
+                                match = re.search(r"-?\\d+(?:\\.\\d+)?", candidate.replace(",", ""))
+                                number = float(match.group(0)) if match else 0
+                            else:
+                                number = float(candidate)
+                            if number > 0:
+                                return number
+                        except (TypeError, ValueError):
+                            pass
+                for key, child in value.items():
+                    if key in ("latitude", "longitude", "lat", "lng", "coordinates"):
+                        continue
+                    found = find_distance(child, depth + 1)
+                    if found is not None:
+                        return found
+            elif isinstance(value, list):
+                for child in value:
+                    found = find_distance(child, depth + 1)
+                    if found is not None:
+                        return found
             return None
 
         enriched_route = await enrich_pickup_route_display(route)
@@ -3449,6 +3464,7 @@ async def get_my_farm_trip_settlements(
             "id": route_id,
             "earnedAmount": earned_amount,
             "distanceKm": measured_distance_km,
+            "distanceSource": route.get("distanceSource") or ("saved_trip_distance" if find_distance(route) is not None else "osrm_driving_route" if measured_distance_km is not None else None),
             "settlementCalculation": calculation,
             "paidAmount": paid_amount,
             "remainingBalance": balance,
