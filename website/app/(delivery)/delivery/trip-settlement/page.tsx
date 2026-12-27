@@ -88,28 +88,6 @@ export default function DeliveryTripSettlementPage() {
     retry: 1,
   });
 
-  const { data: hubTransfersData, isFetching: hubTransfersFetching, refetch: refetchHubTransfers } = useQuery({
-    queryKey: ["deliverySettlementHubTransfers"],
-    queryFn: () => api.get("/delivery/me/farmer-fulfillment-hub-transfers"),
-    enabled: Boolean(accessToken),
-    refetchInterval: 30000,
-    retry: 1,
-  });
-  const { data: warehouseTransfersData, isFetching: warehouseTransfersFetching, refetch: refetchWarehouseTransfers } = useQuery({
-    queryKey: ["deliverySettlementWarehouseTransfers"],
-    queryFn: () => api.get("/delivery/me/warehouse-fulfillment-transfers"),
-    enabled: Boolean(accessToken),
-    refetchInterval: 30000,
-    retry: 1,
-  });
-  const { data: b2bDeliveriesData, isFetching: b2bDeliveriesFetching, refetch: refetchB2bDeliveries } = useQuery({
-    queryKey: ["deliverySettlementB2bDeliveries"],
-    queryFn: () => api.get("/delivery/me/b2b-delivery-orders"),
-    enabled: Boolean(accessToken),
-    refetchInterval: 30000,
-    retry: 1,
-  });
-
   const routes: any[] = data?.data?.settlements || [];
   const records = useMemo(() => routes
     .filter((route: any) => completedStatuses.has(normalize(route?.status || route?.orderStatus || route?.collectionStatus)))
@@ -142,41 +120,6 @@ export default function DeliveryTripSettlementPage() {
       };
     })
     .sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()), [routes]);
-
-  // These workflows are separate from farm collection. Keep their identities
-  // and lifecycle visible, but do not apply the farm-collection rate to them.
-  const otherWorkflowGroups = useMemo(() => {
-    const hubRows = hubTransfersData?.data?.transfers || [];
-    const warehouseRows = warehouseTransfersData?.data?.transfers || [];
-    const b2bRows = b2bDeliveriesData?.data?.orders || [];
-    const mapRows = (rows: any[], type: string, label: string) => rows.map((row: any) => {
-      const status = normalize(row?.status || row?.transferStatus || row?.deliveryStatus || "assigned");
-      const payment = row?.tripSettlement || row?.settlement || row?.payment || {};
-      const amount = row?.settlementAmount ?? row?.approvedTripAmount ?? payment?.totalAmount ?? payment?.approvedAmount ?? null;
-      const paid = row?.paidAmount ?? payment?.paidAmount ?? 0;
-      const id = String(row?.id || row?._id || row?.orderId || row?.orderNumber || "");
-      return {
-        id: type + ":" + id,
-        type,
-        label,
-        number: String(row?.routeNumber || row?.transferNumber || row?.orderNumber || row?.requestNumber || id || label),
-        from: row?.sourceWarehouseName || row?.sourceName || row?.warehouseName || row?.sourceAddress || "",
-        to: row?.destinationWarehouseName || row?.localHubName || row?.businessName || row?.destinationName || "",
-        status,
-        date: row?.deliveredAt || row?.arrivedAtDestination || row?.arrivedAtHub || row?.updatedAt || row?.assignedAt || row?.createdAt,
-        amount: amount == null ? null : Number(amount),
-        paidAmount: Number(paid || 0),
-        raw: row,
-      };
-    });
-    return [
-      { type: "warehouse_transfer", title: "Warehouse Transfer", description: "Inter-district warehouse-to-warehouse transport", rows: mapRows(warehouseRows, "warehouse_transfer", "Warehouse Transfer") },
-      { type: "local_hub_transport", title: "Local Hub Transport", description: "Warehouse-to-local-hub transport", rows: mapRows(hubRows, "local_hub_transport", "Local Hub Transport") },
-      { type: "b2b_delivery", title: "B2B Delivery", description: "Final delivery to business buyers", rows: mapRows(b2bRows, "b2b_delivery", "B2B Delivery") },
-    ];
-  }, [hubTransfersData, warehouseTransfersData, b2bDeliveriesData]);
-  const otherWorkflowCount = otherWorkflowGroups.reduce((sum: number, group: any) => sum + group.rows.length, 0);
-
 
   const filtered = records.filter((record: any) => {
     const matchesTab = tab === "all" || (tab === "paid" ? record.isPaid : tab === "partial" ? record.isPartial : !record.isPaid && !record.isPartial);
@@ -242,32 +185,13 @@ export default function DeliveryTripSettlementPage() {
     <div className="space-y-5 pb-8">
       <DeliveryPageHeader
         eyebrow="Delivery Partner"
-        title="Trip Settlement – Farm Collection"
-        description="Your farm collection trips, earnings, payments from warehouse and remaining balance."
+        title="Trip Settlement"
+        description="Your collection trips across Farm Collection, Warehouse Transfer, Local Hub Transport and B2B Delivery, with earnings and payment details."
         icon={Truck}
-        action={<div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => { void refetch(); void refetchHubTransfers(); void refetchWarehouseTransfers(); void refetchB2bDeliveries(); }} disabled={isFetching || hubTransfersFetching || warehouseTransfersFetching || b2bDeliveriesFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching || hubTransfersFetching || warehouseTransfersFetching || b2bDeliveriesFetching ? "animate-spin" : ""}`} />Refresh All</Button><Button variant="outline" size="sm" onClick={downloadSettlement} disabled={!records.length}><Download className="mr-2 h-4 w-4" />Download Settlement</Button><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />Refresh</Button></div>}
+        action={<div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={downloadSettlement} disabled={!records.length}><Download className="mr-2 h-4 w-4" />Download Settlement</Button><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />Refresh</Button></div>}
       />
 
       <Card className="border-emerald-200/70"><CardContent className="flex flex-wrap items-center justify-between gap-3 p-3"><div><p className="text-sm font-semibold">Farm collection trip rate</p><p className="text-xs text-muted-foreground">₹500 base (first 3 km) · ₹18/km after that · ₹0.50/kg handling · fuel included · no waiting fee</p></div><div className="flex items-center gap-2"><label htmlFor="trip-base-amount" className="text-sm text-muted-foreground">Base amount</label><div className="flex items-center gap-1"><span className="text-sm font-semibold">₹</span><Input id="trip-base-amount" type="number" min="0" max="100000" value={baseAmount} onChange={(e) => setBaseAmount(e.target.value)} onBlur={() => refetch()} className="h-9 w-28" /></div></div></CardContent></Card>
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div><h2 className="text-base font-semibold">Other Delivery Workflows</h2><p className="text-sm text-muted-foreground">These are tracked separately from farm collection. Their earnings are shown only when an approved settlement amount is recorded.</p></div>
-          <Badge variant="secondary">{otherWorkflowCount} assigned / recent record(s)</Badge>
-        </div>
-        <div className="grid gap-3 xl:grid-cols-3">
-          {otherWorkflowGroups.map((group: any) => <Card key={group.type} className="min-w-0">
-            <CardHeader className="pb-2"><CardTitle className="text-sm">{group.title}</CardTitle><CardDescription>{group.description}</CardDescription></CardHeader>
-            <CardContent className="space-y-2">
-              {group.rows.length === 0 ? <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">No records returned for this workflow.</p> : group.rows.map((item: any) => <div key={item.id} className="rounded-lg border p-3">
-                <div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="truncate text-sm font-semibold">{item.number}</p><p className="mt-1 text-xs text-muted-foreground">{[item.from, item.to].filter(Boolean).join(" → ") || item.label}</p></div><Badge variant={["delivered","completed","arrived_at_hub","arrived_at_destination","received_at_destination"].includes(item.status) ? "success" : "secondary"}>{item.status.replace(/_/g," ")}</Badge></div>
-                <div className="mt-2 flex items-center justify-between gap-2 border-t pt-2 text-xs"><span className="text-muted-foreground">{item.date ? dateText(item.date) : "Date unavailable"}</span><strong>{item.amount == null ? "Settlement amount not recorded" : inr(item.amount)}</strong></div>
-                {item.amount != null && <p className="mt-1 text-right text-[11px] text-muted-foreground">Paid {inr(item.paidAmount)} · Balance {inr(Math.max(0,item.amount-item.paidAmount))}</p>}
-                {item.amount == null && <p className="mt-1 text-xs text-muted-foreground">No approved rate or payout amount was found. Farm collection rates are not applied to this workflow.</p>}
-              </div>)}
-            </CardContent>
-          </Card>)}
-        </div>
-      </section>
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-emerald-100 p-3 text-emerald-700 dark:bg-emerald-900"><Wallet className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(earnedTotal)}</p><p className="text-sm font-semibold">Total Earned</p><p className="text-xs text-muted-foreground">{knownAmountCount} of {records.length} trips with calculated earnings</p></div></div></CardContent></Card>
         <Card className="border-blue-200 bg-gradient-to-br from-blue-50 to-white dark:from-blue-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-blue-100 p-3 text-blue-700 dark:bg-blue-900"><Banknote className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(paidTotal)}</p><p className="text-sm font-semibold">Total Paid</p><p className="text-xs text-muted-foreground">Received from warehouse</p></div></div></CardContent></Card>
