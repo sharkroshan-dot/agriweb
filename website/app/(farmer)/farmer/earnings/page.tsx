@@ -108,12 +108,15 @@ export default function FarmerEarningsPage() {
   const [settlementFilter, setSettlementFilter] = useState("all");
   const [settlementSearch, setSettlementSearch] = useState("");
   const [selectedSettlement, setSelectedSettlement] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState("settlements");
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
     queryKey: ["farmerEarnings"],
     queryFn: () => api.get("/farmers/me/earnings"),
   });
+
+  const { data: settingsData } = useQuery({ queryKey: ["farmerSettings"], queryFn: () => api.get("/settings/mine") });
 
   const { data: settlementData } = useQuery({
     queryKey: ["farmerSettlements"],
@@ -134,6 +137,9 @@ export default function FarmerEarningsPage() {
   const withdrawals = earnings.withdrawals ?? [];
   const settlements = (settlementData as any)?.data ?? [];
   const available = Number(earnings.availableBalance ?? 0);
+  const payoutSettings = (settingsData as any)?.data?.payouts ?? {};
+  const bankAccountDisplay = payoutSettings.accountNumber ? `•••• ${String(payoutSettings.accountNumber).slice(-4)}` : "Bank account not added";
+  const currentSettlement = selectedSettlement || settlements[0] || null;
   const withdrawAmount = Number(amount || 0);
   const filteredSettlements = settlements.filter((s: any) => {
     const status = String(s.status || "pending").toLowerCase();
@@ -212,149 +218,34 @@ export default function FarmerEarningsPage() {
 
       <div className="grid gap-4 md:grid-cols-3">
         {PERIOD_CARDS.map(({ key, label }) => (
-          <Card key={key}>
-            <CardContent className="flex items-center justify-between p-5">
-              <div>
-                <p className="text-sm text-gray-500">{label}</p>
-                <p className="text-xl font-bold">{formatPrice(earnings[key] ?? 0)}</p>
-              </div>
-              <IndianRupee className="h-5 w-5 text-gray-300" />
-            </CardContent>
-          </Card>
+          <Card key={key} className="rounded-xl border-slate-200 shadow-sm"><CardContent className="flex items-center justify-between p-4"><div><p className="text-xs font-medium text-slate-500">{label}</p><p className="mt-1 text-xl font-bold text-slate-900">{formatPrice(earnings[key] ?? 0)}</p></div><IndianRupee className="h-5 w-5 text-emerald-600" /></CardContent></Card>
         ))}
       </div>
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div><CardTitle>Settlement Breakdown & Status</CardTitle><CardDescription>Review your product value, commission, collection cost and net settlement.</CardDescription></div>
-            <Button type="button" variant="outline" size="sm" onClick={() => {
-              const rows = [["Settlement ID","Order ID","Date","Net Amount","Status"], ...filteredSettlements.map((s: any) => [s.settlementId || s.id || "", s.orderId || "", s.createdAt || "", s.amount ?? s.netAmount ?? 0, s.status || "pending"])];
-              const csv = rows.map((row) => row.map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(",")).join("\n");
-              const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-              const link = document.createElement("a"); link.href = url; link.download = "farmer-settlement-statement.csv"; link.click(); URL.revokeObjectURL(url);
-            }} disabled={!filteredSettlements.length}><Download className="mr-2 h-4 w-4" />Export statement</Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
-            <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={settlementSearch} onChange={(e) => setSettlementSearch(e.target.value)} placeholder="Search order or settlement ID" className="pl-9" /></div>
-            <select value={settlementFilter} onChange={(e) => setSettlementFilter(e.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm">
-              <option value="all">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="processing">Processing</option><option value="paid">Paid</option><option value="completed">Completed</option><option value="failed">Failed</option>
-            </select>
-          </div>
-          {filteredSettlements.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No matching settlements. Settlement records appear after payment reconciliation.</div> : (
-            <div className="space-y-3">
-              {filteredSettlements.map((s: any, i: number) => <div key={s.id || s.settlementId || s.orderId || i} className="rounded-lg border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div><p className="text-sm font-semibold">{s.settlementId || s.id || "Settlement"} · {formatPrice(s.amount ?? s.netAmount ?? 0)}</p><p className="text-xs text-muted-foreground">Order {s.orderId || "—"} · {formatDate(s.createdAt)}</p></div>
-                  <Badge variant={["paid","completed"].includes(String(s.status).toLowerCase()) ? "success" : s.status === "failed" ? "destructive" : "warning"} className="capitalize">{s.status || "pending"}</Badge>
-                </div>
-                <div className="mt-3 grid gap-2 rounded-md bg-muted/40 p-3 text-xs sm:grid-cols-4">
-                  <div><p className="text-muted-foreground">Original product value</p><p className="font-semibold">{s.grossAmount ?? s.productValue ?? s.originalProductValue ?? "Not supplied"}</p></div>
-                  <div><p className="text-muted-foreground">5% commission</p><p className="font-semibold">{s.commissionAmount ?? s.platformCommission ?? "Not supplied"}</p></div>
-                  <div><p className="text-muted-foreground">Collection cost share</p><p className="font-semibold">{s.collectionCostShare ?? s.farmCollectionCost ?? "Not supplied"}</p></div>
-                  <div><p className="text-muted-foreground">Net payable</p><p className="font-semibold text-emerald-700">{formatPrice(s.amount ?? s.netAmount ?? 0)}</p></div>
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span><Truck className="mr-1 inline h-3 w-3" />Trip: {s.tripId || s.collectionTripId || "Not linked"}</span><Button type="button" size="sm" variant="ghost" onClick={() => setSelectedSettlement(s)}><Eye className="mr-1 h-4 w-4" />View details</Button></div>
-              </div>)}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-      {selectedSettlement && <Dialog open={!!selectedSettlement} onOpenChange={(open) => !open && setSelectedSettlement(null)}><DialogContent><DialogHeader><DialogTitle>Settlement details</DialogTitle><DialogDescription>Order {selectedSettlement.orderId || "—"}</DialogDescription></DialogHeader><div className="space-y-3 text-sm">
-        <div className="flex justify-between"><span>Original product value</span><strong>{formatPrice(selectedSettlement.grossAmount ?? selectedSettlement.productValue ?? selectedSettlement.originalProductValue ?? 0)}</strong></div>
-        <div className="flex justify-between"><span>AgriConnect commission</span><strong>{formatPrice(selectedSettlement.commissionAmount ?? selectedSettlement.platformCommission ?? 0)}</strong></div>
-        <div className="flex justify-between"><span>Farm collection cost share</span><strong>{formatPrice(selectedSettlement.collectionCostShare ?? selectedSettlement.farmCollectionCost ?? 0)}</strong></div>
-        <div className="flex justify-between"><span>Net settlement</span><strong className="text-emerald-700">{formatPrice(selectedSettlement.amount ?? selectedSettlement.netAmount ?? 0)}</strong></div>
-        <div className="flex justify-between"><span>Payment reference</span><span>{selectedSettlement.paymentId || selectedSettlement.payoutId || "Not available"}</span></div>
-        <div className="flex justify-between"><span>Collection trip</span><span>{selectedSettlement.tripId || selectedSettlement.collectionTripId || "Not linked"}</span></div>
-      </div></DialogContent></Dialog>}
-      <Card>
-        <CardHeader>
-          <CardTitle>Transaction History</CardTitle>
-          <CardDescription>Wallet credits, debits and withdrawals. Order settlement amounts are shown separately above.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {transactions.length === 0 ? (
-            <p className="py-6 text-center text-sm text-gray-500">
-              No transactions yet. Your sale earnings will appear here after orders are paid.
-            </p>
-          ) : (
-            <div className="divide-y">
-              {transactions.map((t: any, i: number) => {
-                const isCredit = t.type === "credit";
-                return (
-                  <div key={i} className="flex items-center justify-between gap-3 py-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={cn(
-                          "flex h-10 w-10 shrink-0 items-center justify-center rounded-full",
-                          isCredit ? "bg-emerald-100 text-emerald-600" : "bg-red-100 text-red-600"
-                        )}
-                      >
-                        {isCredit ? (
-                          <TrendingUp className="h-5 w-5" />
-                        ) : (
-                          <ArrowDownToLine className="h-5 w-5" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{t.description || (isCredit ? "Earnings" : "Withdrawal")}</p>
-                        <p className="text-xs text-gray-500">{formatDate(t.createdAt)}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className={cn("text-sm font-bold", isCredit ? "text-emerald-600" : "text-red-600")}>
-                        {isCredit ? "+" : "-"}{formatPrice(t.amount ?? 0)}
-                      </span>
-                      <Badge variant={isCredit ? "default" : "secondary"} className="px-2 py-0 text-[10px]">
-                        {isCredit ? "Credit" : "Debit"}
-                      </Badge>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <div className="grid items-start gap-5 2xl:grid-cols-[minmax(0,1.7fr)_minmax(340px,0.9fr)]">
+        <div className="min-w-0 space-y-5">
+          <Card className="overflow-hidden rounded-xl border-slate-200 shadow-sm">
+            <CardHeader className="border-b border-slate-100 pb-3"><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle className="text-lg">Settlement Records</CardTitle><CardDescription>Review order-wise earnings, deductions and payout status.</CardDescription></div><Button type="button" size="sm" variant="outline" onClick={() => { const rows = [["Settlement ID","Order ID","Date","Net Amount","Status"], ...filteredSettlements.map((s:any) => [s.settlementId || s.id || "",s.orderId || "",s.createdAt || "",s.amount ?? s.netAmount ?? 0,s.status || "pending"])]; const csv = rows.map((row) => row.map((v) => '"' + String(v).replace(/"/g, '""') + '"' ).join(",")).join("\n"); const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"})); const a = document.createElement("a"); a.href=url; a.download="farmer-settlements.csv"; a.click(); URL.revokeObjectURL(url); }} disabled={!filteredSettlements.length}><Download className="mr-2 h-4 w-4" />Export statement</Button></div></CardHeader>
+            <CardContent className="space-y-4 p-4">
+              <div className="flex flex-wrap gap-2 border-b pb-3">
+                {[["settlements","Settlement Records"],["transactions","Transaction History"],["collection","Collection Details"],["withdrawals","Withdrawal History"]].map(([key,label]) => <button key={key} type="button" onClick={() => setActiveTab(key)} className={cn("rounded-lg px-3 py-2 text-xs font-semibold transition",activeTab===key?"bg-emerald-700 text-white":"bg-slate-100 text-slate-700 hover:bg-emerald-50")}>{label}</button>)}
+              </div>
+              {activeTab === "settlements" && <><div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_170px]"><div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><Input value={settlementSearch} onChange={(e)=>setSettlementSearch(e.target.value)} placeholder="Search settlement or order ID" className="pl-9" /></div><select value={settlementFilter} onChange={(e)=>setSettlementFilter(e.target.value)} className="h-10 rounded-md border border-slate-200 bg-white px-3 text-sm"><option value="all">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="processing">Processing</option><option value="paid">Paid</option><option value="completed">Completed</option><option value="failed">Failed</option></select></div>
+                <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="bg-slate-50 text-xs text-slate-600"><tr>{["Settlement ID","Order ID","Product value","Commission","Collection cost","Net amount","Status",""].map(h=><th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{filteredSettlements.map((s:any,i:number)=><tr key={s.id||s.settlementId||i} className={cn("hover:bg-emerald-50/50",currentSettlement===s&&"bg-emerald-50")}><td className="px-3 py-3 font-semibold text-emerald-800">{s.settlementId||s.id||"—"}</td><td className="px-3 py-3">{s.orderId||"—"}</td><td className="px-3 py-3">{s.grossAmount??s.productValue??s.originalProductValue==null?"—":formatPrice(s.grossAmount??s.productValue??s.originalProductValue)}</td><td className="px-3 py-3">{s.commissionAmount??s.platformCommission==null?"—":formatPrice(s.commissionAmount??s.platformCommission)}</td><td className="px-3 py-3">{s.collectionCostShare??s.farmCollectionCost==null?"—":formatPrice(s.collectionCostShare??s.farmCollectionCost)}</td><td className="px-3 py-3 font-bold">{formatPrice(s.amount??s.netAmount??0)}</td><td className="px-3 py-3"><Badge variant={["paid","completed"].includes(String(s.status).toLowerCase())?"success":s.status==="failed"?"destructive":"warning"} className="capitalize">{s.status||"pending"}</Badge></td><td className="px-3 py-3"><Button size="sm" variant="ghost" onClick={()=>setSelectedSettlement(s)}><Eye className="mr-1 h-4 w-4"/>View</Button></td></tr>)}</tbody></table></div><p className="text-xs text-slate-500">Showing {filteredSettlements.length} matching settlement records.</p></>}
+              {activeTab === "transactions" && <div className="divide-y">{transactions.length?transactions.map((t:any,i:number)=><div key={t.id||i} className="flex items-center justify-between gap-3 py-3"><div><p className="text-sm font-medium">{t.description||(t.type==="credit"?"Earnings":"Withdrawal")}</p><p className="text-xs text-slate-500">{formatDate(t.createdAt)}</p></div><strong className={t.type==="credit"?"text-emerald-700":"text-rose-600"}>{t.type==="credit"?"+":"−"}{formatPrice(t.amount??0)}</strong></div>):<p className="py-8 text-center text-sm text-slate-500">No transactions recorded.</p>}</div>}
+              {activeTab === "collection" && <div className="space-y-3">{filteredSettlements.filter((s:any)=>s.tripId||s.collectionTripId||s.collectionCostShare||s.farmCollectionCost).map((s:any,i:number)=><div key={s.id||i} className="rounded-lg border p-3"><p className="font-semibold text-sm">Trip {s.tripId||s.collectionTripId||"Reference pending"}</p><p className="mt-1 text-xs text-slate-500">Order {s.orderId||"—"} · Farmer collection cost share</p><p className="mt-2 font-semibold">{formatPrice(s.collectionCostShare??s.farmCollectionCost??0)}</p></div>)}{!filteredSettlements.some((s:any)=>s.tripId||s.collectionTripId||s.collectionCostShare||s.farmCollectionCost)&&<p className="py-8 text-center text-sm text-slate-500">Collection trip and weight details are not yet supplied by the settlement API.</p>}</div>}
+              {activeTab === "withdrawals" && <div className="divide-y">{withdrawals.length?withdrawals.map((w:any,i:number)=><div key={w.id||i} className="flex items-center justify-between py-3"><div><p className="font-semibold">{formatPrice(w.amount??0)}</p><p className="text-xs text-slate-500">{withdrawalMethod(w.bankAccount)} · {formatDate(w.createdAt)}{w.simulated?" · Simulated payout":""}</p></div><Badge variant={withdrawalBadgeVariant(w.status)} className="capitalize">{w.status}</Badge></div>):<p className="py-8 text-center text-sm text-slate-500">No withdrawals recorded.</p>}</div>}
+            </CardContent>
+          </Card>
+        </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Withdrawal History</CardTitle>
-          <CardDescription>Funds transferred to your bank account or UPI via RazorpayX</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {withdrawals.length === 0 ? (
-            <p className="py-6 text-center text-sm text-gray-500">
-              No withdrawals yet. Use "Withdraw to Bank" above to transfer your balance.
-            </p>
-          ) : (
-            <div className="divide-y">
-              {withdrawals.map((w: any, i: number) => (
-                <div key={w.id || i} className="flex items-center justify-between gap-3 py-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-purple-100 text-purple-600">
-                      <ArrowUpRight className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold">{formatPrice(w.amount ?? 0)}</p>
-                      <p className="text-xs text-gray-500">
-                        {withdrawalMethod(w.bankAccount)} • {formatDate(w.createdAt)}
-                        {w.simulated ? " • (simulated)" : ""}
-                      </p>
-                    </div>
-                  </div>
-                  <Badge variant={withdrawalBadgeVariant(w.status)} className="px-2 py-0 text-[10px] capitalize">
-                    {w.status}
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        <aside className="min-w-0 space-y-5">
+          <Card className="rounded-xl border-slate-200 shadow-sm"><CardHeader className="pb-3"><div className="flex items-center justify-between gap-2"><CardTitle className="text-base">Settlement Details</CardTitle>{currentSettlement&&<Badge variant={["paid","completed"].includes(String(currentSettlement.status).toLowerCase())?"success":"warning"} className="capitalize">{currentSettlement.status||"pending"}</Badge>}</div><CardDescription>{currentSettlement?.settlementId||currentSettlement?.id||"Select a settlement"} · Order {currentSettlement?.orderId||"—"}</CardDescription></CardHeader><CardContent className="space-y-3 text-sm">{currentSettlement?<><div className="flex justify-between gap-3"><span className="text-slate-500">Original product value</span><strong>{currentSettlement.grossAmount??currentSettlement.productValue??currentSettlement.originalProductValue==null?"Not supplied":formatPrice(currentSettlement.grossAmount??currentSettlement.productValue??currentSettlement.originalProductValue)}</strong></div><div className="flex justify-between gap-3"><span className="text-slate-500">AgriConnect commission (5%)</span><strong>{currentSettlement.commissionAmount??currentSettlement.platformCommission==null?"Not supplied":formatPrice(currentSettlement.commissionAmount??currentSettlement.platformCommission)}</strong></div><div className="flex justify-between gap-3"><span className="text-slate-500">Farm collection cost share</span><strong>{currentSettlement.collectionCostShare??currentSettlement.farmCollectionCost==null?"Not supplied":formatPrice(currentSettlement.collectionCostShare??currentSettlement.farmCollectionCost)}</strong></div><div className="rounded-lg bg-emerald-50 p-3"><p className="text-xs font-medium text-emerald-800">Net farmer settlement</p><p className="text-2xl font-bold text-emerald-800">{formatPrice(currentSettlement.amount??currentSettlement.netAmount??0)}</p></div><div className="border-t pt-3 text-xs text-slate-500">Collection trip: {currentSettlement.tripId||currentSettlement.collectionTripId||"Not linked by backend"}<br/>Payout reference: {currentSettlement.paymentId||currentSettlement.payoutId||"Not available"}</div></>:<p className="py-6 text-center text-slate-500">No settlement selected.</p>}</CardContent></Card>
+          <Card className="rounded-xl border-slate-200 shadow-sm"><CardHeader className="pb-2"><CardTitle className="text-base">Settlement Progress</CardTitle><CardDescription>Current status of the selected settlement.</CardDescription></CardHeader><CardContent><div className="grid grid-cols-4 gap-1 text-center text-[11px]"><div><div className="mx-auto mb-2 h-3 w-3 rounded-full bg-emerald-600"/><strong>Order</strong><p className="text-slate-500">Completed</p></div><div><div className="mx-auto mb-2 h-3 w-3 rounded-full bg-emerald-600"/><strong>Calculated</strong><p className="text-slate-500">Settlement</p></div><div><div className={cn("mx-auto mb-2 h-3 w-3 rounded-full",["approved","processing","paid","completed"].includes(String(currentSettlement?.status).toLowerCase())?"bg-emerald-600":"bg-amber-500")}/><strong>Approval</strong><p className="text-slate-500">{currentSettlement?.status||"Pending"}</p></div><div><div className={cn("mx-auto mb-2 h-3 w-3 rounded-full",["paid","completed"].includes(String(currentSettlement?.status).toLowerCase())?"bg-emerald-600":"bg-slate-300")}/><strong>Payment</strong><p className="text-slate-500">{["paid","completed"].includes(String(currentSettlement?.status).toLowerCase())?"Received":"Awaiting"}</p></div></div></CardContent></Card>
+          <Card className="rounded-xl border-emerald-200 bg-emerald-50/40 shadow-sm"><CardHeader className="pb-2"><CardTitle className="text-base">Withdraw to Bank</CardTitle><CardDescription>Available balance: {formatPrice(available)} · Minimum ₹100</CardDescription></CardHeader><CardContent className="space-y-3"><Input type="number" min="100" max={available} value={amount} onChange={(e)=>setAmount(e.target.value)} placeholder="Enter withdrawal amount" /><Button className="w-full bg-emerald-700 hover:bg-emerald-800" disabled={!canWithdraw} onClick={()=>setWithdrawOpen(true)}><ArrowDownToLine className="mr-2 h-4 w-4"/>Request withdrawal</Button><p className="text-[11px] text-slate-500">Only approved available balance can be withdrawn. Bank payout is confirmed after provider response.</p></CardContent></Card>
+          <Card className="rounded-xl border-slate-200 shadow-sm"><CardHeader className="pb-2"><div className="flex items-center justify-between"><CardTitle className="text-base">Payout Bank Details</CardTitle><Badge variant={payoutSettings.accountNumber||payoutSettings.bankAccount?"success":"warning"}>{payoutSettings.accountNumber||payoutSettings.bankAccount?"Configured":"Not configured"}</Badge></div></CardHeader><CardContent className="space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-slate-500">Account holder</span><strong>{payoutSettings.accountHolder||"Not supplied"}</strong></div><div className="flex justify-between gap-3"><span className="text-slate-500">Account number</span><strong>{bankAccountDisplay}</strong></div><div className="flex justify-between gap-3"><span className="text-slate-500">IFSC</span><strong>{payoutSettings.ifsc||"Not supplied"}</strong></div><div className="flex justify-between gap-3"><span className="text-slate-500">Bank / UPI</span><strong>{payoutSettings.bankName||payoutSettings.bankAccount||"Not supplied"}</strong></div><p className="border-t pt-2 text-xs text-slate-500">Update bank information from Farmer Settings → Payments & payouts.</p></CardContent></Card>
+        </aside>
+      </div>
 
       <Dialog open={withdrawOpen} onOpenChange={setWithdrawOpen}>
         <DialogContent>
