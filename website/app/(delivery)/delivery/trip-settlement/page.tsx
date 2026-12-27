@@ -16,7 +16,7 @@ import { Tabs, TabsList, TabsTrigger } from "../../../components/ui/tabs";
 import { Input } from "../../../components/ui/input";
 import { api } from "../../../lib/api/client";
 
-type SettlementTab = "all" | "pending" | "approved" | "paid";
+type SettlementTab = "all" | "unpaid" | "partial" | "paid";
 const inr = (value: any) => "₹" + Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const normalize = (value: any) => String(value || "").trim().toLowerCase().replace(/[ -]+/g, "_");
 const completedStatuses = new Set(["completed", "returned_to_warehouse", "arrived_warehouse", "warehouse_received", "received", "stored"]);
@@ -24,12 +24,12 @@ const dateText = (value: any) => value ? new Date(value).toLocaleString("en-IN",
 
 const getPayment = (route: any) => {
   const payment = route?.tripSettlement || route?.settlement || route?.payment || {};
-  const amount = payment?.approvedAmount ?? payment?.totalAmount ?? payment?.totalTripCost ??
-    route?.approvedTripCost ?? route?.totalTripCost ?? route?.tripCost ?? route?.transportCost ?? null;
-  const status = normalize(payment?.status || route?.tripSettlementStatus || route?.paymentStatus || "");
-  const isPaid = ["paid", "completed", "settled"].includes(status);
-  const isApproved = ["approved", "processing", "initiated"].includes(status);
-  return { payment, amount: amount == null ? null : Number(amount), status, isPaid, isApproved };
+  const amount = route?.earnedAmount ?? payment?.totalAmount ?? payment?.totalTripCost ??
+    route?.totalTripCost ?? route?.tripCost ?? route?.transportCost ?? null;
+  const paidAmount = Number(route?.paidAmount ?? 0);
+  const remainingBalance = Number(route?.remainingBalance ?? (amount == null ? 0 : Math.max(0, Number(amount) - paidAmount)));
+  const status = normalize(route?.paymentStatus || (amount != null ? (remainingBalance <= 0.009 && Number(amount) > 0 ? "paid" : paidAmount > 0 ? "partially_paid" : "unpaid") : "unpaid"));
+  return { payment, amount: amount == null ? null : Number(amount), paidAmount, remainingBalance, status, isPaid: status === "paid", isPartial: status === "partially_paid" };
 };
 
 const getRouteDate = (route: any) => route?.warehouseArrivalAt || route?.arrivedWarehouseAt ||
@@ -47,13 +47,13 @@ export default function DeliveryTripSettlementPage() {
 
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ["deliveryFarmTripSettlements"],
-    queryFn: () => api.get("/delivery/me/pickup-routes"),
+    queryFn: () => api.get("/delivery/me/trip-settlements"),
     enabled: Boolean(accessToken),
     refetchInterval: 30000,
     retry: 1,
   });
 
-  const routes: any[] = data?.data?.routes || [];
+  const routes: any[] = data?.data?.settlements || [];
   const records = useMemo(() => routes
     .filter((route: any) => completedStatuses.has(normalize(route?.status || route?.orderStatus || route?.collectionStatus)))
     .map((route: any) => {
@@ -77,7 +77,9 @@ export default function DeliveryTripSettlementPage() {
         status: trip.status,
         amount: trip.amount,
         isPaid: trip.isPaid,
-        isApproved: trip.isApproved,
+        isPartial: trip.isPartial,
+        paidAmount: trip.paidAmount,
+        remainingBalance: trip.remainingBalance,
         payment: trip.payment,
         raw: route,
       };
@@ -85,16 +87,17 @@ export default function DeliveryTripSettlementPage() {
     .sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()), [routes]);
 
   const filtered = records.filter((record: any) => {
-    const matchesTab = tab === "all" || (tab === "paid" ? record.isPaid : tab === "approved" ? record.isApproved && !record.isPaid : !record.isApproved && !record.isPaid);
+    const matchesTab = tab === "all" || (tab === "paid" ? record.isPaid : tab === "partial" ? record.isPartial : !record.isPaid && !record.isPartial);
     const q = search.trim().toLowerCase();
     const matchesSearch = !q || [record.number, record.warehouse, record.id].some((v) => String(v || "").toLowerCase().includes(q));
     return matchesTab && matchesSearch;
   });
   const selected = filtered.find((record: any) => record.id === selectedId) || records.find((record: any) => record.id === selectedId) || filtered[0] || null;
-  const pendingCount = records.filter((x: any) => !x.isApproved && !x.isPaid).length;
-  const approvedTotal = records.filter((x: any) => x.isApproved && !x.isPaid).reduce((sum: number, x: any) => sum + Number(x.amount || 0), 0);
-  const paidTotal = records.filter((x: any) => x.isPaid).reduce((sum: number, x: any) => sum + Number(x.amount || 0), 0);
-  const pendingAmount = records.filter((x: any) => !x.isApproved && !x.isPaid).reduce((sum: number, x: any) => sum + Number(x.amount || 0), 0);
+  const unpaidCount = records.filter((x: any) => !x.isPaid && !x.isPartial).length;
+  const earnedTotal = records.reduce((sum: number, x: any) => sum + Number(x.amount || 0), 0);
+  const paidTotal = records.reduce((sum: number, x: any) => sum + Number(x.paidAmount || 0), 0);
+  const balanceTotal = records.reduce((sum: number, x: any) => sum + Number(x.remainingBalance || 0), 0);
+  const partialCount = records.filter((x: any) => x.isPartial).length;
   const knownAmountCount = records.filter((x: any) => x.amount != null).length;
   const selectedStops = selected ? getStops(selected.raw) : [];
   const payment = selected?.payment || {};
@@ -106,24 +109,23 @@ export default function DeliveryTripSettlementPage() {
   const computedCost = fixedBase != null && extraKm != null && extraRate != null ? Number(fixedBase) + Number(extraKm) * Number(extraRate) : null;
   const farmerAllocations: any[] = payment.farmerAllocations || payment.farmerShares || selected?.raw?.farmerAllocations || [];
 
-  const statusLabel = (record: any) => record.isPaid ? "Paid" : record.isApproved ? "Approved · payment pending" : record.status ? record.status.replace(/_/g, " ") : "Awaiting admin review";
+  const statusLabel = (record: any) => record.isPaid ? "Paid" : record.isPartial ? "Partially Paid" : "Unpaid";
 
   return (
     <div className="space-y-5 pb-8">
       <DeliveryPageHeader
         eyebrow="Warehouse pickup"
         title="Trip Settlement"
-        description="Track farm collection trip costs, approval progress and transporter payments."
+        description="Track your farm collection earnings, payments received and remaining balance."
         icon={Banknote}
         action={<Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />Refresh</Button>}
       />
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Route className="h-4 w-4" />Completed trips</div><p className="mt-2 text-2xl font-bold">{records.length}</p><p className="mt-1 text-xs text-muted-foreground">Warehouse handover completed</p></CardContent></Card>
-        <Card className="border-amber-200 bg-amber-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-amber-800"><Clock3 className="h-4 w-4" />Pending approval</div><p className="mt-2 text-2xl font-bold text-amber-900">{inr(pendingAmount)}</p><p className="mt-1 text-xs text-amber-800">{pendingCount} trip(s)</p></CardContent></Card>
-        <Card className="border-blue-200 bg-blue-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-blue-800"><ClipboardCheck className="h-4 w-4" />Approved</div><p className="mt-2 text-2xl font-bold text-blue-900">{inr(approvedTotal)}</p><p className="mt-1 text-xs text-blue-800">Awaiting payout</p></CardContent></Card>
-        <Card className="border-emerald-200 bg-emerald-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-emerald-800"><CheckCircle2 className="h-4 w-4" />Paid trips</div><p className="mt-2 text-2xl font-bold text-emerald-900">{inr(paidTotal)}</p><p className="mt-1 text-xs text-emerald-800">Recorded payments</p></CardContent></Card>
-        <Card><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Wallet className="h-4 w-4" />Recorded trip value</div><p className="mt-2 text-2xl font-bold">{inr(records.reduce((s: number, x: any) => s + Number(x.amount || 0), 0))}</p><p className="mt-1 text-xs text-muted-foreground">{knownAmountCount} trip(s) with amounts</p></CardContent></Card>
+        <Card className="border-amber-200 bg-amber-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-amber-800"><Clock3 className="h-4 w-4" />Remaining balance</div><p className="mt-2 text-2xl font-bold text-amber-900">{inr(balanceTotal)}</p><p className="mt-1 text-xs text-amber-800">{unpaidCount + partialCount} trip(s) unpaid or partial</p></CardContent></Card>
+        <Card className="border-emerald-200 bg-emerald-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-emerald-800"><CheckCircle2 className="h-4 w-4" />Total paid</div><p className="mt-2 text-2xl font-bold text-emerald-900">{inr(paidTotal)}</p><p className="mt-1 text-xs text-emerald-800">Payments recorded by warehouse</p></CardContent></Card>
+        <Card><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Wallet className="h-4 w-4" />Total earned</div><p className="mt-2 text-2xl font-bold">{inr(earnedTotal)}</p><p className="mt-1 text-xs text-muted-foreground">{knownAmountCount} trip(s) with earnings</p></CardContent></Card>
       </section>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(300px,0.82fr)_minmax(0,1.8fr)]">
@@ -131,14 +133,14 @@ export default function DeliveryTripSettlementPage() {
           <CardHeader className="space-y-3 pb-3">
             <div><CardTitle className="text-base">Trip settlement list</CardTitle><CardDescription>Completed farm collection trips assigned to your account.</CardDescription></div>
             <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search trip or warehouse" className="pl-9" /></div>
-            <Tabs value={tab} onValueChange={(value) => setTab(value as SettlementTab)}><TabsList className="grid h-auto w-full grid-cols-4"><TabsTrigger value="all">All ({records.length})</TabsTrigger><TabsTrigger value="pending">Pending ({pendingCount})</TabsTrigger><TabsTrigger value="approved">Approved ({records.filter((x: any) => x.isApproved && !x.isPaid).length})</TabsTrigger><TabsTrigger value="paid">Paid ({records.filter((x: any) => x.isPaid).length})</TabsTrigger></TabsList></Tabs>
+            <Tabs value={tab} onValueChange={(value) => setTab(value as SettlementTab)}><TabsList className="grid h-auto w-full grid-cols-4"><TabsTrigger value="all">All ({records.length})</TabsTrigger><TabsTrigger value="unpaid">Unpaid ({unpaidCount})</TabsTrigger><TabsTrigger value="partial">Partially Paid ({partialCount})</TabsTrigger><TabsTrigger value="paid">Paid ({records.filter((x: any) => x.isPaid).length})</TabsTrigger></TabsList></Tabs>
           </CardHeader>
           <CardContent className="space-y-2">
             {isLoading ? <div className="space-y-3">{[1,2,3].map((item) => <div key={item} className="h-20 animate-pulse rounded-xl bg-muted" />)}</div>
             : isError ? <div className="py-10 text-center"><p className="font-semibold">Unable to load trips</p><Button className="mt-3" variant="outline" onClick={() => refetch()}>Try again</Button></div>
             : filtered.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center"><Truck className="mx-auto h-8 w-8 text-muted-foreground" /><p className="mt-2 font-medium">No trips found</p><p className="mt-1 text-sm text-muted-foreground">Completed trips will appear here after warehouse handover.</p></div>
             : filtered.map((record: any) => <button key={record.id} type="button" onClick={() => { setSelectedId(record.id); setActiveDetail("overview"); }} className={`w-full rounded-xl border p-3 text-left transition hover:border-emerald-400 hover:bg-emerald-50/40 ${selected?.id === record.id ? "border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-200" : "border-border"}`}>
-              <div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{record.number}</span><Badge variant={record.isPaid ? "success" : record.isApproved ? "secondary" : "warning"}>{statusLabel(record)}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">{record.warehouse}</p><p className="mt-1 text-xs text-muted-foreground">{dateText(record.date)}</p></div><div className="shrink-0 text-right"><p className="font-bold">{record.amount == null ? "—" : inr(record.amount)}</p><ChevronRight className="ml-auto mt-2 h-4 w-4 text-muted-foreground" /></div></div>
+              <div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{record.number}</span><Badge variant={record.isPaid ? "success" : "warning"}>{statusLabel(record)}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">{record.warehouse}</p><p className="mt-1 text-xs text-muted-foreground">{dateText(record.date)}</p></div><div className="shrink-0 text-right"><p className="font-bold">{record.amount == null ? "—" : inr(record.amount)}</p><p className="text-[11px] text-muted-foreground">Paid {inr(record.paidAmount)} · Due {inr(record.remainingBalance)}</p><ChevronRight className="ml-auto mt-2 h-4 w-4 text-muted-foreground" /></div></div>
               <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>{record.stops} farm stop(s)</span><span>{record.collectedWeight ? record.collectedWeight.toLocaleString("en-IN") + " kg" : "Weight not recorded"}</span><span>{record.actualDistance ? record.actualDistance + " km" : "Distance not recorded"}</span></div>
             </button>)}
             <p className="pt-2 text-xs text-muted-foreground">Showing {filtered.length} of {records.length} completed trips. Data refreshes automatically.</p>
@@ -148,7 +150,7 @@ export default function DeliveryTripSettlementPage() {
         <Card className="min-w-0">
           {!selected ? <CardContent className="flex min-h-[420px] flex-col items-center justify-center text-center"><CircleDollarSign className="h-12 w-12 text-muted-foreground" /><h3 className="mt-3 font-semibold">Select a completed trip</h3><p className="mt-1 max-w-sm text-sm text-muted-foreground">Choose a trip from the list to review collection details and settlement information.</p></CardContent> : <>
             <CardHeader className="border-b pb-4">
-              <div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-center gap-3"><div className="rounded-xl bg-emerald-100 p-3 text-emerald-700"><Truck className="h-6 w-6" /></div><div><div className="flex flex-wrap items-center gap-2"><CardTitle className="text-xl">{selected.number}</CardTitle><Badge variant={selected.isPaid ? "success" : selected.isApproved ? "secondary" : "warning"}>{statusLabel(selected)}</Badge></div><CardDescription className="mt-1 flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Farm collection · {selected.warehouse}</CardDescription></div></div><div className="text-right"><p className="text-xs text-muted-foreground">Trip payment amount</p><p className="text-2xl font-bold">{selected.amount == null ? "Awaiting calculation" : inr(selected.amount)}</p></div></div>
+              <div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-center gap-3"><div className="rounded-xl bg-emerald-100 p-3 text-emerald-700"><Truck className="h-6 w-6" /></div><div><div className="flex flex-wrap items-center gap-2"><CardTitle className="text-xl">{selected.number}</CardTitle><Badge variant={selected.isPaid ? "success" : "warning"}>{statusLabel(selected)}</Badge></div><CardDescription className="mt-1 flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Farm collection · {selected.warehouse}</CardDescription></div></div><div className="text-right"><p className="text-xs text-muted-foreground">Total earned</p><p className="text-2xl font-bold">{selected.amount == null ? "Awaiting calculation" : inr(selected.amount)}</p></div></div>
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4"><div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Farm stops</p><p className="mt-1 font-semibold">{selected.stops}</p></div><div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Collected weight</p><p className="mt-1 font-semibold">{selected.collectedWeight ? selected.collectedWeight.toLocaleString("en-IN") + " kg" : "Not recorded"}</p></div><div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Actual distance</p><p className="mt-1 font-semibold">{selected.actualDistance ? selected.actualDistance + " km" : "Not recorded"}</p></div><div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Completed</p><p className="mt-1 font-semibold text-sm">{selected.date ? new Date(selected.date).toLocaleDateString("en-IN") : "—"}</p></div></div>
             </CardHeader>
             <CardContent className="space-y-4 pt-4">
@@ -180,7 +182,7 @@ export default function DeliveryTripSettlementPage() {
                 <section className="rounded-xl border p-4"><h3 className="mb-3 flex items-center gap-2 font-semibold"><Landmark className="h-4 w-4 text-emerald-700" />Payout information</h3><dl className="space-y-3 text-sm"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Settlement status</dt><dd><Badge variant={selected.isPaid ? "success" : selected.isApproved ? "secondary" : "warning"}>{statusLabel(selected)}</Badge></dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Payment reference</dt><dd className="max-w-[60%] break-all text-right font-medium">{payment.transactionReference || payment.reference || payment.paymentReference || "Not available"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Paid at</dt><dd className="text-right font-medium">{dateText(payment.paidAt)}</dd></div></dl>{farmerAllocations.length ? <div className="mt-4 border-t pt-3"><h4 className="mb-2 text-sm font-semibold">Farmer-wise cost allocation</h4>{farmerAllocations.map((share: any, index: number) => <div key={String(share.farmerId || index)} className="flex justify-between gap-2 border-b py-2 text-sm last:border-0"><span>{share.farmerName || "Farmer"} · {share.weight ?? "—"} kg</span><strong>{share.amount == null ? "—" : inr(share.amount)}</strong></div>)}</div> : <p className="mt-4 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">Farmer-wise cost shares will appear here when the settlement API provides verified allocation records.</p>}</section>
               </div>}
 
-              {activeDetail === "timeline" && <section className="rounded-xl border p-4"><h3 className="mb-4 font-semibold">Trip progress</h3><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Trip assigned</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.assignedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Collection completed</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.completedAt || selected.raw?.returnedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Warehouse handover</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.warehouseArrivalAt || selected.raw?.arrivedWarehouseAt || selected.raw?.warehouseArrivedAt)}</p></div><div className={`rounded-lg p-3 ${selected.isPaid ? "bg-emerald-50" : selected.isApproved ? "bg-blue-50" : "bg-amber-50"}`}>{selected.isPaid ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : <Clock3 className="h-5 w-5 text-amber-700" />}<p className="mt-2 text-sm font-semibold">{selected.isPaid ? "Payout completed" : selected.isApproved ? "Approved · payout pending" : "Admin approval pending"}</p><p className="text-xs text-muted-foreground">{dateText(payment.approvedAt || payment.paidAt)}</p></div></div><div className="mt-4 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><p>Warehouse arrival confirms the physical handover only. It does not mean the trip has been financially approved or paid. Admin approval and payout status are displayed separately.</p></div></section>}
+              {activeDetail === "timeline" && <section className="rounded-xl border p-4"><h3 className="mb-4 font-semibold">Trip progress</h3><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Trip assigned</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.assignedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Collection completed</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.completedAt || selected.raw?.returnedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Warehouse handover</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.warehouseArrivalAt || selected.raw?.arrivedWarehouseAt || selected.raw?.warehouseArrivedAt)}</p></div><div className={`rounded-lg p-3 ${selected.isPaid ? "bg-emerald-50" : selected.isApproved ? "bg-blue-50" : "bg-amber-50"}`}>{selected.isPaid ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : <Clock3 className="h-5 w-5 text-amber-700" />}<p className="mt-2 text-sm font-semibold">{selected.isPaid ? "Payout completed" : selected.isApproved ? "Approved · payout pending" : "Admin approval pending"}</p><p className="text-xs text-muted-foreground">{dateText(payment.approvedAt || payment.paidAt)}</p></div></div><div className="mt-4 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><p>Payment status is calculated from the earned amount and payments recorded by the warehouse. Any remaining balance is still payable to you.</p></div></section>}
             </CardContent>
           </>}
         </Card>
