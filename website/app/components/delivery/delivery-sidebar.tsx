@@ -70,6 +70,7 @@ export function DeliverySidebar() {
         { name: "Pickup Assignments", href: "/delivery/pickup-team", icon: Warehouse },
         { name: "Pickup Routes", href: "/delivery/pickup-routes", icon: Route },
         { name: "Pickup History", href: "/delivery/pickup-history", icon: History },
+        { name: "Trip Settlement", href: "/delivery/trip-settlement", icon: Banknote },
       ],
     },
     {
