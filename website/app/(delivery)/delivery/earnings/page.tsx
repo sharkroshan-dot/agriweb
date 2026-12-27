@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
-import { Wallet, TrendingUp, Clock, Landmark, History, Loader2, RefreshCw, Save, CalendarDays, Coins, ArrowDownToLine, CircleDollarSign, Truck, CheckCircle2 } from "lucide-react";
+import { Wallet, TrendingUp, Clock, Landmark, History, Loader2, RefreshCw, Save, CalendarDays, Coins, ArrowDownToLine, CircleDollarSign, Truck, CheckCircle2, Route } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Button } from "../../../components/ui/button";
 import { Badge } from "../../../components/ui/badge";
@@ -27,6 +27,13 @@ export default function DeliveryEarningsPage() {
     enabled: Boolean(accessToken),
     retry: 1,
   });
+  const { data: pickupData, isFetching: pickupFetching, refetch: refetchPickup } = useQuery({
+    queryKey: ["deliveryFarmPickupEarnings"],
+    queryFn: () => api.get("/delivery/me/pickup-routes"),
+    enabled: Boolean(accessToken),
+    refetchInterval: 60000,
+    retry: 1,
+  });
   const { data: settingsData } = useQuery({
     queryKey: ["deliverySettingsPrefs"],
     queryFn: () => api.get("/settings/mine"),
@@ -44,6 +51,20 @@ export default function DeliveryEarningsPage() {
   const balance = Number(d.walletBalance ?? d.availableBalance ?? pending);
   const lifetime = Number(d.totalEarnings ?? d.lifetimeEarnings ?? d.totalEarned ?? 0);
   const transactions: any[] = d.recentTransactions || [];
+  const pickupRoutes: any[] = pickupData?.data?.routes || [];
+  const completedPickupRoutes = pickupRoutes.filter((route: any) => ["completed", "returned_to_warehouse", "arrived_warehouse", "warehouse_received", "received", "stored"].includes(String(route.status || route.orderStatus || route.collectionStatus || "").toLowerCase().replace(/[ -]+/g, "_")));
+  const farmTripTotals = completedPickupRoutes.reduce((totals: any, route: any) => {
+    const payment = route.tripSettlement || route.settlement || route.payment || {};
+    const amount = payment.approvedAmount ?? payment.totalAmount ?? payment.totalTripCost ?? route.approvedTripCost ?? route.totalTripCost ?? route.tripCost ?? route.transportCost;
+    const status = String(payment.status || route.tripSettlementStatus || route.paymentStatus || "pending").toLowerCase();
+    if (amount != null) {
+      totals.recorded += Number(amount) || 0;
+      if (["paid", "completed", "settled"].includes(status)) totals.paid += Number(amount) || 0;
+      else if (["approved", "processing", "initiated"].includes(status)) totals.approved += Number(amount) || 0;
+      else totals.pending += Number(amount) || 0;
+    }
+    return totals;
+  }, { recorded: 0, paid: 0, approved: 0, pending: 0 });
   const chartRows = useMemo(() => {
     const now = new Date();
     const bins = period === "daily" ? 7 : period === "weekly" ? 6 : 6;
@@ -104,7 +125,26 @@ export default function DeliveryEarningsPage() {
           {label:"This Week",value:inr(week),sub:"Current week",icon:TrendingUp,tone:"violet"},
         ].map((item)=>{const Icon=item.icon;return <Card key={item.label} className="border-slate-200 shadow-sm"><CardContent className="flex items-center gap-3 p-4"><span className={`rounded-full p-3 ${item.tone==="amber"?"bg-amber-50 text-amber-600":item.tone==="blue"?"bg-blue-50 text-blue-600":item.tone==="violet"?"bg-violet-50 text-violet-600":"bg-emerald-50 text-emerald-700"}`}><Icon className="h-5 w-5"/></span><div className="min-w-0"><p className="text-xs text-muted-foreground">{item.label}</p><p className="text-xl font-bold tracking-tight">{item.value}</p><p className="text-[11px] text-muted-foreground">{item.sub}</p></div></CardContent></Card>})}
       </section>
-      <section className="grid gap-4 xl:grid-cols-[1.25fr_1fr_0.9fr]">
+      <section className="grid gap-3 md:grid-cols-2">
+        <Card className="border-emerald-200/70">
+          <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><Truck className="h-4 w-4 text-emerald-700"/>Customer delivery earnings</CardTitle><CardDescription>Last-mile delivery work, calculated from completed customer deliveries.</CardDescription></CardHeader>
+          <CardContent className="grid grid-cols-2 gap-3">
+            <div><p className="text-xs text-muted-foreground">Today</p><p className="text-lg font-bold">{inr(today)}</p></div>
+            <div><p className="text-xs text-muted-foreground">This month</p><p className="text-lg font-bold">{inr(month)}</p></div>
+          </CardContent>
+        </Card>
+        <Card className="border-blue-200/70">
+          <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><Route className="h-4 w-4 text-blue-700"/>Farm collection trip earnings</CardTitle><CardDescription>Separate from customer delivery earnings. Amounts appear only when trip settlement data is returned by the pickup API.</CardDescription></CardHeader>
+          <CardContent className="grid grid-cols-2 gap-3">
+            <div><p className="text-xs text-muted-foreground">Completed trips</p><p className="text-lg font-bold">{completedPickupRoutes.length}</p></div>
+            <div><p className="text-xs text-muted-foreground">Recorded trip amount</p><p className="text-lg font-bold">{inr(farmTripTotals.recorded)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Approved / processing</p><p className="font-semibold text-blue-700">{inr(farmTripTotals.approved)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Pending / unapproved</p><p className="font-semibold text-amber-700">{inr(farmTripTotals.pending)}</p></div>
+          </CardContent>
+          <div className="flex items-center justify-between border-t px-6 py-3 text-xs text-muted-foreground"><span>Paid trip total: <strong className="text-emerald-700">{inr(farmTripTotals.paid)}</strong></span><Button type="button" size="sm" variant="outline" onClick={() => refetchPickup()} disabled={pickupFetching}><RefreshCw className={`mr-1 h-3 w-3 ${pickupFetching ? "animate-spin" : ""}`}/>Refresh trips</Button></div>
+        </Card>
+      </section>
+            <section className="grid gap-4 xl:grid-cols-[1.25fr_1fr_0.9fr]">
         <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 border-b pb-3"><CardTitle className="text-base">Earnings Trend</CardTitle><div className="flex rounded-full bg-slate-100 p-1">{(["daily","weekly","monthly"] as const).map(p=><Button key={p} size="sm" variant={period===p?"default":"ghost"} className={period===p?"h-7 rounded-full bg-emerald-700 px-3 text-xs hover:bg-emerald-800":"h-7 rounded-full px-3 text-xs"} onClick={()=>setPeriod(p)}>{p[0].toUpperCase()+p.slice(1)}</Button>)}</div></CardHeader><CardContent className="pt-5"><div className="flex h-40 items-end gap-3 border-b border-slate-100 px-1">{chartRows.map((x,i)=><div key={x.label} className="flex h-full flex-1 flex-col items-center justify-end gap-2"><div className="w-full rounded-t-md bg-gradient-to-t from-emerald-500 to-green-300" style={{height:`${x.value?Math.max(6,x.value/maxChart*78):3}%`}} title={inr(x.value)}/><span className="text-[10px] text-muted-foreground">{x.label}</span></div>)}</div><p className="mt-3 text-[11px] text-muted-foreground">Chart is calculated from the transactions currently returned by the earnings service. Missing historical periods are not estimated.</p></CardContent></Card>
         <Card><CardHeader className="border-b pb-3"><CardTitle className="text-base">Earnings Breakdown</CardTitle><CardDescription>Categories from recorded transactions</CardDescription></CardHeader><CardContent className="space-y-3 pt-4">{breakdown.length?breakdown.map(([name,amount])=><div key={name} className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2 text-sm last:border-0"><span className="truncate text-slate-700">{name}</span><span className="font-semibold">{inr(amount)}</span></div>):<p className="py-8 text-center text-sm text-muted-foreground">No earning transactions recorded yet.</p>}<div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800"><span>Current month</span><span className="float-right">{inr(month)}</span></div></CardContent></Card>
         <Card><CardHeader className="border-b pb-3"><CardTitle className="text-base">Payout &amp; Balance</CardTitle><CardDescription>Withdrawal status and available funds</CardDescription></CardHeader><CardContent className="space-y-4 pt-4"><div className="rounded-xl bg-emerald-50 p-4"><p className="text-xs text-emerald-800">Available balance</p><p className="text-2xl font-bold text-emerald-800">{inr(balance)}</p></div><div className="flex items-center justify-between text-sm"><span className="text-muted-foreground">Pending payout</span><strong>{inr(pending)}</strong></div><Button className="w-full bg-emerald-700 hover:bg-emerald-800" onClick={handleWithdraw} disabled={isWithdrawing||pending<=0}>{isWithdrawing?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<ArrowDownToLine className="mr-2 h-4 w-4"/>}Withdraw eligible balance</Button><p className="text-[11px] text-muted-foreground">Payout requests follow the existing eligibility and minimum-withdrawal rules.</p></CardContent></Card>
