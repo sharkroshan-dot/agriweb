@@ -1636,6 +1636,14 @@ async def complete_assignment(
     if not assignment:
         raise HTTPException(status_code=400, detail="Failed to complete delivery")
 
+    # COD is counted as cash collected only after the verified delivery succeeds.
+    if _is_cod_order(order):
+        await cash_settlement_repository.mark_collected_on_delivery(
+            str(order["_id"]),
+            [partner_profile_id, str(current_user["_id"])],
+            str(current_user["_id"]),
+        )
+
     return {"success": True, "data": await _enrich_assignment(assignment), "message": "Delivery completed!"}
 
 
