@@ -107,6 +107,7 @@ export default function FarmerEarningsPage() {
   const [ifsc, setIfsc] = useState("");
   const [bankName, setBankName] = useState("");
   const [useDifferentBank, setUseDifferentBank] = useState(false);
+  const [confirmAccountNumber, setConfirmAccountNumber] = useState("");
   const [settlementFilter, setSettlementFilter] = useState("all");
   const [settlementSearch, setSettlementSearch] = useState("");
   const [selectedSettlement, setSelectedSettlement] = useState<any>(null);
@@ -154,6 +155,7 @@ export default function FarmerEarningsPage() {
   };
   const payoutBankConfigured = Boolean(savedBankAccount.upiId || (savedBankAccount.accountNumber && savedBankAccount.ifsc && savedBankAccount.accountHolder));
   const activeBankAccount = payoutBankConfigured && !useDifferentBank ? savedBankAccount : { accountHolder, accountNumber, ifsc, bankName };
+  const savedAccountConfirmed = Boolean(savedBankAccount.accountNumber) && confirmAccountNumber.trim() === String(savedBankAccount.accountNumber).trim();
   const withdrawAmount = Number(amount || 0);
   const filteredSettlements = settlements.filter((s: any) => {
     const status = String(s.status || "pending").toLowerCase();
@@ -299,7 +301,13 @@ export default function FarmerEarningsPage() {
                 <p className="mt-2 text-sm font-medium">{savedBankAccount.accountHolder || "Saved UPI account"}</p>
                 <p className="text-sm text-slate-600">{savedBankAccount.upiId || ("Bank account •••• " + String(savedBankAccount.accountNumber).slice(-4))}</p>
                 {!savedBankAccount.upiId && <p className="text-xs text-slate-500">{savedBankAccount.bankName || "Bank"} · IFSC {savedBankAccount.ifsc}</p>}
-                <p className="mt-2 text-xs text-slate-500">Your saved payout details will be used. You do not need to enter the account number again.</p>
+                <div className="mt-3">
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Re-enter account number to confirm</label>
+                  <Input type="password" inputMode="numeric" autoComplete="off" value={confirmAccountNumber} onChange={(e) => setConfirmAccountNumber(e.target.value)} placeholder="Enter your saved account number" />
+                  {confirmAccountNumber && !savedAccountConfirmed && <p className="mt-1 text-xs text-rose-600">Account number does not match the saved bank account.</p>}
+                  {savedAccountConfirmed && <p className="mt-1 text-xs text-emerald-700">Account number confirmed.</p>}
+                </div>
+                <p className="mt-2 text-xs text-slate-500">For security, re-enter the account number. The saved account details will be used for the payout.</p>
                 <div className="mt-3 flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onClick={() => setUseDifferentBank(true)}>Use a different account</Button><Link href="/farmer/settings" className="inline-flex items-center rounded-md px-2 text-xs font-semibold text-emerald-800 hover:underline">Manage saved bank details</Link></div>
               </div>
             ) : (
@@ -322,7 +330,7 @@ export default function FarmerEarningsPage() {
               Cancel
             </Button>
             <Button
-              disabled={!canWithdraw || (!payoutBankConfigured || useDifferentBank) && (!accountHolder || !accountNumber || !ifsc) || withdraw.isPending}
+              disabled={!canWithdraw || (payoutBankConfigured && !useDifferentBank && !savedAccountConfirmed) || ((!payoutBankConfigured || useDifferentBank) && (!accountHolder || !accountNumber || !ifsc)) || withdraw.isPending}
               onClick={() =>
                 withdraw.mutate({
                   amount: withdrawAmount,
