@@ -591,7 +591,14 @@ class WarehouseFundingRequest(BaseModel):
     warehouseId: str = Field(..., min_length=1)
     amount: float = Field(..., gt=0)
     transferReference: str = Field(..., min_length=3, max_length=120)
+    reportId: Optional[str] = None
     notes: Optional[str] = Field(None, max_length=500)
+
+
+class WarehouseFinanceReviewRequest(BaseModel):
+    action: str = Field(..., pattern="^(approve|reject|request_correction)$")
+    approvedAmount: Optional[float] = Field(None, ge=0)
+    notes: Optional[str] = Field(None, max_length=1000)
 
 
 @router.get("/warehouse-finance")
@@ -612,9 +619,23 @@ async def admin_fund_warehouse(payload: WarehouseFundingRequest, current_user: d
     warehouse = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(payload.warehouseId), "deletedAt": None})
     if not warehouse:
         raise HTTPException(status_code=404, detail="Warehouse not found")
+    reports = MongoDB.get_collection("warehouse_finance_reports")
+    report = None
+    if payload.reportId:
+        if not ObjectId.is_valid(payload.reportId):
+            raise HTTPException(status_code=400, detail="Invalid finance report ID")
+        report = await reports.find_one({"_id": ObjectId(payload.reportId), "warehouseId": payload.warehouseId})
+        if not report or report.get("status") != "approved":
+            raise HTTPException(status_code=409, detail="Only an approved report for this warehouse can receive funding")
+        approved_amount = float(report.get("approvedAmount") or 0)
+        previous_funding = await MongoDB.get_collection("warehouse_funding_ledger").find({"reportId": payload.reportId}).to_list(length=1000)
+        if sum(float(x.get("amount") or 0) for x in previous_funding) + payload.amount > approved_amount + 0.001:
+            raise HTTPException(status_code=400, detail="Funding exceeds the approved amount for this report")
     now = datetime.utcnow()
-    row = {"warehouseId": payload.warehouseId, "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "direction": "credit", "amount": round(payload.amount, 2), "transferReference": payload.transferReference.strip(), "notes": payload.notes, "status": "funded", "createdAt": now, "createdBy": str(current_user.get("_id") or "")}
+    row = {"warehouseId": payload.warehouseId, "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "direction": "credit", "amount": round(payload.amount, 2), "reportId": payload.reportId, "transferReference": payload.transferReference.strip(), "notes": payload.notes, "status": "funded", "createdAt": now, "createdBy": str(current_user.get("_id") or "")}
     result = await MongoDB.get_collection("warehouse_funding_ledger").insert_one(row)
+    if report:
+        await reports.update_one({"_id": ObjectId(payload.reportId)}, {"$set": {"fundedAmount": round(float(report.get("fundedAmount") or 0) + payload.amount, 2), "fundedAt": now, "updatedAt": now}})
     row["id"] = str(result.inserted_id)
     return {"success": True, "data": {"funding": {**row, "createdAt": now.isoformat()}}, "message": "Warehouse funding recorded"}
 
@@ -623,3 +644,38 @@ async def admin_fund_warehouse(payload: WarehouseFundingRequest, current_user: d
 async def admin_warehouse_finance_reports(current_user: dict = Depends(require_role("admin"))):
     reports = await MongoDB.get_collection("warehouse_finance_reports").find({}).sort("submittedAt", -1).to_list(length=1000)
     return {"success": True, "data": {"reports": [{**x, "id": str(x.pop("_id"))} for x in reports]}}
+
+
+@router.post("/warehouse-finance/reports/{report_id}/review")
+async def admin_review_warehouse_finance_report(
+    report_id: str,
+    payload: WarehouseFinanceReviewRequest,
+    current_user: dict = Depends(require_role("admin")),
+):
+    if not ObjectId.is_valid(report_id):
+        raise HTTPException(status_code=400, detail="Invalid finance report ID")
+    reports = MongoDB.get_collection("warehouse_finance_reports")
+    report = await reports.find_one({"_id": ObjectId(report_id)})
+    if not report or not report.get("submittedAt"):
+        raise HTTPException(status_code=404, detail="Submitted warehouse finance report not found")
+    if report.get("status") not in {"submitted", "correction_requested"}:
+        raise HTTPException(status_code=409, detail="This report has already been reviewed")
+    now = datetime.utcnow()
+    update = {
+        "status": {"approve": "approved", "reject": "rejected", "request_correction": "correction_requested"}[payload.action],
+        "reviewedAt": now,
+        "reviewedBy": str(current_user.get("_id") or ""),
+        "reviewNotes": payload.notes,
+        "updatedAt": now,
+    }
+    if payload.action == "approve":
+        if payload.approvedAmount is None:
+            raise HTTPException(status_code=400, detail="Enter the approved funding amount")
+        update["approvedAmount"] = round(payload.approvedAmount, 2)
+    result = await reports.update_one(
+        {"_id": ObjectId(report_id), "status": {"$in": ["submitted", "correction_requested"]}},
+        {"$set": update, "$push": {"reviewHistory": {"action": payload.action, "approvedAmount": update.get("approvedAmount"), "notes": payload.notes, "reviewedAt": now, "reviewedBy": str(current_user.get("_id") or "")}}},
+    )
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="Report was updated by another admin. Refresh and review again.")
+    return {"success": True, "data": {"reportId": report_id, "status": update["status"], "approvedAmount": update.get("approvedAmount")}, "message": "Warehouse finance report review saved"}
