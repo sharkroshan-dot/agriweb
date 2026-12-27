@@ -106,6 +106,7 @@ export default function FarmerEarningsPage() {
   const [accountNumber, setAccountNumber] = useState("");
   const [ifsc, setIfsc] = useState("");
   const [bankName, setBankName] = useState("");
+  const [useDifferentBank, setUseDifferentBank] = useState(false);
   const [settlementFilter, setSettlementFilter] = useState("all");
   const [settlementSearch, setSettlementSearch] = useState("");
   const [selectedSettlement, setSelectedSettlement] = useState<any>(null);
@@ -144,7 +145,15 @@ export default function FarmerEarningsPage() {
   const currentSettlement = selectedSettlement || settlements[0] || null;
   const revenueTrend = (dashboardData as any)?.revenueTrend ?? (dashboardData as any)?.data?.revenueTrend ?? [];
   const trendMax = Math.max(1, ...revenueTrend.map((point: any) => Number(point.revenue || 0)));
-  const payoutBankConfigured = Boolean(payoutSettings.accountNumber || payoutSettings.bankAccount || payoutSettings.upiId);
+  const savedBankAccount = {
+    accountHolder: payoutSettings.accountHolder || payoutSettings.name || "",
+    accountNumber: payoutSettings.accountNumber || (typeof payoutSettings.bankAccount === "object" ? payoutSettings.bankAccount.accountNumber : ""),
+    ifsc: payoutSettings.ifsc || (typeof payoutSettings.bankAccount === "object" ? payoutSettings.bankAccount.ifsc : ""),
+    bankName: payoutSettings.bankName || (typeof payoutSettings.bankAccount === "object" ? payoutSettings.bankAccount.bankName : ""),
+    upiId: payoutSettings.upiId || "",
+  };
+  const payoutBankConfigured = Boolean(savedBankAccount.upiId || (savedBankAccount.accountNumber && savedBankAccount.ifsc && savedBankAccount.accountHolder));
+  const activeBankAccount = payoutBankConfigured && !useDifferentBank ? savedBankAccount : { accountHolder, accountNumber, ifsc, bankName };
   const withdrawAmount = Number(amount || 0);
   const filteredSettlements = settlements.filter((s: any) => {
     const status = String(s.status || "pending").toLowerCase();
@@ -281,32 +290,27 @@ export default function FarmerEarningsPage() {
           <div className="space-y-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-gray-600">Amount (₹)</label>
-              <Input
-                type="number"
-                min={100}
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="Enter amount"
-              />
+              <Input type="number" min={100} max={available} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Enter amount" />
+              <p className="mt-1 text-xs text-gray-500">Minimum ₹100 · Maximum {formatPrice(available)}</p>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-600">Account Holder Name</label>
-              <Input value={accountHolder} onChange={(e) => setAccountHolder(e.target.value)} placeholder="Name on account" />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-600">Account Number</label>
-              <Input value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} placeholder="Bank account number" />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-gray-600">IFSC Code</label>
-                <Input value={ifsc} onChange={(e) => setIfsc(e.target.value)} placeholder="e.g. HDFC0001234" />
+            {payoutBankConfigured && !useDifferentBank ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4">
+                <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold text-emerald-900">Saved payout account</p><Badge variant="success">Selected</Badge></div>
+                <p className="mt-2 text-sm font-medium">{savedBankAccount.accountHolder || "Saved UPI account"}</p>
+                <p className="text-sm text-slate-600">{savedBankAccount.upiId || ("Bank account •••• " + String(savedBankAccount.accountNumber).slice(-4))}</p>
+                {!savedBankAccount.upiId && <p className="text-xs text-slate-500">{savedBankAccount.bankName || "Bank"} · IFSC {savedBankAccount.ifsc}</p>}
+                <p className="mt-2 text-xs text-slate-500">Your saved payout details will be used. You do not need to enter the account number again.</p>
+                <div className="mt-3 flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onClick={() => setUseDifferentBank(true)}>Use a different account</Button><Link href="/farmer/settings" className="inline-flex items-center rounded-md px-2 text-xs font-semibold text-emerald-800 hover:underline">Manage saved bank details</Link></div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-gray-600">Bank Name</label>
-                <Input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="Bank name" />
+            ) : (
+              <div className="space-y-3 rounded-lg border p-3">
+                <div className="flex items-center justify-between"><p className="text-sm font-semibold">Payout account details</p>{payoutBankConfigured && <Button type="button" size="sm" variant="ghost" onClick={() => setUseDifferentBank(false)}>Use saved account</Button>}</div>
+                <div><label className="mb-1 block text-xs font-medium text-gray-600">Account holder name</label><Input value={accountHolder} onChange={(e) => setAccountHolder(e.target.value)} placeholder="Name on account" /></div>
+                <div><label className="mb-1 block text-xs font-medium text-gray-600">Account number</label><Input value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} placeholder="Enter account number" /></div>
+                <div className="grid grid-cols-2 gap-3"><div><label className="mb-1 block text-xs font-medium text-gray-600">IFSC code</label><Input value={ifsc} onChange={(e) => setIfsc(e.target.value)} placeholder="e.g. HDFC0001234" /></div><div><label className="mb-1 block text-xs font-medium text-gray-600">Bank name</label><Input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="Bank name" /></div></div>
+                <p className="text-xs text-slate-500">This alternate account is used for this withdrawal. Save a default account in Farmer Settings to reuse it next time.</p>
               </div>
-            </div>
+            )}
           </div>
 
           {withdraw.isError && (
@@ -318,16 +322,11 @@ export default function FarmerEarningsPage() {
               Cancel
             </Button>
             <Button
-              disabled={!canWithdraw || !accountHolder || !accountNumber || !ifsc || withdraw.isPending}
+              disabled={!canWithdraw || (!payoutBankConfigured || useDifferentBank) && (!accountHolder || !accountNumber || !ifsc) || withdraw.isPending}
               onClick={() =>
                 withdraw.mutate({
                   amount: withdrawAmount,
-                  bankAccount: {
-                    accountHolder,
-                    accountNumber,
-                    ifsc,
-                    bankName,
-                  },
+                  bankAccount: activeBankAccount,
                 })
               }
             >
