@@ -19281,6 +19281,56 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
     return {"success": True, "data": {"payout": _make_json_safe(row)}, "message": "Delivery Partner payment recorded against warehouse funding"}
 
 
+class WarehousePayoutBankAccountRequest(BaseModel):
+    accountHolderName: str = Field(..., min_length=2, max_length=120)
+    bankName: str = Field(..., min_length=2, max_length=120)
+    accountNumber: str = Field(..., min_length=6, max_length=34)
+    ifscCode: str = Field(..., min_length=11, max_length=11)
+
+    @validator("ifscCode")
+    def validate_ifsc(cls, value):
+        normalized = value.strip().upper()
+        if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", normalized):
+            raise ValueError("Enter a valid 11-character IFSC code")
+        return normalized
+
+
+@router.get("/me/finance/bank-account")
+async def get_warehouse_payout_bank_account(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view bank details")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    bank = warehouse.get("payoutBankAccount") or {}
+    return {"success": True, "data": {"bankAccount": _make_json_safe(bank)}}
+
+
+@router.put("/me/finance/bank-account")
+async def save_warehouse_payout_bank_account(payload: WarehousePayoutBankAccountRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can update bank details")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    bank = {
+        "accountHolderName": payload.accountHolderName.strip(),
+        "bankName": payload.bankName.strip(),
+        "accountNumber": payload.accountNumber.strip(),
+        "ifscCode": payload.ifscCode.strip().upper(),
+        "updatedAt": datetime.utcnow(),
+        "verified": False,
+        "verificationStatus": "pending_admin_verification",
+    }
+    result = await MongoDB.get_collection("warehouses").update_one(
+        {"_id": warehouse["_id"]},
+        {"$set": {"payoutBankAccount": bank, "updatedAt": datetime.utcnow()}},
+    )
+    if not result.matched_count:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    return {"success": True, "data": {"bankAccount": _make_json_safe(bank)}, "message": "Warehouse bank details saved for Admin review"}
+
+
 class WarehouseFinanceReportRequest(BaseModel):
     requestedAmount: float = Field(..., ge=0)
     category: str = Field("farm_collection_trip", pattern="^(farm_collection_trip|nearby_delivery|all_partner_payouts)$")
@@ -19303,6 +19353,7 @@ async def submit_warehouse_finance_report(payload: WarehouseFinanceReportRequest
         "summary": summary["data"],
         "requestedAmount": round(calculated_need, 2),
         "category": payload.category,
+        "bankAccount": warehouse.get("payoutBankAccount") or {},
         "notes": payload.notes,
         "submittedAt": now,
         "submittedBy": str(current_user["_id"]),
