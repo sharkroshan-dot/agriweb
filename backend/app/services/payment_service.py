@@ -2117,161 +2117,182 @@ class PaymentService:
         if blocked:
             return {"error": blocked}
 
-        # Create withdrawal request.
+        # Create a withdrawal request for Admin review. Reserve the amount now so
+        # the farmer cannot spend funds while the request is being checked.
         withdrawal_data = {
             "walletId": wallet["_id"],
             "userId": ObjectId(user_id),
             "amount": amount,
             "bankAccount": data.bankAccount,
-            "status": "processing",
-            "createdAt": datetime.utcnow()
+            "status": "pending_admin_review",
+            "createdAt": datetime.utcnow(),
+            "reservedAt": datetime.utcnow(),
         }
         withdrawal_id = await withdrawal_repository.create(withdrawal_data)
         if not withdrawal_id:
             return {"error": "Failed to create withdrawal request"}
 
-        from app.services.ledger_service import ledger_service
-        # Reserve wallet funds before recording the withdrawal ledger entry.
-        # The ledger must never show a completed debit when the wallet reservation
-        # itself failed.
-        # Atomically reserve the funds. The repository performs the
-        # sufficient-balance check in the same database update.
-        reserved = await wallet_repository.update_balance(
-            str(wallet["_id"]), amount, "debit"
-        )
+        reserved = await wallet_repository.update_balance(str(wallet["_id"]), amount, "debit")
         if not reserved:
-            await withdrawal_repository.update_status(
-                withdrawal_id,
-                "failed",
-                {"reason": "Insufficient wallet balance at reservation time"},
-            )
+            await withdrawal_repository.update_status(withdrawal_id, "failed", {
+                "reason": "Insufficient wallet balance at reservation time",
+            })
             return {"error": "Insufficient balance"}
 
+        from app.services.ledger_service import ledger_service
         await ledger_service.record(
             amount=amount,
             direction="debit",
-            entry_type="withdrawal",
+            entry_type="withdrawal_reservation",
             user_id=user_id,
             reference=withdrawal_id,
             metadata={"bankAccountHash": PaymentService._bank_account_hash(data.bankAccount)},
         )
-
         wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
         await wallet_transaction_repository.create_transaction({
             "walletId": wallet["_id"],
             "userId": wallet["userId"],
             "amount": amount,
             "type": "debit",
-            "description": "Withdrawal to bank",
+            "description": "Withdrawal reserved - awaiting Admin review",
             "referenceId": ObjectId(withdrawal_id),
             "referenceType": "withdrawal",
             "balanceAfter": float(wallet_after.get("balance", 0)) if wallet_after else 0,
         })
-
-        async def _release_funds(reason: str) -> None:
-            """Refund reserved funds to the wallet when the payout fails."""
-            await wallet_repository.update_balance(
-                str(wallet["_id"]), amount, "credit"
-            )
-            wallet_now = await wallet_repository.get_by_id(str(wallet["_id"]))
-            await wallet_transaction_repository.create_transaction({
-                "walletId": wallet["_id"],
-                "userId": wallet["userId"],
-                "amount": amount,
-                "type": "credit",
-                "description": f"Withdrawal failed - {reason}",
-                "referenceId": ObjectId(withdrawal_id),
-                "referenceType": "withdrawal",
-                "balanceAfter": float(wallet_now.get("balance", 0)) if wallet_now else 0,
-            })
-
-        if not await PaymentService._payouts_enabled():
-            # Development mode: simulate a successful transfer.
-            await withdrawal_repository.update_status(withdrawal_id, "completed", {
-                "razorpayPayoutId": f"payout_sim_{withdrawal_id}",
-                "processedAt": datetime.utcnow(),
-                "simulated": True,
-            })
-            wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
-            await NotificationService.send_wallet_debit(
-                user_id, amount, wallet_after.get("balance", 0) if wallet_after else 0
-            )
-            return {
-                "success": True,
-                "withdrawalId": withdrawal_id,
-                "amount": amount,
-                "status": "completed",
-                "simulated": True,
-                "message": "Withdrawal completed (simulated). Funds transferred to your account.",
-            }
-
-        # Real RazorpayX payout.
-        try:
-            user = await user_repository.get_by_id(user_id)
-            if not user:
-                raise ValueError("User not found")
-            contact_id = await PaymentService._get_or_create_razorpay_contact(user)
-            fund_account_id = await PaymentService._get_or_create_razorpay_fund_account(
-                user_id, contact_id, data.bankAccount
-            )
-            _account_type, _fund_details, mode = await PaymentService._build_fund_account_payload(data.bankAccount)
-            payout = await PaymentService._create_razorpay_payout(
-                withdrawal_id, user_id, amount,
-                contact_id, fund_account_id, mode,
-            )
-        except Exception as e:
-            logger.error(f"Razorpay payout error for withdrawal {withdrawal_id}: {str(e)}")
-            await withdrawal_repository.update_status(withdrawal_id, "failed", {
-                "error": str(e),
-                "failedAt": datetime.utcnow(),
-            })
-            await _release_funds(str(e)[:200])
-            return {"error": f"Payout failed: {str(e)}"}
-
-        # Payout created successfully. Use the actual RazorpayX status to decide
-        # whether the transfer is already processed or still queued (finalised
-        # later by the payout webhook).
-        payout_status = str(payout.get("status") or "processed").lower()
-        if payout_status == "processed":
-            status = "completed"
-            extra = {
-                "razorpayPayoutId": payout.get("id"),
-                "razorpayContactId": payout.get("contact_id"),
-                "razorpayFundAccountId": payout.get("fund_account_id"),
-                "razorpayStatus": payout.get("status"),
-                "processedAt": datetime.utcnow(),
-            }
-            message = (
-                f"Withdrawal of Rs {amount} successful. Funds have been "
-                f"transferred to your account via {mode}."
-            )
-        else:
-            status = "processing"
-            extra = {
-                "razorpayPayoutId": payout.get("id"),
-                "razorpayContactId": payout.get("contact_id"),
-                "razorpayFundAccountId": payout.get("fund_account_id"),
-                "razorpayStatus": payout.get("status"),
-            }
-            message = (
-                f"Withdrawal of Rs {amount} initiated. Funds will reach your "
-                f"account via {mode} once Razorpay processes the payout."
-            )
-
-        await withdrawal_repository.update_status(withdrawal_id, status, extra)
-        wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
-        await NotificationService.send_wallet_debit(
-            user_id, amount, wallet_after.get("balance", 0) if wallet_after else 0
-        )
         return {
             "success": True,
             "withdrawalId": withdrawal_id,
             "amount": amount,
-            "status": status,
-            "razorpayPayoutId": payout.get("id"),
-            "message": message,
+            "status": "pending_admin_review",
+            "message": "Withdrawal request submitted. Admin will verify and approve it before payout.",
         }
-    
+
+    @staticmethod
+    async def approve_withdrawal(withdrawal_id: str, admin_id: str) -> Dict[str, Any]:
+        """Admin approval starts a real payout; simulation never marks funds as paid."""
+        withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
+        if not withdrawal:
+            return {"error": "Withdrawal request not found"}
+        if withdrawal.get("status") not in ("pending_admin_review", "approved"):
+            return {"error": "Only requests awaiting Admin review can be approved"}
+        wallet = await wallet_repository.get_by_id(str(withdrawal.get("walletId")))
+        if not wallet:
+            return {"error": "Wallet not found for withdrawal"}
+
+        amount = round(float(withdrawal.get("amount") or 0), 2)
+        bank_account = withdrawal.get("bankAccount") or {}
+        await withdrawal_repository.update_status(withdrawal_id, "approved", {
+            "approvedAt": datetime.utcnow(),
+            "approvedBy": ObjectId(admin_id),
+        })
+
+        if not await PaymentService._payouts_enabled():
+            # No provider is configured: keep the reserved amount and wait for
+            # Admin to make the bank transfer outside the app and record its UTR.
+            return {
+                "success": True,
+                "withdrawalId": withdrawal_id,
+                "amount": amount,
+                "status": "approved",
+                "simulated": False,
+                "message": "Approved for manual bank transfer. Record the bank reference after the transfer; this is not marked paid.",
+            }
+
+        try:
+            user = await user_repository.get_by_id(str(withdrawal.get("userId")))
+            if not user:
+                raise ValueError("Farmer account not found")
+            contact_id = await PaymentService._get_or_create_razorpay_contact(user)
+            fund_account_id = await PaymentService._get_or_create_razorpay_fund_account(
+                str(withdrawal.get("userId")), contact_id, bank_account
+            )
+            _account_type, _fund_details, mode = await PaymentService._build_fund_account_payload(bank_account)
+            payout = await PaymentService._create_razorpay_payout(
+                withdrawal_id, str(withdrawal.get("userId")), amount,
+                contact_id, fund_account_id, mode,
+            )
+            provider_status = str(payout.get("status") or "queued").lower()
+            final_status = "completed" if provider_status == "processed" else "processing"
+            await withdrawal_repository.update_status(withdrawal_id, final_status, {
+                "razorpayPayoutId": payout.get("id"),
+                "razorpayContactId": contact_id,
+                "razorpayFundAccountId": fund_account_id,
+                "razorpayStatus": provider_status,
+                "processedAt": datetime.utcnow() if final_status == "completed" else None,
+            })
+            return {
+                "success": True,
+                "withdrawalId": withdrawal_id,
+                "amount": amount,
+                "status": final_status,
+                "razorpayPayoutId": payout.get("id"),
+                "message": "Payout submitted to RazorpayX; final status depends on provider confirmation.",
+            }
+        except Exception as exc:
+            logger.exception("Admin-approved payout failed for withdrawal %s", withdrawal_id)
+            await withdrawal_repository.update_status(withdrawal_id, "approved", {
+                "payoutError": str(exc)[:500],
+            })
+            return {"error": f"Payout could not be initiated: {str(exc)[:300]}"}
+
+    @staticmethod
+    async def reject_withdrawal(withdrawal_id: str, admin_id: str, reason: str) -> Dict[str, Any]:
+        """Reject a pending request and restore the reserved wallet funds once."""
+        withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
+        if not withdrawal:
+            return {"error": "Withdrawal request not found"}
+        if withdrawal.get("status") != "pending_admin_review":
+            return {"error": "Only requests awaiting Admin review can be rejected"}
+        wallet_id = str(withdrawal.get("walletId"))
+        amount = round(float(withdrawal.get("amount") or 0), 2)
+        if not await wallet_repository.update_balance(wallet_id, amount, "credit"):
+            return {"error": "Could not restore reserved wallet funds"}
+        wallet_now = await wallet_repository.get_by_id(wallet_id)
+        await wallet_transaction_repository.create_transaction({
+            "walletId": withdrawal["walletId"],
+            "userId": withdrawal["userId"],
+            "amount": amount,
+            "type": "credit",
+            "description": "Withdrawal rejected - funds returned to wallet",
+            "referenceId": ObjectId(withdrawal_id),
+            "referenceType": "withdrawal",
+            "balanceAfter": float(wallet_now.get("balance", 0)) if wallet_now else 0,
+        })
+        from app.services.ledger_service import ledger_service
+        await ledger_service.record(
+            amount=amount,
+            direction="credit",
+            entry_type="withdrawal_reversal",
+            user_id=str(withdrawal.get("userId")),
+            reference=withdrawal_id,
+            metadata={"reason": reason, "adminId": admin_id},
+        )
+        await withdrawal_repository.update_status(withdrawal_id, "rejected", {
+            "rejectedAt": datetime.utcnow(),
+            "rejectedBy": ObjectId(admin_id),
+            "rejectionReason": reason,
+            "fundsRestoredAt": datetime.utcnow(),
+        })
+        return {"success": True, "withdrawalId": withdrawal_id, "status": "rejected"}
+
+    @staticmethod
+    async def mark_withdrawal_paid(withdrawal_id: str, admin_id: str, reference: str) -> Dict[str, Any]:
+        """Admin records an externally completed bank transfer with its UTR/reference."""
+        withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
+        if not withdrawal:
+            return {"error": "Withdrawal request not found"}
+        if withdrawal.get("status") != "approved":
+            return {"error": "Only an approved withdrawal can be marked paid"}
+        if withdrawal.get("simulated"):
+            return {"error": "Simulated withdrawals cannot be marked paid; verify a real bank transfer first"}
+        await withdrawal_repository.update_status(withdrawal_id, "completed", {
+            "manualBankReference": reference.strip(),
+            "paidAt": datetime.utcnow(),
+            "paidBy": ObjectId(admin_id),
+            "payoutMethod": "manual_bank_transfer",
+        })
+        return {"success": True, "withdrawalId": withdrawal_id, "status": "completed"}
+
     @staticmethod
     async def get_wallet_info(user_id: str) -> Dict[str, Any]:
         """Get wallet information."""
