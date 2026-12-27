@@ -71,6 +71,7 @@ export default function DeliveryTripSettlementPage() {
   const [tab, setTab] = useState<SettlementTab>("all");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [baseAmount, setBaseAmount] = useState("700");
   const downloadSettlement = () => {
     if (!records.length) return;
     const rows = [["Trip ID", "Date", "Warehouse", "Earned", "Paid", "Remaining Balance", "Status"], ...records.map((item: any) => [item.number, item.date ? new Date(item.date).toLocaleDateString("en-IN") : "", item.warehouse, item.amount ?? "", item.paidAmount, item.remainingBalance, statusLabel(item)])];
@@ -81,7 +82,7 @@ export default function DeliveryTripSettlementPage() {
 
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ["deliveryFarmTripSettlements"],
-    queryFn: () => api.get("/delivery/me/trip-settlements"),
+    queryFn: () => api.get(`/delivery/me/trip-settlements?base_amount=${encodeURIComponent(baseAmount)}`),
     enabled: Boolean(accessToken),
     refetchInterval: 30000,
     retry: 1,
@@ -99,7 +100,7 @@ export default function DeliveryTripSettlementPage() {
         return sum + orders.reduce((subtotal: number, order: any) =>
           subtotal + Number(order?.actualQuantity ?? order?.collectedQuantity ?? 0), 0);
       }, 0);
-      const actualDistance = Number(route?.actualDistanceKm ?? route?.actualDistance ?? route?.distanceTravelledKm ?? route?.distanceTravelled ?? 0);
+      const actualDistance = Number(route?.distanceKm ?? route?.actualDistanceKm ?? route?.actualDistance ?? route?.distanceTravelledKm ?? route?.distanceTravelled ?? route?.totalDistanceKm ?? route?.totalDistance ?? route?.distance ?? 0);
       return {
         id,
         number: String(route?.routeNumber || route?.tripNumber || route?.displayId || id || "Farm collection trip"),
@@ -134,6 +135,7 @@ export default function DeliveryTripSettlementPage() {
   const knownBalanceCount = records.filter((x: any) => x.remainingBalance != null).length;
   const partialCount = records.filter((x: any) => x.isPartial).length;
   const knownAmountCount = records.filter((x: any) => x.amount != null).length;
+  const distanceTotal = records.reduce((sum: number, x: any) => sum + Number(x.actualDistance || 0), 0);
   const selectedStops = selected ? getStops(selected.raw) : [];
   const payment = selected?.payment || {};
   const fixedBase = payment.fixedBaseAmount ?? payment.baseAmount ?? null;
@@ -189,10 +191,11 @@ export default function DeliveryTripSettlementPage() {
         action={<div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={downloadSettlement} disabled={!records.length}><Download className="mr-2 h-4 w-4" />Download Settlement</Button><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />Refresh</Button></div>}
       />
 
+      <Card className="border-emerald-200/70"><CardContent className="flex flex-wrap items-center justify-between gap-3 p-3"><div><p className="text-sm font-semibold">Farm collection trip rate</p><p className="text-xs text-muted-foreground">Base covers first 30 km · ₹10 for each additional kilometre</p></div><div className="flex items-center gap-2"><label htmlFor="trip-base-amount" className="text-sm text-muted-foreground">Base amount</label><div className="flex items-center gap-1"><span className="text-sm font-semibold">₹</span><Input id="trip-base-amount" type="number" min="0" max="100000" value={baseAmount} onChange={(e) => setBaseAmount(e.target.value)} onBlur={() => refetch()} className="h-9 w-28" /></div></div></CardContent></Card>
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-emerald-100 p-3 text-emerald-700 dark:bg-emerald-900"><Wallet className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{knownAmountCount ? inr(earnedTotal) : "Awaiting calculation"}</p><p className="text-sm font-semibold">Total Earned</p><p className="text-xs text-muted-foreground">{knownAmountCount} of {records.length} trips with recorded earnings</p></div></div></CardContent></Card>
+        <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-emerald-100 p-3 text-emerald-700 dark:bg-emerald-900"><Wallet className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(earnedTotal)}</p><p className="text-sm font-semibold">Total Earned</p><p className="text-xs text-muted-foreground">{knownAmountCount} of {records.length} trips with calculated earnings</p></div></div></CardContent></Card>
         <Card className="border-blue-200 bg-gradient-to-br from-blue-50 to-white dark:from-blue-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-blue-100 p-3 text-blue-700 dark:bg-blue-900"><Banknote className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(paidTotal)}</p><p className="text-sm font-semibold">Total Paid</p><p className="text-xs text-muted-foreground">Received from warehouse</p></div></div></CardContent></Card>
-        <Card className="border-amber-200 bg-gradient-to-br from-amber-50 to-white dark:from-amber-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-amber-100 p-3 text-amber-700 dark:bg-amber-900"><Clock3 className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{knownBalanceCount ? inr(balanceTotal) : "Awaiting calculation"}</p><p className="text-sm font-semibold">Remaining Balance</p><p className="text-xs text-muted-foreground">{knownBalanceCount} of {records.length} trips with recorded balance</p></div></div></CardContent></Card>
+        <Card className="border-amber-200 bg-gradient-to-br from-amber-50 to-white dark:from-amber-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-amber-100 p-3 text-amber-700 dark:bg-amber-900"><Clock3 className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(balanceTotal)}</p><p className="text-sm font-semibold">Remaining Balance</p><p className="text-xs text-muted-foreground">{knownBalanceCount} of {records.length} trips with calculated balance</p></div></div></CardContent></Card>
         <Card className="border-lime-200 bg-gradient-to-br from-lime-50 to-white dark:from-lime-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-lime-100 p-3 text-lime-700 dark:bg-lime-900"><Route className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{records.length}</p><p className="text-sm font-semibold">Completed Trips</p><p className="text-xs text-muted-foreground">Warehouse handover completed</p></div></div></CardContent></Card>
       </section>
 
@@ -210,7 +213,7 @@ export default function DeliveryTripSettlementPage() {
             : isError ? <div className="py-10 text-center"><p className="font-semibold">Unable to load trips</p><Button className="mt-3" variant="outline" onClick={() => refetch()}>Try again</Button></div>
             : filtered.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center"><Truck className="mx-auto h-8 w-8 text-muted-foreground" /><p className="mt-2 font-medium">No trips found</p><p className="mt-1 text-sm text-muted-foreground">Completed trips will appear here after warehouse handover.</p></div>
             : filtered.map((record: any) => <button key={record.id} type="button" onClick={() => { setSelectedId(record.id); }} className={`w-full rounded-xl border p-3 text-left transition hover:border-emerald-400 hover:bg-emerald-50/40 ${selected?.id === record.id ? "border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-200" : "border-border"}`}>
-              <div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{record.number}</span><Badge variant={record.isPaid ? "success" : "warning"}>{statusLabel(record)}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">{record.warehouse}</p><p className="mt-1 text-xs text-muted-foreground">{dateText(record.date)}</p></div><div className="shrink-0 text-right"><p className="font-bold">{record.amount == null ? "Awaiting amount" : inr(record.amount)}</p><p className="text-[11px] text-muted-foreground">Paid {inr(record.paidAmount)} · Due {record.remainingBalance == null ? "Pending calculation" : inr(record.remainingBalance)}</p><ChevronRight className="ml-auto mt-2 h-4 w-4 text-muted-foreground" /></div></div>
+              <div className="flex items-start justify-between gap-2"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{record.number}</span><Badge variant={record.isPaid ? "success" : "warning"}>{statusLabel(record)}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">{record.warehouse}</p><p className="mt-1 text-xs text-muted-foreground">{dateText(record.date)}</p></div><div className="shrink-0 text-right"><p className="font-bold">{record.amount == null ? "Distance required" : inr(record.amount)}</p><p className="text-[11px] text-muted-foreground">Paid {inr(record.paidAmount)} · Due {record.remainingBalance == null ? "Distance required" : inr(record.remainingBalance)}</p><ChevronRight className="ml-auto mt-2 h-4 w-4 text-muted-foreground" /></div></div>
               <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span>{record.stops} farm stop(s)</span><span>{record.collectedWeight ? record.collectedWeight.toLocaleString("en-IN") + " kg" : "Weight not recorded"}</span><span>{record.actualDistance ? record.actualDistance + " km" : "Distance not recorded"}</span></div>
             </button>)}
             <p className="pt-2 text-xs text-muted-foreground">Showing {filtered.length} of {records.length} completed trips. Data refreshes automatically.</p>
@@ -220,7 +223,7 @@ export default function DeliveryTripSettlementPage() {
         <Card className="min-w-0 overflow-hidden">
           {!selected ? <CardContent className="flex min-h-[520px] flex-col items-center justify-center text-center"><CircleDollarSign className="h-12 w-12 text-muted-foreground" /><h3 className="mt-3 font-semibold">Select a completed trip</h3><p className="mt-1 max-w-sm text-sm text-muted-foreground">Choose a trip from the list to review its collection and settlement details.</p></CardContent> : <>
             <CardHeader className="border-b bg-card pb-4">
-              <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-emerald-100 p-3 text-emerald-700"><Truck className="h-6 w-6" /></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><CardTitle className="text-xl">{selected.number}</CardTitle><Badge variant={selected.isPaid ? "success" : "warning"}>{statusLabel(selected)}</Badge></div><CardDescription className="mt-1 flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Farm Collection Trip · {selected.warehouse}</CardDescription></div></div><div className="text-right"><p className="text-xs text-muted-foreground">Total earned</p><p className="text-2xl font-bold">{selected.amount == null ? "Awaiting calculation" : inr(selected.amount)}</p></div></div>
+              <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-3"><div className="rounded-xl bg-emerald-100 p-3 text-emerald-700"><Truck className="h-6 w-6" /></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><CardTitle className="text-xl">{selected.number}</CardTitle><Badge variant={selected.isPaid ? "success" : "warning"}>{statusLabel(selected)}</Badge></div><CardDescription className="mt-1 flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Farm Collection Trip · {selected.warehouse}</CardDescription></div></div><div className="text-right"><p className="text-xs text-muted-foreground">Total earned</p><p className="text-2xl font-bold">{selected.amount == null ? "Distance required" : inr(selected.amount)}</p></div></div>
             </CardHeader>
             <CardContent className="space-y-3 p-3 sm:p-4">
               <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(260px,1fr)_minmax(130px,.52fr)]">
