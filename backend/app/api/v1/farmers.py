@@ -420,6 +420,15 @@ async def get_my_earnings(current_user: dict = Depends(get_current_user)):
     withdrawals = await withdrawal_repository.get_by_user_id(user_id, limit=20)
     withdrawal_list = []
     for w in withdrawals:
+        # Legacy development-mode withdrawals were falsely marked completed
+        # despite never reaching a bank. Reopen them for Admin review.
+        if w.get("status") == "completed" and w.get("simulated"):
+            await withdrawal_repository.update_status(str(w["_id"]), "pending_admin_review", {
+                "legacySimulatedCompletion": True,
+                "legacySimulationReopenedAt": datetime.utcnow(),
+            })
+            w["status"] = "pending_admin_review"
+            w["legacySimulatedCompletion"] = True
         withdrawal_list.append({
             "id": str(w["_id"]),
             "amount": round(float(w.get("amount", 0)), 2),
