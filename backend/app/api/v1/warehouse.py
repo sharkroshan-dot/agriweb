@@ -18936,14 +18936,103 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
         raise HTTPException(status_code=400, detail="Invalid farm collection trip reference")
     payouts = MongoDB.get_collection("warehouse_partner_payouts")
     existing = await payouts.find_one({"warehouseId": str(warehouse["_id"]), "referenceType": payload.referenceType, "referenceId": payload.referenceId, "category": payload.category, "status": "paid"})
-    if existing:
-        raise HTTPException(status_code=409, detail="This delivery or farm trip has already been paid")
+    if payload.category == "nearby_delivery" and existing:
+        raise HTTPException(status_code=409, detail="This customer delivery has already been paid")
+
+    farm_trip_balance = None
+    if payload.category == "farm_collection_trip":
+        if payload.referenceType != "pickup_route":
+            raise HTTPException(status_code=400, detail="Farm collection payments must reference a pickup route")
+        route = await warehouse_pickup_route_repository.get_by_id(payload.referenceId)
+        if not route or str(route.get("warehouseId") or "") != str(warehouse["_id"]):
+            raise HTTPException(status_code=404, detail="Farm collection trip not found for this warehouse")
+        route_status = str(route.get("status") or route.get("orderStatus") or route.get("collectionStatus") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if route_status not in {"completed", "returned_to_warehouse", "arrived_warehouse", "warehouse_received", "received", "stored"}:
+            raise HTTPException(status_code=409, detail="Farm collection trip must be completed and received by the warehouse before payment")
+        assigned_partner_id = str(route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
+        if assigned_partner_id and assigned_partner_id != payload.deliveryPartnerId:
+            raise HTTPException(status_code=409, detail="Selected delivery partner does not match the partner assigned to this trip")
+
+        trip = route.get("tripSettlement") or route.get("settlement") or route.get("payment") or {}
+        earned = trip.get("totalAmount")
+        if earned is None:
+            earned = trip.get("totalTripCost")
+        if earned is None:
+            earned = trip.get("approvedAmount")
+        if earned is None:
+            earned = route.get("totalTripCost") or route.get("tripCost") or route.get("transportCost")
+        if earned is None:
+            distance = route.get("actualDistanceKm") or route.get("actualDistance") or route.get("totalDistanceKm") or route.get("distanceKm")
+            def weight_kg(value, depth=0):
+                if depth > 7:
+                    return 0.0
+                if isinstance(value, list):
+                    return sum(weight_kg(item, depth + 1) for item in value)
+                if not isinstance(value, dict):
+                    return 0.0
+                orders = value.get("orders")
+                if isinstance(orders, list) and orders:
+                    return sum(weight_kg(item, depth + 1) for item in orders)
+                quantity = value.get("actualQuantity")
+                if quantity is None:
+                    quantity = value.get("collectedQuantity")
+                if quantity is None:
+                    quantity = value.get("quantity")
+                total = 0.0
+                if quantity is not None:
+                    try:
+                        amount_value = max(0.0, float(quantity))
+                        unit = str(value.get("unit") or value.get("quantityUnit") or "kg").strip().lower()
+                        if unit in {"g", "gram", "grams"}:
+                            amount_value /= 1000.0
+                        elif unit in {"quintal", "quintals", "q"}:
+                            amount_value *= 100.0
+                        elif unit in {"ton", "tonne", "tonnes", "t"}:
+                            amount_value *= 1000.0
+                        total += amount_value
+                    except (TypeError, ValueError):
+                        pass
+                if quantity is None:
+                    for key in ("collectedWeightKg", "totalCollectedWeightKg", "totalWeightKg"):
+                        try:
+                            if value.get(key) is not None:
+                                total += max(0.0, float(value[key]))
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                return total
+            stops = route.get("stops") or route.get("pickupStops") or []
+            weight = weight_kg(stops)
+            try:
+                distance_value = float(distance) if distance is not None else 0.0
+            except (TypeError, ValueError):
+                distance_value = 0.0
+            if distance_value > 0 and weight > 0:
+                earned = round(500 + max(0.0, distance_value - 3.0) * 18.0 + weight * 0.50, 2)
+        try:
+            earned_value = round(float(earned), 2) if earned is not None else None
+        except (TypeError, ValueError):
+            earned_value = None
+        if earned_value is None:
+            raise HTTPException(status_code=409, detail="Trip earning is unavailable. Complete its distance and collected-weight settlement calculation before payment")
+        previous_trip_payments = await payouts.find({
+            "warehouseId": str(warehouse["_id"]),
+            "referenceType": "pickup_route",
+            "referenceId": payload.referenceId,
+            "category": "farm_collection_trip",
+            "status": "paid",
+        }).to_list(length=1000)
+        already_paid = sum(float(item.get("amount") or 0) for item in previous_trip_payments)
+        farm_trip_balance = max(0.0, round(earned_value - already_paid, 2))
+        if payload.amount > farm_trip_balance + 0.001:
+            raise HTTPException(status_code=400, detail=f"Payment exceeds this trip's remaining balance. Remaining: {farm_trip_balance:.2f}")
+
     funds = MongoDB.get_collection("warehouse_funding_ledger")
     funding_rows = await funds.find({"warehouseId": str(warehouse["_id"]), "direction": "credit"}).to_list(length=5000)
     paid_rows = await payouts.find({"warehouseId": str(warehouse["_id"]), "status": "paid"}).to_list(length=5000)
     available = sum(float(x.get("amount") or 0) for x in funding_rows) - sum(float(x.get("amount") or 0) for x in paid_rows)
     if payload.amount > available + 0.001:
-        raise HTTPException(status_code=400, detail=f"Insufficient warehouse funding. Available: {max(0, available):.2f}")
+        raise HTTPException(status_code=400, detail=f"Insufficient warehouse funding. Available: {max(0, available):.2f}. Receive Admin funding before paying partners.")
     now = datetime.utcnow()
     row = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "deliveryPartnerId": payload.deliveryPartnerId, "deliveryPartnerName": " ".join(x for x in [partner.get("firstName"), partner.get("lastName")] if x) or partner.get("name") or partner.get("email"), "amount": round(payload.amount, 2), "category": payload.category, "referenceType": payload.referenceType, "referenceId": payload.referenceId, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "notes": payload.notes, "status": "paid", "paidAt": now, "createdAt": now, "createdBy": str(current_user["_id"]), "deletedAt": None}
     result = await payouts.insert_one(row)
