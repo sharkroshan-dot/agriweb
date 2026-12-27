@@ -1491,7 +1491,8 @@ class PaymentService:
             "platformShare": platform_share,
             "amountToRemit": amount_to_remit,
             "status": "pending_remit",
-            "cashCollectedAt": datetime.utcnow(),
+            "deliveryStatus": "pending_delivery",
+            "cashCollectedAt": None,
             "dueAt": due_at,
         })
         logger.info(f"COD cash settlement recorded for order {order.get('orderNumber', '')}")
