@@ -25,6 +25,9 @@ export default function DeliveryPartnerPaymentsPage() {
   const [notes, setNotes] = useState("");
   const [requestNotes, setRequestNotes] = useState("");
   const [bank, setBank] = useState({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" });
+  const [useDifferentBank, setUseDifferentBank] = useState(false);
+  const [confirmAccountNumber, setConfirmAccountNumber] = useState("");
+  const [fundingRequestAmount, setFundingRequestAmount] = useState("");
   const qc = useQueryClient();
 
   const settlements = useQuery({ queryKey: ["warehouseFarmCollectionSettlements"], queryFn: () => api.get("/warehouse/me/finance/farm-collection-settlements") });
@@ -90,7 +93,7 @@ export default function DeliveryPartnerPaymentsPage() {
 
   const submitFunding = useMutation({
     mutationFn: () => api.post("/warehouse/me/finance/report", {
-      requestedAmount: fundingRequired,
+      requestedAmount: requestedFundingAmount,
       category: "farm_collection_trip",
       notes: requestNotes.trim() || "Farm collection delivery-partner settlement funding request",
     }),
@@ -146,7 +149,10 @@ export default function DeliveryPartnerPaymentsPage() {
   const latestReport = reportsList[0];
   const requestStatus = latestReport?.status || "No request submitted";
   const bankReady = Boolean(savedBank.accountHolderName && savedBank.accountNumber && savedBank.ifscCode);
-  const fundingCanBeRequested = bankReady && fundingRequired > 0 && !loading && !error && !finance.isError && Number(summary.earningUnavailableCount || 0) === 0;
+  const savedAccountConfirmed = bankReady && confirmAccountNumber.trim() === String(savedBank.accountNumber).trim();
+  const requestedFundingAmount = Number(fundingRequestAmount || fundingRequired);
+  const fundingAmountValid = requestedFundingAmount > 0 && requestedFundingAmount <= fundingRequired + 0.001;
+  const fundingCanBeRequested = bankReady && savedAccountConfirmed && fundingAmountValid && fundingRequired > 0 && !loading && !error && !finance.isError && Number(summary.earningUnavailableCount || 0) === 0;
 
   return (
     <div className="space-y-5">
@@ -183,30 +189,47 @@ export default function DeliveryPartnerPaymentsPage() {
 
           <div className="rounded-lg border p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div><p className="font-semibold text-sm">Warehouse bank account for Admin transfer</p><p className="text-xs text-muted-foreground">Similar to Farmer bank verification. Admin will see these details with your funding request.</p></div>
+              <div><p className="font-semibold text-sm">Warehouse bank account for Admin transfer</p><p className="text-xs text-muted-foreground">Use the same secure saved-account confirmation flow as Farmer → Earnings → Withdraw to Bank.</p></div>
               <Badge variant={savedBank.verificationStatus === "verified" ? "success" : bankReady ? "warning" : "secondary"}>{savedBank.verificationStatus || (bankReady ? "Pending verification" : "Not added")}</Badge>
             </div>
-            {bankQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading bank details…</p> : <>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-xs font-medium">Account holder name<Input value={bank.accountHolderName || savedBank.accountHolderName || ""} onChange={(e) => setBank({ ...bank, accountHolderName: e.target.value })} placeholder="Name as per bank account" /></label>
-                <label className="block text-xs font-medium">Bank name<Input value={bank.bankName || savedBank.bankName || ""} onChange={(e) => setBank({ ...bank, bankName: e.target.value })} placeholder="Bank name" /></label>
-                <label className="block text-xs font-medium">Account number<Input value={bank.accountNumber || savedBank.accountNumber || ""} onChange={(e) => setBank({ ...bank, accountNumber: e.target.value })} placeholder="Bank account number" /></label>
-                <label className="block text-xs font-medium">IFSC code<Input value={bank.ifscCode || savedBank.ifscCode || ""} onChange={(e) => setBank({ ...bank, ifscCode: e.target.value.toUpperCase() })} placeholder="11-character IFSC" maxLength={11} /></label>
+            {bankQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading bank details…</p> : bankReady && !useDifferentBank ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4 dark:bg-emerald-950/10">
+                <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold">Saved warehouse payout account</p><Badge variant="success">Selected</Badge></div>
+                <p className="mt-2 text-sm font-semibold">{savedBank.accountHolderName}</p>
+                <p className="text-sm text-muted-foreground">{savedBank.bankName} · Account •••• {String(savedBank.accountNumber).slice(-4)}</p>
+                <p className="text-xs text-muted-foreground">IFSC: {savedBank.ifscCode}</p>
+                <label className="mt-3 block text-xs font-medium">Re-enter account number to confirm
+                  <Input type="password" inputMode="numeric" autoComplete="off" value={confirmAccountNumber} onChange={(e) => setConfirmAccountNumber(e.target.value)} placeholder="Enter saved account number" />
+                </label>
+                {confirmAccountNumber && !savedAccountConfirmed && <p className="text-xs text-rose-600">Account number does not match the saved account.</p>}
+                {savedAccountConfirmed && <p className="text-xs text-emerald-700">Bank account confirmed.</p>}
+                <Button type="button" size="sm" variant="outline" className="mt-3" onClick={() => { setUseDifferentBank(true); setConfirmAccountNumber(""); setBank({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" }); }}>Use a different account</Button>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">Account details are stored on the warehouse profile and copied into each Admin funding request.</p>
+            ) : (
+              <div className="space-y-3 rounded-lg border p-3">
+                <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold">Bank account details</p>{bankReady && <Button type="button" size="sm" variant="ghost" onClick={() => setUseDifferentBank(false)}>Use saved account</Button>}</div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-xs font-medium">Account holder name<Input value={bank.accountHolderName} onChange={(e) => setBank({ ...bank, accountHolderName: e.target.value })} placeholder="Name as per bank account" /></label>
+                  <label className="block text-xs font-medium">Bank name<Input value={bank.bankName} onChange={(e) => setBank({ ...bank, bankName: e.target.value })} placeholder="Bank name" /></label>
+                  <label className="block text-xs font-medium">Account number<Input value={bank.accountNumber} onChange={(e) => setBank({ ...bank, accountNumber: e.target.value })} placeholder="Bank account number" /></label>
+                  <label className="block text-xs font-medium">IFSC code<Input value={bank.ifscCode} onChange={(e) => setBank({ ...bank, ifscCode: e.target.value.toUpperCase() })} placeholder="11-character IFSC" maxLength={11} /></label>
+                </div>
+                <p className="text-xs text-muted-foreground">Save the new account before requesting funding. Admin will receive the saved account details with the request.</p>
                 <Button size="sm" variant="outline" disabled={saveBank.isPending || !bank.accountHolderName.trim() || !bank.bankName.trim() || bank.accountNumber.trim().length < 6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bank.ifscCode.trim().toUpperCase())} onClick={() => saveBank.mutate()}>{saveBank.isPending ? "Saving…" : "Save bank details"}</Button>
               </div>
-            </>}
+            )}
           </div>
 
-          <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+          <div className="grid gap-3 sm:grid-cols-[minmax(180px,0.7fr)_minmax(0,1fr)_auto] sm:items-end">
+            <label className="block text-sm">Funding request amount (₹)<Input type="number" min="1" max={fundingRequired} step="0.01" value={fundingRequestAmount || (fundingRequired > 0 ? String(fundingRequired) : "")} onChange={(event) => setFundingRequestAmount(event.target.value)} placeholder="Enter amount to request" /><span className="text-xs text-muted-foreground">Maximum required: {money(fundingRequired)}</span></label>
             <label className="block text-sm">Request notes (optional)<Input value={requestNotes} onChange={(event) => setRequestNotes(event.target.value)} placeholder="Settlement period or supporting note" /></label>
             <Button disabled={submitFunding.isPending || !fundingCanBeRequested} onClick={() => submitFunding.mutate()}>
-              {submitFunding.isPending ? "Sending request…" : "Request " + money(fundingRequired) + " from Admin"}
+              {submitFunding.isPending ? "Sending request…" : "Request " + money(requestedFundingAmount) + " from Admin"}
             </Button>
           </div>
           {!bankReady && <p className="text-sm text-amber-700">Add and save the warehouse bank account before submitting a funding request.</p>}
+          {bankReady && !savedAccountConfirmed && !useDifferentBank && <p className="text-sm text-amber-700">Confirm the saved bank account number, as in the Farmer withdrawal flow, before requesting Admin funding.</p>}
+          {useDifferentBank && <p className="text-sm text-amber-700">Save the alternate bank account first, then confirm its saved account number to submit the request.</p>}
           {Number(summary.earningUnavailableCount || 0) > 0 && <p className="text-sm text-amber-700">Funding request is paused because {summary.earningUnavailableCount} completed trip(s) do not have a valid earning amount.</p>}
           {fundingRequired <= 0 && !loading && !error && <p className="text-sm text-emerald-700">Available warehouse funding covers the current farm collection balance. No additional funding request is required.</p>}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
