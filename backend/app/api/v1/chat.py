@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app.repositories.chat_repository import chat_repository, chat_message_repository
@@ -23,26 +22,6 @@ from app.services.chat_security import (
 )
 
 logger = logging.getLogger(__name__)
-
-_bearer = HTTPBearer(auto_error=False)
-
-
-async def get_optional_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer),
-) -> Optional[dict]:
-    """Resolve the authenticated user when a valid Bearer token is present.
-
-    Returns ``None`` when there is no token so the seeded demo flows (which
-    identify the sender explicitly) keep working. When a token *is* present it
-    must be valid, otherwise the request is rejected.
-    """
-    if credentials is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication is required for AgriConnect chat",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return await get_current_user(credentials.credentials)
 
 router = APIRouter()
 
@@ -543,24 +522,27 @@ async def _allowed_user_ids(conversation_id: str) -> set:
 
 
 async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
-    """Whether ``user_id`` is allowed to access ``conversation_id``.
+    """Enforce the authoritative ACL for a conversation.
 
-    A user may access a thread when they are a recorded participant, are part
-    of the linked order/RFQ/cooperative, or are the owner/support agent for a
-    support thread. Unknown threads are denied unless the user is linked to
-    the underlying business object.
+    Linked order, delivery, RFQ, cooperative and support threads are authorized
+    against their current business record on every request. Stale participants
+    cannot retain access after they are removed from the linked record.
     """
-    conv = await chat_repository.get_conversation(conversation_id)
-    if conv:
-        participants = conv.get("participants", [])
-        if any(str(p.get("id")) == str(user_id) for p in participants):
-            return True
+    linked_prefixes = (
+        "delivery-chat-", "order-chat-", "rfq-chat-",
+        "cooperative-chat-", "support-",
+    )
+    if conversation_id.startswith(linked_prefixes):
         allowed = await _allowed_user_ids(conversation_id)
-        return user_id in allowed
-    # Thread does not exist yet — first message / WS open. Only allow when the
-    # user is genuinely linked to the underlying order/RFQ/support owner.
-    allowed = await _allowed_user_ids(conversation_id)
-    return bool(allowed) and user_id in allowed
+        return bool(allowed) and str(user_id) in {str(value) for value in allowed}
+
+    conv = await chat_repository.get_conversation(conversation_id)
+    if not conv:
+        return False
+    return any(
+        str(participant.get("id")) == str(user_id)
+        for participant in conv.get("participants", [])
+    )
 
 
 async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str]:
@@ -710,7 +692,7 @@ def _subject_for(conv: dict) -> str:
 @router.get("/conversations")
 async def get_conversations(
     user_id: str = Query(None),
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     # When authenticated, always list the authenticated user's threads.
@@ -734,7 +716,7 @@ async def get_conversations(
 @router.get("/conversations/{conversation_id}")
 async def get_conversation(
     conversation_id: str,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     conv = await chat_repository.get_conversation(conversation_id)
@@ -750,7 +732,7 @@ async def get_conversation(
 @router.get("/conversations/{conversation_id}/messages")
 async def get_messages(
     conversation_id: str,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     if current_user and not await _can_access_conversation(conversation_id, str(current_user["_id"])):
@@ -811,6 +793,9 @@ async def report_conversation_user(
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     if not body.other_user_id or str(body.other_user_id) == user_id:
         raise HTTPException(status_code=400, detail="Invalid user to report")
+    conversation_users = await _conversation_other_ids(conversation_id, user_id)
+    if str(body.other_user_id) not in conversation_users:
+        raise HTTPException(status_code=403, detail="You can only report a participant in this conversation")
     report = await create_report(
         reporter_id=user_id,
         reported_id=str(body.other_user_id),
@@ -847,7 +832,7 @@ async def conversation_safety(
 @router.post("/messages")
 async def send_message(
     body: MessageSend,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     now = datetime.utcnow()
@@ -921,7 +906,7 @@ async def send_message(
 @router.post("/messages/quick-action")
 async def send_quick_action(
     body: QuickActionSend,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Send a validated quick-action message (structured, not free text)."""
     await _ensure_seeded()
@@ -1053,17 +1038,17 @@ async def get_quick_actions(conversation_type: str = Query("delivery")):
 @router.post("/conversations/{conversation_id}/read")
 async def mark_conversation_read(
     conversation_id: str,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Mark a conversation as read for the current user."""
     await _ensure_seeded()
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    user_id = str(current_user["_id"]) if current_user else None
-    if user_id and not await _can_access_conversation(conversation_id, user_id):
+    user_id = str(current_user["_id"])
+    if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
-    reader_id = user_id or "user-1"
+    reader_id = user_id
     await chat_repository.mark_read(conversation_id, reader_id)
     await chat_message_repository.collection.update_many(
         {
@@ -1079,7 +1064,7 @@ async def mark_conversation_read(
 @router.post("/messages/location")
 async def share_location(
     body: LocationShare,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Share a controlled location (farm pickup / delivery meeting point).
 
@@ -1177,7 +1162,7 @@ async def upload_and_send_attachment(
     sender_id: str = Form("user-1"),
     sender_name: str = Form("You"),
     sender_role: str = Form("customer"),
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Upload an image/PDF and attach it to a conversation message.
 
@@ -1262,7 +1247,7 @@ async def upload_and_send_attachment(
 @router.post("/threads/order")
 async def create_order_thread(
     body: OrderThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open an order-linked conversation (customer <-> farmer)."""
     await _ensure_seeded()
@@ -1310,7 +1295,7 @@ async def create_order_thread(
 @router.post("/threads/delivery")
 async def create_delivery_thread(
     body: OrderThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open a delivery-linked conversation (farmer <-> delivery partner)."""
     await _ensure_seeded()
@@ -1369,7 +1354,7 @@ async def create_delivery_thread(
 @router.post("/threads/rfq")
 async def create_rfq_thread(
     body: RfqThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open an RFQ-linked conversation (farmer <-> business buyer)."""
     await _ensure_seeded()
@@ -1417,7 +1402,7 @@ async def create_rfq_thread(
 @router.post("/threads/cooperative")
 async def create_cooperative_thread(
     body: CooperativeThreadCreate,
-    current_user: dict = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
     conv_id = f"cooperative-chat-{body.cooperative_id}"
@@ -1451,7 +1436,7 @@ async def create_cooperative_thread(
 @router.post("/threads/support")
 async def create_support_thread(
     body: SupportThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open a support conversation (farmer <-> AgriConnect support)."""
     await _ensure_seeded()
