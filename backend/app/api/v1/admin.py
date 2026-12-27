@@ -672,7 +672,8 @@ async def admin_review_warehouse_finance_report(
     report = await reports.find_one({"_id": ObjectId(report_id)})
     if not report or not report.get("submittedAt"):
         raise HTTPException(status_code=404, detail="Submitted warehouse finance report not found")
-    if report.get("status") not in {"submitted", "correction_requested"}:
+    can_correct_zero_approval = report.get("status") == "approved" and float(report.get("approvedAmount") or 0) <= 0 and float(report.get("fundedAmount") or 0) <= 0
+    if report.get("status") not in {"submitted", "correction_requested"} and not can_correct_zero_approval:
         raise HTTPException(status_code=409, detail="This report has already been reviewed")
     now = datetime.utcnow()
     update = {
@@ -687,7 +688,7 @@ async def admin_review_warehouse_finance_report(
             raise HTTPException(status_code=400, detail="Enter the approved funding amount")
         update["approvedAmount"] = round(payload.approvedAmount, 2)
     result = await reports.update_one(
-        {"_id": ObjectId(report_id), "status": {"$in": ["submitted", "correction_requested"]}},
+        {"_id": ObjectId(report_id), "$or": [{"status": {"$in": ["submitted", "correction_requested"]}}, {"status": "approved", "approvedAmount": {"$lte": 0}, "fundedAmount": {"$in": [None, 0]}}]},
         {"$set": update, "$push": {"reviewHistory": {"action": payload.action, "approvedAmount": update.get("approvedAmount"), "notes": payload.notes, "reviewedAt": now, "reviewedBy": str(current_user.get("_id") or "")}}},
     )
     if not result.modified_count:
