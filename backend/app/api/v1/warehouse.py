@@ -18746,3 +18746,102 @@ async def _order_waiting_for_customer_consolidation(order: Dict[str, Any], order
         or bool(legs)
         or any(_order_consolidation_quality_ok(row) for row in incoming)
     )
+
+
+# ---------------------------------------------------------------------------
+# Warehouse-managed Delivery Partner payments (Nearby delivery + Farm trips)
+# ---------------------------------------------------------------------------
+class WarehousePartnerPayoutRequest(BaseModel):
+    deliveryPartnerId: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0)
+    category: str = Field(..., pattern="^(nearby_delivery|farm_collection_trip)$")
+    referenceType: str = Field(..., pattern="^(order|pickup_route)$")
+    referenceId: str = Field(..., min_length=1)
+    paymentMethod: str = Field(..., pattern="^(bank_transfer|upi|cash)$")
+    paymentReference: str = Field(..., min_length=3, max_length=120)
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+@router.get("/me/finance/summary")
+async def get_warehouse_partner_finance_summary(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view warehouse finance")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    wid = str(warehouse["_id"])
+    funds = MongoDB.get_collection("warehouse_funding_ledger")
+    payouts = MongoDB.get_collection("warehouse_partner_payouts")
+    funding_rows = await funds.find({"warehouseId": wid}).to_list(length=5000)
+    payout_rows = await payouts.find({"warehouseId": wid}).to_list(length=5000)
+    credited = sum(float(x.get("amount") or 0) for x in funding_rows if x.get("direction") == "credit")
+    debited = sum(float(x.get("amount") or 0) for x in payout_rows if x.get("status") == "paid")
+    by_category = {"nearby_delivery": 0.0, "farm_collection_trip": 0.0}
+    for row in payout_rows:
+        if row.get("status") == "paid":
+            key = row.get("category")
+            if key in by_category:
+                by_category[key] += float(row.get("amount") or 0)
+    return {"success": True, "data": {"warehouseId": wid, "fundedTotal": round(credited, 2), "paidTotal": round(debited, 2), "availableFunding": round(max(0, credited-debited), 2), "paidByCategory": by_category, "payoutCount": len(payout_rows)}}
+
+
+@router.get("/me/finance/payouts")
+async def list_warehouse_partner_payouts(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view partner payouts")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    rows = await MongoDB.get_collection("warehouse_partner_payouts").find({"warehouseId": str(warehouse["_id"])}).sort("createdAt", -1).to_list(length=500)
+    return {"success": True, "data": {"payouts": _make_json_safe(rows)}}
+
+
+@router.post("/me/finance/payouts")
+async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can record partner payouts")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    if not ObjectId.is_valid(payload.deliveryPartnerId):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner")
+    partner = await MongoDB.get_collection("users").find_one({"_id": ObjectId(payload.deliveryPartnerId), "role": "delivery"})
+    if not partner:
+        partner = await MongoDB.get_collection("users").find_one({"_id": ObjectId(payload.deliveryPartnerId), "role": "delivery_partner"})
+    if not partner:
+        raise HTTPException(status_code=404, detail="Delivery Partner not found")
+    if payload.referenceType == "order" and not ObjectId.is_valid(payload.referenceId):
+        raise HTTPException(status_code=400, detail="Invalid order reference")
+    if payload.referenceType == "pickup_route" and not ObjectId.is_valid(payload.referenceId):
+        raise HTTPException(status_code=400, detail="Invalid farm collection trip reference")
+    payouts = MongoDB.get_collection("warehouse_partner_payouts")
+    existing = await payouts.find_one({"warehouseId": str(warehouse["_id"]), "referenceType": payload.referenceType, "referenceId": payload.referenceId, "category": payload.category, "status": "paid"})
+    if existing:
+        raise HTTPException(status_code=409, detail="This delivery or farm trip has already been paid")
+    funds = MongoDB.get_collection("warehouse_funding_ledger")
+    funding_rows = await funds.find({"warehouseId": str(warehouse["_id"]), "direction": "credit"}).to_list(length=5000)
+    paid_rows = await payouts.find({"warehouseId": str(warehouse["_id"]), "status": "paid"}).to_list(length=5000)
+    available = sum(float(x.get("amount") or 0) for x in funding_rows) - sum(float(x.get("amount") or 0) for x in paid_rows)
+    if payload.amount > available + 0.001:
+        raise HTTPException(status_code=400, detail=f"Insufficient warehouse funding. Available: {max(0, available):.2f}")
+    now = datetime.utcnow()
+    row = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "deliveryPartnerId": payload.deliveryPartnerId, "deliveryPartnerName": " ".join(x for x in [partner.get("firstName"), partner.get("lastName")] if x) or partner.get("name") or partner.get("email"), "amount": round(payload.amount, 2), "category": payload.category, "referenceType": payload.referenceType, "referenceId": payload.referenceId, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "notes": payload.notes, "status": "paid", "paidAt": now, "createdAt": now, "createdBy": str(current_user["_id"]), "deletedAt": None}
+    result = await payouts.insert_one(row)
+    row["id"] = str(result.inserted_id)
+    await MongoDB.get_collection("warehouse_finance_reports").insert_one({"warehouseId": str(warehouse["_id"]), "event": "partner_payout_recorded", "payoutId": str(result.inserted_id), "category": payload.category, "amount": round(payload.amount, 2), "createdAt": now, "reportedToAdmin": False})
+    return {"success": True, "data": {"payout": _make_json_safe(row)}, "message": "Delivery Partner payment recorded against warehouse funding"}
+
+
+@router.post("/me/finance/report")
+async def submit_warehouse_finance_report(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can submit finance reports")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    summary = await get_warehouse_partner_finance_summary(current_user)
+    now = datetime.utcnow()
+    report = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "summary": summary["data"], "submittedAt": now, "submittedBy": str(current_user["_id"]), "status": "submitted"}
+    result = await MongoDB.get_collection("warehouse_finance_reports").insert_one(report)
+    report["id"] = str(result.inserted_id)
+    return {"success": True, "data": {"report": _make_json_safe(report)}, "message": "Warehouse financial report submitted to Admin"}
