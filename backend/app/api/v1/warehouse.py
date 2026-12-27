@@ -18828,7 +18828,7 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
                     if normalized_key in {item.replace("_", "").lower() for item in distance_keys} and candidate is not None and not isinstance(candidate, bool):
                         try:
                             if isinstance(candidate, str):
-                                match = re.search(r"-?\\d+(?:\\.\\d+)?", candidate.replace(",", ""))
+                                match = re.search(r"-?\d+(?:\.\d+)?", candidate.replace(",", ""))
                                 number = float(match.group(0)) if match else 0
                             else:
                                 number = float(candidate)
