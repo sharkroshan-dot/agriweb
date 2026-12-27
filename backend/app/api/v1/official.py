@@ -131,8 +131,9 @@ async def list_official_issues(
 @router.post("/issues")
 async def create_official_issue(body: IssueCreate, current_user: dict = Depends(get_current_user)):
     order = await order_repository.get_by_id(body.order_id) if body.order_id else None
-    if not order and body.order_number:
-        order = await order_repository.get_by_order_number(body.order_number)
+    lookup_number = body.order_number or body.order_id
+    if not order and lookup_number:
+        order = await order_repository.get_by_order_number(lookup_number)
     if not order or not _order_role_access(order, current_user):
         raise HTTPException(status_code=404, detail="Order not found or not accessible")
     uid, role = _uid(current_user), _role(current_user)
