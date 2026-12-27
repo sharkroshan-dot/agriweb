@@ -21,7 +21,8 @@ issue_repository = BaseRepository("official_order_issues")
 
 
 class IssueCreate(BaseModel):
-    order_id: str = Field(min_length=1)
+    order_id: Optional[str] = None
+    order_number: Optional[str] = None
     issue_type: Literal[
         "warehouse_delay", "packing_delay", "stock_unavailable", "quality_issue",
         "route_blocked", "vehicle_unavailable", "delivery_delay",
@@ -129,7 +130,9 @@ async def list_official_issues(
 
 @router.post("/issues")
 async def create_official_issue(body: IssueCreate, current_user: dict = Depends(get_current_user)):
-    order = await order_repository.get_by_id(body.order_id)
+    order = await order_repository.get_by_id(body.order_id) if body.order_id else None
+    if not order and body.order_number:
+        order = await order_repository.get_by_order_number(body.order_number)
     if not order or not _order_role_access(order, current_user):
         raise HTTPException(status_code=404, detail="Order not found or not accessible")
     uid, role = _uid(current_user), _role(current_user)
@@ -141,11 +144,12 @@ async def create_official_issue(body: IssueCreate, current_user: dict = Depends(
         ) if order.get(k)
     }
     participants.add(uid)
-    order_number = order.get("orderNumber") or body.order_id
+    order_id = str(order.get("_id"))
+    order_number = order.get("orderNumber") or body.order_number or order_id
     now = datetime.utcnow()
     issue_number = "ISS-" + now.strftime("%Y%m%d") + "-" + str(ObjectId())[-6:].upper()
     issue = {
-        "issue_number": issue_number, "order_id": body.order_id,
+        "issue_number": issue_number, "order_id": order_id,
         "order_number": order_number, "issue_type": body.issue_type,
         "description": body.description.strip(), "reported_by": uid,
         "reported_role": role, "participant_ids": sorted(participants),
