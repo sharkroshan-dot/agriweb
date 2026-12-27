@@ -18762,6 +18762,126 @@ class WarehousePartnerPayoutRequest(BaseModel):
     notes: Optional[str] = Field(None, max_length=500)
 
 
+
+@router.get("/me/finance/farm-collection-settlements")
+async def get_warehouse_farm_collection_settlements(current_user: dict = Depends(get_current_user)):
+    """Return completed farm-collection trips and their warehouse-side payable balances."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view farm collection settlements")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    completed_statuses = {
+        "completed", "returned_to_warehouse", "arrived_warehouse",
+        "warehouse_received", "received", "stored",
+    }
+    routes = await warehouse_pickup_route_repository.get_by_warehouse(str(warehouse["_id"]))
+    completed = []
+    for route in routes:
+        route_status = str(route.get("status") or route.get("orderStatus") or route.get("collectionStatus") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if route_status not in completed_statuses:
+            continue
+        route_id = str(route.get("_id") or route.get("id") or route.get("routeId") or "")
+        if not route_id:
+            continue
+        trip = route.get("tripSettlement") or route.get("settlement") or route.get("payment") or {}
+        earned = trip.get("totalAmount")
+        if earned is None:
+            earned = trip.get("totalTripCost")
+        if earned is None:
+            earned = trip.get("approvedAmount")
+        if earned is None:
+            earned = route.get("totalTripCost")
+        if earned is None:
+            earned = route.get("tripCost")
+        if earned is None:
+            earned = route.get("transportCost")
+        try:
+            earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
+        except (TypeError, ValueError):
+            earned_amount = None
+        partner_id = str(route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
+        partner_name = route.get("deliveryPartnerName") or route.get("partnerName") or route.get("assignedPartnerName") or "Delivery partner"
+        completed.append({
+            "id": route_id,
+            "routeNumber": route.get("routeNumber") or route.get("routeCode") or route_id,
+            "routeDate": route.get("routeDate") or route.get("completedAt") or route.get("updatedAt"),
+            "status": route_status,
+            "deliveryPartnerId": partner_id,
+            "deliveryPartnerName": partner_name,
+            "earnedAmount": earned_amount,
+            "earningAvailable": earned_amount is not None,
+            "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Warehouse",
+            "collectedWeightKg": route.get("collectedWeightKg") or route.get("totalCollectedWeightKg") or route.get("totalWeightKg"),
+            "distanceKm": route.get("actualDistanceKm") or route.get("actualDistance") or route.get("totalDistanceKm") or route.get("distanceKm"),
+        })
+
+    route_ids = [row["id"] for row in completed]
+    payout_rows = []
+    if route_ids:
+        payout_rows = await MongoDB.get_collection("warehouse_partner_payouts").find({
+            "warehouseId": str(warehouse["_id"]),
+            "category": "farm_collection_trip",
+            "referenceType": "pickup_route",
+            "referenceId": {"$in": route_ids},
+            "status": "paid",
+            "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}],
+        }).sort("paidAt", -1).to_list(length=5000)
+
+    payouts_by_route = {}
+    for payout in payout_rows:
+        payouts_by_route.setdefault(str(payout.get("referenceId") or ""), []).append(payout)
+
+    for row in completed:
+        trip_payouts = payouts_by_route.get(row["id"], [])
+        paid_amount = round(sum(float(item.get("amount") or 0) for item in trip_payouts), 2)
+        earned_amount = row["earnedAmount"]
+        remaining = round(max(0.0, earned_amount - paid_amount), 2) if earned_amount is not None else None
+        row["paidAmount"] = paid_amount
+        row["remainingBalance"] = remaining
+        row["paymentStatus"] = (
+            "paid" if remaining is not None and remaining <= 0.009 and earned_amount is not None
+            else "partially_paid" if paid_amount > 0
+            else "unpaid"
+        )
+        row["payouts"] = _make_json_safe(trip_payouts)
+
+    completed.sort(key=lambda item: str(item.get("routeDate") or ""), reverse=True)
+    total_earned = round(sum(row["earnedAmount"] or 0 for row in completed), 2)
+    total_paid = round(sum(row["paidAmount"] or 0 for row in completed), 2)
+    total_outstanding = round(sum(row["remainingBalance"] or 0 for row in completed), 2)
+    unknown_count = sum(1 for row in completed if not row["earningAvailable"])
+    return {
+        "success": True,
+        "data": {
+            "warehouseId": str(warehouse["_id"]),
+            "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Warehouse",
+            "trips": _make_json_safe(completed),
+            "summary": {
+                "completedTripCount": len(completed),
+                "totalEarnings": total_earned,
+                "totalPaid": total_paid,
+                "totalOutstanding": total_outstanding,
+                "earningUnavailableCount": unknown_count,
+            },
+        },
+    }
+
+
+@router.get("/me/finance/reports")
+async def list_warehouse_finance_reports(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view funding requests")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    rows = await MongoDB.get_collection("warehouse_finance_reports").find({
+        "warehouseId": str(warehouse["_id"]),
+    }).sort("submittedAt", -1).to_list(length=100)
+    return {"success": True, "data": {"reports": _make_json_safe(rows)}}
+
+
 @router.get("/me/finance/summary")
 async def get_warehouse_partner_finance_summary(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse":
