@@ -36,7 +36,7 @@ export default function DeliverySettlementPage() {
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken as string | undefined;
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"overview" | "today" | "settlements">("overview");
+  const [tab, setTab] = useState<"overview" | "today" | "settlements" | "cod">("cod");
   const [settleOpen, setSettleOpen] = useState(false);
   const [method, setMethod] = useState("upi");
   const [reference, setReference] = useState("");
@@ -45,6 +45,13 @@ export default function DeliverySettlementPage() {
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["deliveryCashSettlement"],
     queryFn: () => api.get("/delivery/me/cash-settlements/summary"),
+    enabled: Boolean(accessToken),
+    retry: 1,
+  });
+
+  const { data: codOrdersData, isLoading: codOrdersLoading, refetch: refetchCodOrders } = useQuery({
+    queryKey: ["deliveryCodOrders"],
+    queryFn: () => api.get("/delivery/me/cod-orders", { params: { limit: 500 } }),
     enabled: Boolean(accessToken),
     retry: 1,
   });
@@ -62,6 +69,9 @@ export default function DeliverySettlementPage() {
   });
 
   const d = data?.data || {};
+  const codOrders = codOrdersData?.data?.data || {};
+  const pendingDelivery: any[] = codOrders.pendingDelivery || [];
+  const deliveredCod: any[] = codOrders.delivered || [];
   const today = d.today || {};
   const todaySettlements: any[] = d.todaySettlements || [];
   const account = d.collectionAccount || {};
@@ -122,11 +132,56 @@ export default function DeliverySettlementPage() {
 
       <Tabs<"overview" | "today" | "settlements"> defaultValue="overview" onValueChange={setTab}>
         <TabsList>
+          <TabsTrigger value="cod" className={tab === "cod" ? "bg-white text-slate-900 shadow-sm" : ""}>COD Orders</TabsTrigger>
           <TabsTrigger value="overview" className={tab === "overview" ? "bg-white text-slate-900 shadow-sm" : ""}>Overview</TabsTrigger>
           <TabsTrigger value="today" className={tab === "today" ? "bg-white text-slate-900 shadow-sm" : ""}>Today&apos;s COD</TabsTrigger>
           <TabsTrigger value="settlements" className={tab === "settlements" ? "bg-white text-slate-900 shadow-sm" : ""}>Settlements</TabsTrigger>
         </TabsList>
       </Tabs>
+
+      {tab === "cod" && (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">Cash collected</p><p className="mt-1 text-2xl font-bold text-emerald-600">{inr(codOrders.cashCollected)}</p><p className="text-xs text-muted-foreground">Confirmed delivered COD orders only</p></CardContent></Card>
+            <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">Pending delivery</p><p className="mt-1 text-2xl font-bold text-amber-600">{pendingDelivery.length}</p><p className="text-xs text-muted-foreground">Assigned COD orders not yet delivered</p></CardContent></Card>
+            <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">Delivered COD orders</p><p className="mt-1 text-2xl font-bold">{deliveredCod.length}</p><p className="text-xs text-muted-foreground">Verified through delivery completion</p></CardContent></Card>
+          </div>
+          <div className="flex items-center justify-between">
+            <div><h2 className="text-lg font-semibold">COD delivery orders</h2><p className="text-sm text-muted-foreground">Orders move to Delivered automatically after customer OTP and proof-of-delivery verification.</p></div>
+            <Button variant="outline" size="sm" onClick={() => refetchCodOrders()} disabled={codOrdersLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+          </div>
+          {codOrdersLoading ? (
+            <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div>
+          ) : (
+            <div className="grid gap-5 xl:grid-cols-2">
+              <Card>
+                <CardHeader className="border-b"><CardTitle className="flex items-center justify-between">Pending Delivery <Badge variant="warning">{pendingDelivery.length}</Badge></CardTitle><CardDescription>Cash is not counted until delivery is confirmed.</CardDescription></CardHeader>
+                <CardContent className="space-y-3 p-4">
+                  {pendingDelivery.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No pending COD deliveries.</p> : pendingDelivery.map((order) => (
+                    <div key={order.id} className="rounded-lg border p-4">
+                      <div className="flex items-center justify-between gap-3"><p className="font-semibold">Order {order.orderNumber}</p><Badge variant="secondary">Pending delivery</Badge></div>
+                      <p className="mt-1 text-sm text-muted-foreground">{order.customerName || "Customer"}</p>
+                      <div className="mt-3 flex items-center justify-between border-t pt-3"><span className="text-sm text-muted-foreground">COD amount</span><strong>{inr(order.amount)}</strong></div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="border-b"><CardTitle className="flex items-center justify-between">Delivered <Badge variant="success">{deliveredCod.length}</Badge></CardTitle><CardDescription>Only confirmed deliveries contribute to Cash Collected.</CardDescription></CardHeader>
+                <CardContent className="space-y-3 p-4">
+                  {deliveredCod.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No COD orders delivered yet.</p> : deliveredCod.map((order) => (
+                    <div key={order.id} className="rounded-lg border p-4">
+                      <div className="flex items-center justify-between gap-3"><p className="font-semibold">Order {order.orderNumber}</p><Badge variant="success">Delivered</Badge></div>
+                      <p className="mt-1 text-sm text-muted-foreground">{order.customerName || "Customer"}</p>
+                      <div className="mt-3 grid grid-cols-2 gap-3 border-t pt-3 text-sm"><div><p className="text-xs text-muted-foreground">Cash collected</p><strong className="text-emerald-600">{inr(order.amount)}</strong></div><div><p className="text-xs text-muted-foreground">Delivered at</p><strong>{order.deliveredAt ? new Date(order.deliveredAt).toLocaleString() : "—"}</strong></div></div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            </div>
+          )}
+        </div>
+      )}
 
       {tab === "overview" && (
         <div className="space-y-6">
