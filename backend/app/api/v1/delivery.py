@@ -3233,7 +3233,7 @@ async def accept_pickup_offer(route_id: str, current_user: dict = Depends(get_cu
 
 @router.get("/me/trip-settlements")
 async def get_my_farm_trip_settlements(
-    base_amount: float = Query(700, ge=0, le=100000),
+    base_amount: float = Query(500, ge=0, le=100000),
     current_user: dict = Depends(get_current_user),
 ):
     """Return completed farm collection trips with earned, paid and outstanding amounts."""
@@ -3446,19 +3446,76 @@ async def get_my_farm_trip_settlements(
                 except Exception as exc:
                     logger.warning("Could not calculate driving distance for pickup route %s: %s", route_id, exc)
 
+        # Farm collection trip settlement: base fare covers the first 3 km;
+        # the distance rate includes fuel, and collected weight is paid separately.
+        included_km = 3.0
+        distance_rate = 20.0
+        weight_rate = 0.50
+
+        def collected_weight_kg(value, depth=0):
+            if depth > 7:
+                return 0.0
+            if isinstance(value, list):
+                return sum(collected_weight_kg(item, depth + 1) for item in value)
+            if not isinstance(value, dict):
+                return 0.0
+            total = 0.0
+            nested_orders = value.get("orders")
+            if isinstance(nested_orders, list) and nested_orders:
+                return sum(collected_weight_kg(item, depth + 1) for item in nested_orders)
+            quantity = value.get("actualQuantity")
+            if quantity is None:
+                quantity = value.get("collectedQuantity")
+            if quantity is None:
+                quantity = value.get("quantity")
+            if quantity is not None:
+                try:
+                    amount = max(0.0, float(quantity))
+                    unit = str(value.get("unit") or value.get("quantityUnit") or "kg").strip().lower()
+                    if unit in {"g", "gram", "grams"}:
+                        amount /= 1000.0
+                    elif unit in {"quintal", "quintals", "q"}:
+                        amount *= 100.0
+                    elif unit in {"ton", "tonne", "tonnes", "t"}:
+                        amount *= 1000.0
+                    total += amount
+                except (TypeError, ValueError):
+                    pass
+            # A stop may contain collected totals instead of order rows.
+            if quantity is None:
+                for key in ("collectedWeightKg", "totalCollectedWeightKg", "totalWeightKg"):
+                    try:
+                        if value.get(key) is not None:
+                            total += max(0.0, float(value[key]))
+                            break
+                    except (TypeError, ValueError):
+                        pass
+            return total
+
+        stops = enriched_route.get("stops") or route.get("stops") or route.get("pickupStops") or []
+        collected_weight_kg_value = round(collected_weight_kg(stops), 2)
         calculation = None
-        if earned is None and measured_distance_km is not None:
-            included_km = 30.0
-            extra_km_rate = 10.0
+        if measured_distance_km is not None and collected_weight_kg_value > 0:
             extra_km = max(0.0, measured_distance_km - included_km)
-            earned = round(float(base_amount) + extra_km * extra_km_rate, 2)
+            base_fare = float(base_amount)
+            distance_fare = extra_km * distance_rate
+            weight_handling = collected_weight_kg_value * weight_rate
+            earned = round(base_fare + distance_fare + weight_handling, 2)
             calculation = {
-                "baseAmount": round(float(base_amount), 2),
+                "baseAmount": round(base_fare, 2),
                 "includedDistanceKm": included_km,
                 "extraDistanceKm": round(extra_km, 2),
-                "extraKmRate": extra_km_rate,
+                "distanceRatePerKm": distance_rate,
+                "distanceFare": round(distance_fare, 2),
+                "collectedWeightKg": collected_weight_kg_value,
+                "weightRatePerKg": weight_rate,
+                "weightHandling": round(weight_handling, 2),
+                "fuelIncluded": True,
+                "waitingCharge": 0,
+                "tollParking": 0,
                 "distanceKm": round(measured_distance_km, 2),
-                "formula": "base amount for first 30 km + ₹10 per additional km",
+                "totalAmount": earned,
+                "formula": "base fare + (distance beyond 3 km × ₹20/km) + (collected weight × ₹0.50/kg); fuel included; no waiting charge",
             }
 
         earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
@@ -3476,7 +3533,7 @@ async def get_my_farm_trip_settlements(
             "earnedAmount": earned_amount,
             "distanceKm": measured_distance_km,
             "distanceSource": route.get("distanceSource") or ("saved_trip_distance" if find_distance(route) is not None else "osrm_driving_route" if measured_distance_km is not None else None),
-            "settlementCalculation": calculation,
+            "settlementCalculation": calculation,\n            "collectedWeightKg": collected_weight_kg_value,
             "paidAmount": paid_amount,
             "remainingBalance": balance,
             "paymentStatus": payment_status,
