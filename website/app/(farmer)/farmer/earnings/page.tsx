@@ -12,6 +12,10 @@ import {
   Loader2,
   IndianRupee,
   ArrowUpRight,
+  Search,
+  Download,
+  Eye,
+  Truck,
 } from "lucide-react";
 import {
   Card,
@@ -101,6 +105,9 @@ export default function FarmerEarningsPage() {
   const [accountNumber, setAccountNumber] = useState("");
   const [ifsc, setIfsc] = useState("");
   const [bankName, setBankName] = useState("");
+  const [settlementFilter, setSettlementFilter] = useState("all");
+  const [settlementSearch, setSettlementSearch] = useState("");
+  const [selectedSettlement, setSelectedSettlement] = useState<any>(null);
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -128,6 +135,11 @@ export default function FarmerEarningsPage() {
   const settlements = (settlementData as any)?.data ?? [];
   const available = Number(earnings.availableBalance ?? 0);
   const withdrawAmount = Number(amount || 0);
+  const filteredSettlements = settlements.filter((s: any) => {
+    const status = String(s.status || "pending").toLowerCase();
+    const q = settlementSearch.trim().toLowerCase();
+    return (settlementFilter === "all" || status === settlementFilter) && (!q || [s.id, s.settlementId, s.orderId].some((v) => String(v ?? "").toLowerCase().includes(q)));
+  });
 
   const withdrawalBadgeVariant = (status: string): "success" | "warning" | "destructive" | "secondary" => {
     switch (status) {
@@ -196,7 +208,7 @@ export default function FarmerEarningsPage() {
         ))}
       </div>
 
-      <PickupCommissionBanner amount={Number(earnings.outstandingPickupCommission ?? 0)} />
+
 
       <div className="grid gap-4 md:grid-cols-3">
         {PERIOD_CARDS.map(({ key, label }) => (
@@ -214,30 +226,50 @@ export default function FarmerEarningsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Settlement Status</CardTitle>
-          <CardDescription>Each paid order appears here with its settlement amount and current payout status. Pending and approved amounts are not yet transferred to your bank or wallet.</CardDescription>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div><CardTitle>Settlement Breakdown & Status</CardTitle><CardDescription>Review your product value, commission, collection cost and net settlement.</CardDescription></div>
+            <Button type="button" variant="outline" size="sm" onClick={() => {
+              const rows = [["Settlement ID","Order ID","Date","Net Amount","Status"], ...filteredSettlements.map((s: any) => [s.settlementId || s.id || "", s.orderId || "", s.createdAt || "", s.amount ?? s.netAmount ?? 0, s.status || "pending"])];
+              const csv = rows.map((row) => row.map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(",")).join("\n");
+              const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+              const link = document.createElement("a"); link.href = url; link.download = "farmer-settlement-statement.csv"; link.click(); URL.revokeObjectURL(url);
+            }} disabled={!filteredSettlements.length}><Download className="mr-2 h-4 w-4" />Export statement</Button>
+          </div>
         </CardHeader>
-        <CardContent>
-          {settlements.length === 0 ? (
-            <div className="py-6 text-center"><p className="text-sm font-medium text-gray-700">No order settlements recorded yet</p><p className="mt-1 text-xs text-gray-500">When an order payment is successfully reconciled and the farmer share is created, its amount and payout status will appear here. Unpaid or cancelled orders are not counted as earnings.</p></div>
-          ) : (
-            <div className="divide-y">
-              {settlements.slice(0, 10).map((s: any) => (
-                <div key={s.id} className="flex items-center justify-between gap-3 py-3">
-                  <div>
-                    <p className="text-sm font-semibold">{formatPrice(s.amount ?? 0)}</p>
-                    <p className="text-xs text-gray-500">Order {s.orderId || "—"} · {formatDate(s.createdAt)}{s.paymentId ? ` · Payment ${String(s.paymentId).slice(-8)}` : ""}</p>
-                  </div>
-                  <Badge variant={s.status === "paid" ? "success" : s.status === "failed" ? "destructive" : "warning"} className="capitalize">
-                    {s.status}
-                  </Badge>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
+            <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={settlementSearch} onChange={(e) => setSettlementSearch(e.target.value)} placeholder="Search order or settlement ID" className="pl-9" /></div>
+            <select value={settlementFilter} onChange={(e) => setSettlementFilter(e.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm">
+              <option value="all">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="processing">Processing</option><option value="paid">Paid</option><option value="completed">Completed</option><option value="failed">Failed</option>
+            </select>
+          </div>
+          {filteredSettlements.length === 0 ? <div className="py-8 text-center text-sm text-muted-foreground">No matching settlements. Settlement records appear after payment reconciliation.</div> : (
+            <div className="space-y-3">
+              {filteredSettlements.map((s: any, i: number) => <div key={s.id || s.settlementId || s.orderId || i} className="rounded-lg border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div><p className="text-sm font-semibold">{s.settlementId || s.id || "Settlement"} · {formatPrice(s.amount ?? s.netAmount ?? 0)}</p><p className="text-xs text-muted-foreground">Order {s.orderId || "—"} · {formatDate(s.createdAt)}</p></div>
+                  <Badge variant={["paid","completed"].includes(String(s.status).toLowerCase()) ? "success" : s.status === "failed" ? "destructive" : "warning"} className="capitalize">{s.status || "pending"}</Badge>
                 </div>
-              ))}
+                <div className="mt-3 grid gap-2 rounded-md bg-muted/40 p-3 text-xs sm:grid-cols-4">
+                  <div><p className="text-muted-foreground">Original product value</p><p className="font-semibold">{s.grossAmount ?? s.productValue ?? s.originalProductValue ?? "Not supplied"}</p></div>
+                  <div><p className="text-muted-foreground">5% commission</p><p className="font-semibold">{s.commissionAmount ?? s.platformCommission ?? "Not supplied"}</p></div>
+                  <div><p className="text-muted-foreground">Collection cost share</p><p className="font-semibold">{s.collectionCostShare ?? s.farmCollectionCost ?? "Not supplied"}</p></div>
+                  <div><p className="text-muted-foreground">Net payable</p><p className="font-semibold text-emerald-700">{formatPrice(s.amount ?? s.netAmount ?? 0)}</p></div>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span><Truck className="mr-1 inline h-3 w-3" />Trip: {s.tripId || s.collectionTripId || "Not linked"}</span><Button type="button" size="sm" variant="ghost" onClick={() => setSelectedSettlement(s)}><Eye className="mr-1 h-4 w-4" />View details</Button></div>
+              </div>)}
             </div>
           )}
         </CardContent>
       </Card>
-
+      {selectedSettlement && <Dialog open={!!selectedSettlement} onOpenChange={(open) => !open && setSelectedSettlement(null)}><DialogContent><DialogHeader><DialogTitle>Settlement details</DialogTitle><DialogDescription>Order {selectedSettlement.orderId || "—"}</DialogDescription></DialogHeader><div className="space-y-3 text-sm">
+        <div className="flex justify-between"><span>Original product value</span><strong>{formatPrice(selectedSettlement.grossAmount ?? selectedSettlement.productValue ?? selectedSettlement.originalProductValue ?? 0)}</strong></div>
+        <div className="flex justify-between"><span>AgriConnect commission</span><strong>{formatPrice(selectedSettlement.commissionAmount ?? selectedSettlement.platformCommission ?? 0)}</strong></div>
+        <div className="flex justify-between"><span>Farm collection cost share</span><strong>{formatPrice(selectedSettlement.collectionCostShare ?? selectedSettlement.farmCollectionCost ?? 0)}</strong></div>
+        <div className="flex justify-between"><span>Net settlement</span><strong className="text-emerald-700">{formatPrice(selectedSettlement.amount ?? selectedSettlement.netAmount ?? 0)}</strong></div>
+        <div className="flex justify-between"><span>Payment reference</span><span>{selectedSettlement.paymentId || selectedSettlement.payoutId || "Not available"}</span></div>
+        <div className="flex justify-between"><span>Collection trip</span><span>{selectedSettlement.tripId || selectedSettlement.collectionTripId || "Not linked"}</span></div>
+      </div></DialogContent></Dialog>}
       <Card>
         <CardHeader>
           <CardTitle>Transaction History</CardTitle>
