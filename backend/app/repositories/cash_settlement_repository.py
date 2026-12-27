@@ -295,6 +295,27 @@ class CashSettlementRepository(BaseRepository):
             logger.error(f"Error submitting cash settlement: {str(e)}")
             return False
 
+    async def mark_collected_on_delivery(self, order_id: str, delivery_partner_id: str, delivered_by: str) -> bool:
+        """Mark COD cash as physically collected only after verified delivery."""
+        try:
+            return await self.update(
+                {
+                    "orderId": ObjectId(order_id),
+                    "deliveryPartnerId": {"$in": [delivery_partner_id, ObjectId(delivery_partner_id)]},
+                    "deliveryStatus": {"$ne": "delivered"},
+                },
+                {
+                    "deliveryStatus": "delivered",
+                    "cashCollectedAt": datetime.utcnow(),
+                    "deliveredBy": delivered_by,
+                    "deliveredAt": datetime.utcnow(),
+                    "updatedAt": datetime.utcnow(),
+                },
+            )
+        except Exception as e:
+            logger.error("Error marking COD cash collected for order %s: %s", order_id, e)
+            return False
+
     async def request_handover(self, settlement_id: str, requested_by: str) -> bool:
         """Record that the delivery partner has returned COD cash to the assigned Local Hub for physical verification."""
         try:
