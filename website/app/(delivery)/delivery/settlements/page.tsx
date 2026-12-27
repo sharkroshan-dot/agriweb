@@ -44,7 +44,7 @@ export default function DeliverySettlementPage() {
   const [codView, setCodView] = useState<"all" | "pending" | "delivered" | "history">("all");
   const [codSearch, setCodSearch] = useState("");
   const [routeFilter, setRouteFilter] = useState("all");
-  const [dateFilter, setDateFilter] = useState("");
+  const [dateFilter, setDateFilter] = useState(() => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-"); });
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["deliveryCashSettlement"],
@@ -86,10 +86,14 @@ export default function DeliverySettlementPage() {
   const allCodOrders = [...pendingDelivery, ...deliveredCod];
   const filteredPending = pendingDelivery.filter((o) => `${o.orderNumber} ${o.customerName}`.toLowerCase().includes(codSearch.toLowerCase()));
   const filteredDelivered = deliveredCod.filter((o) => `${o.orderNumber} ${o.customerName}`.toLowerCase().includes(codSearch.toLowerCase()));
-  const filteredAll = [...filteredPending, ...filteredDelivered].filter((o) =>
-    codView === "pending" ? o.deliveryStatus !== "delivered" :
-    codView === "delivered" ? o.deliveryStatus === "delivered" : true
-  );
+  const filteredAll = [...filteredPending, ...filteredDelivered].filter((o) => {
+    const routeId = o.routeId || o.deliveryRouteId || o.route?.routeId;
+    const routeMatch = routeFilter === "all" || String(routeId || "") === routeFilter;
+    const dateValue = o.deliveredAt || o.orderDate || o.createdAt;
+    const dateMatch = !dateFilter || (dateValue && [new Date(dateValue).getFullYear(), String(new Date(dateValue).getMonth() + 1).padStart(2, "0"), String(new Date(dateValue).getDate()).padStart(2, "0")].join("-") === dateFilter);
+    const statusMatch = codView === "pending" ? o.deliveryStatus !== "delivered" : codView === "delivered" ? o.deliveryStatus === "delivered" : true;
+    return routeMatch && dateMatch && statusMatch;
+  });
   const handoverPending = deliveredCod.filter((o) => !["requested", "received", "verified"].includes(String(o.handoverStatus || "").toLowerCase()));
   const handoverPendingAmount = handoverPending.reduce((sum, o) => sum + Number(o.amountToRemit ?? o.amount ?? 0), 0);
   const routeIds = Array.from(new Set(allCodOrders.map((o) => o.routeId || o.deliveryRouteId || o.route?.routeId).filter(Boolean)));
@@ -97,7 +101,7 @@ export default function DeliverySettlementPage() {
     const searchText = String(s.orderNumber || s.orderId || "") + " " + String(s.reference || "") + " " + String(s.status || "");
     const routeMatch = routeFilter === "all" || String(s.routeId || s.deliveryRouteId || "") === routeFilter;
     const dateValue = s.cashCollectedAt || s.submittedAt || s.createdAt;
-    const dateMatch = !dateFilter || (dateValue && new Date(dateValue).toISOString().slice(0, 10) === dateFilter);
+    const dateMatch = !dateFilter || (dateValue && [new Date(dateValue).getFullYear(), String(new Date(dateValue).getMonth() + 1).padStart(2, "0"), String(new Date(dateValue).getDate()).padStart(2, "0")].join("-") === dateFilter);
     return searchText.toLowerCase().includes(codSearch.toLowerCase()) && routeMatch && dateMatch;
   });
 
