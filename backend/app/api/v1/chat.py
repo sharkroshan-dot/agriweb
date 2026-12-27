@@ -700,6 +700,10 @@ async def get_conversations(
     convs = await chat_repository.get_conversations(user_id)
     visible = []
     for c in convs:
+        # Repository list membership alone is not authorization: re-check the
+        # live order/RFQ/cooperative/support ACL before exposing any metadata.
+        if not await _can_access_conversation(str(c.get("id") or ""), user_id):
+            continue
         participant = await _derive_participant(c, user_id)
         # Never show a self-only/stale conversation as a direct chat.
         if not participant.get("id") or str(participant.get("id")) == str(user_id):
