@@ -18760,7 +18760,9 @@ class WarehousePartnerPayoutRequest(BaseModel):
     referenceId: str = Field(..., min_length=1)
     paymentMethod: str = Field(..., pattern="^(bank_transfer|upi|cash)$")
     paymentReference: str = Field(..., min_length=3, max_length=120)
-   @router.get("/me/finance/farm-collection-settlements")
+
+
+@router.get("/me/finance/farm-collection-settlements")
 async def get_warehouse_farm_collection_settlements(current_user: dict = Depends(get_current_user)):
     """Use the same trip fare calculation as the delivery partner Trip Settlement page."""
     if current_user.get("role") != "warehouse":
@@ -18798,6 +18800,7 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
 
         enriched_route = await enrich_pickup_route_display(route)
         measured_distance_km = None
+        base_amount = 500.0
         # Resolve the completed route's measured distance. Pickup route records
         # have used several field names over time, so inspect known top-level
         # and nested metrics without inventing a distance.
@@ -19086,13 +19089,6 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
             },
         },
     }
-
-
-unt": unknown_count,
-            },
-        },
-    }
-
 
 @router.get("/me/finance/reports")
 async def list_warehouse_finance_reports(current_user: dict = Depends(get_current_user)):
