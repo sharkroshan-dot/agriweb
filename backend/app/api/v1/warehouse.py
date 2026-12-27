@@ -18761,6 +18761,41 @@ class WarehousePartnerPayoutRequest(BaseModel):
     referenceId: str = Field(..., min_length=1)
     paymentMethod: str = Field(..., pattern="^(bank_transfer|upi|cash)$")
     paymentReference: str = Field(..., min_length=3, max_length=120)
+    paymentDate: Optional[str] = None
+    recipientUpiId: Optional[str] = None
+    recipientAccountHolderName: Optional[str] = None
+    recipientBankName: Optional[str] = None
+    recipientAccountNumber: Optional[str] = None
+    recipientIfscCode: Optional[str] = None
+    notes: Optional[str] = None
+
+    @validator("paymentDate")
+    def validate_payment_date(cls, value):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError("Payment date must use YYYY-MM-DD format")
+        return value
+
+    @validator("recipientUpiId")
+    def validate_recipient_upi(cls, value):
+        if value and (len(value) > 100 or "@" not in value or " " in value):
+            raise ValueError("Enter a valid recipient UPI ID")
+        return value.strip() if value else value
+
+    @validator("recipientIfscCode")
+    def validate_recipient_ifsc(cls, value):
+        if value:
+            normalized = value.strip().upper()
+            if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", normalized):
+                raise ValueError("Enter a valid 11-character recipient IFSC code")
+            return normalized
+        return value
+
+    @validator("paymentReference")
+    def normalize_payment_reference(cls, value):
+        return value.strip()
 
 
 @router.get("/me/finance/farm-collection-settlements")
@@ -19274,7 +19309,7 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
     if payload.amount > available + 0.001:
         raise HTTPException(status_code=400, detail=f"Insufficient warehouse funding. Available: {max(0, available):.2f}. Receive Admin funding before paying partners.")
     now = datetime.utcnow()
-    row = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "deliveryPartnerId": payload.deliveryPartnerId, "deliveryPartnerName": " ".join(x for x in [partner.get("firstName"), partner.get("lastName")] if x) or partner.get("name") or partner.get("email"), "amount": round(payload.amount, 2), "category": payload.category, "referenceType": payload.referenceType, "referenceId": payload.referenceId, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "notes": payload.notes, "status": "paid", "paidAt": now, "createdAt": now, "createdBy": str(current_user["_id"]), "deletedAt": None}
+    row = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "deliveryPartnerId": payload.deliveryPartnerId, "deliveryPartnerName": " ".join(x for x in [partner.get("firstName"), partner.get("lastName")] if x) or partner.get("name") or partner.get("email"), "amount": round(payload.amount, 2), "category": payload.category, "referenceType": payload.referenceType, "referenceId": payload.referenceId, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "paymentDate": payload.paymentDate, "recipientUpiId": payload.recipientUpiId if payload.paymentMethod == "upi" else None, "recipientBankAccount": ({"accountHolderName": payload.recipientAccountHolderName.strip(), "bankName": payload.recipientBankName.strip(), "accountNumberLast4": payload.recipientAccountNumber.strip()[-4:], "ifscCode": payload.recipientIfscCode.strip().upper()} if payload.paymentMethod == "bank_transfer" and payload.recipientAccountHolderName and payload.recipientBankName and payload.recipientAccountNumber and payload.recipientIfscCode else None), "notes": payload.notes, "status": "paid", "paidAt": now, "createdAt": now, "createdBy": str(current_user["_id"]), "deletedAt": None}
     result = await payouts.insert_one(row)
     row["id"] = str(result.inserted_id)
     await MongoDB.get_collection("warehouse_finance_reports").insert_one({"warehouseId": str(warehouse["_id"]), "event": "partner_payout_recorded", "payoutId": str(result.inserted_id), "category": payload.category, "amount": round(payload.amount, 2), "createdAt": now, "reportedToAdmin": False})
