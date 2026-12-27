@@ -15,6 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../..
 import { Tabs, TabsList, TabsTrigger } from "../../../components/ui/tabs";
 import { Input } from "../../../components/ui/input";
 import { api } from "../../../lib/api/client";
+import { Map } from "../../../components/shared/map";
 
 type SettlementTab = "all" | "unpaid" | "partial" | "paid";
 const inr = (value: any) => "₹" + Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
@@ -36,6 +37,18 @@ const getRouteDate = (route: any) => route?.warehouseArrivalAt || route?.arrived
   route?.warehouseArrivedAt || route?.returnedAt || route?.completedAt || route?.updatedAt || route?.routeDate || route?.createdAt;
 
 const getStops = (route: any) => Array.isArray(route?.stops) ? route.stops : [];
+const getCoordinates = (value: any): { lat: number; lng: number } | null => {
+  if (!value || typeof value !== "object") return null;
+  const raw = value.coordinates || value.location?.coordinates || value.geometry?.coordinates;
+  if (Array.isArray(raw) && raw.length >= 2) {
+    const lng = Number(raw[0]), lat = Number(raw[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+  }
+  const lat = Number(value.lat ?? value.latitude ?? value.location?.lat ?? value.location?.latitude);
+  const lng = Number(value.lng ?? value.lon ?? value.longitude ?? value.location?.lng ?? value.location?.longitude);
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+};
+const getPlaceAddress = (value: any) => typeof value === "string" ? value : value?.formattedAddress || value?.address || value?.farmAddress || value?.addressLine || "";
 
 export default function DeliveryTripSettlementPage() {
   const { data: session } = useSession();
@@ -103,6 +116,7 @@ export default function DeliveryTripSettlementPage() {
   const earnedTotal = records.reduce((sum: number, x: any) => sum + Number(x.amount || 0), 0);
   const paidTotal = records.reduce((sum: number, x: any) => sum + Number(x.paidAmount || 0), 0);
   const balanceTotal = records.reduce((sum: number, x: any) => sum + Number(x.remainingBalance || 0), 0);
+  const knownBalanceCount = records.filter((x: any) => x.remainingBalance != null).length;
   const partialCount = records.filter((x: any) => x.isPartial).length;
   const knownAmountCount = records.filter((x: any) => x.amount != null).length;
   const selectedStops = selected ? getStops(selected.raw) : [];
@@ -114,6 +128,19 @@ export default function DeliveryTripSettlementPage() {
   const extraRate = payment.extraKmRate ?? payment.extraDistanceRate ?? null;
   const computedCost = fixedBase != null && extraKm != null && extraRate != null ? Number(fixedBase) + Number(extraKm) * Number(extraRate) : null;
   const farmerAllocations: any[] = payment.farmerAllocations || payment.farmerShares || selected?.raw?.farmerAllocations || [];
+  const sourcePlace = selected?.raw?.warehouseLocation || selected?.raw?.warehouseAddress || selected?.raw?.sourceWarehouseLocation || selected?.raw?.location;
+  const sourceCoords = getCoordinates(sourcePlace);
+  const routeMarkers = selected ? [
+    { id: "warehouse", title: selected.warehouse, address: getPlaceAddress(sourcePlace), ...(sourceCoords || {}), markerType: "source", label: "W" },
+    ...selectedStops.map((stop: any, index: number) => {
+      const place = stop?.pickupLocation || stop?.location || stop?.pickupAddress;
+      const coords = getCoordinates(place);
+      return { id: String(stop?.farmKey || stop?.id || index), title: stop?.farmerName || `Farmer stop ${index + 1}`, address: getPlaceAddress(place) || stop?.pickupAddress || "", ...(coords || {}), markerType: "destination", label: String(index + 1) };
+    }),
+  ] : [];
+  const hasRouteLocations = routeMarkers.some((marker: any) => marker.address || (Number.isFinite(marker.lat) && Number.isFinite(marker.lng)));
+  const routePoints = routeMarkers.every((marker: any) => Number.isFinite(marker.lat) && Number.isFinite(marker.lng))
+    ? routeMarkers.map((marker: any) => ({ lat: marker.lat, lng: marker.lng })) : [];
 
   const statusLabel = (record: any) => record.isPaid ? "Paid" : record.isPartial ? "Partially Paid" : "Unpaid";
 
