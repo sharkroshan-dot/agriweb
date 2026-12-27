@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 from app.api.v1.auth import get_current_user
 from app.repositories.order_repository import order_repository
 from app.repositories.base_repository import BaseRepository
-from app.repositories.user_repository import user_repository
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationType, NotificationPriority
 
@@ -144,7 +143,7 @@ async def create_official_issue(body: IssueCreate, current_user: dict = Depends(
     participants.add(uid)
     order_number = order.get("orderNumber") or body.order_id
     now = datetime.utcnow()
-    issue_number = f"ISS-{now.strftime('%Y%m%d')}-{ObjectId()!s[-6:].upper()}"
+    issue_number = "ISS-" + now.strftime("%Y%m%d") + "-" + str(ObjectId())[-6:].upper()
     issue = {
         "issue_number": issue_number, "order_id": body.order_id,
         "order_number": order_number, "issue_type": body.issue_type,
