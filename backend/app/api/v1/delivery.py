@@ -2095,6 +2095,20 @@ async def get_my_cod_orders(
             "cashCollectedAt": settlement.get("cashCollectedAt"),
             "settlementStatus": settlement.get("status"),
             "customerName": order.get("customerName") or order.get("buyerName") or "Customer",
+            "customerAddress": (
+                order.get("deliveryAddress")
+                or order.get("shippingAddress")
+                or order.get("address")
+                or (order.get("delivery") or {}).get("address")
+                or ""
+            ),
+            "handoverStatus": settlement.get("handoverStatus"),
+            "handoverAmount": settlement.get("handoverAmount"),
+            "handoverRequestedAt": settlement.get("handoverRequestedAt"),
+            "handoverReceivedAt": settlement.get("handoverReceivedAt"),
+            "handoverVerifiedAt": settlement.get("handoverVerifiedAt"),
+            "handoverReference": settlement.get("handoverReference"),
+            "handoverRejectionReason": settlement.get("handoverRejectionReason"),
         }
         (delivered if is_delivered else pending).append(row)
     pending.sort(key=lambda row: row.get("orderNumber") or "")
