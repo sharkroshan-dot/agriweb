@@ -27,6 +27,7 @@ from app.schemas.warehouse import (
     WarehouseDashboardResponse
 )
 from app.services.warehouse_service import WarehouseService, _pickup_route_incoming_status
+from app.services.order_service import geocode_address
 from app.services.user_service import UserService
 from app.services.logistics_routing_service import apply_partner_route, allocate_farmer_fulfillment_warehouses, classify_farmer_fulfillment_route, distance_km, farmer_receipts_quality_approved, geocode_address_location, nearest_local_hub, local_hub_is_eligible_for_destination, warehouse_district, warehouse_for_district
 from app.services.delivery_job_service import build_job_document, build_warehouse_pickup_job, eligible_partners_for_job, job_weight_kg, passes_vehicle_type, passes_capacity, partner_commitment, JOB_DEFAULT_EXPIRY_MINUTES
@@ -18759,24 +18760,20 @@ class WarehousePartnerPayoutRequest(BaseModel):
     referenceId: str = Field(..., min_length=1)
     paymentMethod: str = Field(..., pattern="^(bank_transfer|upi|cash)$")
     paymentReference: str = Field(..., min_length=3, max_length=120)
-    notes: Optional[str] = Field(None, max_length=500)
-
-
-
-@router.get("/me/finance/farm-collection-settlements")
+   @router.get("/me/finance/farm-collection-settlements")
 async def get_warehouse_farm_collection_settlements(current_user: dict = Depends(get_current_user)):
-    """Return completed farm-collection trips and their warehouse-side payable balances."""
+    """Use the same trip fare calculation as the delivery partner Trip Settlement page."""
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can view farm collection settlements")
-    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
-    if not warehouse:
+    warehouse_record = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse_record:
         raise HTTPException(status_code=404, detail="Warehouse not found")
 
     completed_statuses = {
         "completed", "returned_to_warehouse", "arrived_warehouse",
         "warehouse_received", "received", "stored",
     }
-    routes = await warehouse_pickup_route_repository.get_by_warehouse(str(warehouse["_id"]))
+    routes = await warehouse_pickup_route_repository.get_by_warehouse(str(warehouse_record["_id"]))
     completed = []
     for route in routes:
         route_status = str(route.get("status") or route.get("orderStatus") or route.get("collectionStatus") or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -18785,6 +18782,7 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
         route_id = str(route.get("_id") or route.get("id") or route.get("routeId") or "")
         if not route_id:
             continue
+
         trip = route.get("tripSettlement") or route.get("settlement") or route.get("payment") or {}
         earned = trip.get("totalAmount")
         if earned is None:
@@ -18797,10 +18795,224 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
             earned = route.get("tripCost")
         if earned is None:
             earned = route.get("transportCost")
-        try:
-            earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
-        except (TypeError, ValueError):
-            earned_amount = None
+
+        enriched_route = await enrich_pickup_route_display(route)
+        measured_distance_km = None
+        # Resolve the completed route's measured distance. Pickup route records
+        # have used several field names over time, so inspect known top-level
+        # and nested metrics without inventing a distance.
+        distance_keys = (
+            "actualDistanceKm", "actualDistance", "actualTravelDistanceKm",
+            "distanceTravelledKm", "distanceTraveledKm", "distanceTravelled",
+            "distanceTraveled", "totalDistanceKm", "totalDistance",
+            "routeDistanceKm", "distanceKm", "distance",
+        )
+        def find_distance(value, depth=0):
+            # Route schemas evolved over time; inspect nested tracking, route,
+            # navigation and summary objects instead of relying on one schema.
+            if depth > 6:
+                return None
+            if isinstance(value, dict):
+                for key, candidate in value.items():
+                    normalized_key = str(key).replace("_", "").replace("-", "").lower()
+                    if normalized_key in {item.replace("_", "").lower() for item in distance_keys} and candidate is not None and not isinstance(candidate, bool):
+                        try:
+                            if isinstance(candidate, str):
+                                match = re.search(r"-?\\d+(?:\\.\\d+)?", candidate.replace(",", ""))
+                                number = float(match.group(0)) if match else 0
+                            else:
+                                number = float(candidate)
+                            if number > 0:
+                                return number
+                        except (TypeError, ValueError):
+                            pass
+                for key, child in value.items():
+                    if key in ("latitude", "longitude", "lat", "lng", "coordinates"):
+                        continue
+                    found = find_distance(child, depth + 1)
+                    if found is not None:
+                        return found
+            elif isinstance(value, list):
+                for child in value:
+                    found = find_distance(child, depth + 1)
+                    if found is not None:
+                        return found
+            return None
+
+        enriched_route = await enrich_pickup_route_display(route)
+        measured_distance_km = find_distance(route) or find_distance(enriched_route)
+
+        # Older completed routes often have no saved distance field. Calculate
+        # a road distance from the warehouse through each farm stop and back to
+        # the receiving warehouse using the same OSRM driving service used by
+        # the pickup-route workspace. Geocode saved addresses only when GPS is
+        # absent; never substitute a city-centre/default coordinate.
+        if measured_distance_km is None:
+            def point_from_location(value, depth=0):
+                if depth > 4:
+                    return None
+                if isinstance(value, (list, tuple)) and len(value) >= 2:
+                    try:
+                        lng, lat = float(value[0]), float(value[1])
+                        if -180 <= lng <= 180 and -90 <= lat <= 90:
+                            return (lng, lat)
+                    except (TypeError, ValueError):
+                        return None
+                if isinstance(value, dict):
+                    coords = value.get("coordinates")
+                    point = point_from_location(coords, depth + 1) if coords is not None else None
+                    if point:
+                        return point
+                    lat = value.get("lat", value.get("latitude"))
+                    lng = value.get("lng", value.get("lon", value.get("longitude")))
+                    try:
+                        lat, lng = float(lat), float(lng)
+                        if -90 <= lat <= 90 and -180 <= lng <= 180:
+                            return (lng, lat)
+                    except (TypeError, ValueError):
+                        pass
+                    for key in ("location", "geometry", "geo", "point", "coordinates"):
+                        nested = value.get(key)
+                        if isinstance(nested, dict):
+                            point = point_from_location(nested, depth + 1)
+                            if point:
+                                return point
+                return None
+
+            async def resolve_trip_point(location, address_text):
+                point = point_from_location(location)
+                if point:
+                    return point
+                address_value = address_text
+                if isinstance(location, str) and not address_value:
+                    address_value = location
+                if isinstance(location, dict) and not address_value:
+                    address_value = ", ".join(str(location.get(key)) for key in (
+                        "formattedAddress", "address", "farmAddress", "addressLine",
+                        "addressLine1", "village", "town", "city", "district", "state", "pincode"
+                    ) if location.get(key))
+                if not address_value or address_value in ("Farm address not provided", "Address unavailable"):
+                    return None
+                try:
+                    geocoded = await geocode_address({"address_line1": str(address_value), "country": "India"})
+                    return point_from_location(geocoded)
+                except Exception:
+                    return None
+
+            warehouse_location = (
+                enriched_route.get("warehouseLocation")
+                or enriched_route.get("warehouseAddress")
+                or enriched_route.get("destinationAddress")
+            )
+            warehouse_point = await resolve_trip_point(
+                warehouse_location,
+                enriched_route.get("warehouseAddress") or enriched_route.get("destinationAddress")
+            )
+            trip_points = [warehouse_point] if warehouse_point else []
+            for stop in enriched_route.get("stops") or []:
+                stop_location = stop.get("pickupLocation") or stop.get("farmLocation") or stop.get("location")
+                stop_address = stop.get("pickupAddress") or stop.get("farmAddress")
+                stop_point = await resolve_trip_point(stop_location, stop_address)
+                if stop_point and (not trip_points or trip_points[-1] != stop_point):
+                    trip_points.append(stop_point)
+            if warehouse_point and len(trip_points) > 1:
+                if trip_points[-1] != warehouse_point:
+                    trip_points.append(warehouse_point)
+                try:
+                    coordinates = ";".join(f"{lng},{lat}" for lng, lat in trip_points)
+                    async with httpx.AsyncClient(timeout=12) as client:
+                        response = await client.get(
+                            f"https://router.project-osrm.org/route/v1/driving/{coordinates}",
+                            params={"overview": "false", "steps": "false", "alternatives": "false"},
+                        )
+                        response.raise_for_status()
+                        route_data = response.json()
+                    driving_route = (route_data.get("routes") or [None])[0] if route_data.get("code") == "Ok" else None
+                    if driving_route and float(driving_route.get("distance") or 0) > 0:
+                        measured_distance_km = round(float(driving_route["distance"]) / 1000, 2)
+                        await warehouse_pickup_route_repository.update_route(route_id, {
+                            "actualDistanceKm": measured_distance_km,
+                            "distanceSource": "osrm_driving_route",
+                            "distanceCalculatedAt": datetime.utcnow(),
+                        })
+                        route["actualDistanceKm"] = measured_distance_km
+                except Exception as exc:
+                    logger.warning("Could not calculate driving distance for pickup route %s: %s", route_id, exc)
+
+        # Farm collection trip settlement: base fare covers the first 3 km;
+        # the distance rate includes fuel, and collected weight is paid separately.
+        included_km = 3.0
+        distance_rate = 18.0
+        weight_rate = 0.50
+
+        def collected_weight_kg(value, depth=0):
+            if depth > 7:
+                return 0.0
+            if isinstance(value, list):
+                return sum(collected_weight_kg(item, depth + 1) for item in value)
+            if not isinstance(value, dict):
+                return 0.0
+            total = 0.0
+            nested_orders = value.get("orders")
+            if isinstance(nested_orders, list) and nested_orders:
+                return sum(collected_weight_kg(item, depth + 1) for item in nested_orders)
+            quantity = value.get("actualQuantity")
+            if quantity is None:
+                quantity = value.get("collectedQuantity")
+            if quantity is None:
+                quantity = value.get("quantity")
+            if quantity is not None:
+                try:
+                    amount = max(0.0, float(quantity))
+                    unit = str(value.get("unit") or value.get("quantityUnit") or "kg").strip().lower()
+                    if unit in {"g", "gram", "grams"}:
+                        amount /= 1000.0
+                    elif unit in {"quintal", "quintals", "q"}:
+                        amount *= 100.0
+                    elif unit in {"ton", "tonne", "tonnes", "t"}:
+                        amount *= 1000.0
+                    total += amount
+                except (TypeError, ValueError):
+                    pass
+            # A stop may contain collected totals instead of order rows.
+            if quantity is None:
+                for key in ("collectedWeightKg", "totalCollectedWeightKg", "totalWeightKg"):
+                    try:
+                        if value.get(key) is not None:
+                            total += max(0.0, float(value[key]))
+                            break
+                    except (TypeError, ValueError):
+                        pass
+            return total
+
+        stops = enriched_route.get("stops") or route.get("stops") or route.get("pickupStops") or []
+        collected_weight_kg_value = round(collected_weight_kg(stops), 2)
+        calculation = None
+        if measured_distance_km is not None and collected_weight_kg_value > 0:
+            extra_km = max(0.0, measured_distance_km - included_km)
+            base_fare = float(base_amount)
+            distance_fare = extra_km * distance_rate
+            weight_handling = collected_weight_kg_value * weight_rate
+            earned = round(base_fare + distance_fare + weight_handling, 2)
+            calculation = {
+                "baseAmount": round(base_fare, 2),
+                "includedDistanceKm": included_km,
+                "extraDistanceKm": round(extra_km, 2),
+                "distanceRatePerKm": distance_rate,
+                "distanceFare": round(distance_fare, 2),
+                "collectedWeightKg": collected_weight_kg_value,
+                "weightRatePerKg": weight_rate,
+                "weightHandling": round(weight_handling, 2),
+                "fuelIncluded": True,
+                "waitingCharge": 0,
+                "tollParking": 0,
+                "distanceKm": round(measured_distance_km, 2),
+                "totalAmount": earned,
+                "formula": "base fare + (distance beyond 3 km × ₹18/km) + (collected weight × ₹0.50/kg); fuel included; no waiting charge",
+            }
+
+
+        earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
         partner_id = str(route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
         partner_name = route.get("deliveryPartnerName") or route.get("partnerName") or route.get("assignedPartnerName") or "Delivery partner"
         completed.append({
@@ -18812,16 +19024,23 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
             "deliveryPartnerName": partner_name,
             "earnedAmount": earned_amount,
             "earningAvailable": earned_amount is not None,
-            "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Warehouse",
-            "collectedWeightKg": route.get("collectedWeightKg") or route.get("totalCollectedWeightKg") or route.get("totalWeightKg"),
-            "distanceKm": route.get("actualDistanceKm") or route.get("actualDistance") or route.get("totalDistanceKm") or route.get("distanceKm"),
+            "settlementCalculation": calculation,
+            "collectedWeightKg": collected_weight_kg_value,
+            "distanceKm": measured_distance_km,
+            "distanceSource": route.get("distanceSource") or ("saved_trip_distance" if find_distance(route) is not None else "osrm_driving_route" if measured_distance_km is not None else None),
+            "warehouseName": warehouse_record.get("name") or warehouse_record.get("warehouseName") or "Warehouse",
         })
 
     route_ids = [row["id"] for row in completed]
     payout_rows = []
     if route_ids:
+        partner_values = list({
+            value for row in completed
+            for value in (row.get("deliveryPartnerId"),)
+            if value
+        })
         payout_rows = await MongoDB.get_collection("warehouse_partner_payouts").find({
-            "warehouseId": str(warehouse["_id"]),
+            "warehouseId": str(warehouse_record["_id"]),
             "category": "farm_collection_trip",
             "referenceType": "pickup_route",
             "referenceId": {"$in": route_ids},
@@ -18855,8 +19074,8 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
     return {
         "success": True,
         "data": {
-            "warehouseId": str(warehouse["_id"]),
-            "warehouseName": warehouse.get("name") or warehouse.get("warehouseName") or "Warehouse",
+            "warehouseId": str(warehouse_record["_id"]),
+            "warehouseName": warehouse_record.get("name") or warehouse_record.get("warehouseName") or "Warehouse",
             "trips": _make_json_safe(completed),
             "summary": {
                 "completedTripCount": len(completed),
@@ -18864,6 +19083,12 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
                 "totalPaid": total_paid,
                 "totalOutstanding": total_outstanding,
                 "earningUnavailableCount": unknown_count,
+            },
+        },
+    }
+
+
+unt": unknown_count,
             },
         },
     }
