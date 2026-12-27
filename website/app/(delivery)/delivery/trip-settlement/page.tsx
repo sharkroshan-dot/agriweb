@@ -6,7 +6,7 @@ import { useSession } from "next-auth/react";
 import {
   Banknote, CalendarDays, CheckCircle2, Clock3, RefreshCw, Route, Truck,
   Wallet, Search, MapPin, Package, CircleDollarSign, ChevronRight, AlertTriangle,
-  ClipboardCheck, Landmark, Scale
+  Landmark, Scale, Download, Sprout, ClipboardList, Navigation, Building2
 } from "lucide-react";
 import { DeliveryPageHeader } from "../../../components/delivery/delivery-page-header";
 import { Badge } from "../../../components/ui/badge";
@@ -44,6 +44,13 @@ export default function DeliveryTripSettlementPage() {
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeDetail, setActiveDetail] = useState<"overview" | "produce" | "payment" | "timeline">("overview");
+  const downloadSettlement = () => {
+    if (!records.length) return;
+    const rows = [["Trip ID", "Date", "Warehouse", "Earned", "Paid", "Remaining Balance", "Status"], ...records.map((item: any) => [item.number, item.date ? new Date(item.date).toLocaleDateString("en-IN") : "", item.warehouse, item.amount ?? "", item.paidAmount, item.remainingBalance, statusLabel(item)])];
+    const csv = rows.map((row) => row.map((value) => `"${String(value ?? "").replace(/"/g, "\"\"")}"`).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const link = document.createElement("a"); link.href = url; link.download = "agriconnect-trip-settlement.csv"; link.click(); URL.revokeObjectURL(url);
+  };
 
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ["deliveryFarmTripSettlements"],
@@ -114,25 +121,25 @@ export default function DeliveryTripSettlementPage() {
   return (
     <div className="space-y-5 pb-8">
       <DeliveryPageHeader
-        eyebrow="Warehouse pickup"
-        title="Trip Settlement"
-        description="Track your farm collection earnings, payments received and remaining balance."
-        icon={Banknote}
-        action={<Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />Refresh</Button>}
+        eyebrow="Delivery Partner"
+        title="Trip Settlement – Farm Collection"
+        description="Your farm collection trips, earnings, payments from warehouse and remaining balance."
+        icon={Truck}
+        action={<div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={downloadSettlement} disabled={!records.length}><Download className="mr-2 h-4 w-4" />Download Settlement</Button><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={`mr-2 h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />Refresh</Button></div>}
       />
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Route className="h-4 w-4" />Completed trips</div><p className="mt-2 text-2xl font-bold">{records.length}</p><p className="mt-1 text-xs text-muted-foreground">Warehouse handover completed</p></CardContent></Card>
-        <Card className="border-amber-200 bg-amber-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-amber-800"><Clock3 className="h-4 w-4" />Remaining balance</div><p className="mt-2 text-2xl font-bold text-amber-900">{inr(balanceTotal)}</p><p className="mt-1 text-xs text-amber-800">{unpaidCount + partialCount} trip(s) unpaid or partial</p></CardContent></Card>
-        <Card className="border-emerald-200 bg-emerald-50/60"><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-emerald-800"><CheckCircle2 className="h-4 w-4" />Total paid</div><p className="mt-2 text-2xl font-bold text-emerald-900">{inr(paidTotal)}</p><p className="mt-1 text-xs text-emerald-800">Payments recorded by warehouse</p></CardContent></Card>
-        <Card><CardContent className="p-4"><div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Wallet className="h-4 w-4" />Total earned</div><p className="mt-2 text-2xl font-bold">{inr(earnedTotal)}</p><p className="mt-1 text-xs text-muted-foreground">{knownAmountCount} trip(s) with earnings</p></CardContent></Card>
+        <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white dark:from-emerald-950/40 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-emerald-100 p-3 text-emerald-700 dark:bg-emerald-900"><Wallet className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(earnedTotal)}</p><p className="text-sm font-semibold">Total Earned</p><p className="text-xs text-muted-foreground">{knownAmountCount} trips with earnings</p></div></div></CardContent></Card>
+        <Card className="border-blue-200 bg-gradient-to-br from-blue-50 to-white dark:from-blue-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-blue-100 p-3 text-blue-700 dark:bg-blue-900"><Banknote className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(paidTotal)}</p><p className="text-sm font-semibold">Total Paid</p><p className="text-xs text-muted-foreground">Received from warehouse</p></div></div></CardContent></Card>
+        <Card className="border-amber-200 bg-gradient-to-br from-amber-50 to-white dark:from-amber-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-amber-100 p-3 text-amber-700 dark:bg-amber-900"><Clock3 className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{inr(balanceTotal)}</p><p className="text-sm font-semibold">Remaining Balance</p><p className="text-xs text-muted-foreground">{unpaidCount + partialCount} unpaid or partial trips</p></div></div></CardContent></Card>
+        <Card className="border-lime-200 bg-gradient-to-br from-lime-50 to-white dark:from-lime-950/30 dark:to-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="rounded-full bg-lime-100 p-3 text-lime-700 dark:bg-lime-900"><Route className="h-5 w-5" /></div><div><p className="text-2xl font-bold">{records.length}</p><p className="text-sm font-semibold">Completed Trips</p><p className="text-xs text-muted-foreground">Warehouse handover completed</p></div></div></CardContent></Card>
       </section>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(300px,0.82fr)_minmax(0,1.8fr)]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(340px,0.9fr)_minmax(0,2fr)]">
         <Card className="min-w-0">
           <CardHeader className="space-y-3 pb-3">
-            <div><CardTitle className="text-base">Trip settlement list</CardTitle><CardDescription>Completed farm collection trips assigned to your account.</CardDescription></div>
-            <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search trip or warehouse" className="pl-9" /></div>
+            <div><CardTitle className="text-base">Your Collection Trips</CardTitle><CardDescription>Choose a completed trip to view its collection and payment details.</CardDescription></div>
+            <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by Trip ID or Date" className="pl-9" /></div>
             <Tabs value={tab} onValueChange={(value) => setTab(value as SettlementTab)}><TabsList className="grid h-auto w-full grid-cols-4"><TabsTrigger value="all">All ({records.length})</TabsTrigger><TabsTrigger value="unpaid">Unpaid ({unpaidCount})</TabsTrigger><TabsTrigger value="partial">Partially Paid ({partialCount})</TabsTrigger><TabsTrigger value="paid">Paid ({records.filter((x: any) => x.isPaid).length})</TabsTrigger></TabsList></Tabs>
           </CardHeader>
           <CardContent className="space-y-2">
@@ -182,12 +189,12 @@ export default function DeliveryTripSettlementPage() {
                 <section className="rounded-xl border p-4"><h3 className="mb-3 flex items-center gap-2 font-semibold"><Landmark className="h-4 w-4 text-emerald-700" />Payout information</h3><dl className="space-y-3 text-sm"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Total earned</dt><dd className="font-semibold">{inr(selected.amount)}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Total paid</dt><dd className="font-semibold text-emerald-700">{inr(selected.paidAmount)}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Remaining balance</dt><dd className="font-bold text-amber-700">{inr(selected.remainingBalance)}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Payment reference(s)</dt><dd className="max-w-[60%] break-all text-right font-medium">{selected.raw?.payouts?.map((p: any) => p.paymentReference).filter(Boolean).join(", ") || "Not available"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Latest payment date</dt><dd className="text-right font-medium">{dateText(selected.raw?.payouts?.[0]?.paidAt)}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">Status</dt><dd><Badge variant={selected.isPaid ? "success" : "warning"}>{statusLabel(selected)}</Badge></dd></div></dl>{farmerAllocations.length ? <div className="mt-4 border-t pt-3"><h4 className="mb-2 text-sm font-semibold">Farmer-wise cost allocation</h4>{farmerAllocations.map((share: any, index: number) => <div key={String(share.farmerId || index)} className="flex justify-between gap-2 border-b py-2 text-sm last:border-0"><span>{share.farmerName || "Farmer"} · {share.weight ?? "—"} kg</span><strong>{share.amount == null ? "—" : inr(share.amount)}</strong></div>)}</div> : <p className="mt-4 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">Farmer-wise cost shares will appear here when the settlement API provides verified allocation records.</p>}</section>
               </div>}
 
-              {activeDetail === "timeline" && <section className="rounded-xl border p-4"><h3 className="mb-4 font-semibold">Trip progress</h3><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Trip assigned</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.assignedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Collection completed</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.completedAt || selected.raw?.returnedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Warehouse handover</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.warehouseArrivalAt || selected.raw?.arrivedWarehouseAt || selected.raw?.warehouseArrivedAt)}</p></div><div className={`rounded-lg p-3 ${selected.isPaid ? "bg-emerald-50" : selected.isApproved ? "bg-blue-50" : "bg-amber-50"}`}>{selected.isPaid ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : <Clock3 className="h-5 w-5 text-amber-700" />}<p className="mt-2 text-sm font-semibold">{selected.isPaid ? "Fully paid" : selected.isPartial ? "Partially paid" : "Payment pending"}</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.payouts?.[0]?.paidAt)}</p></div></div><div className="mt-4 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><p>Payment status is calculated from the earned amount and payments recorded by the warehouse. Any remaining balance is still payable to you.</p></div></section>}
+              {activeDetail === "timeline" && <section className="rounded-xl border p-4"><h3 className="mb-4 font-semibold">Trip progress</h3><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Trip assigned</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.assignedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Collection completed</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.completedAt || selected.raw?.returnedAt)}</p></div><div className="rounded-lg bg-emerald-50 p-3"><CheckCircle2 className="h-5 w-5 text-emerald-700" /><p className="mt-2 text-sm font-semibold">Warehouse handover</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.warehouseArrivalAt || selected.raw?.arrivedWarehouseAt || selected.raw?.warehouseArrivedAt)}</p></div><div className={`rounded-lg p-3 ${selected.isPaid ? "bg-emerald-50" : "bg-amber-50"}`}>{selected.isPaid ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : <Clock3 className="h-5 w-5 text-amber-700" />}<p className="mt-2 text-sm font-semibold">{selected.isPaid ? "Fully paid" : selected.isPartial ? "Partially paid" : "Payment pending"}</p><p className="text-xs text-muted-foreground">{dateText(selected.raw?.payouts?.[0]?.paidAt)}</p></div></div><div className="mt-4 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><p>Payment status is calculated from the earned amount and payments recorded by the warehouse. Any remaining balance is still payable to you.</p></div></section>}
             </CardContent>
           </>}
         </Card>
       </div>
-      <p className="text-xs text-muted-foreground"><CalendarDays className="mr-1 inline h-3.5 w-3.5" />Trip records are refreshed from the farm pickup route service. Missing payment, farmer allocation or verification data is labelled as unavailable rather than estimated.</p>
+      <p className="text-xs text-muted-foreground"><CalendarDays className="mr-1 inline h-3.5 w-3.5" />Trip records refresh automatically from the farm pickup route service. Missing payment, farmer allocation or verification data is shown as unavailable rather than estimated.</p>
     </div>
   );
 }
