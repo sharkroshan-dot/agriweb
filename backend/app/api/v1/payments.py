@@ -469,6 +469,16 @@ async def get_my_withdrawals(
     })
 
     for w in withdrawals:
+        # Older development builds incorrectly marked simulated withdrawals as
+        # completed. Reopen them for Admin review; simulation is not proof of
+        # a bank transfer. The wallet debit was already reserved by that flow.
+        if w.get("status") == "completed" and w.get("simulated"):
+            await withdrawal_repository.update_status(str(w["_id"]), "pending_admin_review", {
+                "legacySimulatedCompletion": True,
+                "legacySimulationReopenedAt": datetime.utcnow(),
+            })
+            w["status"] = "pending_admin_review"
+            w["legacySimulatedCompletion"] = True
         w["id"] = str(w["_id"])
         w["bankAccount"] = w.get("bankAccount") or {}
 
