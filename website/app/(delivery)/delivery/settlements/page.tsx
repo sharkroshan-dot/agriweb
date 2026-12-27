@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
-import { Banknote, CreditCard, Loader2, RefreshCw, Send, Landmark, ShieldAlert } from "lucide-react";
+import { Banknote, CreditCard, Loader2, RefreshCw, Send, Landmark, ShieldAlert, Search, MapPin, CheckCircle2, Clock3, History, Coins } from "lucide-react";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -41,6 +41,8 @@ export default function DeliverySettlementPage() {
   const [method, setMethod] = useState("upi");
   const [reference, setReference] = useState("");
   const [selected, setSelected] = useState<any>(null);
+  const [codView, setCodView] = useState<"all" | "pending" | "delivered">("all");
+  const [codSearch, setCodSearch] = useState("");
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["deliveryCashSettlement"],
@@ -79,6 +81,15 @@ export default function DeliverySettlementPage() {
   const history: any[] = historyData?.data?.settlements || [];
 
   const pendingTotal = pending.reduce((s: number, x: any) => s + (Number(x.amountToRemit) || 0), 0);
+  const allCodOrders = [...pendingDelivery, ...deliveredCod];
+  const filteredPending = pendingDelivery.filter((o) => `${o.orderNumber} ${o.customerName}`.toLowerCase().includes(codSearch.toLowerCase()));
+  const filteredDelivered = deliveredCod.filter((o) => `${o.orderNumber} ${o.customerName}`.toLowerCase().includes(codSearch.toLowerCase()));
+  const filteredAll = [...filteredPending, ...filteredDelivered].filter((o) =>
+    codView === "pending" ? o.deliveryStatus !== "delivered" :
+    codView === "delivered" ? o.deliveryStatus === "delivered" : true
+  );
+  const handoverPending = deliveredCod.filter((o) => !["requested", "received", "verified"].includes(String(o.handoverStatus || "").toLowerCase()));
+  const handoverPendingAmount = handoverPending.reduce((sum, o) => sum + Number(o.amountToRemit ?? o.amount ?? 0), 0);
 
   const submitMutation = useMutation({
     mutationFn: () =>
@@ -135,47 +146,75 @@ export default function DeliverySettlementPage() {
           <TabsTrigger value="cod" className={tab === "cod" ? "bg-white text-slate-900 shadow-sm" : ""}>COD Orders</TabsTrigger>
           <TabsTrigger value="overview" className={tab === "overview" ? "bg-white text-slate-900 shadow-sm" : ""}>Overview</TabsTrigger>
           <TabsTrigger value="today" className={tab === "today" ? "bg-white text-slate-900 shadow-sm" : ""}>Today&apos;s COD</TabsTrigger>
-          <TabsTrigger value="settlements" className={tab === "settlements" ? "bg-white text-slate-900 shadow-sm" : ""}>Settlements</TabsTrigger>
+          <TabsTrigger value="settlements" className={tab === "settlements" ? "bg-white text-slate-900 shadow-sm" : ""}>Settlement History</TabsTrigger>
         </TabsList>
       </Tabs>
 
       {tab === "cod" && (
         <div className="space-y-5">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">Cash collected</p><p className="mt-1 text-2xl font-bold text-emerald-600">{inr(codOrders.cashCollected)}</p><p className="text-xs text-muted-foreground">Confirmed delivered COD orders only</p></CardContent></Card>
-            <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">Pending delivery</p><p className="mt-1 text-2xl font-bold text-amber-600">{pendingDelivery.length}</p><p className="text-xs text-muted-foreground">Assigned COD orders not yet delivered</p></CardContent></Card>
-            <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">Delivered COD orders</p><p className="mt-1 text-2xl font-bold">{deliveredCod.length}</p><p className="text-xs text-muted-foreground">Verified through delivery completion</p></CardContent></Card>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-blue-100 p-3 text-blue-700"><Banknote className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Total COD Orders</p><p className="text-2xl font-bold">{allCodOrders.length}</p></div></CardContent></Card>
+            <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-amber-100 p-3 text-amber-700"><Clock3 className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Pending Delivery</p><p className="text-2xl font-bold">{pendingDelivery.length}</p><p className="text-xs text-muted-foreground">{inr(pendingDelivery.reduce((s, o) => s + Number(o.amount || 0), 0))}</p></div></CardContent></Card>
+            <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-green-100 p-3 text-green-700"><CheckCircle2 className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Delivered</p><p className="text-2xl font-bold">{deliveredCod.length}</p></div></CardContent></Card>
+            <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-violet-100 p-3 text-violet-700"><Coins className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Cash Collected</p><p className="text-2xl font-bold text-violet-800">{inr(codOrders.cashCollected)}</p></div></CardContent></Card>
+            <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-emerald-100 p-3 text-emerald-700"><Landmark className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Handover Pending</p><p className="text-2xl font-bold text-emerald-800">{inr(handoverPendingAmount)}</p></div></CardContent></Card>
           </div>
-          <div className="flex items-center justify-between">
-            <div><h2 className="text-lg font-semibold">COD delivery orders</h2><p className="text-sm text-muted-foreground">Orders move to Delivered automatically after customer OTP and proof-of-delivery verification.</p></div>
-            <Button variant="outline" size="sm" onClick={() => refetchCodOrders()} disabled={codOrdersLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap gap-2">
+              {([{id:"all",label:`All COD Orders (${allCodOrders.length})`},{id:"pending",label:`Pending Delivery (${pendingDelivery.length})`},{id:"delivered",label:`Delivered (${deliveredCod.length})`}] as const).map((item) => (
+                <Button key={item.id} size="sm" variant={codView === item.id ? "default" : "outline"} className={codView === item.id ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => setCodView(item.id)}>{item.label}</Button>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1 lg:w-80"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" value={codSearch} onChange={(e) => setCodSearch(e.target.value)} placeholder="Search by Order ID or Customer"/></div>
+              <Button variant="outline" onClick={() => { refetchCodOrders(); refetch(); }} disabled={codOrdersLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+            </div>
           </div>
-          {codOrdersLoading ? (
-            <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div>
-          ) : (
-            <div className="grid gap-5 xl:grid-cols-2">
+
+          {codOrdersLoading ? <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div> : (
+            <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,0.9fr)]">
               <Card>
-                <CardHeader className="border-b"><CardTitle className="flex items-center justify-between">Pending Delivery <Badge variant="warning">{pendingDelivery.length}</Badge></CardTitle><CardDescription>Cash is not counted until delivery is confirmed.</CardDescription></CardHeader>
-                <CardContent className="space-y-3 p-4">
-                  {pendingDelivery.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No pending COD deliveries.</p> : pendingDelivery.map((order) => (
-                    <div key={order.id} className="rounded-lg border p-4">
-                      <div className="flex items-center justify-between gap-3"><p className="font-semibold">Order {order.orderNumber}</p><Badge variant="secondary">Pending delivery</Badge></div>
-                      <p className="mt-1 text-sm text-muted-foreground">{order.customerName || "Customer"}</p>
-                      <div className="mt-3 flex items-center justify-between border-t pt-3"><span className="text-sm text-muted-foreground">COD amount</span><strong>{inr(order.amount)}</strong></div>
+                <CardHeader className="border-b pb-3"><CardTitle>{codView === "pending" ? "Pending Delivery" : codView === "delivered" ? "Delivered COD Orders" : "All COD Orders"} <Badge variant="secondary" className="ml-2">{filteredAll.length}</Badge></CardTitle><CardDescription>Cash is counted only after customer delivery is confirmed through the delivery workflow.</CardDescription></CardHeader>
+                <CardContent className="p-0">
+                  {filteredAll.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No matching COD orders found.</p> : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[720px] text-sm">
+                        <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-3">Order ID</th><th className="px-4 py-3">Customer</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3">Delivery Status</th><th className="px-4 py-3">Collection / Delivery Time</th></tr></thead>
+                        <tbody>{filteredAll.map((order) => {
+                          const isDelivered = order.deliveryStatus === "delivered";
+                          return <tr key={order.id} className="border-t">
+                            <td className="px-4 py-3 font-semibold">{order.orderNumber}</td>
+                            <td className="px-4 py-3"><p className="font-medium">{order.customerName || "Customer"}</p><p className="text-xs text-muted-foreground">{order.customerAddress || "Delivery address unavailable"}</p></td>
+                            <td className="px-4 py-3 text-right font-semibold">{inr(order.amount)}</td>
+                            <td className="px-4 py-3"><Badge variant={isDelivered ? "success" : "warning"}>{isDelivered ? "Delivered · Cash collected" : "Pending delivery"}</Badge></td>
+                            <td className="px-4 py-3 text-xs text-muted-foreground">{isDelivered && order.deliveredAt ? new Date(order.deliveredAt).toLocaleString() : "Awaiting delivery confirmation"}</td>
+                          </tr>;
+                        })}</tbody>
+                      </table>
                     </div>
-                  ))}
+                  )}
                 </CardContent>
               </Card>
+
               <Card>
-                <CardHeader className="border-b"><CardTitle className="flex items-center justify-between">Delivered <Badge variant="success">{deliveredCod.length}</Badge></CardTitle><CardDescription>Only confirmed deliveries contribute to Cash Collected.</CardDescription></CardHeader>
-                <CardContent className="space-y-3 p-4">
-                  {deliveredCod.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No COD orders delivered yet.</p> : deliveredCod.map((order) => (
-                    <div key={order.id} className="rounded-lg border p-4">
-                      <div className="flex items-center justify-between gap-3"><p className="font-semibold">Order {order.orderNumber}</p><Badge variant="success">Delivered</Badge></div>
-                      <p className="mt-1 text-sm text-muted-foreground">{order.customerName || "Customer"}</p>
-                      <div className="mt-3 grid grid-cols-2 gap-3 border-t pt-3 text-sm"><div><p className="text-xs text-muted-foreground">Cash collected</p><strong className="text-emerald-600">{inr(order.amount)}</strong></div><div><p className="text-xs text-muted-foreground">Delivered at</p><strong>{order.deliveredAt ? new Date(order.deliveredAt).toLocaleString() : "—"}</strong></div></div>
-                    </div>
-                  ))}
+                <CardHeader className="border-b bg-emerald-50/70 pb-3"><CardTitle className="flex items-center gap-2"><Landmark className="h-5 w-5 text-emerald-700"/>Local Hub Handover</CardTitle><CardDescription>Cash collected from delivered COD orders that has not yet been recorded as handed over.</CardDescription></CardHeader>
+                <CardContent className="space-y-4 p-4">
+                  <div className="rounded-lg border p-3">
+                    <p className="text-xs text-muted-foreground">Assigned Local Hub</p>
+                    <p className="mt-1 font-semibold">{codOrders.assignedLocalHub?.name || "Hub assignment not available"}</p>
+                    {codOrders.assignedLocalHub?.address && <p className="mt-1 flex items-start gap-1 text-xs text-muted-foreground"><MapPin className="h-3.5 w-3.5 shrink-0"/>{codOrders.assignedLocalHub.address}</p>}
+                  </div>
+                  <div className="space-y-2 rounded-lg bg-muted/40 p-3 text-sm">
+                    <div className="flex justify-between"><span>Total COD collected</span><strong>{inr(codOrders.cashCollected)}</strong></div>
+                    <div className="flex justify-between"><span>Handover requests pending</span><strong>{inr(handoverPending.filter(o => String(o.handoverStatus || "").toLowerCase() === "requested").reduce((s,o)=>s+Number(o.handoverAmount ?? o.amountToRemit ?? o.amount ?? 0),0))}</strong></div>
+                    <div className="flex justify-between border-t pt-2 font-semibold"><span>Not yet handed over</span><strong className="text-emerald-700">{inr(handoverPendingAmount)}</strong></div>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    Handover submission is unavailable until an assigned Local Hub and its verification endpoint are configured for this partner. This page will not mark cash as handed over without hub confirmation.
+                  </div>
+                  <Button className="w-full" disabled><Landmark className="mr-2 h-4 w-4"/>Submit Handover Request</Button>
+                  <p className="text-xs text-muted-foreground">After the hub receives and verifies the cash, its confirmation should appear in Settlement History.</p>
                 </CardContent>
               </Card>
             </div>
@@ -299,8 +338,8 @@ export default function DeliverySettlementPage() {
       {tab === "settlements" && (
         <Card>
           <CardHeader>
-            <CardTitle>Settlement History</CardTitle>
-            <CardDescription>Every COD settlement you have submitted.</CardDescription>
+            <CardTitle className="flex items-center gap-2"><History className="h-5 w-5"/>Settlement History</CardTitle>
+            <CardDescription>Audit trail for COD collections, settlement submissions, finance verification and rejected references. Keep this history when investigating payment or handover disputes.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {isLoading ? (
@@ -318,7 +357,9 @@ export default function DeliverySettlementPage() {
                         <span className="ml-2 text-xs font-normal text-muted-foreground">{inr(s.amount)} cash · {inr(s.deliveryFee)} fee</span>
                       </p>
                       <p className="text-sm text-muted-foreground">Order {s.orderNumber || s.orderId}</p>
-                      {s.reference && <p className="text-xs text-muted-foreground">Ref: {s.reference} · {s.method}</p>}
+                      {s.reference && <p className="text-xs text-muted-foreground">Reference: {s.reference} · {s.method || "—"}</p>}
+                      <p className="text-xs text-muted-foreground">Collected: {s.cashCollectedAt ? new Date(s.cashCollectedAt).toLocaleString() : "—"} · Submitted: {s.submittedAt ? new Date(s.submittedAt).toLocaleString() : "—"} · Verified: {s.verifiedAt ? new Date(s.verifiedAt).toLocaleString() : "—"}</p>
+                      {s.handoverStatus && <p className="text-xs text-muted-foreground">Local Hub handover: {s.handoverStatus}{s.handoverRequestedAt ? ` · Requested ${new Date(s.handoverRequestedAt).toLocaleString()}` : ""}{s.handoverReceivedAt ? ` · Received ${new Date(s.handoverReceivedAt).toLocaleString()}` : ""}</p>}
                       {s.rejectionReason && <p className="text-xs text-red-600">Rejected: {s.rejectionReason}</p>}
                     </div>
                     <div className="flex items-center gap-2">
