@@ -18832,16 +18832,32 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
     return {"success": True, "data": {"payout": _make_json_safe(row)}, "message": "Delivery Partner payment recorded against warehouse funding"}
 
 
+class WarehouseFinanceReportRequest(BaseModel):
+    requestedAmount: float = Field(..., ge=0)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
 @router.post("/me/finance/report")
-async def submit_warehouse_finance_report(current_user: dict = Depends(get_current_user)):
+async def submit_warehouse_finance_report(payload: WarehouseFinanceReportRequest, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can submit finance reports")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     if not warehouse:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     summary = await get_warehouse_partner_finance_summary(current_user)
+    calculated_need = max(0.0, float(summary["data"].get("paidTotal", 0)) * 0 + float(payload.requestedAmount))
     now = datetime.utcnow()
-    report = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "summary": summary["data"], "submittedAt": now, "submittedBy": str(current_user["_id"]), "status": "submitted"}
+    report = {
+        "warehouseId": str(warehouse["_id"]),
+        "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
+        "summary": summary["data"],
+        "requestedAmount": round(calculated_need, 2),
+        "notes": payload.notes,
+        "submittedAt": now,
+        "submittedBy": str(current_user["_id"]),
+        "status": "submitted",
+        "reviewHistory": [],
+    }
     result = await MongoDB.get_collection("warehouse_finance_reports").insert_one(report)
     report["id"] = str(result.inserted_id)
-    return {"success": True, "data": {"report": _make_json_safe(report)}, "message": "Warehouse financial report submitted to Admin"}
+    return {"success": True, "data": {"report": _make_json_safe(report)}, "message": "Warehouse funding request submitted to Admin"}
