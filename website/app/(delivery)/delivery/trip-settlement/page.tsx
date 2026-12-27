@@ -117,7 +117,6 @@ export default function DeliveryTripSettlementPage() {
   const paidTotal = records.reduce((sum: number, x: any) => sum + Number(x.paidAmount || 0), 0);
   const balanceTotal = records.reduce((sum: number, x: any) => sum + Number(x.remainingBalance || 0), 0);
   const knownBalanceCount = records.filter((x: any) => x.remainingBalance != null).length;
-  const knownBalanceCount = records.filter((x: any) => x.remainingBalance != null).length;
   const partialCount = records.filter((x: any) => x.isPartial).length;
   const knownAmountCount = records.filter((x: any) => x.amount != null).length;
   const selectedStops = selected ? getStops(selected.raw) : [];
