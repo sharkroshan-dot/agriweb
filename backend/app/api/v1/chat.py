@@ -695,9 +695,8 @@ async def get_conversations(
     current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
-    # When authenticated, always list the authenticated user's threads.
-    if current_user:
-        user_id = str(current_user["_id"])
+    # Never trust a caller-supplied user_id; list only the authenticated user's threads.
+    user_id = str(current_user["_id"])
     convs = await chat_repository.get_conversations(user_id)
     visible = []
     for c in convs:
@@ -722,7 +721,7 @@ async def get_conversation(
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    if current_user and not await _can_access_conversation(conversation_id, str(current_user["_id"])):
+    if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     conv["participant"] = await _derive_participant(conv, str(current_user["_id"]) if current_user else None)
     conv.setdefault("conversation_type", _conv_type(conv.get("id", "")))
@@ -735,7 +734,7 @@ async def get_messages(
     current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
-    if current_user and not await _can_access_conversation(conversation_id, str(current_user["_id"])):
+    if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     msgs = await chat_message_repository.get_messages(conversation_id)
     return {"status": "success", "data": msgs}
@@ -1251,7 +1250,7 @@ async def create_order_thread(
 ):
     """Create or open an order-linked conversation (customer <-> farmer)."""
     await _ensure_seeded()
-    if current_user and str(current_user["_id"]) not in (body.customer_id, body.farmer_id):
+    if str(current_user["_id"]) not in (body.customer_id, body.farmer_id):
         raise HTTPException(status_code=403, detail="You are not part of this order")
     allowed = await _allowed_user_ids(f"order-chat-{body.order_id}")
     requested = {str(body.customer_id), str(body.farmer_id)}
@@ -1299,10 +1298,9 @@ async def create_delivery_thread(
 ):
     """Create or open a delivery-linked conversation (farmer <-> delivery partner)."""
     await _ensure_seeded()
-    if current_user:
-        mine = {body.farmer_id, body.customer_id, body.delivery_partner_id or ""}
-        if str(current_user["_id"]) not in mine:
-            raise HTTPException(status_code=403, detail="You are not part of this order")
+    mine = {body.farmer_id, body.customer_id, body.delivery_partner_id or ""}
+    if str(current_user["_id"]) not in mine:
+        raise HTTPException(status_code=403, detail="You are not part of this order")
     allowed = await _allowed_user_ids(f"delivery-chat-{body.order_id}")
     requested = {str(body.farmer_id), str(body.customer_id)}
     if body.delivery_partner_id:
@@ -1358,7 +1356,7 @@ async def create_rfq_thread(
 ):
     """Create or open an RFQ-linked conversation (farmer <-> business buyer)."""
     await _ensure_seeded()
-    if current_user and str(current_user["_id"]) not in (body.farmer_id, body.business_user_id):
+    if str(current_user["_id"]) not in (body.farmer_id, body.business_user_id):
         raise HTTPException(status_code=403, detail="You are not part of this RFQ")
     allowed = await _allowed_user_ids(f"rfq-chat-{body.rfq_id}")
     if not {str(body.farmer_id), str(body.business_user_id)}.issubset(allowed):
@@ -1440,10 +1438,11 @@ async def create_support_thread(
 ):
     """Create or open a support conversation (farmer <-> AgriConnect support)."""
     await _ensure_seeded()
-    if current_user and str(current_user["_id"]) != body.user_id:
-        raise HTTPException(status_code=403, detail="Support threads are per-user")
+    user_id = str(current_user["_id"])
+    user_name = _display_name(current_user)
+    user_role = current_user.get("role") or "customer"
     now = datetime.utcnow()
-    conv_id = f"support-{body.user_id}"
+    conv_id = f"support-{user_id}"
 
     existing = await chat_repository.get_conversation(conv_id)
     if existing:
@@ -1457,7 +1456,7 @@ async def create_support_thread(
         return {"status": "success", "data": existing}
 
     participants = [
-        {"id": body.user_id, "name": body.user_name, "role": body.user_role},
+        {"id": user_id, "name": user_name, "role": user_role},
         {"id": "support", "name": "AgriConnect Support", "role": "support"},
     ]
     conv = {
@@ -1489,7 +1488,10 @@ class SuggestReplyRequest(BaseModel):
 
 
 @router.post("/ai/suggest-reply")
-async def ai_suggest_reply(body: SuggestReplyRequest):
+async def ai_suggest_reply(
+    body: SuggestReplyRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Suggest editable replies for the farmer based on the incoming message."""
     await _ensure_seeded()
     lang = normalize_language(body.language)
@@ -1509,7 +1511,10 @@ class TranslateRequest(BaseModel):
 
 
 @router.post("/ai/translate")
-async def ai_translate(body: TranslateRequest):
+async def ai_translate(
+    body: TranslateRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Translate a message to the farmer's target language."""
     result = translate_text(
         text=body.text,
