@@ -181,6 +181,8 @@ async def propose_issue_resolution(
     role = _role(current_user)
     if role not in {"warehouse", "farmer", "delivery", "admin", "super_admin", "operations"}:
         raise HTTPException(status_code=403, detail="Your role cannot propose this schedule change")
+    if body.proposed_date <= date.today():
+        raise HTTPException(status_code=400, detail="Choose a delivery date after today")
     if issue.get("status") in {"resolved", "cancelled"}:
         raise HTTPException(status_code=409, detail="This issue is already closed")
     order = await order_repository.get_by_id(str(issue.get("order_id")))
@@ -188,6 +190,11 @@ async def propose_issue_resolution(
         raise HTTPException(status_code=404, detail="Related order not found")
     if role not in {"admin", "super_admin", "operations"} and not _order_role_access(order, current_user):
         raise HTTPException(status_code=403, detail="You are not assigned to this order")
+    deadline = order.get("deliveryDeadline")
+    if deadline:
+        deadline_date = deadline.date() if isinstance(deadline, datetime) else date.fromisoformat(str(deadline)[:10])
+        if body.proposed_date > deadline_date:
+            raise HTTPException(status_code=400, detail=f"Proposed date exceeds the order delivery deadline ({deadline_date.isoformat()})")
     old_date = order.get("deliveryDate")
     now = datetime.utcnow()
     update = {
