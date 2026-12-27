@@ -313,7 +313,7 @@ export default function DeliveryPartnerPaymentsPage() {
                 </div>
               </div>
               {method === "upi" ? <div className="space-y-3 rounded-md border border-sky-200 bg-sky-50/60 p-3 dark:bg-sky-950/10">
-                <div><p className="text-sm font-semibold">UPI via mobile — pay and record</p><p className="text-xs text-muted-foreground">Enter the partner's UPI ID, open a UPI app on this device, complete the transfer, then record the successful transaction below.</p></div>
+                <div><p className="text-sm font-semibold">UPI via mobile — pay and record</p><p className="text-xs text-muted-foreground">Enter the partner's UPI ID. On mobile, open the UPI app using the payment link; on desktop, pay using your phone and return here to record the transaction.</p></div>
                 <label className="block text-sm">Partner UPI ID<Input value={recipientUpiId} onChange={(event) => setRecipientUpiId(event.target.value)} placeholder="name@okbank / mobile@upi" /></label>
                 {recipientUpiId.trim() && Number(amount) > 0 && <a className="inline-flex rounded-md border bg-background px-3 py-2 text-sm font-medium text-sky-700 underline" href={`upi://pay?pa=${encodeURIComponent(recipientUpiId.trim())}&pn=${encodeURIComponent(selectedPartner.name)}&am=${encodeURIComponent(amount)}&cu=INR&tn=${encodeURIComponent("AgriConnect farm collection settlement")}`}>Open UPI app to pay {money(Number(amount))}</a>}
                 <label className="block text-sm">Successful UPI transaction ID / UTR<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter UPI transaction reference after payment" /></label>
@@ -327,7 +327,7 @@ export default function DeliveryPartnerPaymentsPage() {
                   <label className="block text-sm">IFSC code<Input value={recipientBank.ifscCode} onChange={(event) => setRecipientBank({ ...recipientBank, ifscCode: event.target.value.toUpperCase() })} placeholder="11-character IFSC" maxLength={11} /></label>
                 </div>
                 <label className="block text-sm">Successful bank UTR / transaction reference<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter UTR after successful transfer" /></label>
-                <p className="text-xs text-muted-foreground">These beneficiary details are saved as a payment record snapshot. Transfer the money in your bank app before confirming here.</p>
+                <p className="text-xs text-muted-foreground">Enter the partner's beneficiary details, transfer using your mobile banking app or net banking, then enter the successful UTR. Only the last four account digits are stored with this payment record.</p>
               </div> : <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/60 p-3 dark:bg-amber-950/10">
                 <p className="text-sm font-semibold">Cash — hand over and record</p>
                 <label className="block text-sm">Cash receipt / voucher number<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter signed cash receipt number" /></label>
@@ -335,7 +335,7 @@ export default function DeliveryPartnerPaymentsPage() {
               </div>}
               <label className="block text-sm">Payment date<Input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} /></label>
               <label className="block text-sm">Remarks (optional)<Input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Payment remarks" /></label>
-              <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || availableFunding + 0.001 < Number(amount) || fundingRequired > 0 || selectedPartner.unknownEarnings > 0}>
+              <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || (method === "upi" && (!recipientUpiId.trim() || !recipientUpiId.includes("@"))) || (method === "bank_transfer" && (!recipientBank.accountHolderName.trim() || !recipientBank.bankName.trim() || recipientBank.accountNumber.trim().length < 6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(recipientBank.ifscCode.trim().toUpperCase()))) || availableFunding + 0.001 < Number(amount) || fundingRequired > 0 || selectedPartner.unknownEarnings > 0}>
                 {recordPayment.isPending ? "Processing allocation…" : method === "cash" ? "Record cash payment" : method === "upi" ? "Record UPI payment" : "Record bank transfer"}
               </Button>
               {fundingRequired > 0 && <p className="text-xs text-amber-700">Payment is locked until Admin funding is received. Current funding shortfall: {money(fundingRequired)}.</p>}
