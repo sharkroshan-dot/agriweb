@@ -36,7 +36,7 @@ export default function DeliverySettlementPage() {
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken as string | undefined;
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"overview" | "today" | "settlements" | "cod">("cod");
+  const [tab, setTab] = useState<"settlements" | "cod">("cod");
   const [settleOpen, setSettleOpen] = useState(false);
   const [method, setMethod] = useState("upi");
   const [reference, setReference] = useState("");
@@ -122,7 +122,7 @@ export default function DeliverySettlementPage() {
       <header className="delivery-theme-banner relative isolate flex min-h-[112px] items-center overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-[#effbe9] via-[#e9f8df] to-[#d5efc2] px-5 py-4 shadow-sm sm:px-7">
         <div className="pointer-events-none absolute inset-y-0 right-0 w-[48%] bg-gradient-to-l from-emerald-300/25 to-transparent"/>
         <div className="relative z-10 flex items-center gap-4"><div className="rounded-xl bg-emerald-600 p-3 text-white shadow"><Banknote className="h-8 w-8"/></div><div className="h-12 w-px bg-emerald-700/50"/><div><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Cash on delivery</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">COD Collection</h1><p className="text-xs text-slate-600 sm:text-sm">Track customer cash collections, deposits and reconciliation.</p></div></div>
-        <div className="relative z-10 ml-auto hidden sm:block"><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>
+        <div className="relative z-10 ml-auto hidden sm:block"><Button variant="outline" size="sm" onClick={() => { refetch(); refetchCodOrders(); }} disabled={isLoading || codOrdersLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>
       </header>
 
       {d.codBlocked && (
@@ -132,26 +132,17 @@ export default function DeliverySettlementPage() {
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
-        <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-emerald-600">{inr(d.todayCash)}</p><p className="text-xs text-muted-foreground">Today&apos;s COD</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold">{d.todayCodOrders || 0}</p><p className="text-xs text-muted-foreground">COD orders today</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-amber-600">{inr(d.pendingSubmission)}</p><p className="text-xs text-muted-foreground">To settle</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-orange-600">{inr(d.inVerification)}</p><p className="text-xs text-muted-foreground">In verification</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-green-600">{inr(d.alreadyDeposited)}</p><p className="text-xs text-muted-foreground">Deposited</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-2xl font-bold text-red-600">{inr(d.pendingRemit)}</p><p className="text-xs text-muted-foreground">Outstanding</p></CardContent></Card>
-      </div>
+      {d.codBlocked && (
+        <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
+          <p>{d.blockReason || "Settle your outstanding COD cash to continue receiving COD deliveries."}</p>
+        </div>
+      )}
 
-      <Tabs<"overview" | "today" | "settlements"> defaultValue="overview" onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="cod" className={tab === "cod" ? "bg-white text-slate-900 shadow-sm" : ""}>COD Orders</TabsTrigger>
-          <TabsTrigger value="overview" className={tab === "overview" ? "bg-white text-slate-900 shadow-sm" : ""}>Overview</TabsTrigger>
-          <TabsTrigger value="today" className={tab === "today" ? "bg-white text-slate-900 shadow-sm" : ""}>Today&apos;s COD</TabsTrigger>
-          <TabsTrigger value="settlements" className={tab === "settlements" ? "bg-white text-slate-900 shadow-sm" : ""}>Settlement History</TabsTrigger>
-        </TabsList>
-      </Tabs>
 
       {tab === "cod" && (
         <div className="space-y-5">
+          <div className="flex items-center justify-between"><div><h2 className="text-lg font-bold">COD Collection Overview</h2><p className="text-sm text-muted-foreground">Track customer cash collections and Local Hub handover.</p></div><Button variant="outline" size="sm" onClick={() => setTab("cod")}>Back to COD Orders</Button></div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-blue-100 p-3 text-blue-700"><Banknote className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Total COD Orders</p><p className="text-2xl font-bold">{allCodOrders.length}</p></div></CardContent></Card>
             <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-amber-100 p-3 text-amber-700"><Clock3 className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Pending Delivery</p><p className="text-2xl font-bold">{pendingDelivery.length}</p><p className="text-xs text-muted-foreground">{inr(pendingDelivery.reduce((s, o) => s + Number(o.amount || 0), 0))}</p></div></CardContent></Card>
@@ -165,6 +156,7 @@ export default function DeliverySettlementPage() {
               {([{id:"all",label:`All COD Orders (${allCodOrders.length})`},{id:"pending",label:`Pending Delivery (${pendingDelivery.length})`},{id:"delivered",label:`Delivered (${deliveredCod.length})`}] as const).map((item) => (
                 <Button key={item.id} size="sm" variant={codView === item.id ? "default" : "outline"} className={codView === item.id ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => setCodView(item.id)}>{item.label}</Button>
               ))}
+              <Button size="sm" variant={tab === "settlements" ? "default" : "outline"} className={tab === "settlements" ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => setTab("settlements")}><History className="mr-1 h-4 w-4"/>Settlement History</Button>
             </div>
             <div className="flex gap-2">
               <div className="relative min-w-0 flex-1 lg:w-80"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" value={codSearch} onChange={(e) => setCodSearch(e.target.value)} placeholder="Search by Order ID or Customer"/></div>
