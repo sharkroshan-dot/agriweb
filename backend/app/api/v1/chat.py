@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app.repositories.chat_repository import chat_repository, chat_message_repository
@@ -23,26 +22,6 @@ from app.services.chat_security import (
 )
 
 logger = logging.getLogger(__name__)
-
-_bearer = HTTPBearer(auto_error=False)
-
-
-async def get_optional_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer),
-) -> Optional[dict]:
-    """Resolve the authenticated user when a valid Bearer token is present.
-
-    Returns ``None`` when there is no token so the seeded demo flows (which
-    identify the sender explicitly) keep working. When a token *is* present it
-    must be valid, otherwise the request is rejected.
-    """
-    if credentials is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication is required for AgriConnect chat",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return await get_current_user(credentials.credentials)
 
 router = APIRouter()
 
@@ -543,24 +522,27 @@ async def _allowed_user_ids(conversation_id: str) -> set:
 
 
 async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
-    """Whether ``user_id`` is allowed to access ``conversation_id``.
+    """Enforce the authoritative ACL for a conversation.
 
-    A user may access a thread when they are a recorded participant, are part
-    of the linked order/RFQ/cooperative, or are the owner/support agent for a
-    support thread. Unknown threads are denied unless the user is linked to
-    the underlying business object.
+    Linked order, delivery, RFQ, cooperative and support threads are authorized
+    against their current business record on every request. Stale participants
+    cannot retain access after they are removed from the linked record.
     """
-    conv = await chat_repository.get_conversation(conversation_id)
-    if conv:
-        participants = conv.get("participants", [])
-        if any(str(p.get("id")) == str(user_id) for p in participants):
-            return True
+    linked_prefixes = (
+        "delivery-chat-", "order-chat-", "rfq-chat-",
+        "cooperative-chat-", "support-",
+    )
+    if conversation_id.startswith(linked_prefixes):
         allowed = await _allowed_user_ids(conversation_id)
-        return user_id in allowed
-    # Thread does not exist yet — first message / WS open. Only allow when the
-    # user is genuinely linked to the underlying order/RFQ/support owner.
-    allowed = await _allowed_user_ids(conversation_id)
-    return bool(allowed) and user_id in allowed
+        return bool(allowed) and str(user_id) in {str(value) for value in allowed}
+
+    conv = await chat_repository.get_conversation(conversation_id)
+    if not conv:
+        return False
+    return any(
+        str(participant.get("id")) == str(user_id)
+        for participant in conv.get("participants", [])
+    )
 
 
 async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str]:
@@ -694,12 +676,33 @@ async def _broadcast(conv_id: str, payload: dict, exclude: Optional[WebSocket] =
         if ws == exclude:
             continue
         try:
+            # Revalidate live membership for every delivery. A socket opened
+            # before an order reassignment must not keep receiving private data.
+            token = ws.query_params.get("token")
+            if not token:
+                dead.append(ws)
+                continue
+            try:
+                from app.api.v1.auth import get_current_user as _resolve_ws_user
+                connected_user = await _resolve_ws_user(token)
+            except HTTPException:
+                dead.append(ws)
+                continue
+            if not await _can_access_conversation(conv_id, str(connected_user["_id"])):
+                dead.append(ws)
+                try:
+                    await ws.close(code=1008, reason="Conversation access revoked")
+                except Exception:
+                    pass
+                continue
             await ws.send_text(json.dumps(payload))
         except Exception:
             dead.append(ws)
     for ws in dead:
-        if conv_id in active_connections:
+        if conv_id in active_connections and ws in active_connections[conv_id]:
             active_connections[conv_id].remove(ws)
+    if conv_id in active_connections and not active_connections[conv_id]:
+        del active_connections[conv_id]
 
 
 def _subject_for(conv: dict) -> str:
@@ -710,15 +713,18 @@ def _subject_for(conv: dict) -> str:
 @router.get("/conversations")
 async def get_conversations(
     user_id: str = Query(None),
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
-    # When authenticated, always list the authenticated user's threads.
-    if current_user:
-        user_id = str(current_user["_id"])
+    # Never trust a caller-supplied user_id; list only the authenticated user's threads.
+    user_id = str(current_user["_id"])
     convs = await chat_repository.get_conversations(user_id)
     visible = []
     for c in convs:
+        # Repository list membership alone is not authorization: re-check the
+        # live order/RFQ/cooperative/support ACL before exposing any metadata.
+        if not await _can_access_conversation(str(c.get("id") or ""), user_id):
+            continue
         participant = await _derive_participant(c, user_id)
         # Never show a self-only/stale conversation as a direct chat.
         if not participant.get("id") or str(participant.get("id")) == str(user_id):
@@ -734,13 +740,13 @@ async def get_conversations(
 @router.get("/conversations/{conversation_id}")
 async def get_conversation(
     conversation_id: str,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    if current_user and not await _can_access_conversation(conversation_id, str(current_user["_id"])):
+    if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     conv["participant"] = await _derive_participant(conv, str(current_user["_id"]) if current_user else None)
     conv.setdefault("conversation_type", _conv_type(conv.get("id", "")))
@@ -750,10 +756,10 @@ async def get_conversation(
 @router.get("/conversations/{conversation_id}/messages")
 async def get_messages(
     conversation_id: str,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
-    if current_user and not await _can_access_conversation(conversation_id, str(current_user["_id"])):
+    if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     msgs = await chat_message_repository.get_messages(conversation_id)
     return {"status": "success", "data": msgs}
@@ -811,6 +817,9 @@ async def report_conversation_user(
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     if not body.other_user_id or str(body.other_user_id) == user_id:
         raise HTTPException(status_code=400, detail="Invalid user to report")
+    conversation_users = await _conversation_other_ids(conversation_id, user_id)
+    if str(body.other_user_id) not in conversation_users:
+        raise HTTPException(status_code=403, detail="You can only report a participant in this conversation")
     report = await create_report(
         reporter_id=user_id,
         reported_id=str(body.other_user_id),
@@ -847,7 +856,7 @@ async def conversation_safety(
 @router.post("/messages")
 async def send_message(
     body: MessageSend,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     now = datetime.utcnow()
@@ -921,7 +930,7 @@ async def send_message(
 @router.post("/messages/quick-action")
 async def send_quick_action(
     body: QuickActionSend,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Send a validated quick-action message (structured, not free text)."""
     await _ensure_seeded()
@@ -1053,17 +1062,17 @@ async def get_quick_actions(conversation_type: str = Query("delivery")):
 @router.post("/conversations/{conversation_id}/read")
 async def mark_conversation_read(
     conversation_id: str,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Mark a conversation as read for the current user."""
     await _ensure_seeded()
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    user_id = str(current_user["_id"]) if current_user else None
-    if user_id and not await _can_access_conversation(conversation_id, user_id):
+    user_id = str(current_user["_id"])
+    if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
-    reader_id = user_id or "user-1"
+    reader_id = user_id
     await chat_repository.mark_read(conversation_id, reader_id)
     await chat_message_repository.collection.update_many(
         {
@@ -1079,7 +1088,7 @@ async def mark_conversation_read(
 @router.post("/messages/location")
 async def share_location(
     body: LocationShare,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Share a controlled location (farm pickup / delivery meeting point).
 
@@ -1177,7 +1186,7 @@ async def upload_and_send_attachment(
     sender_id: str = Form("user-1"),
     sender_name: str = Form("You"),
     sender_role: str = Form("customer"),
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Upload an image/PDF and attach it to a conversation message.
 
@@ -1262,11 +1271,11 @@ async def upload_and_send_attachment(
 @router.post("/threads/order")
 async def create_order_thread(
     body: OrderThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open an order-linked conversation (customer <-> farmer)."""
     await _ensure_seeded()
-    if current_user and str(current_user["_id"]) not in (body.customer_id, body.farmer_id):
+    if str(current_user["_id"]) not in (body.customer_id, body.farmer_id):
         raise HTTPException(status_code=403, detail="You are not part of this order")
     allowed = await _allowed_user_ids(f"order-chat-{body.order_id}")
     requested = {str(body.customer_id), str(body.farmer_id)}
@@ -1310,14 +1319,13 @@ async def create_order_thread(
 @router.post("/threads/delivery")
 async def create_delivery_thread(
     body: OrderThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open a delivery-linked conversation (farmer <-> delivery partner)."""
     await _ensure_seeded()
-    if current_user:
-        mine = {body.farmer_id, body.customer_id, body.delivery_partner_id or ""}
-        if str(current_user["_id"]) not in mine:
-            raise HTTPException(status_code=403, detail="You are not part of this order")
+    mine = {body.farmer_id, body.customer_id, body.delivery_partner_id or ""}
+    if str(current_user["_id"]) not in mine:
+        raise HTTPException(status_code=403, detail="You are not part of this order")
     allowed = await _allowed_user_ids(f"delivery-chat-{body.order_id}")
     requested = {str(body.farmer_id), str(body.customer_id)}
     if body.delivery_partner_id:
@@ -1369,11 +1377,11 @@ async def create_delivery_thread(
 @router.post("/threads/rfq")
 async def create_rfq_thread(
     body: RfqThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open an RFQ-linked conversation (farmer <-> business buyer)."""
     await _ensure_seeded()
-    if current_user and str(current_user["_id"]) not in (body.farmer_id, body.business_user_id):
+    if str(current_user["_id"]) not in (body.farmer_id, body.business_user_id):
         raise HTTPException(status_code=403, detail="You are not part of this RFQ")
     allowed = await _allowed_user_ids(f"rfq-chat-{body.rfq_id}")
     if not {str(body.farmer_id), str(body.business_user_id)}.issubset(allowed):
@@ -1417,7 +1425,7 @@ async def create_rfq_thread(
 @router.post("/threads/cooperative")
 async def create_cooperative_thread(
     body: CooperativeThreadCreate,
-    current_user: dict = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
     conv_id = f"cooperative-chat-{body.cooperative_id}"
@@ -1451,14 +1459,15 @@ async def create_cooperative_thread(
 @router.post("/threads/support")
 async def create_support_thread(
     body: SupportThreadCreate,
-    current_user: Optional[dict] = Depends(get_optional_current_user),
+    current_user: dict = Depends(get_current_user),
 ):
     """Create or open a support conversation (farmer <-> AgriConnect support)."""
     await _ensure_seeded()
-    if current_user and str(current_user["_id"]) != body.user_id:
-        raise HTTPException(status_code=403, detail="Support threads are per-user")
+    user_id = str(current_user["_id"])
+    user_name = _display_name(current_user)
+    user_role = current_user.get("role") or "customer"
     now = datetime.utcnow()
-    conv_id = f"support-{body.user_id}"
+    conv_id = f"support-{user_id}"
 
     existing = await chat_repository.get_conversation(conv_id)
     if existing:
@@ -1472,7 +1481,7 @@ async def create_support_thread(
         return {"status": "success", "data": existing}
 
     participants = [
-        {"id": body.user_id, "name": body.user_name, "role": body.user_role},
+        {"id": user_id, "name": user_name, "role": user_role},
         {"id": "support", "name": "AgriConnect Support", "role": "support"},
     ]
     conv = {
@@ -1504,7 +1513,10 @@ class SuggestReplyRequest(BaseModel):
 
 
 @router.post("/ai/suggest-reply")
-async def ai_suggest_reply(body: SuggestReplyRequest):
+async def ai_suggest_reply(
+    body: SuggestReplyRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Suggest editable replies for the farmer based on the incoming message."""
     await _ensure_seeded()
     lang = normalize_language(body.language)
@@ -1524,7 +1536,10 @@ class TranslateRequest(BaseModel):
 
 
 @router.post("/ai/translate")
-async def ai_translate(body: TranslateRequest):
+async def ai_translate(
+    body: TranslateRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Translate a message to the farmer's target language."""
     result = translate_text(
         text=body.text,
@@ -1598,6 +1613,11 @@ async def websocket_endpoint(
         while True:
             data = await websocket.receive_text()
             try:
+                # Membership can change while a socket is open; re-check before
+                # accepting any client event, not only at connection time.
+                if not await _can_access_conversation(conversation_id, user_id):
+                    await websocket.close(code=1008, reason="Conversation access revoked")
+                    break
                 msg = json.loads(data)
                 if msg.get("type") == "typing":
                     await _broadcast(
