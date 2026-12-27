@@ -19195,6 +19195,13 @@ async def list_warehouse_partner_payouts(current_user: dict = Depends(get_curren
 async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse":
         raise HTTPException(status_code=403, detail="Only warehouse managers can record partner payouts")
+    if payload.paymentMethod == "upi" and not payload.recipientUpiId:
+        raise HTTPException(status_code=400, detail="Recipient UPI ID is required for UPI payments")
+    if payload.paymentMethod == "bank_transfer" and not all([
+        payload.recipientAccountHolderName, payload.recipientBankName,
+        payload.recipientAccountNumber, payload.recipientIfscCode,
+    ]):
+        raise HTTPException(status_code=400, detail="Beneficiary name, bank, account number and IFSC are required for bank transfers")
     warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
     if not warehouse:
         raise HTTPException(status_code=404, detail="Warehouse not found")
