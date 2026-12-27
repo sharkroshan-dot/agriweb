@@ -145,7 +145,7 @@ export default function DeliverySettlementPage() {
 
       {tab === "cod" && (
         <div className="space-y-5">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div><h2 className="text-lg font-bold">COD Collection</h2><p className="text-sm text-muted-foreground">Track customer cash collections, delivery and Local Hub handover.</p></div><div className="flex flex-col gap-2 sm:flex-row"><div className="min-w-[210px]"><label className="mb-1 block text-xs font-medium text-muted-foreground">Route ID</label><Select value={routeFilter} onValueChange={setRouteFilter}><SelectContent><SelectItem value="all">All Routes</SelectItem>{routeIds.map((id) => <SelectItem key={String(id)} value={String(id)}>{String(id)}</SelectItem>)}</SelectContent></Select></div><div><label className="mb-1 block text-xs font-medium text-muted-foreground">Date</label><Input inputType="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="min-w-[170px]"/></div></div></div>
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div><h2 className="text-lg font-bold">COD Collection</h2><p className="text-sm text-muted-foreground">Track customer cash collections, delivery and Local Hub handover.</p></div><div className="flex flex-col gap-2 sm:flex-row"><div className="min-w-[210px]"><label className="mb-1 block text-xs font-medium text-muted-foreground">Route ID</label><Select value={routeFilter} onValueChange={setRouteFilter}><SelectContent><SelectItem value="all">All Routes</SelectItem>{routeIds.map((id) => <SelectItem key={String(id)} value={String(id)}>{String(id)}</SelectItem>)}</SelectContent></Select></div><div><label className="mb-1 block text-xs font-medium text-muted-foreground">Date</label><Input type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="min-w-[170px]"/></div></div></div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-blue-100 p-3 text-blue-700"><Banknote className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Total COD Orders</p><p className="text-2xl font-bold">{allCodOrders.length}</p></div></CardContent></Card>
             <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-amber-100 p-3 text-amber-700"><Clock3 className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Pending Delivery</p><p className="text-2xl font-bold">{pendingDelivery.length}</p><p className="text-xs text-muted-foreground">{inr(pendingDelivery.reduce((s, o) => s + Number(o.amount || 0), 0))}</p></div></CardContent></Card>
@@ -169,14 +169,14 @@ export default function DeliverySettlementPage() {
           {codOrdersLoading ? <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div> : (
             <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,0.9fr)]">
               <Card>
-                <CardHeader className="border-b pb-3"><CardTitle>{codView === "history" ? "Settlement History" : codView === "pending" ? "Pending Delivery" : codView === "delivered" ? "Delivered COD Orders" : "All COD Orders"} <Badge variant="secondary" className="ml-2">{codView === "history" ? history.length : filteredAll.length}</Badge></CardTitle><CardDescription>{codView === "history" ? "Audit trail for COD collection, settlement submission, verification and rejected references." : "Cash is counted only after customer delivery is confirmed through the delivery workflow."}</CardDescription></CardHeader>
+                <CardHeader className="border-b pb-3"><CardTitle>{codView === "history" ? "Settlement History" : codView === "pending" ? "Pending Delivery" : codView === "delivered" ? "Delivered COD Orders" : "All COD Orders"} <Badge variant="secondary" className="ml-2">{codView === "history" ? filteredHistory.length : filteredAll.length}</Badge></CardTitle><CardDescription>{codView === "history" ? "Audit trail for COD collection, settlement submission, verification and rejected references." : "Cash is counted only after customer delivery is confirmed through the delivery workflow."}</CardDescription></CardHeader>
                 <CardContent className="p-0">
                   {codView === "history" ? (
                     isLoading ? <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div> :
-                    history.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No settlements yet.</p> :
+                    filteredHistory.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No settlement history matches these filters.</p> :
                     <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm">
                       <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-3">Order ID</th><th className="px-4 py-3 text-right">Cash / Remit</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Updated</th><th className="px-4 py-3">Details</th></tr></thead>
-                      <tbody>{history.filter((s) => (String(s.orderNumber || s.orderId || "") + " " + String(s.reference || "") + " " + String(s.status || "")).toLowerCase().includes(codSearch.toLowerCase())).map((s) => { const status = String(s.status || "pending_remit").toLowerCase(); const when = s.verifiedAt || s.submittedAt || s.cashCollectedAt || s.createdAt; return <tr key={s.id} className="border-t"><td className="px-4 py-3 font-semibold">{s.orderNumber || s.orderId}</td><td className="px-4 py-3 text-right"><strong>{inr(s.amountToRemit ?? s.amount)}</strong><p className="text-xs text-muted-foreground">{inr(s.amount)} cash · {inr(s.deliveryFee)} fee</p></td><td className="px-4 py-3 text-xs">{s.reference || "—"}<p className="text-muted-foreground">{s.method || ""}</p></td><td className="px-4 py-3"><Badge variant={STATUS_VARIANT[status] ?? "secondary"}>{STATUS_LABEL[status] ?? status}</Badge>{s.rejectionReason && <p className="mt-1 max-w-[180px] text-xs text-red-600">{s.rejectionReason}</p>}</td><td className="px-4 py-3 text-xs text-muted-foreground">{when ? new Date(when).toLocaleString() : "—"}</td><td className="px-4 py-3"><Button size="sm" variant="outline" onClick={() => setSelected(s)}>View</Button></td></tr>;})}</tbody>
+                      <tbody>{filteredHistory.map((s) => { const status = String(s.status || "pending_remit").toLowerCase(); const when = s.verifiedAt || s.submittedAt || s.cashCollectedAt || s.createdAt; return <tr key={s.id} className="border-t"><td className="px-4 py-3 font-semibold">{s.orderNumber || s.orderId}</td><td className="px-4 py-3 text-right"><strong>{inr(s.amountToRemit ?? s.amount)}</strong><p className="text-xs text-muted-foreground">{inr(s.amount)} cash · {inr(s.deliveryFee)} fee</p></td><td className="px-4 py-3 text-xs">{s.reference || "—"}<p className="text-muted-foreground">{s.method || ""}</p></td><td className="px-4 py-3"><Badge variant={STATUS_VARIANT[status] ?? "secondary"}>{STATUS_LABEL[status] ?? status}</Badge>{s.rejectionReason && <p className="mt-1 max-w-[180px] text-xs text-red-600">{s.rejectionReason}</p>}</td><td className="px-4 py-3 text-xs text-muted-foreground">{when ? new Date(when).toLocaleString() : "—"}</td><td className="px-4 py-3"><Button size="sm" variant="outline" onClick={() => setSelected(s)}>View</Button></td></tr>;})}</tbody>
                     </table></div>
                   ) : filteredAll.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No matching COD orders found.</p> : (
                     <div className="overflow-x-auto">
@@ -226,45 +226,6 @@ export default function DeliverySettlementPage() {
 
 
 
-
-      {tab === "settlements" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2"><History className="h-5 w-5"/>Settlement History</CardTitle>
-            <CardDescription>Audit trail for COD collections, settlement submissions, finance verification and rejected references. Keep this history when investigating payment or handover disputes.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {isLoading ? (
-              <div className="flex items-center justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
-            ) : history.length === 0 ? (
-              <p className="py-12 text-center text-sm text-muted-foreground">No settlements yet.</p>
-            ) : (
-              history.map((s) => {
-                const status = (s.status || "pending_remit").toLowerCase();
-                return (
-                  <div key={s.id} className="flex flex-col gap-2 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <p className="font-medium">
-                        {inr(s.amountToRemit ?? s.amount)} to settle
-                        <span className="ml-2 text-xs font-normal text-muted-foreground">{inr(s.amount)} cash · {inr(s.deliveryFee)} fee</span>
-                      </p>
-                      <p className="text-sm text-muted-foreground">Order {s.orderNumber || s.orderId}</p>
-                      {s.reference && <p className="text-xs text-muted-foreground">Reference: {s.reference} · {s.method || "—"}</p>}
-                      <p className="text-xs text-muted-foreground">Collected: {s.cashCollectedAt ? new Date(s.cashCollectedAt).toLocaleString() : "—"} · Submitted: {s.submittedAt ? new Date(s.submittedAt).toLocaleString() : "—"} · Verified: {s.verifiedAt ? new Date(s.verifiedAt).toLocaleString() : "—"}</p>
-                      {s.handoverStatus && <p className="text-xs text-muted-foreground">Local Hub handover: {s.handoverStatus}{s.handoverRequestedAt ? ` · Requested ${new Date(s.handoverRequestedAt).toLocaleString()}` : ""}{s.handoverReceivedAt ? ` · Received ${new Date(s.handoverReceivedAt).toLocaleString()}` : ""}</p>}
-                      {s.rejectionReason && <p className="text-xs text-red-600">Rejected: {s.rejectionReason}</p>}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={STATUS_VARIANT[status] ?? "secondary"}>{STATUS_LABEL[status] ?? status}</Badge>
-                      <Button variant="outline" size="sm" onClick={() => setSelected(s)}>Details</Button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </CardContent>
-        </Card>
-      )}
 
       <Dialog open={settleOpen} onOpenChange={(open) => { if (!open) { setSettleOpen(false); setReference(""); } }}>
         <DialogContent>
