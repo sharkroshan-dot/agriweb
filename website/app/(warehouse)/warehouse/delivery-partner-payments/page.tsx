@@ -111,6 +111,7 @@ export default function DeliveryPartnerPaymentsPage() {
       if (paymentScope === "trip" && !selectedTrip) throw new Error("Select a completed farm collection trip");
       const requested = Number(amount);
       if (!(requested > 0) || requested > paymentTargetBalance + 0.001) throw new Error("Enter an amount within the outstanding balance");
+      if (paymentReference.trim().length < 3) throw new Error(method === "bank_transfer" ? "Enter the successful bank UTR / transaction reference after transferring the money." : method === "upi" ? "Enter the successful UPI transaction reference after payment." : "Enter the cash receipt / voucher number.");
       if (requested > availableFunding + 0.001) throw new Error("Available warehouse funding is " + money(availableFunding) + ". Reduce the payment amount or request additional funding from Admin.");
       let remaining = requested;
       const allocations: Array<{ trip: any; amount: number }> = [];
@@ -372,7 +373,7 @@ export default function DeliveryPartnerPaymentsPage() {
               </div>}
               <label className="block text-sm">Payment date<Input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} /></label>
               <label className="block text-sm">Remarks (optional)<Input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Payment remarks" /></label>
-              <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || (method === "upi" && (!recipientUpiId.trim() || !recipientUpiId.includes("@"))) || (method === "bank_transfer" && (!recipientBank.accountHolderName.trim() || !recipientBank.bankName.trim() || recipientBank.accountNumber.trim().length < 6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(recipientBank.ifscCode.trim().toUpperCase()))) || availableFunding + 0.001 < Number(amount) || selectedPartner.unknownEarnings > 0}>
+              <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || (method === "upi" && (!recipientUpiId.trim() || !recipientUpiId.includes("@"))) || (method === "bank_transfer" && (!recipientBank.accountHolderName.trim() || !recipientBank.bankName.trim() || recipientBank.accountNumber.trim().length < 6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(recipientBank.ifscCode.trim().toUpperCase()))) || availableFunding + 0.001 < Number(amount) || selectedPartner.unknownEarnings > 0}>
                 {recordPayment.isPending ? "Processing allocation…" : method === "cash" ? "Record cash payment" : method === "upi" ? "Record UPI payment" : "Record bank transfer"}
               </Button>
               {Number(amount) > availableFunding + 0.001 && <p className="text-xs text-amber-700">Entered amount exceeds available warehouse funding. Maximum payable now: {money(availableForSelectedPayment)}.</p>}
