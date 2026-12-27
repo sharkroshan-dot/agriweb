@@ -18787,6 +18787,8 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
             continue
 
         trip = route.get("tripSettlement") or route.get("settlement") or route.get("payment") or {}
+        if not isinstance(trip, dict):
+            trip = {}
         earned = trip.get("totalAmount")
         if earned is None:
             earned = trip.get("totalTripCost")
@@ -18799,7 +18801,11 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
         if earned is None:
             earned = route.get("transportCost")
 
-        enriched_route = await enrich_pickup_route_display(route)
+        try:
+            enriched_route = await enrich_pickup_route_display(route)
+        except Exception:
+            logger.exception("Could not enrich farm collection route %s for warehouse settlement", route_id)
+            enriched_route = route
         measured_distance_km = None
         base_amount = 500.0
         # Resolve the completed route's measured distance. Pickup route records
@@ -18913,7 +18919,12 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
                 enriched_route.get("warehouseAddress") or enriched_route.get("destinationAddress")
             )
             trip_points = [warehouse_point] if warehouse_point else []
-            for stop in enriched_route.get("stops") or []:
+            route_stops_for_geocoding = enriched_route.get("stops") or []
+            if isinstance(route_stops_for_geocoding, dict):
+                route_stops_for_geocoding = list(route_stops_for_geocoding.values())
+            for stop in route_stops_for_geocoding:
+                if not isinstance(stop, dict):
+                    continue
                 stop_location = stop.get("pickupLocation") or stop.get("farmLocation") or stop.get("location")
                 stop_address = stop.get("pickupAddress") or stop.get("farmAddress")
                 stop_point = await resolve_trip_point(stop_location, stop_address)
@@ -18990,6 +19001,8 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
             return total
 
         stops = enriched_route.get("stops") or route.get("stops") or route.get("pickupStops") or []
+        if isinstance(stops, dict):
+            stops = list(stops.values())
         collected_weight_kg_value = round(collected_weight_kg(stops), 2)
         calculation = None
         if measured_distance_km is not None and collected_weight_kg_value > 0:
@@ -19016,7 +19029,11 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
             }
 
 
-        earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
+        try:
+            earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
+        except (TypeError, ValueError):
+            logger.warning("Invalid saved farm trip earning for route %s: %r", route_id, earned)
+            earned_amount = None
         partner_id = str(route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
         partner_name = route.get("deliveryPartnerName") or route.get("partnerName") or route.get("assignedPartnerName") or "Delivery partner"
         completed.append({
