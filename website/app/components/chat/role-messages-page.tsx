@@ -199,12 +199,13 @@ function mapsLink(location: ChatLocation): string {
   return `https://www.google.com/maps?q=${lat},${lng}`;
 }
 
-export default function RoleMessagesPage({ role = "farmer" }: { role?: string }) {
+export default function RoleMessagesPage({ role }: { role?: string }) {
   const { data: session, status } = useSession();
   const userId = String((session?.user as any)?.id || "user-1");
-  const roleName = role === "customer" ? "Customer" : role === "delivery" ? "Delivery Partner" : role === "business" ? "Business Buyer" : role === "warehouse" ? "Warehouse" : role === "admin" ? "Support Admin" : "Farmer";
+  const effectiveRole = role || (session?.user as any)?.role || "farmer";
+  const roleName = effectiveRole === "customer" ? "Customer" : effectiveRole === "delivery" ? "Delivery Partner" : effectiveRole === "business" ? "Business Buyer" : effectiveRole === "warehouse" ? "Warehouse" : effectiveRole === "admin" ? "Support Admin" : "Farmer";
   const userName = (session?.user as any)?.name || roleName;
-  const userRole = (session?.user as any)?.role || role;
+  const userRole = (session?.user as any)?.role || effectiveRole;
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
@@ -246,7 +247,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         if (cancelled) return;
         const list: Conversation[] = res?.data || res?.conversations || [];
         setConversations(list);
-        setActiveId((prev) => prev ?? list[0]?.id ?? null);
+        const requestedConversationId = new URLSearchParams(window.location.search).get("conversationId");
+        setActiveId((prev) => {
+          if (requestedConversationId && list.some((conversation) => conversation.id === requestedConversationId)) {
+            return requestedConversationId;
+          }
+          return prev ?? list[0]?.id ?? null;
+        });
       } catch {
         if (!cancelled) setConversations([]);
       } finally {
