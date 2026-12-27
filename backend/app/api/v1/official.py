@@ -230,7 +230,7 @@ async def decide_issue_resolution(
     issue_id: str, body: IssueDecision, current_user: dict = Depends(get_current_user)
 ):
     issue = await issue_repository.get_by_id(issue_id)
-    if not issue or not _issue_access(issue, current_user):
+    if not issue or not await _issue_access(issue, current_user):
         raise HTTPException(status_code=404, detail="Issue not found")
     role = _role(current_user)
     if role not in {"customer", "admin", "super_admin", "operations"}:
