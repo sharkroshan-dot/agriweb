@@ -5,7 +5,7 @@ import math
 import re
 import httpx
 from zoneinfo import ZoneInfo
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, validator
 from bson import ObjectId
 from app.database.mongodb import MongoDB
 from app.api.v1.auth import get_current_user
