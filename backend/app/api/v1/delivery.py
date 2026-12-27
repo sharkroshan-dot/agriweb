@@ -3230,6 +3230,85 @@ async def accept_pickup_offer(route_id: str, current_user: dict = Depends(get_cu
     }
 
 
+@router.get("/me/trip-settlements")
+async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_user)):
+    """Return completed farm collection trips with earned, paid and outstanding amounts."""
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can view trip settlements")
+
+    profile = await _get_or_create_partner(str(current_user["_id"]))
+    partner_id = str(profile.get("_id") or profile.get("id") or "")
+    user_id = str(current_user["_id"])
+    routes_by_id = {}
+    for candidate_id in {partner_id, user_id}:
+        if ObjectId.is_valid(candidate_id):
+            for route in await warehouse_pickup_route_repository.get_by_partner(candidate_id):
+                routes_by_id[str(route.get("_id"))] = route
+
+    completed_statuses = {
+        "completed", "returned_to_warehouse", "arrived_warehouse",
+        "warehouse_received", "received", "stored",
+    }
+    route_rows = []
+    route_ids = []
+    for route in routes_by_id.values():
+        route_status = str(route.get("status") or route.get("orderStatus") or route.get("collectionStatus") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if route_status not in completed_statuses:
+            continue
+        route_id = str(route.get("_id") or route.get("id") or route.get("routeId") or "")
+        if not route_id:
+            continue
+        route_ids.append(route_id)
+        route_rows.append((route, route_id))
+
+    payout_rows = []
+    if route_ids:
+        payout_rows = await MongoDB.get_collection("warehouse_partner_payouts").find({
+            "deliveryPartnerId": user_id,
+            "category": "farm_collection_trip",
+            "referenceType": "pickup_route",
+            "referenceId": {"$in": route_ids},
+            "status": "paid",
+            "deletedAt": None,
+        }).sort("paidAt", -1).to_list(length=5000)
+
+    payouts_by_route = {}
+    for payout in payout_rows:
+        key = str(payout.get("referenceId") or "")
+        payouts_by_route.setdefault(key, []).append(payout)
+
+    settlements = []
+    for route, route_id in route_rows:
+        trip = route.get("tripSettlement") or route.get("settlement") or route.get("payment") or {}
+        earned = trip.get("totalAmount")
+        if earned is None:
+            earned = trip.get("totalTripCost")
+        if earned is None:
+            earned = trip.get("approvedAmount")
+        if earned is None:
+            earned = route.get("totalTripCost")
+        if earned is None:
+            earned = route.get("tripCost")
+        if earned is None:
+            earned = route.get("transportCost")
+        earned_amount = round(max(0.0, float(earned or 0)), 2)
+        trip_payouts = payouts_by_route.get(route_id, [])
+        paid_amount = round(sum(float(row.get("amount") or 0) for row in trip_payouts), 2)
+        balance = round(max(0.0, earned_amount - paid_amount), 2)
+        payment_status = "paid" if earned_amount > 0 and balance <= 0.009 else ("partially_paid" if paid_amount > 0 else "unpaid")
+        settlements.append({
+            **route,
+            "id": route_id,
+            "earnedAmount": earned_amount,
+            "paidAmount": paid_amount,
+            "remainingBalance": balance,
+            "paymentStatus": payment_status,
+            "payouts": trip_payouts,
+        })
+
+    return {"success": True, "data": {"settlements": _make_json_safe(settlements)}}
+
+
 @router.get("/me/pickup-routes")
 async def get_my_pickup_routes(
     date: Optional[str] = None,
