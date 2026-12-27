@@ -137,7 +137,12 @@ export default function DeliveryTripSettlementPage() {
   const knownAmountCount = records.filter((x: any) => x.amount != null).length;
   const distanceTotal = records.reduce((sum: number, x: any) => sum + Number(x.actualDistance || 0), 0);
   const selectedStops = selected ? getStops(selected.raw) : [];
-  const payment = selected?.payment || {};
+  const payment = {
+    ...(selected?.payment || {}),
+    // The settlement API returns the computed fare breakdown at the route's
+    // top level; merge it into the display model so the trip details show it.
+    settlementCalculation: selected?.payment?.settlementCalculation || selected?.raw?.settlementCalculation || null,
+  };
   const fixedBase = payment.fixedBaseAmount ?? payment.baseAmount ?? null;
   const includedKm = payment.includedDistanceKm ?? payment.includedKm ?? null;
   const actualKm = selected?.actualDistance || payment.actualDistanceKm || null;
