@@ -627,6 +627,15 @@ async def get_all_withdrawals(
 
     from app.services.user_service import UserService
     for w in withdrawals:
+        # Legacy simulated completions are not bank transfers. Reopen them for
+        # Admin review so they cannot continue to appear as paid.
+        if w.get("status") == "completed" and w.get("simulated"):
+            await withdrawal_repository.update_status(str(w["_id"]), "pending_admin_review", {
+                "legacySimulatedCompletion": True,
+                "legacySimulationReopenedAt": datetime.utcnow(),
+            })
+            w["status"] = "pending_admin_review"
+            w["legacySimulatedCompletion"] = True
         w["id"] = str(w["_id"])
         user = await UserService.get_user_by_id(str(w.get("userId")))
         if user:
