@@ -72,6 +72,7 @@ const navSections = [
       { name: "Transfers", href: "/transfers", icon: ArrowLeftRight },
       { name: "Analytics", href: "/warehouse/analytics", icon: BarChart },
       { name: "Payments", href: "/warehouse/payments", icon: CreditCard },
+      { name: "Delivery Partner Payments", href: "/warehouse/delivery-partner-payments", icon: CreditCard },
     ],
   },
 ];
