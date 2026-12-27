@@ -295,23 +295,31 @@ class CashSettlementRepository(BaseRepository):
             logger.error(f"Error submitting cash settlement: {str(e)}")
             return False
 
-    async def mark_collected_on_delivery(self, order_id: str, delivery_partner_id: str, delivered_by: str) -> bool:
-        """Mark COD cash as physically collected only after verified delivery."""
+    async def mark_collected_on_delivery(self, order_id: str, delivery_partner_ids: List[str], delivered_by: str) -> bool:
+        """Atomically mark one COD settlement collected after verified delivery."""
         try:
-            return await self.update(
+            partner_values: List[Any] = []
+            for value in delivery_partner_ids:
+                if value:
+                    partner_values.append(str(value))
+                    if ObjectId.is_valid(str(value)):
+                        partner_values.append(ObjectId(str(value)))
+            result = await self.collection.update_one(
                 {
                     "orderId": ObjectId(order_id),
-                    "deliveryPartnerId": {"$in": [delivery_partner_id, ObjectId(delivery_partner_id)]},
+                    "deliveryPartnerId": {"$in": partner_values},
                     "deliveryStatus": {"$ne": "delivered"},
+                    "deletedAt": None,
                 },
-                {
+                {"$set": {
                     "deliveryStatus": "delivered",
                     "cashCollectedAt": datetime.utcnow(),
                     "deliveredBy": delivered_by,
                     "deliveredAt": datetime.utcnow(),
                     "updatedAt": datetime.utcnow(),
-                },
+                }},
             )
+            return result.modified_count > 0
         except Exception as e:
             logger.error("Error marking COD cash collected for order %s: %s", order_id, e)
             return False
