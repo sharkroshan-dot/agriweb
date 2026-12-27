@@ -2087,6 +2087,14 @@ async def get_my_cod_orders(
             "id": str(order["_id"]),
             "orderId": str(order["_id"]),
             "orderNumber": order.get("orderNumber") or str(order["_id"]),
+            "routeId": (
+                order.get("routeId")
+                or order.get("deliveryRouteId")
+                or order.get("assignedRouteId")
+                or (order.get("delivery") or {}).get("routeId")
+                or settlement.get("routeId")
+            ),
+            "orderDate": order.get("createdAt") or order.get("orderDate"),
             "amount": float(settlement.get("amount") or order.get("totalAmount") or 0),
             "deliveryFee": float(settlement.get("deliveryFee") or 0),
             "amountToRemit": float(settlement.get("amountToRemit") or 0),
