@@ -145,6 +145,15 @@ async def _notify_issue_participants(issue: dict, title: str, message: str):
                 recipients.add(str(warehouse["managerId"]))
     except Exception:
         pass
+    # Operations/admin staff receive issue escalations as well as the order team.
+    try:
+        admins = await BaseRepository("users").find_many(
+            {"role": {"$in": ["admin", "super_admin", "operations"]}, "isActive": True},
+            limit=50,
+        )
+        recipients.update(str(user.get("_id")) for user in admins if user.get("_id"))
+    except Exception:
+        pass
     for uid in recipients:
         await _notify(uid, title, message, data)
 
