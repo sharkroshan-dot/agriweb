@@ -45,6 +45,8 @@ export default function DeliverySettlementPage() {
   const [codSearch, setCodSearch] = useState("");
   const [routeFilter, setRouteFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState(() => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-"); });
+  const [selectedHandoverIds, setSelectedHandoverIds] = useState<string[]>([]);
+  const [handoverAmount, setHandoverAmount] = useState("");
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["deliveryCashSettlement"],
@@ -95,7 +97,13 @@ export default function DeliverySettlementPage() {
     return routeMatch && dateMatch && statusMatch;
   });
   const handoverPending = deliveredCod.filter((o) => !["requested", "received", "verified"].includes(String(o.handoverStatus || "").toLowerCase()));
-  const handoverPendingAmount = handoverPending.reduce((sum, o) => sum + Number(o.amountToRemit ?? o.amount ?? 0), 0);
+  const handoverPendingAmount = handoverPending.reduce((sum, o) => sum + Number(o.amount ?? 0), 0);
+  const eligibleHandoverOrders = deliveredCod.filter((o) => o.settlementId && !["requested", "received", "verified"].includes(String(o.handoverStatus || "").toLowerCase()));
+  const selectedHandoverOrders = eligibleHandoverOrders.filter((o) => selectedHandoverIds.includes(o.settlementId));
+  const selectedHandoverTotal = selectedHandoverOrders.reduce((sum, o) => sum + Number(o.amount || 0), 0);
+  const commonHubIds = Array.from(new Set(selectedHandoverOrders.map((o) => String(o.assignedLocalHubId || "")).filter(Boolean)));
+  const assignedHubId = codOrders.assignedLocalHub?.id || codOrders.assignedLocalHub?._id || (commonHubIds.length === 1 ? commonHubIds[0] : "");
+  const assignedHubName = codOrders.assignedLocalHub?.name || selectedHandoverOrders[0]?.assignedLocalHubName || "Assigned Local Hub";
   const routeIds = Array.from(new Set(allCodOrders.map((o) => o.routeId || o.deliveryRouteId || o.route?.routeId).filter(Boolean)));
   const filteredHistory = history.filter((s) => {
     const searchText = String(s.orderNumber || s.orderId || "") + " " + String(s.reference || "") + " " + String(s.status || "");
@@ -105,6 +113,19 @@ export default function DeliverySettlementPage() {
     return searchText.toLowerCase().includes(codSearch.toLowerCase()) && routeMatch && dateMatch;
   });
 
+  const handoverMutation = useMutation({
+    mutationFn: () => api.post("/delivery/me/cod-handover-requests", { settlementIds: selectedHandoverIds, amount: Number(handoverAmount) }),
+    onSuccess: (res: any) => { toast.success(res?.data?.message || res?.message || "Handover request submitted"); setSelectedHandoverIds([]); setHandoverAmount(""); refetchCodOrders(); queryClient.invalidateQueries({ queryKey: ["deliverySettlementHistory"] }); },
+    onError: (err: any) => toast.error(err?.message || "Unable to submit handover request"),
+  });
+  const submitHandover = () => {
+    const amount = Number(handoverAmount);
+    if (!assignedHubId) return toast.error("The assigned Local Hub could not be identified for these orders.");
+    if (!selectedHandoverIds.length) return toast.error("Select at least one delivered COD order.");
+    if (!Number.isFinite(amount) || amount <= 0 || amount > selectedHandoverTotal) return toast.error("Enter a valid amount not exceeding the selected COD cash.");
+    if (commonHubIds.length !== 1) return toast.error("Select orders assigned to the same Local Hub.");
+    handoverMutation.mutate();
+  };
   const submitMutation = useMutation({
     mutationFn: () =>
       api.post("/delivery/me/cash-settlements/submit", {
@@ -207,19 +228,22 @@ export default function DeliverySettlementPage() {
                 <CardContent className="space-y-4 p-4">
                   <div className="rounded-lg border p-3">
                     <p className="text-xs text-muted-foreground">Assigned Local Hub</p>
-                    <p className="mt-1 font-semibold">{codOrders.assignedLocalHub?.name || "Hub assignment not available"}</p>
+                    <p className="mt-1 font-semibold">{assignedHubName}</p>
                     {codOrders.assignedLocalHub?.address && <p className="mt-1 flex items-start gap-1 text-xs text-muted-foreground"><MapPin className="h-3.5 w-3.5 shrink-0"/>{codOrders.assignedLocalHub.address}</p>}
+                    <p className="mt-1 text-xs text-muted-foreground">Hub is derived from the selected delivered orders.</p>
                   </div>
                   <div className="space-y-2 rounded-lg bg-muted/40 p-3 text-sm">
                     <div className="flex justify-between"><span>Total COD collected</span><strong>{inr(codOrders.cashCollected)}</strong></div>
-                    <div className="flex justify-between"><span>Handover requests pending</span><strong>{inr(handoverPending.filter(o => String(o.handoverStatus || "").toLowerCase() === "requested").reduce((s,o)=>s+Number(o.handoverAmount ?? o.amountToRemit ?? o.amount ?? 0),0))}</strong></div>
-                    <div className="flex justify-between border-t pt-2 font-semibold"><span>Not yet handed over</span><strong className="text-emerald-700">{inr(handoverPendingAmount)}</strong></div>
+                    <div className="flex justify-between"><span>Eligible for handover</span><strong>{inr(handoverPendingAmount)}</strong></div>
+                    <div className="flex justify-between border-t pt-2 font-semibold"><span>Selected order cash</span><strong className="text-emerald-700">{inr(selectedHandoverTotal)}</strong></div>
                   </div>
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                    Handover submission is unavailable until an assigned Local Hub and its verification endpoint are configured for this partner. This page will not mark cash as handed over without hub confirmation.
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between"><label className="text-sm font-semibold">Delivered COD Orders</label><span className="text-xs text-muted-foreground">{selectedHandoverIds.length} selected</span></div>
+                    {eligibleHandoverOrders.length === 0 ? <p className="rounded-lg border p-3 text-sm text-muted-foreground">No eligible delivered COD orders are available.</p> : <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border p-3">{eligibleHandoverOrders.map((order) => <label key={order.settlementId} className="flex cursor-pointer items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={selectedHandoverIds.includes(order.settlementId)} onChange={(e) => setSelectedHandoverIds((current) => e.target.checked ? [...current, order.settlementId] : current.filter((id) => id !== order.settlementId))}/><span className="min-w-0 flex-1"><span className="block font-medium">{order.orderNumber}</span><span className="block text-xs text-muted-foreground">{order.customerName || "Customer"} · {order.assignedLocalHubName || "Assigned hub not recorded"}</span></span><strong>{inr(order.amount)}</strong></label>)}</div>}
                   </div>
-                  <Button className="w-full" disabled><Landmark className="mr-2 h-4 w-4"/>Submit Handover Request</Button>
-                  <p className="text-xs text-muted-foreground">After the hub receives and verifies the cash, its confirmation should appear in Settlement History.</p>
+                  <div><label className="mb-1 block text-sm font-semibold">Handover Amount</label><Input type="number" min="0.01" max={selectedHandoverTotal} step="0.01" value={handoverAmount} onChange={(e) => setHandoverAmount(e.target.value)} placeholder="Enter cash amount to hand over"/><p className="mt-1 text-xs text-muted-foreground">Maximum for selected orders: {inr(selectedHandoverTotal)}. Partial handover is allowed.</p></div>
+                  <Button className="w-full" onClick={submitHandover} disabled={handoverMutation.isPending || !eligibleHandoverOrders.length || !assignedHubId || !selectedHandoverIds.length}>{handoverMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin"/> : <Landmark className="mr-2 h-4 w-4"/>}{handoverMutation.isPending ? "Submitting..." : "Submit Handover Request"}</Button>
+                  <p className="text-xs text-muted-foreground">The request remains pending until assigned Local Hub staff physically verifies the cash.</p>
                 </CardContent>
               </Card>
             </div>
