@@ -2086,6 +2086,7 @@ async def get_my_cod_orders(
         row = {
             "id": str(order["_id"]),
             "orderId": str(order["_id"]),
+            "settlementId": str(settlement["_id"]),
             "orderNumber": order.get("orderNumber") or str(order["_id"]),
             "routeId": (
                 order.get("routeId")
