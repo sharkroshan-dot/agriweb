@@ -79,6 +79,7 @@ export default function DeliveryPartnerPaymentsPage() {
   const submitFunding = useMutation({
     mutationFn: () => api.post("/warehouse/me/finance/report", {
       requestedAmount: fundingRequired,
+      category: "farm_collection_trip",
       notes: requestNotes.trim() || "Farm collection delivery-partner settlement funding request",
     }),
     onSuccess: () => {
