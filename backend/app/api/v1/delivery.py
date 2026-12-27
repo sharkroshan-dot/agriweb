@@ -3261,15 +3261,24 @@ async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_
         route_ids.append(route_id)
         route_rows.append((route, route_id))
 
+    # Payout records historically stored either the authenticated user ID
+    # or the delivery-partner profile ID. Match both representations so real
+    # warehouse payments are not silently displayed as zero.
     payout_rows = []
     if route_ids:
+        partner_ids = {value for value in (user_id, partner_id) if value}
+        partner_values = []
+        for value in partner_ids:
+            partner_values.append(value)
+            if ObjectId.is_valid(value):
+                partner_values.append(ObjectId(value))
         payout_rows = await MongoDB.get_collection("warehouse_partner_payouts").find({
-            "deliveryPartnerId": user_id,
+            "deliveryPartnerId": {"$in": partner_values},
             "category": "farm_collection_trip",
             "referenceType": "pickup_route",
             "referenceId": {"$in": route_ids},
             "status": "paid",
-            "deletedAt": None,
+            "$or": [{"deletedAt": None}, {"deletedAt": {"$exists": False}}],
         }).sort("paidAt", -1).to_list(length=5000)
 
     payouts_by_route = {}
@@ -3291,13 +3300,21 @@ async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_
             earned = route.get("tripCost")
         if earned is None:
             earned = route.get("transportCost")
-        earned_amount = round(max(0.0, float(earned or 0)), 2)
+        # Do not turn a missing trip tariff into a false ₹0 earning. Keep
+        # unknown earnings explicit until the warehouse records/configures the
+        # trip settlement amount.
+        earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
         trip_payouts = payouts_by_route.get(route_id, [])
         paid_amount = round(sum(float(row.get("amount") or 0) for row in trip_payouts), 2)
-        balance = round(max(0.0, earned_amount - paid_amount), 2)
-        payment_status = "paid" if earned_amount > 0 and balance <= 0.009 else ("partially_paid" if paid_amount > 0 else "unpaid")
+        balance = round(max(0.0, earned_amount - paid_amount), 2) if earned_amount is not None else None
+        payment_status = (
+            "paid" if earned_amount is not None and earned_amount > 0 and balance is not None and balance <= 0.009
+            else "partially_paid" if paid_amount > 0 and (earned_amount is None or balance is None or balance > 0.009)
+            else "unpaid"
+        )
+        enriched_route = await enrich_pickup_route_display(route)
         settlements.append({
-            **route,
+            **enriched_route,
             "id": route_id,
             "earnedAmount": earned_amount,
             "paidAmount": paid_amount,
