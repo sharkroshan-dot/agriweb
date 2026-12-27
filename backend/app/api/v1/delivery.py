@@ -3355,16 +3355,21 @@ async def get_my_farm_trip_settlements(
         # the pickup-route workspace. Geocode saved addresses only when GPS is
         # absent; never substitute a city-centre/default coordinate.
         if measured_distance_km is None:
-            def point_from_location(value):
+            def point_from_location(value, depth=0):
+                if depth > 4:
+                    return None
+                if isinstance(value, (list, tuple)) and len(value) >= 2:
+                    try:
+                        lng, lat = float(value[0]), float(value[1])
+                        if -180 <= lng <= 180 and -90 <= lat <= 90:
+                            return (lng, lat)
+                    except (TypeError, ValueError):
+                        return None
                 if isinstance(value, dict):
                     coords = value.get("coordinates")
-                    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
-                        try:
-                            lng, lat = float(coords[0]), float(coords[1])
-                            if -180 <= lng <= 180 and -90 <= lat <= 90:
-                                return (lng, lat)
-                        except (TypeError, ValueError):
-                            pass
+                    point = point_from_location(coords, depth + 1) if coords is not None else None
+                    if point:
+                        return point
                     lat = value.get("lat", value.get("latitude"))
                     lng = value.get("lng", value.get("lon", value.get("longitude")))
                     try:
@@ -3373,6 +3378,12 @@ async def get_my_farm_trip_settlements(
                             return (lng, lat)
                     except (TypeError, ValueError):
                         pass
+                    for key in ("location", "geometry", "geo", "point", "coordinates"):
+                        nested = value.get(key)
+                        if isinstance(nested, dict):
+                            point = point_from_location(nested, depth + 1)
+                            if point:
+                                return point
                 return None
 
             async def resolve_trip_point(location, address_text):
