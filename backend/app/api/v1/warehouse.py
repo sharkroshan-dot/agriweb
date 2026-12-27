@@ -19034,11 +19034,11 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
         except (TypeError, ValueError):
             logger.warning("Invalid saved farm trip earning for route %s: %r", route_id, earned)
             earned_amount = None
-        partner_id = str(route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
-        partner_name = route.get("deliveryPartnerName") or route.get("partnerName") or route.get("assignedPartnerName") or "Delivery partner"
+        partner_id = str(enriched_route.get("deliveryPartnerId") or enriched_route.get("assignedDeliveryPartnerId") or route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
+        partner_name = enriched_route.get("deliveryPartnerName") or enriched_route.get("partnerName") or enriched_route.get("assignedPartnerName") or route.get("deliveryPartnerName") or route.get("partnerName") or route.get("assignedPartnerName") or ("Assigned pickup partner" if partner_id else "Partner details unavailable")
         completed.append({
             "id": route_id,
-            "routeNumber": route.get("routeNumber") or route.get("routeCode") or route_id,
+            "routeNumber": enriched_route.get("routeNumber") or route.get("routeNumber") or route.get("routeCode") or route_id,
             "routeDate": route.get("routeDate") or route.get("completedAt") or route.get("updatedAt"),
             "status": route_status,
             "deliveryPartnerId": partner_id,
