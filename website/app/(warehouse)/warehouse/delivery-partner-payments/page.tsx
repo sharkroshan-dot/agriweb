@@ -111,7 +111,8 @@ export default function DeliveryPartnerPaymentsPage() {
       if (paymentScope === "trip" && !selectedTrip) throw new Error("Select a completed farm collection trip");
       const requested = Number(amount);
       if (!(requested > 0) || requested > paymentTargetBalance + 0.001) throw new Error("Enter an amount within the outstanding balance");
-      if (paymentReference.trim().length < 3) throw new Error(method === "bank_transfer" ? "Enter the successful bank UTR / transaction reference after transferring the money." : method === "upi" ? "Enter the successful UPI transaction reference after payment." : "Enter the cash receipt / voucher number.");
+      if (method !== "cash" && paymentReference.trim().length < 3) throw new Error(method === "bank_transfer" ? "Enter the successful bank UTR / transaction reference after transferring the money." : "Enter the successful UPI transaction reference after payment.");
+      const cashReceiptNumber = method === "cash" ? (paymentReference.trim() || ("CASH-" + Date.now())) : "";
       if (requested > availableFunding + 0.001) throw new Error("Available warehouse funding is " + money(availableFunding) + ". Reduce the payment amount or request additional funding from Admin.");
       let remaining = requested;
       const allocations: Array<{ trip: any; amount: number }> = [];
@@ -125,7 +126,8 @@ export default function DeliveryPartnerPaymentsPage() {
       }
       if (remaining > 0.001) throw new Error("The selected trips do not have enough payable balance to cover this amount");
       const results = [];
-      for (const item of allocations) {
+      for (const [allocationIndex, item] of allocations.entries()) {
+        const allocationReference = method === "cash" ? (allocations.length > 1 ? cashReceiptNumber + "-" + String(allocationIndex + 1).padStart(2, "0") : cashReceiptNumber) : paymentReference.trim();
         const result = await api.post("/warehouse/me/finance/payouts", {
           deliveryPartnerId: String(item.trip.deliveryPartnerId || selectedPartner.id || ""),
           amount: item.amount,
@@ -133,7 +135,7 @@ export default function DeliveryPartnerPaymentsPage() {
           referenceType: "pickup_route",
           referenceId: item.trip.id,
           paymentMethod: method,
-          paymentReference: paymentReference.trim(),
+          paymentReference: allocationReference,
           paymentDate,
           recipientUpiId: method === "upi" ? recipientUpiId.trim() : undefined,
           recipientAccountHolderName: method === "bank_transfer" ? recipientBank.accountHolderName.trim() : undefined,
@@ -146,7 +148,7 @@ export default function DeliveryPartnerPaymentsPage() {
       }
       return { results, count: allocations.length };
     },
-    onSuccess: (result) => { toast.success(paymentScope === "overall" ? "Partial payment allocated across " + result.count + " trip(s). Remaining partner balance will be refreshed." : "Partial trip payment recorded. Remaining trip balance will be refreshed."); setAmount(""); setPaymentReference(""); setNotes(""); refresh(); },
+    onSuccess: (result) => { const receipt = method === "cash" ? " Cash receipt: " + (paymentReference.trim() || "generated automatically; see payment history") + "." : ""; toast.success((paymentScope === "overall" ? "Partial payment allocated across " + result.count + " trip(s)." : "Partial trip payment recorded.") + receipt + " Remaining balance will be refreshed."); setAmount(""); setPaymentReference(""); setNotes(""); refresh(); },
     onError: (error: any) => { refresh(); toast.error(error?.response?.data?.detail || error?.message || "Payment could not be completed. Refresh balances before retrying."); },
   });
 
@@ -368,8 +370,8 @@ export default function DeliveryPartnerPaymentsPage() {
                 <p className="text-xs text-muted-foreground">Enter the partner's beneficiary details, transfer using your mobile banking app or net banking, then enter the successful UTR. Only the last four account digits are stored with this payment record.</p>
               </div> : <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/60 p-3 dark:bg-amber-950/10">
                 <p className="text-sm font-semibold">Cash — hand over and record</p>
-                <label className="block text-sm">Cash receipt / voucher number<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter signed cash receipt number" /></label>
-                <p className="text-xs text-muted-foreground">Record this only after the cash has actually been handed to the delivery partner and the receipt is issued.</p>
+                <div className="rounded-md border bg-background p-3"><p className="text-xs text-muted-foreground">Cash receipt number</p><p className="mt-1 font-semibold">Generated automatically when you record payment</p></div>
+                <p className="text-xs text-muted-foreground">No receipt number is required from you. After handing the cash to the delivery partner, click Record Cash Payment. AgriConnect will create the internal cash receipt reference and show it in the payment history.</p>
               </div>}
               <label className="block text-sm">Payment date<Input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} /></label>
               <label className="block text-sm">Remarks (optional)<Input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Payment remarks" /></label>
