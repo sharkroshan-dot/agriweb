@@ -280,13 +280,6 @@ export default function FarmerEarningsPage() {
                 Available balance: <span className="font-semibold text-emerald-600">{formatPrice(available)}</span> (min ₹100)
               </DialogDescription>
             </DialogHeader>
-            <button
-              onClick={() => setWithdrawOpen(false)}
-              className="rounded-full p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-              aria-label="Close"
-            >
-              <X className="h-5 w-5" />
-            </button>
           </div>
 
           <div className="space-y-3">
