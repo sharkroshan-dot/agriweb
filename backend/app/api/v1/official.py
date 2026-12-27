@@ -75,10 +75,14 @@ def _order_role_access(order: dict, user: dict) -> bool:
     return False
 
 
-def _issue_access(issue: dict, user: dict) -> bool:
-    return _uid(user) in [str(x) for x in issue.get("participant_ids", [])] or _role(user) in {
-        "admin", "super_admin", "operations", "support"
-    }
+async def _issue_access(issue: dict, user: dict) -> bool:
+    if _role(user) in {"admin", "super_admin", "operations", "support"}:
+        return True
+    # Re-check the live order assignment on every request. A replaced delivery
+    # partner or reassigned warehouse must not retain access through an old
+    # participant snapshot stored on the issue.
+    order = await order_repository.get_by_id(str(issue.get("order_id") or ""))
+    return bool(order and _order_role_access(order, user))
 
 
 async def _notify(user_id: Optional[str], title: str, message: str, data: dict,
@@ -176,7 +180,7 @@ async def propose_issue_resolution(
     issue_id: str, body: IssueProposal, current_user: dict = Depends(get_current_user)
 ):
     issue = await issue_repository.get_by_id(issue_id)
-    if not issue or not _issue_access(issue, current_user):
+    if not issue or not await _issue_access(issue, current_user):
         raise HTTPException(status_code=404, detail="Issue not found")
     role = _role(current_user)
     if role not in {"warehouse", "farmer", "delivery", "admin", "super_admin", "operations"}:
