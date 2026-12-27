@@ -592,6 +592,8 @@ class WarehouseFundingRequest(BaseModel):
     amount: float = Field(..., gt=0)
     transferReference: str = Field(..., min_length=3, max_length=120)
     reportId: Optional[str] = None
+    transferMethod: str = Field("NEFT", pattern="^(NEFT|RTGS|IMPS|UPI|Bank transfer)$")
+    transferDate: Optional[str] = None
     notes: Optional[str] = Field(None, max_length=500)
 
 
@@ -632,10 +634,22 @@ async def admin_fund_warehouse(payload: WarehouseFundingRequest, current_user: d
         if sum(float(x.get("amount") or 0) for x in previous_funding) + payload.amount > approved_amount + 0.001:
             raise HTTPException(status_code=400, detail="Funding exceeds the approved amount for this report")
     now = datetime.utcnow()
-    row = {"warehouseId": payload.warehouseId, "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "direction": "credit", "amount": round(payload.amount, 2), "reportId": payload.reportId, "transferReference": payload.transferReference.strip(), "notes": payload.notes, "status": "funded", "createdAt": now, "createdBy": str(current_user.get("_id") or "")}
+    normalized_reference = payload.transferReference.strip()
+    duplicate_reference = await MongoDB.get_collection("warehouse_funding_ledger").find_one({"transferReference": normalized_reference})
+    if duplicate_reference:
+        raise HTTPException(status_code=409, detail="This bank transfer reference has already been recorded")
+    transfer_date = None
+    if payload.transferDate:
+        try:
+            transfer_date = datetime.strptime(payload.transferDate, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Transfer date must use YYYY-MM-DD format")
+    row = {"warehouseId": payload.warehouseId, "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "direction": "credit", "amount": round(payload.amount, 2), "reportId": payload.reportId, "transferMethod": payload.transferMethod, "transferDate": transfer_date, "transferReference": normalized_reference, "notes": payload.notes, "status": "funded", "createdAt": now, "createdBy": str(current_user.get("_id") or "")}
     result = await MongoDB.get_collection("warehouse_funding_ledger").insert_one(row)
     if report:
-        await reports.update_one({"_id": ObjectId(payload.reportId)}, {"$set": {"fundedAmount": round(float(report.get("fundedAmount") or 0) + payload.amount, 2), "fundedAt": now, "updatedAt": now}})
+        new_funded = round(float(report.get("fundedAmount") or 0) + payload.amount, 2)
+        remaining_approved = max(0.0, round(float(report.get("approvedAmount") or 0) - new_funded, 2))
+        await reports.update_one({"_id": ObjectId(payload.reportId)}, {"$set": {"fundedAmount": new_funded, "fundedAt": now, "status": "transferred" if remaining_approved <= 0.001 else "partially_funded", "updatedAt": now}, "$push": {"fundingHistory": {"fundingId": str(result.inserted_id), "amount": round(payload.amount, 2), "transferMethod": payload.transferMethod, "transferDate": transfer_date, "transferReference": normalized_reference, "recordedAt": now, "recordedBy": str(current_user.get("_id") or "")}}})
     row["id"] = str(result.inserted_id)
     return {"success": True, "data": {"funding": {**row, "createdAt": now.isoformat()}}, "message": "Warehouse funding recorded"}
 
