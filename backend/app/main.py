@@ -311,6 +311,8 @@ app.include_router(kyc.router, prefix="/api/v1/kyc", tags=["KYC"])
 app.include_router(settings_router.router, prefix="/api/v1/settings", tags=["Settings"])
 from app.api.v1 import chat
 app.include_router(chat.router, prefix="/api/v1/chat", tags=["Chat"])
+from app.api.v1 import official
+app.include_router(official.router, prefix="/api/v1/official", tags=["AgriConnect Official"])
 from app.api.v1 import inventory
 app.include_router(inventory.router, prefix="/api/v1/inventory", tags=["Inventory"])
 from app.api.v1 import harvests
