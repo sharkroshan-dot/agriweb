@@ -156,13 +156,12 @@ export default function DeliverySettlementPage() {
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap gap-2">
-              {([{id:"all",label:`All COD Orders (${allCodOrders.length})`},{id:"pending",label:`Pending Delivery (${pendingDelivery.length})`},{id:"delivered",label:`Delivered (${deliveredCod.length})`}] as const).map((item) => (
-                <Button key={item.id} size="sm" variant={codView === item.id ? "default" : "outline"} className={codView === item.id ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => setCodView(item.id)}>{item.label}</Button>
+              {([{id:"all",label:`All COD Orders (${allCodOrders.length})`},{id:"pending",label:`Pending Delivery (${pendingDelivery.length})`},{id:"delivered",label:`Delivered (${deliveredCod.length})`},{id:"history",label:`Settlement History (${history.length})`}] as const).map((item) => (
+                <Button key={item.id} size="sm" variant={codView === item.id ? "default" : "outline"} className={codView === item.id ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => setCodView(item.id)}>{item.id === "history" && <History className="mr-1 h-4 w-4"/>}{item.label}</Button>
               ))}
-              <Button size="sm" variant={tab === "settlements" ? "default" : "outline"} className={tab === "settlements" ? "bg-emerald-700 hover:bg-emerald-800" : ""} onClick={() => setTab("settlements")}><History className="mr-1 h-4 w-4"/>Settlement History</Button>
             </div>
             <div className="flex gap-2">
-              <div className="relative min-w-0 flex-1 lg:w-80"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" value={codSearch} onChange={(e) => setCodSearch(e.target.value)} placeholder="Search by Order ID or Customer"/></div>
+              <div className="relative min-w-0 flex-1 lg:w-80"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" value={codSearch} onChange={(e) => setCodSearch(e.target.value)} placeholder={codView === "history" ? "Search order, reference or status" : "Search by Order ID or Customer"}/></div>
               <Button variant="outline" onClick={() => { refetchCodOrders(); refetch(); }} disabled={codOrdersLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
             </div>
           </div>
@@ -170,9 +169,16 @@ export default function DeliverySettlementPage() {
           {codOrdersLoading ? <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div> : (
             <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,0.9fr)]">
               <Card>
-                <CardHeader className="border-b pb-3"><CardTitle>{codView === "pending" ? "Pending Delivery" : codView === "delivered" ? "Delivered COD Orders" : "All COD Orders"} <Badge variant="secondary" className="ml-2">{filteredAll.length}</Badge></CardTitle><CardDescription>Cash is counted only after customer delivery is confirmed through the delivery workflow.</CardDescription></CardHeader>
+                <CardHeader className="border-b pb-3"><CardTitle>{codView === "history" ? "Settlement History" : codView === "pending" ? "Pending Delivery" : codView === "delivered" ? "Delivered COD Orders" : "All COD Orders"} <Badge variant="secondary" className="ml-2">{codView === "history" ? history.length : filteredAll.length}</Badge></CardTitle><CardDescription>{codView === "history" ? "Audit trail for COD collection, settlement submission, verification and rejected references." : "Cash is counted only after customer delivery is confirmed through the delivery workflow."}</CardDescription></CardHeader>
                 <CardContent className="p-0">
-                  {filteredAll.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No matching COD orders found.</p> : (
+                  {codView === "history" ? (
+                    isLoading ? <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-primary"/></div> :
+                    history.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No settlements yet.</p> :
+                    <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm">
+                      <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-3">Order ID</th><th className="px-4 py-3 text-right">Cash / Remit</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Updated</th><th className="px-4 py-3">Details</th></tr></thead>
+                      <tbody>{history.filter((s) => (String(s.orderNumber || s.orderId || "") + " " + String(s.reference || "") + " " + String(s.status || "")).toLowerCase().includes(codSearch.toLowerCase())).map((s) => { const status = String(s.status || "pending_remit").toLowerCase(); const when = s.verifiedAt || s.submittedAt || s.cashCollectedAt || s.createdAt; return <tr key={s.id} className="border-t"><td className="px-4 py-3 font-semibold">{s.orderNumber || s.orderId}</td><td className="px-4 py-3 text-right"><strong>{inr(s.amountToRemit ?? s.amount)}</strong><p className="text-xs text-muted-foreground">{inr(s.amount)} cash · {inr(s.deliveryFee)} fee</p></td><td className="px-4 py-3 text-xs">{s.reference || "—"}<p className="text-muted-foreground">{s.method || ""}</p></td><td className="px-4 py-3"><Badge variant={STATUS_VARIANT[status] ?? "secondary"}>{STATUS_LABEL[status] ?? status}</Badge>{s.rejectionReason && <p className="mt-1 max-w-[180px] text-xs text-red-600">{s.rejectionReason}</p>}</td><td className="px-4 py-3 text-xs text-muted-foreground">{when ? new Date(when).toLocaleString() : "—"}</td><td className="px-4 py-3"><Button size="sm" variant="outline" onClick={() => setSelected(s)}>View</Button></td></tr>;})}</tbody>
+                    </table></div>
+                  ) : filteredAll.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">No matching COD orders found.</p> : (
                     <div className="overflow-x-auto">
                       <table className="w-full min-w-[720px] text-sm">
                         <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="px-4 py-3">Order ID</th><th className="px-4 py-3">Customer</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3">Delivery Status</th><th className="px-4 py-3">Collection / Delivery Time</th></tr></thead>
