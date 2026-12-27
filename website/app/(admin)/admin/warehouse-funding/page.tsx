@@ -1,10 +1,10 @@
 "use client";
 import { useState } from "react";
 import { useMutation,useQuery,useQueryClient } from "@tanstack/react-query";
-import { api } from "../../../../lib/api/client";
-import { Card,CardContent,CardHeader,CardTitle } from "../../../../components/ui/card";
-import { Button } from "../../../../components/ui/button";
-import { Input } from "../../../../components/ui/input";
+import { api } from "../../../lib/api/client";
+import { Card,CardContent,CardHeader,CardTitle } from "../../../components/ui/card";
+import { Button } from "../../../components/ui/button";
+import { Input } from "../../../components/ui/input";
 import toast from "react-hot-toast";
 const money=(v:number)=>"₹"+Number(v||0).toLocaleString("en-IN",{minimumFractionDigits:2});
 export default function WarehouseFundingPage(){
