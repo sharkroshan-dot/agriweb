@@ -72,6 +72,7 @@ export default function DeliveryPartnerPaymentsPage() {
   const paymentScope = selectedTrip ? "trip" : "overall";
   const paymentTargetBalance = paymentScope === "trip" ? Number(selectedTrip?.remainingBalance || 0) : Number(selectedPartner?.balance || 0);
   const paymentTargetTrips = paymentScope === "trip" ? (selectedTrip ? [selectedTrip] : []) : (selectedPartner?.trips || []).filter((trip: any) => Number(trip.remainingBalance || 0) > 0).sort((a: any, b: any) => new Date(a.routeDate || 0).getTime() - new Date(b.routeDate || 0).getTime());
+  const availableForSelectedPayment = Math.max(0, Math.min(availableFunding, paymentTargetBalance));
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["warehouseFarmCollectionSettlements"] });
     qc.invalidateQueries({ queryKey: ["warehousePartnerFinance"] });
@@ -107,6 +108,7 @@ export default function DeliveryPartnerPaymentsPage() {
       if (paymentScope === "trip" && !selectedTrip) throw new Error("Select a completed farm collection trip");
       const requested = Number(amount);
       if (!(requested > 0) || requested > paymentTargetBalance + 0.001) throw new Error("Enter an amount within the outstanding balance");
+      if (requested > availableFunding + 0.001) throw new Error("Available warehouse funding is " + money(availableFunding) + ". Reduce the payment amount or request additional funding from Admin.");
       let remaining = requested;
       const allocations: Array<{ trip: any; amount: number }> = [];
       for (const trip of paymentTargetTrips) {
@@ -319,7 +321,12 @@ export default function DeliveryPartnerPaymentsPage() {
                 <p className="font-medium">Selected trip: {selectedTrip.routeNumber || selectedTrip.id}</p>
                 <div className="mt-2 grid grid-cols-3 gap-1 text-xs"><span>Earned<strong className="block">{money(selectedTrip.earnedAmount)}</strong></span><span>Paid<strong className="block text-emerald-700">{money(selectedTrip.paidAmount)}</strong></span><span>Balance<strong className="block text-amber-700">{money(selectedTrip.remainingBalance)}</strong></span></div>
               </div> : <p className="rounded-md border p-3 text-sm text-muted-foreground">Select a trip in the middle panel. The overall payment mode is available without selecting a trip.</p>}
-              <label className="block text-sm">Payment amount<Input type="number" min="0.01" max={paymentTargetBalance} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Enter payment amount" /></label>
+              <div className="grid grid-cols-2 gap-2 rounded-lg border bg-muted/30 p-3">
+                <div><p className="text-xs text-muted-foreground">Available warehouse funding</p><p className="mt-1 text-lg font-semibold text-sky-700">{finance.isLoading ? "Loading…" : finance.isError ? "Unavailable" : money(availableFunding)}</p></div>
+                <div><p className="text-xs text-muted-foreground">Partner / trip balance</p><p className="mt-1 text-lg font-semibold">{money(paymentTargetBalance)}</p></div>
+                <div className="col-span-2 border-t pt-2"><p className="text-xs text-muted-foreground">Maximum payable now</p><p className="text-base font-semibold">{money(availableForSelectedPayment)}</p></div>
+              </div>
+              <label className="block text-sm">Payment amount<Input type="number" min="0.01" max={availableForSelectedPayment} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Enter payment amount" /></label>
               <Button type="button" size="sm" variant="outline" onClick={() => setAmount(paymentTargetBalance > 0 ? String(paymentTargetBalance) : "")} disabled={paymentTargetBalance <= 0}>Use {paymentScope === "overall" ? "full partner balance" : "full trip balance"}</Button>
               <div className="space-y-2">
                 <p className="text-sm font-medium">Select how you paid the partner</p>
@@ -358,10 +365,12 @@ export default function DeliveryPartnerPaymentsPage() {
               </div>}
               <label className="block text-sm">Payment date<Input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} /></label>
               <label className="block text-sm">Remarks (optional)<Input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Payment remarks" /></label>
-              <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || (method === "upi" && (!recipientUpiId.trim() || !recipientUpiId.includes("@"))) || (method === "bank_transfer" && (!recipientBank.accountHolderName.trim() || !recipientBank.bankName.trim() || recipientBank.accountNumber.trim().length < 6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(recipientBank.ifscCode.trim().toUpperCase()))) || availableFunding + 0.001 < Number(amount) || fundingRequired > 0 || selectedPartner.unknownEarnings > 0}>
+              <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || (method === "upi" && (!recipientUpiId.trim() || !recipientUpiId.includes("@"))) || (method === "bank_transfer" && (!recipientBank.accountHolderName.trim() || !recipientBank.bankName.trim() || recipientBank.accountNumber.trim().length < 6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(recipientBank.ifscCode.trim().toUpperCase()))) || availableFunding + 0.001 < Number(amount) || selectedPartner.unknownEarnings > 0}>
                 {recordPayment.isPending ? "Processing allocation…" : method === "cash" ? "Record cash payment" : method === "upi" ? "Record UPI payment" : "Record bank transfer"}
               </Button>
-              {fundingRequired > 0 && <p className="text-xs text-amber-700">Payment is locked until Admin funding is received. Current funding shortfall: {money(fundingRequired)}.</p>}
+              {fundingRequired > 0 && <p className="text-xs text-amber-700">Overall funding shortfall: {money(fundingRequired)}. You may make a partial partner payment if it is within the available warehouse funding shown above.</p>}
+              {Number(amount) > availableFunding + 0.001 && <p className="text-xs text-amber-700">Entered amount exceeds available warehouse funding. Maximum payable now: {money(availableForSelectedPayment)}.</p>}
+              {availableFunding <= 0 && <p className="text-xs text-amber-700">No warehouse funds are currently available. Wait for Admin funding to be received before recording a partner payment.</p>}
               {availableFunding + 0.001 < Number(amount) && <p className="text-xs text-amber-700">The payment amount exceeds available warehouse funding.</p>}
               {selectedPartner.unknownEarnings > 0 && <p className="text-xs text-amber-700">{selectedPartner.unknownEarnings} trip earning(s) are unavailable. Resolve them before an overall payment to avoid an incorrect allocation.</p>}
               <p className="text-xs text-muted-foreground">The page records a payment against the selected trip(s). Enter the actual cash receipt or successful UPI / bank transaction reference. A reference entered here is not itself proof of gateway settlement.</p>
