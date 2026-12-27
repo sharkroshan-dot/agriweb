@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCheck, Clock, ExternalLink } from "lucide-react";
@@ -79,6 +80,7 @@ function humanValue(value: any, key = ""): string {
 }
 
 export function NotificationBell() {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [selectedNotification, setSelectedNotification] = useState<any | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -165,6 +167,14 @@ export function NotificationBell() {
   };
 
   const openDetail = async (notification: any) => {
+    const conversationId = notification?.data?.conversationId;
+    if ((notification?.type === "chat" || conversationId) && conversationId) {
+      setOpen(false);
+      if (!notification.isRead) await markRead(notification.id);
+      router.push(`/messages?conversationId=${encodeURIComponent(String(conversationId))}`);
+      return;
+    }
+
     try {
       const response = await api.get(`/notifications/detail/${notification.id}`);
       const detail = (response as any)?.data?.notification;
