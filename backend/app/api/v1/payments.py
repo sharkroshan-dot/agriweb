@@ -641,6 +641,51 @@ async def get_all_withdrawals(
         }
     }
 
+@router.post("/admin/withdrawals/{withdrawal_id}/approve")
+async def approve_farmer_withdrawal(
+    withdrawal_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can approve withdrawals")
+    result = await PaymentService.approve_withdrawal(withdrawal_id, str(current_user["_id"]))
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {"success": True, "data": result}
+
+
+@router.post("/admin/withdrawals/{withdrawal_id}/reject")
+async def reject_farmer_withdrawal(
+    withdrawal_id: str,
+    reason: str = Body(..., embed=True, min_length=3, max_length=500),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can reject withdrawals")
+    result = await PaymentService.reject_withdrawal(
+        withdrawal_id, str(current_user["_id"]), reason
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {"success": True, "data": result}
+
+
+@router.post("/admin/withdrawals/{withdrawal_id}/mark-paid")
+async def mark_farmer_withdrawal_paid(
+    withdrawal_id: str,
+    reference: str = Body(..., embed=True, min_length=3, max_length=120),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can confirm bank transfers")
+    result = await PaymentService.mark_withdrawal_paid(
+        withdrawal_id, str(current_user["_id"]), reference
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {"success": True, "data": result}
+
+
 # ============== ADMIN ENDPOINTS ==============
 
 @router.get("/admin/cash-settlements")
