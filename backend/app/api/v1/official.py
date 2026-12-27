@@ -107,7 +107,19 @@ async def _notify_issue_participants(issue: dict, title: str, message: str):
         "issueId": str(issue.get("issue_number")), "orderId": str(issue.get("order_id")),
         "orderNumber": issue.get("order_number"), "actionUrl": "/messages?tab=issues"
     }
-    for uid in set(str(x) for x in issue.get("participant_ids", []) if x):
+    order = await order_repository.get_by_id(str(issue.get("order_id") or ""))
+    recipients = set()
+    if order:
+        recipients = {
+            str(order.get(k)) for k in (
+                "customerId", "farmerId", "warehouseId", "assignedWarehouseId",
+                "sourceWarehouseId", "destinationWarehouseId", "currentWarehouseId",
+                "warehouseManagerId", "deliveryPartnerId", "businessUserId"
+            ) if order.get(k)
+        }
+    if not recipients:
+        recipients = set(str(x) for x in issue.get("participant_ids", []) if x)
+    for uid in recipients:
         await _notify(uid, title, message, data)
 
 
@@ -129,6 +141,12 @@ async def list_official_issues(
     if status:
         query["status"] = status
     issues = await issue_repository.find_many(query, limit=200, sort=[("updatedAt", -1)])
+    if _role(current_user) not in {"admin", "super_admin", "operations", "support"}:
+        visible = []
+        for issue in issues:
+            if await _issue_access(issue, current_user):
+                visible.append(issue)
+        issues = visible
     return {"success": True, "data": [_public_issue(x) for x in issues]}
 
 
