@@ -86,7 +86,7 @@ class CashSettlementRepository(BaseRepository):
             except Exception:
                 pass
             pipeline = [
-                {"$match": {"deliveryPartnerId": {"$in": values}, "deletedAt": None}},
+                {"$match": {"deliveryPartnerId": {"$in": values}, "deletedAt": None, "cashCollectedAt": {"$ne": None}}},
                 {"$group": {
                     "_id": None,
                     "cashCollected": {"$sum": "$amount"},
