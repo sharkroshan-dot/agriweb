@@ -19,6 +19,9 @@ export default function DeliveryPartnerPaymentsPage() {
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("bank_transfer");
   const [paymentReference, setPaymentReference] = useState("");
+  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [recipientUpiId, setRecipientUpiId] = useState("");
+  const [recipientBank, setRecipientBank] = useState({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" });
   const [notes, setNotes] = useState("");
   const [requestNotes, setRequestNotes] = useState("");
   const [bank, setBank] = useState({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" });
@@ -122,6 +125,12 @@ export default function DeliveryPartnerPaymentsPage() {
           referenceId: item.trip.id,
           paymentMethod: method,
           paymentReference: paymentReference.trim(),
+          paymentDate,
+          recipientUpiId: method === "upi" ? recipientUpiId.trim() : undefined,
+          recipientAccountHolderName: method === "bank_transfer" ? recipientBank.accountHolderName.trim() : undefined,
+          recipientBankName: method === "bank_transfer" ? recipientBank.bankName.trim() : undefined,
+          recipientAccountNumber: method === "bank_transfer" ? recipientBank.accountNumber.trim() : undefined,
+          recipientIfscCode: method === "bank_transfer" ? recipientBank.ifscCode.trim().toUpperCase() : undefined,
           notes: [notes.trim(), paymentScope === "overall" ? "Overall partner settlement allocation" : "Individual trip settlement"].filter(Boolean).join(" · ") || undefined,
         });
         results.push(result);
@@ -289,24 +298,42 @@ export default function DeliveryPartnerPaymentsPage() {
               </div> : <p className="rounded-md border p-3 text-sm text-muted-foreground">Select a trip in the middle panel. The overall payment mode is available without selecting a trip.</p>}
               <label className="block text-sm">Payment amount<Input type="number" min="0.01" max={paymentTargetBalance} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Enter payment amount" /></label>
               <Button type="button" size="sm" variant="outline" onClick={() => setAmount(paymentTargetBalance > 0 ? String(paymentTargetBalance) : "")} disabled={paymentTargetBalance <= 0}>Use {paymentScope === "overall" ? "full partner balance" : "full trip balance"}</Button>
-              <label className="block text-sm">Payment method
-                <select className="mt-1 h-10 w-full rounded-md border bg-background px-3" value={method} onChange={(event) => { setMethod(event.target.value); setPaymentReference(""); }}>
-                  <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank transfer</option>
-                </select>
-              </label>
-              {method === "cash" ? <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/60 p-3 dark:bg-amber-950/10">
-                <p className="text-sm font-medium">Cash payment details</p>
-                <label className="block text-sm">Cash receipt / voucher number<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter cash receipt number" /></label>
-                <p className="text-xs text-muted-foreground">Record the receipt after cash has actually been handed to the partner.</p>
-              </div> : method === "upi" ? <div className="space-y-2 rounded-md border border-sky-200 bg-sky-50/60 p-3 dark:bg-sky-950/10">
-                <p className="text-sm font-medium">UPI payment details</p>
-                <label className="block text-sm">UPI transaction ID / UTR<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter successful UPI transaction ID" /></label>
-                <p className="text-xs text-muted-foreground">Complete the UPI transfer using the configured payment service, then enter its successful transaction reference.</p>
-              </div> : <div className="space-y-2 rounded-md border border-violet-200 bg-violet-50/60 p-3 dark:bg-violet-950/10">
-                <p className="text-sm font-medium">Bank transfer details</p>
-                <label className="block text-sm">Bank UTR / transaction reference<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter successful bank transfer UTR" /></label>
-                <p className="text-xs text-muted-foreground">Complete the NEFT / RTGS / IMPS transfer and enter the bank-confirmed UTR.</p>
+              <div className="space-y-2">
+                <p className="text-sm font-medium">Select how you paid the partner</p>
+                <div className="grid grid-cols-3 gap-2">
+                  <Button type="button" variant={method === "upi" ? "default" : "outline"} className="h-auto min-h-16 flex-col gap-1 whitespace-normal" onClick={() => { setMethod("upi"); setPaymentReference(""); }}>
+                    <span className="text-lg">▣</span><span>UPI via Mobile</span><span className="text-[10px] font-normal opacity-80">Google Pay · PhonePe · BHIM</span>
+                  </Button>
+                  <Button type="button" variant={method === "bank_transfer" ? "default" : "outline"} className="h-auto min-h-16 flex-col gap-1 whitespace-normal" onClick={() => { setMethod("bank_transfer"); setPaymentReference(""); }}>
+                    <span className="text-lg">▤</span><span>Bank Transfer</span><span className="text-[10px] font-normal opacity-80">NEFT · RTGS · IMPS</span>
+                  </Button>
+                  <Button type="button" variant={method === "cash" ? "default" : "outline"} className="h-auto min-h-16 flex-col gap-1 whitespace-normal" onClick={() => { setMethod("cash"); setPaymentReference(""); }}>
+                    <span className="text-lg">₹</span><span>Cash</span><span className="text-[10px] font-normal opacity-80">Hand over & record</span>
+                  </Button>
+                </div>
+              </div>
+              {method === "upi" ? <div className="space-y-3 rounded-md border border-sky-200 bg-sky-50/60 p-3 dark:bg-sky-950/10">
+                <div><p className="text-sm font-semibold">UPI via mobile — pay and record</p><p className="text-xs text-muted-foreground">Enter the partner's UPI ID, open a UPI app on this device, complete the transfer, then record the successful transaction below.</p></div>
+                <label className="block text-sm">Partner UPI ID<Input value={recipientUpiId} onChange={(event) => setRecipientUpiId(event.target.value)} placeholder="name@okbank / mobile@upi" /></label>
+                {recipientUpiId.trim() && Number(amount) > 0 && <a className="inline-flex rounded-md border bg-background px-3 py-2 text-sm font-medium text-sky-700 underline" href={`upi://pay?pa=${encodeURIComponent(recipientUpiId.trim())}&pn=${encodeURIComponent(selectedPartner.name)}&am=${encodeURIComponent(amount)}&cu=INR&tn=${encodeURIComponent("AgriConnect farm collection settlement")}`}>Open UPI app to pay {money(Number(amount))}</a>}
+                <label className="block text-sm">Successful UPI transaction ID / UTR<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter UPI transaction reference after payment" /></label>
+                <p className="text-xs text-muted-foreground">On a mobile device, the link can open an installed UPI app. On desktop, use your phone's UPI app and enter the UPI ID manually.</p>
+              </div> : method === "bank_transfer" ? <div className="space-y-3 rounded-md border border-violet-200 bg-violet-50/60 p-3 dark:bg-violet-950/10">
+                <div><p className="text-sm font-semibold">Bank transfer — mobile banking / net banking</p><p className="text-xs text-muted-foreground">Enter the partner's beneficiary details, make the transfer in your bank app or net banking, then record the bank reference.</p></div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="block text-sm">Account holder<Input value={recipientBank.accountHolderName} onChange={(event) => setRecipientBank({ ...recipientBank, accountHolderName: event.target.value })} placeholder="Beneficiary name" /></label>
+                  <label className="block text-sm">Bank name<Input value={recipientBank.bankName} onChange={(event) => setRecipientBank({ ...recipientBank, bankName: event.target.value })} placeholder="Bank name" /></label>
+                  <label className="block text-sm">Account number<Input value={recipientBank.accountNumber} onChange={(event) => setRecipientBank({ ...recipientBank, accountNumber: event.target.value })} placeholder="Beneficiary account number" /></label>
+                  <label className="block text-sm">IFSC code<Input value={recipientBank.ifscCode} onChange={(event) => setRecipientBank({ ...recipientBank, ifscCode: event.target.value.toUpperCase() })} placeholder="11-character IFSC" maxLength={11} /></label>
+                </div>
+                <label className="block text-sm">Successful bank UTR / transaction reference<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter UTR after successful transfer" /></label>
+                <p className="text-xs text-muted-foreground">These beneficiary details are saved as a payment record snapshot. Transfer the money in your bank app before confirming here.</p>
+              </div> : <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/60 p-3 dark:bg-amber-950/10">
+                <p className="text-sm font-semibold">Cash — hand over and record</p>
+                <label className="block text-sm">Cash receipt / voucher number<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter signed cash receipt number" /></label>
+                <p className="text-xs text-muted-foreground">Record this only after the cash has actually been handed to the delivery partner and the receipt is issued.</p>
               </div>}
+              <label className="block text-sm">Payment date<Input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} /></label>
               <label className="block text-sm">Remarks (optional)<Input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Payment remarks" /></label>
               <Button className="w-full" onClick={() => recordPayment.mutate()} disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || availableFunding + 0.001 < Number(amount) || fundingRequired > 0 || selectedPartner.unknownEarnings > 0}>
                 {recordPayment.isPending ? "Processing allocation…" : method === "cash" ? "Record cash payment" : method === "upi" ? "Record UPI payment" : "Record bank transfer"}
