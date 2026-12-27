@@ -2116,8 +2116,8 @@ async def get_my_cod_orders(
             "handoverStatus": settlement.get("handoverStatus"),
             "handoverAmount": settlement.get("handoverAmount"),
             "handoverRequestedAt": settlement.get("handoverRequestedAt"),
-            "handoverReceivedAt": settlement.get("handoverReceivedAt"),
-            "handoverVerifiedAt": settlement.get("handoverVerifiedAt"),
+            "handoverReceivedAt": settlement.get("handedOverAt") or settlement.get("handoverConfirmedAt") or settlement.get("handoverReceivedAt"),
+            "handoverVerifiedAt": settlement.get("handoverConfirmedAt") or settlement.get("handoverVerifiedAt"),
             "handoverReference": settlement.get("handoverReference"),
             "handoverRejectionReason": settlement.get("handoverRejectionReason"),
         }
