@@ -184,7 +184,10 @@ export function Header() {
     role === "customer" ||
     (!session?.user && (pathname === "/" || pathname === "/login" || pathname === "/register"));
   const isRoleWorkspace = Boolean(session?.user && role && role !== "customer");
-  const navigationLinks = isRoleWorkspace ? roleNavigation[role] || [] : publicLinks;
+  const baseNavigationLinks = isRoleWorkspace ? roleNavigation[role] || [] : publicLinks;
+  const navigationLinks = session?.user
+    ? [...baseNavigationLinks, { href: "/messages", label: "Official" }]
+    : baseNavigationLinks;
   const searchItems = useMemo(
     () => (role ? roleSearchItems[role] || navigationLinks : navigationLinks),
     [role, navigationLinks]
