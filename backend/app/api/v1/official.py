@@ -248,10 +248,12 @@ async def decide_issue_resolution(
         if not proposed_date:
             raise HTTPException(status_code=400, detail="The proposal has no delivery date")
         # Keep the existing calendar field names used by farmer delivery calendar.
-        await order_repository.collection.update_one(
+        weekday = date.fromisoformat(proposed_date).strftime("%A")
+        order_update = await order_repository.collection.update_one(
             {"_id": order["_id"]},
             {"$set": {
                 "deliveryDate": proposed_date,
+                "deliveryDay": weekday,
                 "deliveryTimeSlot": issue.get("proposed_time_slot"),
                 "updatedAt": now,
             }, "$push": {"statusHistory": {
@@ -263,6 +265,8 @@ async def decide_issue_resolution(
                              "issueId": issue.get("issue_number")}
             }}}
         )
+        if order_update.matched_count != 1:
+            raise HTTPException(status_code=409, detail="Order schedule could not be updated")
         new_status = "resolved"
         title = f"Delivery rescheduled for {issue.get('order_number')}"
         message = f"The customer confirmed the new delivery date: {proposed_date}."
