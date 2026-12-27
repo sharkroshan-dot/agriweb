@@ -3306,7 +3306,7 @@ async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_
             "payouts": trip_payouts,
         })
 
-    return {"success": True, "data": {"settlements": _make_json_safe(settlements)}}
+    return {"success": True, "data": {"settlements": _serialize_delivery_data(settlements)}}
 
 
 @router.get("/me/pickup-routes")
