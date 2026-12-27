@@ -88,6 +88,7 @@ export function WarehouseSidebar() {
       { name: "Dashboard", href: "/hub-management", icon: LayoutDashboard },
       { name: "Incoming Orders", href: "/hub-management?view=incoming", icon: PackageCheck },
       { name: "Delivery Status", href: "/hub-management?view=delivery", icon: Truck },
+      { name: "COD Cash Handover", href: "/hub-management?view=cod-handover", icon: CreditCard },
     ] },
   ] : [{ title: "Local Hub Management", items: [
     { name: "Manage Local Hubs", href: "/hub-management", icon: Warehouse },
