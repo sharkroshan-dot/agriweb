@@ -156,9 +156,26 @@ export default function DeliveryTripSettlementPage() {
       return { id: String(stop?.farmKey || stop?.id || index), title: stop?.farmerName || firstOrder?.farmerName || `Farmer stop ${index + 1}`, address, ...(coords || {}), markerType: "destination", label: String(index + 1), info: [stop?.farmerName || firstOrder?.farmerName, address, stop?.productName || firstOrder?.productName].filter(Boolean).join(" · ") };
     }),
   ] : [];
-  const hasRouteLocations = routeMarkers.some((marker: any) => marker.address || (Number.isFinite(marker.lat) && Number.isFinite(marker.lng)));
-  const routePoints = routeMarkers.every((marker: any) => Number.isFinite(marker.lat) && Number.isFinite(marker.lng))
-    ? routeMarkers.map((marker: any) => ({ lat: marker.lat, lng: marker.lng })) : [];
+  const usableRouteMarkers = routeMarkers.filter((marker: any) =>
+    Boolean(marker.address) || (Number.isFinite(marker.lat) && Number.isFinite(marker.lng))
+  );
+  const hasRouteLocations = usableRouteMarkers.length > 1;
+  // The shared Map component geocodes address-only markers and can then build
+  // the road route from them. Do not disable route drawing just because some
+  // legacy collection records do not yet contain GPS coordinates.
+  const routePoints = routeMarkers.length > 1 && routeMarkers.every((marker: any) =>
+    Number.isFinite(marker.lat) && Number.isFinite(marker.lng)
+  ) ? routeMarkers.map((marker: any) => ({ lat: marker.lat, lng: marker.lng })) : [];
+  const mapRouteMarkers = hasRouteLocations && routeMarkers.length > 1
+    ? [...routeMarkers, {
+        ...routeMarkers[0],
+        id: "warehouse-return",
+        title: `${routeMarkers[0].title} (Return)`,
+        markerType: "return",
+        label: "W",
+        info: `Return to destination warehouse: ${routeMarkers[0].title}`,
+      }]
+    : routeMarkers;
 
   const statusLabel = (record: any) => record.isPaid ? "Paid" : record.isPartial ? "Partially Paid" : "Unpaid";
 
@@ -216,7 +233,7 @@ export default function DeliveryTripSettlementPage() {
                   <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Total collected weight</dt><dd className="text-right font-semibold">{selected.collectedWeight ? selected.collectedWeight.toLocaleString("en-IN")+" kg" : "Not recorded"}</dd></div>
                   <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Total distance</dt><dd className="text-right font-semibold">{selected.actualDistance ? selected.actualDistance+" km" : "Not recorded"}</dd></div>
                 </dl></section>
-                <section className="rounded-xl border bg-card p-3 sm:p-4"><h3 className="mb-3 flex items-center gap-2 text-sm font-bold"><Route className="h-4 w-4 text-emerald-700" />Trip Route</h3>{hasRouteLocations ? <Map center={sourceCoords || {lat:11.0168,lng:76.9558}} zoom={11} markers={routeMarkers} route={routePoints} drawRoute={routePoints.length > 1} height="250px" className="w-full overflow-hidden rounded-lg" /> : <div className="flex h-[250px] items-center justify-center rounded-lg border border-dashed bg-muted/30 p-5 text-center"><div><MapPin className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-2 text-sm font-semibold">Farm pickup locations unavailable</p><p className="mt-1 text-xs text-muted-foreground">This trip has no saved farm GPS coordinates or pickup addresses. Check the original collection records.</p></div></div>}
+                <section className="rounded-xl border bg-card p-3 sm:p-4"><h3 className="mb-3 flex items-center gap-2 text-sm font-bold"><Route className="h-4 w-4 text-emerald-700" />Trip Route</h3>{hasRouteLocations ? <Map center={sourceCoords || {lat:11.0168,lng:76.9558}} zoom={11} markers={mapRouteMarkers} route={routePoints} drawRoute={mapRouteMarkers.length > 1} height="250px" className="w-full overflow-hidden rounded-lg" /> : <div className="flex h-[250px] items-center justify-center rounded-lg border border-dashed bg-muted/30 p-5 text-center"><div><MapPin className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-2 text-sm font-semibold">Farm pickup locations unavailable</p><p className="mt-1 text-xs text-muted-foreground">This trip has no saved farm GPS coordinates or pickup addresses. Check the original collection records.</p></div></div>}
                 <div className="mt-3 space-y-2">
                   {routeMarkers.map((marker: any, index: number) => <div key={marker.id} className="flex items-start gap-2 rounded-lg bg-muted/40 p-2 text-xs"><span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${marker.markerType === "source" ? "bg-emerald-700" : "bg-rose-600"}`}>{marker.label}</span><div className="min-w-0"><p className="font-semibold">{marker.markerType === "source" ? "Destination warehouse" : `Farm collection stop ${index}`}: {marker.title}</p><p className="text-muted-foreground">{marker.address || "Address not saved in collection record"}</p></div></div>)}
                 </div><div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs"><span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-full bg-emerald-700"/>Warehouse</span><span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-full bg-red-600"/>Farmer stops ({selected.stops})</span><span className="flex items-center gap-1.5"><span className="h-1 w-5 rounded bg-blue-600"/>Driving route</span></div><p className="mt-2 text-xs text-muted-foreground">The map uses saved warehouse and farm locations. The driving route appears when GPS coordinates are available.</p></section>
