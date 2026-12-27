@@ -108,6 +108,7 @@ export function AdminSidebar() {
       label: "Finance & Payments",
       items: [
         { name: "Finance Overview", href: "/admin/finance", icon: Landmark },
+        { name: "Warehouse Funding", href: "/admin/warehouse-funding", icon: Warehouse },
         { name: "Payments", href: "/admin/payments", icon: CreditCard },
         { name: "Refunds", href: "/admin/refunds", icon: Banknote, badge: pendingRefunds ? String(pendingRefunds) : undefined },
         { name: "COD Settlement", href: "/admin/settlements", icon: Banknote },
