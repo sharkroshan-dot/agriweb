@@ -1,13 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../../components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "../../../components/ui/tabs";
-import { Loader2 } from "lucide-react";
+import { Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import toast from "react-hot-toast";
 
@@ -19,6 +19,8 @@ const STATUS_VARIANT: Record<string, "success" | "warning" | "destructive" | "se
   paid: "success",
   succeeded: "success",
   pending: "warning",
+  pending_admin_review: "warning",
+  approved: "secondary",
   processing: "warning",
   queued: "warning",
   failed: "destructive",
@@ -32,6 +34,11 @@ export default function AdminPaymentsPage() {
   const [selectedWithdrawal, setSelectedWithdrawal] = useState<any>(null);
   const [page, setPage] = useState(1);
   const [tab, setTab] = useState<"transactions" | "withdrawals">("transactions");
+  const [bankReference, setBankReference] = useState("");
+  const queryClient = useQueryClient();
+  const approveWithdrawal = useMutation({ mutationFn: (id: string) => api.post("/payments/admin/withdrawals/" + id + "/approve", {}), onSuccess: () => { toast.success("Withdrawal approved. Awaiting payout."); queryClient.invalidateQueries({ queryKey: ["adminWithdrawals"] }); setSelectedWithdrawal(null); }, onError: (e: any) => toast.error(e?.response?.data?.detail || "Approval failed") });
+  const rejectWithdrawal = useMutation({ mutationFn: (v: {id:string;reason:string}) => api.post("/payments/admin/withdrawals/" + v.id + "/reject", { reason: v.reason }), onSuccess: () => { toast.success("Request rejected; reserved funds returned."); queryClient.invalidateQueries({ queryKey: ["adminWithdrawals"] }); setSelectedWithdrawal(null); }, onError: (e: any) => toast.error(e?.response?.data?.detail || "Rejection failed") });
+  const markWithdrawalPaid = useMutation({ mutationFn: (v: {id:string;reference:string}) => api.post("/payments/admin/withdrawals/" + v.id + "/mark-paid", { reference: v.reference }), onSuccess: () => { toast.success("Transfer reference recorded."); queryClient.invalidateQueries({ queryKey: ["adminWithdrawals"] }); setSelectedWithdrawal(null); }, onError: (e: any) => toast.error(e?.response?.data?.detail || "Could not confirm transfer") });
 
   const { data: statsData } = useQuery({
     queryKey: ["adminPaymentStats"],
@@ -137,7 +144,7 @@ export default function AdminPaymentsPage() {
         <Card>
           <CardHeader>
             <CardTitle>Farmer Withdrawals</CardTitle>
-            <CardDescription>Wallet withdrawal requests settled via RazorpayX payouts.</CardDescription>
+            <CardDescription>Review farmer requests, approve or reject them, and confirm actual bank transfers. Approval is not payment.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {isLoadingWithdrawals ? (
@@ -218,6 +225,17 @@ export default function AdminPaymentsPage() {
               )}
               {selectedWithdrawal.createdAt && <p>Date: {new Date(selectedWithdrawal.createdAt).toLocaleString()}</p>}
               {selectedWithdrawal.error && <p className="text-red-600">Error: {selectedWithdrawal.error}</p>}
+              {selectedWithdrawal.rejectionReason && <p className="text-red-600">Rejection reason: {selectedWithdrawal.rejectionReason}</p>}
+              {selectedWithdrawal.status === "pending_admin_review" && <div className="flex flex-wrap gap-2 border-t pt-4">
+                <Button disabled={approveWithdrawal.isPending || rejectWithdrawal.isPending} onClick={() => approveWithdrawal.mutate(selectedWithdrawal.id)}><CheckCircle2 className="mr-2 h-4 w-4"/>Approve request</Button>
+                <Button variant="destructive" disabled={approveWithdrawal.isPending || rejectWithdrawal.isPending} onClick={() => { const reason = window.prompt("Enter rejection reason (at least 3 characters):"); if (reason && reason.trim().length >= 3) rejectWithdrawal.mutate({ id: selectedWithdrawal.id, reason: reason.trim() }); else if (reason !== null) toast.error("A rejection reason is required."); }}><XCircle className="mr-2 h-4 w-4"/>Reject and refund</Button>
+              </div>}
+              {selectedWithdrawal.status === "approved" && !selectedWithdrawal.razorpayPayoutId && <div className="space-y-2 border-t pt-4">
+                <p className="text-xs text-muted-foreground">After making the bank transfer, enter its UTR/reference to confirm payment.</p>
+                <input value={bankReference} onChange={(e) => setBankReference(e.target.value)} placeholder="Bank UTR / transfer reference" className="h-10 w-full rounded-md border bg-background px-3 text-sm"/>
+                <Button className="w-full" disabled={bankReference.trim().length < 3 || markWithdrawalPaid.isPending} onClick={() => markWithdrawalPaid.mutate({ id: selectedWithdrawal.id, reference: bankReference.trim() })}>Confirm bank transfer as paid</Button>
+              </div>}
+              {selectedWithdrawal.status === "approved" && selectedWithdrawal.razorpayPayoutId && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800">Payout initiated. Wait for provider confirmation before treating it as paid.</p>}
             </div>
           )}
         </DialogContent>
