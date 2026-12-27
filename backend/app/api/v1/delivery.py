@@ -3231,7 +3231,10 @@ async def accept_pickup_offer(route_id: str, current_user: dict = Depends(get_cu
 
 
 @router.get("/me/trip-settlements")
-async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_user)):
+async def get_my_farm_trip_settlements(
+    base_amount: float = Query(700, ge=0, le=100000),
+    current_user: dict = Depends(get_current_user),
+):
     """Return completed farm collection trips with earned, paid and outstanding amounts."""
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can view trip settlements")
@@ -3300,9 +3303,49 @@ async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_
             earned = route.get("tripCost")
         if earned is None:
             earned = route.get("transportCost")
-        # Do not turn a missing trip tariff into a false ₹0 earning. Keep
-        # unknown earnings explicit until the warehouse records/configures the
-        # trip settlement amount.
+
+        # Resolve the completed route's measured distance. Pickup route records
+        # have used several field names over time, so inspect known top-level
+        # and nested metrics without inventing a distance.
+        distance_keys = (
+            "actualDistanceKm", "actualDistance", "distanceTravelledKm",
+            "distanceTravelled", "totalDistanceKm", "totalDistance",
+            "routeDistanceKm", "distanceKm", "distance",
+        )
+        def find_distance(value, depth=0):
+            if not isinstance(value, dict) or depth > 3:
+                return None
+            for key in distance_keys:
+                candidate = value.get(key)
+                if candidate is not None and not isinstance(candidate, bool):
+                    try:
+                        number = float(candidate)
+                        if number > 0:
+                            return number
+                    except (TypeError, ValueError):
+                        pass
+            for key in ("routeMetrics", "metrics", "distanceSummary", "tracking", "tripDetails", "routeSummary"):
+                found = find_distance(value.get(key), depth + 1)
+                if found is not None:
+                    return found
+            return None
+
+        measured_distance_km = find_distance(route)
+        calculation = None
+        if earned is None and measured_distance_km is not None:
+            included_km = 30.0
+            extra_km_rate = 10.0
+            extra_km = max(0.0, measured_distance_km - included_km)
+            earned = round(float(base_amount) + extra_km * extra_km_rate, 2)
+            calculation = {
+                "baseAmount": round(float(base_amount), 2),
+                "includedDistanceKm": included_km,
+                "extraDistanceKm": round(extra_km, 2),
+                "extraKmRate": extra_km_rate,
+                "distanceKm": round(measured_distance_km, 2),
+                "formula": "base amount for first 30 km + ₹10 per additional km",
+            }
+
         earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
         trip_payouts = payouts_by_route.get(route_id, [])
         paid_amount = round(sum(float(row.get("amount") or 0) for row in trip_payouts), 2)
@@ -3317,6 +3360,8 @@ async def get_my_farm_trip_settlements(current_user: dict = Depends(get_current_
             **enriched_route,
             "id": route_id,
             "earnedAmount": earned_amount,
+            "distanceKm": measured_distance_km,
+            "settlementCalculation": calculation,
             "paidAmount": paid_amount,
             "remainingBalance": balance,
             "paymentStatus": payment_status,
