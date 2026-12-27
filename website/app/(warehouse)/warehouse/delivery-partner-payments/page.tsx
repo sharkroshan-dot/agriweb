@@ -73,6 +73,9 @@ export default function DeliveryPartnerPaymentsPage() {
   const paymentTargetBalance = paymentScope === "trip" ? Number(selectedTrip?.remainingBalance || 0) : Number(selectedPartner?.balance || 0);
   const paymentTargetTrips = paymentScope === "trip" ? (selectedTrip ? [selectedTrip] : []) : (selectedPartner?.trips || []).filter((trip: any) => Number(trip.remainingBalance || 0) > 0).sort((a: any, b: any) => new Date(a.routeDate || 0).getTime() - new Date(b.routeDate || 0).getTime());
   const availableForSelectedPayment = Math.max(0, Math.min(availableFunding, paymentTargetBalance));
+  const enteredPaymentAmount = Number(amount || 0);
+  const remainingPartnerBalancePreview = Math.max(0, paymentTargetBalance - (enteredPaymentAmount > 0 && enteredPaymentAmount <= availableForSelectedPayment ? enteredPaymentAmount : 0));
+  const remainingWarehouseFundingPreview = Math.max(0, availableFunding - (enteredPaymentAmount > 0 && enteredPaymentAmount <= availableForSelectedPayment ? enteredPaymentAmount : 0));
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["warehouseFarmCollectionSettlements"] });
     qc.invalidateQueries({ queryKey: ["warehousePartnerFinance"] });
@@ -142,7 +145,7 @@ export default function DeliveryPartnerPaymentsPage() {
       }
       return { results, count: allocations.length };
     },
-    onSuccess: (result) => { toast.success(paymentScope === "overall" ? "Overall partner payment allocated across " + result.count + " trip(s)" : "Trip payment recorded"); setAmount(""); setPaymentReference(""); setNotes(""); refresh(); },
+    onSuccess: (result) => { toast.success(paymentScope === "overall" ? "Partial payment allocated across " + result.count + " trip(s). Remaining partner balance will be refreshed." : "Partial trip payment recorded. Remaining trip balance will be refreshed."); setAmount(""); setPaymentReference(""); setNotes(""); refresh(); },
     onError: (error: any) => { refresh(); toast.error(error?.response?.data?.detail || error?.message || "Payment could not be completed. Refresh balances before retrying."); },
   });
 
@@ -324,10 +327,14 @@ export default function DeliveryPartnerPaymentsPage() {
               <div className="grid grid-cols-2 gap-2 rounded-lg border bg-muted/30 p-3">
                 <div><p className="text-xs text-muted-foreground">Available warehouse funding</p><p className="mt-1 text-lg font-semibold text-sky-700">{finance.isLoading ? "Loading…" : finance.isError ? "Unavailable" : money(availableFunding)}</p></div>
                 <div><p className="text-xs text-muted-foreground">Partner / trip balance</p><p className="mt-1 text-lg font-semibold">{money(paymentTargetBalance)}</p></div>
-                <div className="col-span-2 border-t pt-2"><p className="text-xs text-muted-foreground">Maximum payable now</p><p className="text-base font-semibold">{money(availableForSelectedPayment)}</p></div>
+                <div className="col-span-2 border-t pt-2"><p className="text-xs text-muted-foreground">Maximum payable now (based on available funds)</p><p className="text-base font-semibold">{money(availableForSelectedPayment)}</p></div>
               </div>
-              <label className="block text-sm">Payment amount<Input type="number" min="0.01" max={availableForSelectedPayment} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Enter payment amount" /></label>
-              <Button type="button" size="sm" variant="outline" onClick={() => setAmount(paymentTargetBalance > 0 ? String(paymentTargetBalance) : "")} disabled={paymentTargetBalance <= 0}>Use {paymentScope === "overall" ? "full partner balance" : "full trip balance"}</Button>
+              <label className="block text-sm">Payment amount — enter any partial amount<Input type="number" min="0.01" max={availableForSelectedPayment} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder={availableForSelectedPayment > 0 ? "Enter any amount up to " + money(availableForSelectedPayment) : "No funds available"} /></label>
+              <Button type="button" size="sm" variant="outline" onClick={() => setAmount(availableForSelectedPayment > 0 ? String(availableForSelectedPayment) : "")} disabled={availableForSelectedPayment <= 0}>Use maximum payable now</Button>
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 dark:bg-emerald-950/10">
+                <div><p className="text-xs text-muted-foreground">Partner balance after this payment</p><p className="mt-1 font-semibold text-amber-700">{money(remainingPartnerBalancePreview)}</p></div>
+                <div><p className="text-xs text-muted-foreground">Warehouse funds remaining</p><p className="mt-1 font-semibold text-emerald-700">{money(remainingWarehouseFundingPreview)}</p></div>
+              </div>
               <div className="space-y-2">
                 <p className="text-sm font-medium">Select how you paid the partner</p>
                 <div className="grid grid-cols-3 gap-2">
