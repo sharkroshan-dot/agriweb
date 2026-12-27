@@ -676,6 +676,9 @@ async def _notify_recipients(
                         "conversationId": conversation_id,
                         "senderId": sender_id,
                         "messageType": message_type,
+                        "targetType": "conversation",
+                        "targetId": conversation_id,
+                        "actionUrl": f"/messages?conversationId={conversation_id}",
                     },
                     priority=NotificationPriority.MEDIUM,
                 )
