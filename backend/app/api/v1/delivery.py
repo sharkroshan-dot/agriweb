@@ -6,6 +6,7 @@ from uuid import uuid4
 from difflib import SequenceMatcher
 import os
 import re
+import httpx
 from bson import ObjectId
 from pydantic import BaseModel
 from app.core.config import settings
@@ -3330,7 +3331,95 @@ async def get_my_farm_trip_settlements(
                     return found
             return None
 
-        measured_distance_km = find_distance(route)
+        enriched_route = await enrich_pickup_route_display(route)
+        measured_distance_km = find_distance(route) or find_distance(enriched_route)
+
+        # Older completed routes often have no saved distance field. Calculate
+        # a road distance from the warehouse through each farm stop and back to
+        # the receiving warehouse using the same OSRM driving service used by
+        # the pickup-route workspace. Geocode saved addresses only when GPS is
+        # absent; never substitute a city-centre/default coordinate.
+        if measured_distance_km is None:
+            def point_from_location(value):
+                if isinstance(value, dict):
+                    coords = value.get("coordinates")
+                    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                        try:
+                            lng, lat = float(coords[0]), float(coords[1])
+                            if -180 <= lng <= 180 and -90 <= lat <= 90:
+                                return (lng, lat)
+                        except (TypeError, ValueError):
+                            pass
+                    lat = value.get("lat", value.get("latitude"))
+                    lng = value.get("lng", value.get("lon", value.get("longitude")))
+                    try:
+                        lat, lng = float(lat), float(lng)
+                        if -90 <= lat <= 90 and -180 <= lng <= 180:
+                            return (lng, lat)
+                    except (TypeError, ValueError):
+                        pass
+                return None
+
+            async def resolve_trip_point(location, address_text):
+                point = point_from_location(location)
+                if point:
+                    return point
+                address_value = address_text
+                if isinstance(location, str) and not address_value:
+                    address_value = location
+                if isinstance(location, dict) and not address_value:
+                    address_value = ", ".join(str(location.get(key)) for key in (
+                        "formattedAddress", "address", "farmAddress", "addressLine",
+                        "addressLine1", "village", "town", "city", "district", "state", "pincode"
+                    ) if location.get(key))
+                if not address_value or address_value in ("Farm address not provided", "Address unavailable"):
+                    return None
+                try:
+                    geocoded = await geocode_address({"address_line1": str(address_value), "country": "India"})
+                    return point_from_location(geocoded)
+                except Exception:
+                    return None
+
+            warehouse_location = (
+                enriched_route.get("warehouseLocation")
+                or enriched_route.get("warehouseAddress")
+                or enriched_route.get("destinationAddress")
+            )
+            warehouse_point = await resolve_trip_point(
+                warehouse_location,
+                enriched_route.get("warehouseAddress") or enriched_route.get("destinationAddress")
+            )
+            trip_points = [warehouse_point] if warehouse_point else []
+            for stop in enriched_route.get("stops") or []:
+                stop_location = stop.get("pickupLocation") or stop.get("farmLocation") or stop.get("location")
+                stop_address = stop.get("pickupAddress") or stop.get("farmAddress")
+                stop_point = await resolve_trip_point(stop_location, stop_address)
+                if stop_point and (not trip_points or trip_points[-1] != stop_point):
+                    trip_points.append(stop_point)
+            if warehouse_point and len(trip_points) > 1:
+                if trip_points[-1] != warehouse_point:
+                    trip_points.append(warehouse_point)
+                try:
+                    coordinates = ";".join(f"{lng},{lat}" for lng, lat in trip_points)
+                    async with httpx.AsyncClient(timeout=12) as client:
+                        response = await client.get(
+                            f"https://router.project-osrm.org/route/v1/driving/{coordinates}",
+                            params={"overview": "false", "steps": "false", "alternatives": "false"},
+                        )
+                        response.raise_for_status()
+                        route_data = response.json()
+                    driving_route = (route_data.get("routes") or [None])[0] if route_data.get("code") == "Ok" else None
+                    if driving_route and float(driving_route.get("distance") or 0) > 0:
+                        measured_distance_km = round(float(driving_route["distance"]) / 1000, 2)
+                        await warehouse_pickup_route_repository.update_route(route_id, {
+                            "actualDistanceKm": measured_distance_km,
+                            "distanceSource": "osrm_driving_route",
+                            "distanceCalculatedAt": datetime.utcnow(),
+                        })
+                        route["actualDistanceKm"] = measured_distance_km
+                except Exception as exc:
+                    logger.warning("Could not calculate driving distance for pickup route %s: %s", route_id, exc)
+
         calculation = None
         if earned is None and measured_distance_km is not None:
             included_km = 30.0
@@ -3355,7 +3444,6 @@ async def get_my_farm_trip_settlements(
             else "partially_paid" if paid_amount > 0 and (earned_amount is None or balance is None or balance > 0.009)
             else "unpaid"
         )
-        enriched_route = await enrich_pickup_route_display(route)
         settlements.append({
             **enriched_route,
             "id": route_id,
