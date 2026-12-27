@@ -2168,8 +2168,8 @@ async def create_cod_handover_request(data: CODHandoverRequest, current_user: di
     if len(hub_ids) != 1:
         raise HTTPException(status_code=409, detail="Selected orders must belong to the same assigned Local Hub")
     available = round(sum(float(s.get("amount") or 0) for s in settlements), 2)
-    if data.amount > available + 0.009:
-        raise HTTPException(status_code=422, detail="Handover amount exceeds selected COD cash")
+    if abs(data.amount - available) > 0.009:
+        raise HTTPException(status_code=422, detail="Handover amount must equal the total cash of the selected orders. Select a different set of orders to hand over a different amount.")
     now = datetime.utcnow()
     request_id = "COD-HO-" + now.strftime("%Y%m%d%H%M%S") + "-" + uuid4().hex[:6].upper()
     doc = {"requestId": request_id, "deliveryPartnerId": ObjectId(user_id), "assignedLocalHubId": next(iter(hub_ids)),
@@ -2179,7 +2179,7 @@ async def create_cod_handover_request(data: CODHandoverRequest, current_user: di
     await MongoDB.get_collection("local_hub_cod_handovers").insert_one(doc)
     for s in settlements:
         await cash_settlement_repository.update({"_id": s["_id"]}, {"handoverStatus": "requested", "handoverRequestId": request_id,
-            "handoverRequestedAt": now, "handoverRequestedBy": user_id, "handoverAmount": round(data.amount, 2), "updatedAt": now})
+            "handoverRequestedAt": now, "handoverRequestedBy": user_id, "handoverAmount": round(float(s.get("amount") or 0), 2), "updatedAt": now})
     return {"success": True, "data": {"requestId": request_id, "assignedLocalHubId": next(iter(hub_ids), None),
             "amount": round(data.amount, 2), "status": "requested"},
             "message": "COD cash handover request submitted to the assigned Local Hub for verification."}
