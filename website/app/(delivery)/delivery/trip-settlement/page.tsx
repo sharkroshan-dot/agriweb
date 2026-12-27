@@ -81,7 +81,7 @@ export default function DeliveryTripSettlementPage() {
   };
 
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
-    queryKey: ["deliveryFarmTripSettlements"],
+    queryKey: ["deliveryFarmTripSettlements", baseAmount],
     queryFn: () => api.get(`/delivery/me/trip-settlements?base_amount=${encodeURIComponent(baseAmount)}`),
     enabled: Boolean(accessToken),
     refetchInterval: 30000,
