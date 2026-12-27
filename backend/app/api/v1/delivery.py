@@ -2095,6 +2095,8 @@ async def get_my_cod_orders(
                 or settlement.get("routeId")
             ),
             "orderDate": order.get("createdAt") or order.get("orderDate"),
+            "assignedLocalHubId": order.get("nearbyFulfillmentLocationId") or order.get("localHubId") or order.get("hubId"),
+            "assignedLocalHubName": order.get("nearbyFulfillmentLocationName") or order.get("localHubName") or order.get("hubName"),
             "amount": float(settlement.get("amount") or order.get("totalAmount") or 0),
             "deliveryFee": float(settlement.get("deliveryFee") or 0),
             "amountToRemit": float(settlement.get("amountToRemit") or 0),
@@ -2130,6 +2132,56 @@ async def get_my_cod_orders(
         "deliveredCount": len(delivered),
     }}
 
+
+class CODHandoverRequest(BaseModel):
+    settlementIds: List[str]
+    amount: float
+
+@router.post("/me/cod-handover-requests")
+async def create_cod_handover_request(data: CODHandoverRequest, current_user: dict = Depends(get_current_user)):
+    """Create an auditable handover request; does not confirm physical receipt."""
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can submit COD handovers")
+    if not data.settlementIds or data.amount <= 0:
+        raise HTTPException(status_code=422, detail="Select delivered COD orders and enter a valid amount")
+    user_id = str(current_user["_id"])
+    profile = await _get_or_create_partner(user_id)
+    partner_id = str(profile.get("_id") or "")
+    settlements = []
+    for sid in dict.fromkeys(data.settlementIds):
+        if not ObjectId.is_valid(sid):
+            raise HTTPException(status_code=422, detail="Invalid COD settlement selection")
+        s = await cash_settlement_repository.get_by_id(sid)
+        if not s or str(s.get("deliveryPartnerId")) not in {user_id, partner_id}:
+            raise HTTPException(status_code=404, detail="Selected COD settlement was not found")
+        if s.get("deliveryStatus") != "delivered":
+            raise HTTPException(status_code=409, detail="Only delivered COD orders can be handed over")
+        if str(s.get("handoverStatus") or "").lower() in {"requested", "received", "verified"}:
+            raise HTTPException(status_code=409, detail="A handover request already exists for a selected order")
+        settlements.append(s)
+    orders = [await order_repository.get_by_id(str(s.get("orderId"))) for s in settlements]
+    if any(not o for o in orders):
+        raise HTTPException(status_code=404, detail="A selected COD order could not be found")
+    hub_ids = {str(o.get("nearbyFulfillmentLocationId") or o.get("localHubId") or o.get("hubId") or "") for o in orders}
+    hub_ids.discard("")
+    if len(hub_ids) != 1:
+        raise HTTPException(status_code=409, detail="Selected orders must belong to the same assigned Local Hub")
+    available = round(sum(float(s.get("amount") or 0) for s in settlements), 2)
+    if data.amount > available + 0.009:
+        raise HTTPException(status_code=422, detail="Handover amount exceeds selected COD cash")
+    now = datetime.utcnow()
+    request_id = "COD-HO-" + now.strftime("%Y%m%d%H%M%S") + "-" + uuid4().hex[:6].upper()
+    doc = {"requestId": request_id, "deliveryPartnerId": ObjectId(user_id), "assignedLocalHubId": next(iter(hub_ids)),
+           "settlementIds": [s["_id"] for s in settlements], "orderIds": [s["orderId"] for s in settlements],
+           "amount": round(data.amount, 2), "availableSelectedCash": available, "status": "requested",
+           "requestedAt": now, "createdAt": now, "updatedAt": now}
+    await MongoDB.get_collection("local_hub_cod_handovers").insert_one(doc)
+    for s in settlements:
+        await cash_settlement_repository.update({"_id": s["_id"]}, {"handoverStatus": "requested", "handoverRequestId": request_id,
+            "handoverRequestedAt": now, "handoverRequestedBy": user_id, "handoverAmount": round(data.amount, 2), "updatedAt": now})
+    return {"success": True, "data": {"requestId": request_id, "assignedLocalHubId": next(iter(hub_ids), None),
+            "amount": round(data.amount, 2), "status": "requested"},
+            "message": "COD cash handover request submitted to the assigned Local Hub for verification."}
 
 @router.get("/me/cash-wallet")
 async def get_my_cash_wallet(current_user: dict = Depends(get_current_user)):
