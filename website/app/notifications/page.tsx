@@ -205,6 +205,14 @@ export default function NotificationsPage() {
   };
 
   const openDetail = async (notification: NotificationDetail) => {
+    const conversationId = notification?.data?.conversationId;
+    if ((notification?.type === "chat" || conversationId) && conversationId) {
+      setActionMenuId(null);
+      if (!notification.isRead) await markRead(notification.id);
+      router.push(`/messages?conversationId=${encodeURIComponent(String(conversationId))}`);
+      return;
+    }
+
     const normalized = {
       ...notification,
       actionUrl: notification.actionUrl || notification.data?.actionUrl || notification.data?.url,
