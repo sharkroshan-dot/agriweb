@@ -2049,6 +2049,58 @@ async def _cod_eligibility(user_id: str) -> Dict[str, Any]:
         "maxOutstanding": round(max_outstanding, 2),
     }
 
+@router.get("/me/cod-orders")
+async def get_my_cod_orders(
+    limit: int = Query(200, ge=1, le=500),
+    current_user: dict = Depends(get_current_user),
+):
+    """Return assigned COD orders split by verified delivery state."""
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can access COD orders")
+    user_id = str(current_user["_id"])
+    profile = await _get_or_create_partner(user_id)
+    partner_id = str(profile.get("_id") or "")
+    orders_by_id = {}
+    for partner_key in dict.fromkeys((user_id, partner_id)):
+        if not partner_key:
+            continue
+        for order in await order_repository.get_by_delivery_partner(partner_key, limit=limit):
+            if _is_cod_order(order):
+                orders_by_id[str(order["_id"])] = order
+
+    pending, delivered = [], []
+    for order in orders_by_id.values():
+        settlement = await cash_settlement_repository.get_by_order_id(str(order["_id"]))
+        if not settlement:
+            continue
+        status = str(order.get("orderStatus") or order.get("status") or "").lower()
+        is_delivered = status == OrderStatus.DELIVERED.value and str(settlement.get("deliveryStatus") or "") == "delivered"
+        row = {
+            "id": str(order["_id"]),
+            "orderId": str(order["_id"]),
+            "orderNumber": order.get("orderNumber") or str(order["_id"]),
+            "amount": float(settlement.get("amount") or order.get("totalAmount") or 0),
+            "deliveryFee": float(settlement.get("deliveryFee") or 0),
+            "amountToRemit": float(settlement.get("amountToRemit") or 0),
+            "deliveryStatus": "delivered" if is_delivered else "pending_delivery",
+            "deliveredAt": settlement.get("deliveredAt"),
+            "cashCollectedAt": settlement.get("cashCollectedAt"),
+            "settlementStatus": settlement.get("status"),
+            "customerName": order.get("customerName") or order.get("buyerName") or "Customer",
+        }
+        (delivered if is_delivered else pending).append(row)
+    pending.sort(key=lambda row: row.get("orderNumber") or "")
+    delivered.sort(key=lambda row: row.get("deliveredAt") or datetime.min, reverse=True)
+    cash_total = round(sum(row["amount"] for row in delivered), 2)
+    return {"success": True, "data": {
+        "pendingDelivery": pending,
+        "delivered": delivered,
+        "cashCollected": cash_total,
+        "pendingCount": len(pending),
+        "deliveredCount": len(delivered),
+    }}
+
+
 @router.get("/me/cash-wallet")
 async def get_my_cash_wallet(current_user: dict = Depends(get_current_user)):
     """COD cash wallet for the delivery partner.
