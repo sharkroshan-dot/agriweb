@@ -3449,7 +3449,7 @@ async def get_my_farm_trip_settlements(
         # Farm collection trip settlement: base fare covers the first 3 km;
         # the distance rate includes fuel, and collected weight is paid separately.
         included_km = 3.0
-        distance_rate = 20.0
+        distance_rate = 15.0
         weight_rate = 0.50
 
         def collected_weight_kg(value, depth=0):
@@ -3515,7 +3515,7 @@ async def get_my_farm_trip_settlements(
                 "tollParking": 0,
                 "distanceKm": round(measured_distance_km, 2),
                 "totalAmount": earned,
-                "formula": "base fare + (distance beyond 3 km × ₹20/km) + (collected weight × ₹0.50/kg); fuel included; no waiting charge",
+                "formula": "base fare + (distance beyond 3 km × ₹15/km) + (collected weight × ₹0.50/kg); fuel included; no waiting charge",
             }
 
         earned_amount = round(max(0.0, float(earned)), 2) if earned is not None else None
