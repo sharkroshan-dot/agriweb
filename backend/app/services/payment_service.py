@@ -2283,8 +2283,6 @@ class PaymentService:
             return {"error": "Withdrawal request not found"}
         if withdrawal.get("status") != "approved":
             return {"error": "Only an approved withdrawal can be marked paid"}
-        if withdrawal.get("simulated"):
-            return {"error": "Simulated withdrawals cannot be marked paid; verify a real bank transfer first"}
         await withdrawal_repository.update_status(withdrawal_id, "completed", {
             "manualBankReference": reference.strip(),
             "paidAt": datetime.utcnow(),
