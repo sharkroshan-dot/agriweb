@@ -582,3 +582,44 @@ async def respond_to_complaint(
     if not result:
         raise HTTPException(404, "Complaint not found")
     return {"message": "Response submitted", "complaintId": complaint_id}
+
+
+# ---------------------------------------------------------------------------
+# Admin warehouse funding and finance report oversight
+# ---------------------------------------------------------------------------
+class WarehouseFundingRequest(BaseModel):
+    warehouseId: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0)
+    transferReference: str = Field(..., min_length=3, max_length=120)
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+@router.get("/warehouse-finance")
+async def admin_list_warehouse_finance(current_user: dict = Depends(require_role("admin"))):
+    funds = MongoDB.get_collection("warehouse_funding_ledger")
+    reports = MongoDB.get_collection("warehouse_finance_reports")
+    payouts = MongoDB.get_collection("warehouse_partner_payouts")
+    funding_rows = await funds.find({}).sort("createdAt", -1).to_list(length=5000)
+    report_rows = await reports.find({}).sort("submittedAt", -1).to_list(length=5000)
+    payout_rows = await payouts.find({}).sort("createdAt", -1).to_list(length=5000)
+    return {"success": True, "data": {"funding": [{**x, "id": str(x.pop("_id"))} for x in funding_rows], "reports": [{**x, "id": str(x.pop("_id"))} for x in report_rows], "payouts": [{**x, "id": str(x.pop("_id"))} for x in payout_rows]}}
+
+
+@router.post("/warehouse-funding")
+async def admin_fund_warehouse(payload: WarehouseFundingRequest, current_user: dict = Depends(require_role("admin"))):
+    if not ObjectId.is_valid(payload.warehouseId):
+        raise HTTPException(status_code=400, detail="Invalid warehouse ID")
+    warehouse = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(payload.warehouseId), "deletedAt": None})
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    now = datetime.utcnow()
+    row = {"warehouseId": payload.warehouseId, "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "direction": "credit", "amount": round(payload.amount, 2), "transferReference": payload.transferReference.strip(), "notes": payload.notes, "status": "funded", "createdAt": now, "createdBy": str(current_user.get("_id") or "")}
+    result = await MongoDB.get_collection("warehouse_funding_ledger").insert_one(row)
+    row["id"] = str(result.inserted_id)
+    return {"success": True, "data": {"funding": {**row, "createdAt": now.isoformat()}}, "message": "Warehouse funding recorded"}
+
+
+@router.get("/warehouse-finance/reports")
+async def admin_warehouse_finance_reports(current_user: dict = Depends(require_role("admin"))):
+    reports = await MongoDB.get_collection("warehouse_finance_reports").find({}).sort("submittedAt", -1).to_list(length=1000)
+    return {"success": True, "data": {"reports": [{**x, "id": str(x.pop("_id"))} for x in reports]}}
