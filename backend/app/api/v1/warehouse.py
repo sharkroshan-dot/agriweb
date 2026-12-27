@@ -19206,12 +19206,46 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
     if not warehouse:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     if not ObjectId.is_valid(payload.deliveryPartnerId):
-        raise HTTPException(status_code=400, detail="Invalid delivery partner")
-    partner = await MongoDB.get_collection("users").find_one({"_id": ObjectId(payload.deliveryPartnerId), "role": "delivery"})
+        raise HTTPException(status_code=400, detail="Invalid delivery partner profile or user ID")
+
+    # Farm collection settlement rows expose the delivery_profiles._id, while
+    # the users collection stores the authenticated delivery account. Resolve
+    # both supported IDs so a valid assigned profile is not rejected as a
+    # missing user account.
+    supplied_partner_id = str(payload.deliveryPartnerId)
+    partner_profile = await delivery_repository.get_by_id(supplied_partner_id)
+    partner_user_id = str(
+        (partner_profile or {}).get("userId")
+        or (partner_profile or {}).get("user_id")
+        or (partner_profile or {}).get("deliveryPartnerUserId")
+        or supplied_partner_id
+    )
+    partner = None
+    if ObjectId.is_valid(partner_user_id):
+        partner = await MongoDB.get_collection("users").find_one({
+            "_id": ObjectId(partner_user_id),
+            "role": {"$in": ["delivery", "delivery_partner"]},
+        })
+    if not partner and partner_profile:
+        # Legacy profiles can retain a direct user link under older field names.
+        for linked_user_id in (
+            partner_profile.get("accountId"),
+            partner_profile.get("ownerUserId"),
+            partner_profile.get("createdBy"),
+        ):
+            linked_user_id = str(linked_user_id or "")
+            if ObjectId.is_valid(linked_user_id):
+                candidate = await MongoDB.get_collection("users").find_one({
+                    "_id": ObjectId(linked_user_id),
+                    "role": {"$in": ["delivery", "delivery_partner"]},
+                })
+                if candidate:
+                    partner_user_id = linked_user_id
+                    partner = candidate
+                    break
     if not partner:
-        partner = await MongoDB.get_collection("users").find_one({"_id": ObjectId(payload.deliveryPartnerId), "role": "delivery_partner"})
-    if not partner:
-        raise HTTPException(status_code=404, detail="Delivery Partner not found")
+        raise HTTPException(status_code=404, detail="Delivery Partner account could not be resolved from the selected delivery profile. Verify that the delivery profile is linked to an active delivery user account.")
+    resolved_partner_id = str(partner.get("_id"))
     if payload.referenceType == "order" and not ObjectId.is_valid(payload.referenceId):
         raise HTTPException(status_code=400, detail="Invalid order reference")
     if payload.referenceType == "pickup_route" and not ObjectId.is_valid(payload.referenceId):
@@ -19232,8 +19266,11 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
         if route_status not in {"completed", "returned_to_warehouse", "arrived_warehouse", "warehouse_received", "received", "stored"}:
             raise HTTPException(status_code=409, detail="Farm collection trip must be completed and received by the warehouse before payment")
         assigned_partner_id = str(route.get("deliveryPartnerId") or route.get("assignedDeliveryPartnerId") or "")
-        if assigned_partner_id and assigned_partner_id != payload.deliveryPartnerId:
-            raise HTTPException(status_code=409, detail="Selected delivery partner does not match the partner assigned to this trip")
+        if assigned_partner_id and assigned_partner_id not in {supplied_partner_id, resolved_partner_id}:
+            route_partner_profile = await delivery_repository.get_by_id(assigned_partner_id)
+            route_partner_user_id = str((route_partner_profile or {}).get("userId") or (route_partner_profile or {}).get("user_id") or "")
+            if assigned_partner_id != supplied_partner_id and route_partner_user_id != resolved_partner_id:
+                raise HTTPException(status_code=409, detail="Selected delivery partner does not match the partner assigned to this trip")
 
         trip = route.get("tripSettlement") or route.get("settlement") or route.get("payment") or {}
         earned = trip.get("totalAmount")
@@ -19316,7 +19353,7 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
     if payload.amount > available + 0.001:
         raise HTTPException(status_code=400, detail=f"Insufficient warehouse funding. Available: {max(0, available):.2f}. Receive Admin funding before paying partners.")
     now = datetime.utcnow()
-    row = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "deliveryPartnerId": payload.deliveryPartnerId, "deliveryPartnerName": " ".join(x for x in [partner.get("firstName"), partner.get("lastName")] if x) or partner.get("name") or partner.get("email"), "amount": round(payload.amount, 2), "category": payload.category, "referenceType": payload.referenceType, "referenceId": payload.referenceId, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "paymentDate": payload.paymentDate, "recipientUpiId": payload.recipientUpiId if payload.paymentMethod == "upi" else None, "recipientBankAccount": ({"accountHolderName": payload.recipientAccountHolderName.strip(), "bankName": payload.recipientBankName.strip(), "accountNumberLast4": payload.recipientAccountNumber.strip()[-4:], "ifscCode": payload.recipientIfscCode.strip().upper()} if payload.paymentMethod == "bank_transfer" and payload.recipientAccountHolderName and payload.recipientBankName and payload.recipientAccountNumber and payload.recipientIfscCode else None), "notes": payload.notes, "status": "paid", "paidAt": now, "createdAt": now, "createdBy": str(current_user["_id"]), "deletedAt": None}
+    row = {"warehouseId": str(warehouse["_id"]), "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "deliveryPartnerId": resolved_partner_id, "deliveryPartnerProfileId": supplied_partner_id if partner_profile else None, "deliveryPartnerName": " ".join(x for x in [partner.get("firstName"), partner.get("lastName")] if x) or partner.get("name") or partner.get("email"), "amount": round(payload.amount, 2), "category": payload.category, "referenceType": payload.referenceType, "referenceId": payload.referenceId, "paymentMethod": payload.paymentMethod, "paymentReference": payload.paymentReference.strip(), "paymentDate": payload.paymentDate, "recipientUpiId": payload.recipientUpiId if payload.paymentMethod == "upi" else None, "recipientBankAccount": ({"accountHolderName": payload.recipientAccountHolderName.strip(), "bankName": payload.recipientBankName.strip(), "accountNumberLast4": payload.recipientAccountNumber.strip()[-4:], "ifscCode": payload.recipientIfscCode.strip().upper()} if payload.paymentMethod == "bank_transfer" and payload.recipientAccountHolderName and payload.recipientBankName and payload.recipientAccountNumber and payload.recipientIfscCode else None), "notes": payload.notes, "status": "paid", "paidAt": now, "createdAt": now, "createdBy": str(current_user["_id"]), "deletedAt": None}
     result = await payouts.insert_one(row)
     row["id"] = str(result.inserted_id)
     await MongoDB.get_collection("warehouse_finance_reports").insert_one({"warehouseId": str(warehouse["_id"]), "event": "partner_payout_recorded", "payoutId": str(result.inserted_id), "category": payload.category, "amount": round(payload.amount, 2), "createdAt": now, "reportedToAdmin": False})
