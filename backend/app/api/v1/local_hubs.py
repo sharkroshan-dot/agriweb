@@ -373,6 +373,90 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     return {"success": True, "data": {"hub": _safe(hub), "mustChangePassword": bool(current_user.get("mustChangePassword")), "orders": rows, "counts": {"incoming": sum(1 for r in rows if r["status"] in ("dispatched", "in_transit", "arrived_at_destination")), "received": sum(1 for r in rows if r["status"] in ("received", "ready_for_delivery")), "published": sum(1 for r in rows if r["published"])}}}
 
 
+class CODHandoverConfirm(BaseModel):
+    receivedAmount: float = Field(..., gt=0)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+class CODHandoverReject(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+
+@router.get("/hub/me/cod-handover-requests")
+async def list_hub_cod_handovers(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    collection = MongoDB.get_collection("local_hub_cod_handovers")
+    rows = await collection.find({"assignedLocalHubId": {"$in": [hub_id, ObjectId(hub_id)]}}).sort("requestedAt", -1).to_list(length=500)
+    users = MongoDB.get_collection("users")
+    output = []
+    for row in rows:
+        partner_id = str(row.get("deliveryPartnerId") or "")
+        partner = await users.find_one({"_id": ObjectId(partner_id)}) if ObjectId.is_valid(partner_id) else None
+        orders = []
+        for order_id in row.get("orderIds") or []:
+            oid = str(order_id)
+            order = await order_repository.get_by_id(oid) if ObjectId.is_valid(oid) else None
+            if order:
+                orders.append({"orderId": oid, "orderNumber": order.get("orderNumber") or order.get("orderNo") or oid, "customerName": order.get("customerName") or (order.get("deliveryAddress") or {}).get("name"), "amount": 0})
+        settlements = await MongoDB.get_collection("cash_settlements").find({"_id": {"$in": row.get("settlementIds") or []}}).to_list(length=250)
+        by_id = {str(s.get("_id")): s for s in settlements}
+        for item, sid in zip(orders, row.get("settlementIds") or []):
+            item["amount"] = float((by_id.get(str(sid)) or {}).get("amount") or 0)
+        output.append({"id": str(row["_id"]), "requestId": row.get("requestId"), "status": row.get("status"),
+            "amount": float(row.get("amount") or 0), "availableSelectedCash": float(row.get("availableSelectedCash") or 0),
+            "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
+            "confirmedAt": row.get("confirmedAt").isoformat() if isinstance(row.get("confirmedAt"), datetime) else row.get("confirmedAt"),
+            "receiptNumber": row.get("receiptNumber"), "rejectionReason": row.get("rejectionReason"),
+            "deliveryPartner": {"id": partner_id, "name": (partner or {}).get("name") or "Delivery Partner", "phone": (partner or {}).get("phone")},
+            "orders": orders, "notes": row.get("notes")})
+    return {"success": True, "data": {"requests": output,
+        "counts": {"pending": sum(1 for x in output if x["status"] in ("requested", "under_review")),
+                   "received": sum(1 for x in output if x["status"] == "received"),
+                   "rejected": sum(1 for x in output if x["status"] == "rejected")}}}
+
+@router.post("/hub/me/cod-handover-requests/{request_id}/confirm")
+async def confirm_hub_cod_handover(request_id: str, payload: CODHandoverConfirm, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(request_id):
+        raise HTTPException(status_code=400, detail="Invalid handover request ID")
+    collection = MongoDB.get_collection("local_hub_cod_handovers")
+    request = await collection.find_one({"_id": ObjectId(request_id), "assignedLocalHubId": {"$in": [hub_id, ObjectId(hub_id)]}})
+    if not request:
+        raise HTTPException(status_code=404, detail="Handover request not found for this Local Hub")
+    if request.get("status") != "requested":
+        raise HTTPException(status_code=409, detail=f"This request is already {request.get('status')}")
+    requested_amount = round(float(request.get("amount") or 0), 2)
+    if abs(float(payload.receivedAmount) - requested_amount) > 0.009:
+        raise HTTPException(status_code=422, detail="Received amount must match the requested amount. Reject the request and ask the partner to submit the corrected amount.")
+    now = datetime.utcnow()
+    receipt = "HUB-COD-" + now.strftime("%Y%m%d") + "-" + secrets.token_hex(4).upper()
+    result = await collection.update_one({"_id": request["_id"], "status": "requested"}, {"$set": {
+        "status": "received", "receivedAmount": requested_amount, "confirmedAt": now, "confirmedBy": ObjectId(str(current_user["_id"])),
+        "receiptNumber": receipt, "notes": payload.notes, "updatedAt": now}})
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="This handover request has already been processed")
+    settlements = MongoDB.get_collection("cash_settlements")
+    await settlements.update_many({"_id": {"$in": request.get("settlementIds") or []}, "handoverRequestId": request.get("requestId"), "handoverStatus": "requested"}, {"$set": {
+        "handoverStatus": "received", "handedOverAt": now, "handoverConfirmedAt": now, "handoverConfirmedBy": ObjectId(str(current_user["_id"])),
+        "handoverReceiptNumber": receipt, "handoverReceivedAmount": requested_amount, "updatedAt": now}})
+    return {"success": True, "data": {"requestId": request.get("requestId"), "receiptNumber": receipt, "receivedAmount": requested_amount, "status": "received"},
+        "message": "Cash handover confirmed. Receipt generated and partner settlement records updated."}
+
+@router.post("/hub/me/cod-handover-requests/{request_id}/reject")
+async def reject_hub_cod_handover(request_id: str, payload: CODHandoverReject, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(request_id):
+        raise HTTPException(status_code=400, detail="Invalid handover request ID")
+    collection = MongoDB.get_collection("local_hub_cod_handovers")
+    request = await collection.find_one({"_id": ObjectId(request_id), "assignedLocalHubId": {"$in": [hub_id, ObjectId(hub_id)]}, "status": "requested"})
+    if not request:
+        raise HTTPException(status_code=404, detail="Pending handover request not found")
+    now = datetime.utcnow()
+    result = await collection.update_one({"_id": request["_id"], "status": "requested"}, {"$set": {"status": "rejected",
+        "rejectionReason": payload.reason.strip(), "rejectedAt": now, "rejectedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="This handover request has already been processed")
+    await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": request.get("settlementIds") or []}, "handoverRequestId": request.get("requestId"), "handoverStatus": "requested"}, {"$set": {"handoverStatus": "rejected", "handoverRejectedAt": now, "handoverRejectionReason": payload.reason.strip(), "updatedAt": now}})
+    return {"success": True, "data": {"requestId": request.get("requestId"), "status": "rejected", "reason": payload.reason.strip()}, "message": "Handover request rejected with reason recorded."}
+
 @router.post("/hub/me/transfers/{transfer_id}/receive")
 async def receive_hub_transfer(transfer_id: str, current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
