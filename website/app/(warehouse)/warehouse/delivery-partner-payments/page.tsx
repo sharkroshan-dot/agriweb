@@ -16,7 +16,6 @@ export default function DeliveryPartnerPaymentsPage() {
   const [selectedPartnerId, setSelectedPartnerId] = useState("");
   const [search, setSearch] = useState("");
   const [selectedTripId, setSelectedTripId] = useState("");
-  const [paymentScope, setPaymentScope] = useState<"overall" | "trip">("overall");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("bank_transfer");
   const [paymentReference, setPaymentReference] = useState("");
@@ -64,6 +63,7 @@ export default function DeliveryPartnerPaymentsPage() {
   );
   const selectedPartner = partners.find((partner) => partner.id === selectedPartnerId) || null;
   const selectedTrip = selectedPartner?.trips.find((trip: any) => trip.id === selectedTripId) || null;
+  const paymentScope = selectedTrip ? "trip" : "overall";
   const paymentTargetBalance = paymentScope === "trip" ? Number(selectedTrip?.remainingBalance || 0) : Number(selectedPartner?.balance || 0);
   const paymentTargetTrips = paymentScope === "trip" ? (selectedTrip ? [selectedTrip] : []) : (selectedPartner?.trips || []).filter((trip: any) => Number(trip.remainingBalance || 0) > 0).sort((a: any, b: any) => new Date(a.routeDate || 0).getTime() - new Date(b.routeDate || 0).getTime());
   const refresh = () => {
@@ -219,7 +219,7 @@ export default function DeliveryPartnerPaymentsPage() {
             {settlements.isLoading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading partners…</p>
               : settlements.isError ? <p className="py-8 text-center text-sm text-rose-700">Partner balances unavailable.</p>
               : filteredPartners.length ? filteredPartners.map((partner) => (
-                <button key={partner.id} type="button" onClick={() => { setSelectedPartnerId(partner.id); setSelectedTripId(""); setPaymentScope("overall"); setAmount(partner.balance > 0 ? String(partner.balance) : ""); setPaymentReference(""); }} className={"w-full rounded-lg border p-3 text-left transition-colors " + (selectedPartnerId === partner.id ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/50")}>
+                <button key={partner.id} type="button" onClick={() => { setSelectedPartnerId(partner.id); setSelectedTripId(""); setAmount(partner.balance > 0 ? String(partner.balance) : ""); setPaymentReference(""); }} className={"w-full rounded-lg border p-3 text-left transition-colors " + (selectedPartnerId === partner.id ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/50")}>
                   <span className="flex items-start justify-between gap-2">
                     <span className="min-w-0"><span className="block truncate font-semibold">{partner.name}</span><span className="mt-1 block text-xs text-muted-foreground">{partner.trips.length} completed farm trip(s)</span></span>
                     <Badge variant={partner.balance > 0 ? "warning" : "success"}>{money(partner.balance)} due</Badge>
@@ -251,7 +251,7 @@ export default function DeliveryPartnerPaymentsPage() {
                 <table className="w-full min-w-[680px] text-sm">
                   <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Trip ID / Date</th><th className="p-3">Distance / Weight</th><th className="p-3 text-right">Earnings</th><th className="p-3 text-right">Paid</th><th className="p-3 text-right">Balance</th><th className="p-3">Status</th></tr></thead>
                   <tbody>
-                    {selectedPartner.trips.map((trip: any) => <tr key={trip.id} className={"border-t cursor-pointer " + (selectedTripId === trip.id ? "bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/30")} onClick={() => { setSelectedTripId(trip.id); setPaymentScope("trip"); setAmount(trip.remainingBalance > 0 ? String(trip.remainingBalance) : ""); setPaymentReference(""); }}>
+                    {selectedPartner.trips.map((trip: any) => <tr key={trip.id} className={"border-t cursor-pointer " + (selectedTripId === trip.id ? "bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/30")} onClick={() => { setSelectedTripId(trip.id); setAmount(trip.remainingBalance > 0 ? String(trip.remainingBalance) : ""); setPaymentReference(""); }}>
                       <td className="p-3"><button type="button" className="text-left"><strong>{trip.routeNumber || trip.id}</strong><span className="block text-xs text-muted-foreground">{trip.routeDate ? new Date(trip.routeDate).toLocaleDateString("en-IN") : "Date not recorded"}</span></button></td>
                       <td className="p-3 text-xs">{trip.distanceKm != null ? Number(trip.distanceKm).toLocaleString("en-IN") + " km" : "—"}<span className="block text-muted-foreground">{trip.collectedWeightKg != null ? Number(trip.collectedWeightKg).toLocaleString("en-IN") + " kg" : "Weight unavailable"}</span></td>
                       <td className="p-3 text-right font-semibold">{trip.earnedAmount == null ? "—" : money(trip.earnedAmount)}</td>
@@ -267,7 +267,7 @@ export default function DeliveryPartnerPaymentsPage() {
         </Card>
 
         <Card className="min-w-0">
-          <CardHeader><CardTitle>Operations · Pay Delivery Partner</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Operation Panel · {selectedTrip ? "Trip Payment" : "Overall Partner Payment"}</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             {!selectedPartner ? <p className="py-8 text-center text-sm text-muted-foreground">Select a delivery partner to start an overall settlement payment.</p> : <>
               <div className="rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950/20">
@@ -278,10 +278,6 @@ export default function DeliveryPartnerPaymentsPage() {
                   <span>Already paid<strong className="mt-1 block text-emerald-700">{money(selectedPartner.paid)}</strong></span>
                   <span>Balance<strong className="mt-1 block text-amber-700">{money(selectedPartner.balance)}</strong></span>
                 </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 p-1">
-                <Button type="button" size="sm" variant={paymentScope === "overall" ? "default" : "ghost"} onClick={() => { setPaymentScope("overall"); setAmount(selectedPartner.balance > 0 ? String(selectedPartner.balance) : ""); setPaymentReference(""); }}>Overall (Partner)</Button>
-                <Button type="button" size="sm" variant={paymentScope === "trip" ? "default" : "ghost"} onClick={() => { setPaymentScope("trip"); setAmount(selectedTrip?.remainingBalance > 0 ? String(selectedTrip.remainingBalance) : ""); setPaymentReference(""); }}>Per Trip</Button>
               </div>
               {paymentScope === "overall" ? <div className="rounded-md border p-3 text-sm">
                 <p className="font-medium">Overall partner settlement</p>
