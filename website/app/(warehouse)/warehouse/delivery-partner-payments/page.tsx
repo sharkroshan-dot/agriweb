@@ -185,11 +185,25 @@ export default function DeliveryPartnerPaymentsPage() {
                   </div>
                   <div className="mt-2 grid grid-cols-2 gap-2 text-xs"><div><p className="text-muted-foreground">Earned</p><p className="font-semibold">{money(partner.earnings)}</p></div><div><p className="text-muted-foreground">Paid</p><p className="font-semibold text-emerald-700">{money(partner.paid)}</p></div></div>
                   {partner.unknownEarnings > 0 && <p className="mt-2 text-xs text-amber-700">{partner.unknownEarnings} trip earning(s) unavailable</p>}
-                  <div className="mt-3 space-y-1">
-                    {partner.trips.map((trip: any) => <button key={trip.id} type="button" onClick={() => { setSelectedTripId(trip.id); setAmount(trip.remainingBalance > 0 ? String(trip.remainingBalance) : ""); }} className={"w-full rounded-md border px-2 py-2 text-left text-xs " + (selectedTripId === trip.id ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/50")}>
-                      <span className="flex items-center justify-between gap-2"><strong>{trip.routeNumber}</strong><span className="font-semibold">{trip.remainingBalance == null ? "Earning unavailable" : money(trip.remainingBalance)}</span></span>
-                      <span className="text-muted-foreground">{String(trip.paymentStatus).replaceAll("_", " ")}</span>
-                    </button>)}
+                  <div className="mt-3 border-t pt-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold">All completed farm collection trips</p>
+                      <Badge variant="secondary">{partner.trips.length} trips</Badge>
+                    </div>
+                    <div className="space-y-2">
+                      {partner.trips.map((trip: any) => <button key={trip.id} type="button" onClick={() => { setSelectedTripId(trip.id); setAmount(trip.remainingBalance > 0 ? String(trip.remainingBalance) : ""); }} className={"w-full rounded-md border p-2.5 text-left text-xs transition-colors " + (selectedTripId === trip.id ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/50")}>
+                        <span className="flex items-center justify-between gap-2">
+                          <strong className="min-w-0 truncate">{trip.routeNumber || trip.id}</strong>
+                          <Badge variant={trip.paymentStatus === "paid" ? "success" : trip.paymentStatus === "partially_paid" ? "warning" : "secondary"}>{String(trip.paymentStatus || "unpaid").replaceAll("_", " ")}</Badge>
+                        </span>
+                        <span className="mt-1 block text-muted-foreground">{trip.routeDate ? new Date(trip.routeDate).toLocaleDateString("en-IN") : "Date not recorded"} · {trip.distanceKm != null ? Number(trip.distanceKm).toLocaleString("en-IN") + " km" : "Distance unavailable"} · {trip.collectedWeightKg != null ? Number(trip.collectedWeightKg).toLocaleString("en-IN") + " kg" : "Weight unavailable"}</span>
+                        <span className="mt-2 grid grid-cols-3 gap-1 border-t pt-2">
+                          <span><span className="block text-muted-foreground">Earned</span><strong>{trip.earnedAmount == null ? "—" : money(trip.earnedAmount)}</strong></span>
+                          <span><span className="block text-muted-foreground">Paid</span><strong className="text-emerald-700">{money(trip.paidAmount)}</strong></span>
+                          <span><span className="block text-muted-foreground">Balance</span><strong className="text-amber-700">{trip.remainingBalance == null ? "—" : money(trip.remainingBalance)}</strong></span>
+                        </span>
+                      </button>)}
+                    </div>
                   </div>
                 </div>
               )) : <p className="py-8 text-center text-sm text-muted-foreground">No completed farm collection trips found.</p>}
