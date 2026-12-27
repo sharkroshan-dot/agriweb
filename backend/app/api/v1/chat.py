@@ -676,12 +676,33 @@ async def _broadcast(conv_id: str, payload: dict, exclude: Optional[WebSocket] =
         if ws == exclude:
             continue
         try:
+            # Revalidate live membership for every delivery. A socket opened
+            # before an order reassignment must not keep receiving private data.
+            token = ws.query_params.get("token")
+            if not token:
+                dead.append(ws)
+                continue
+            try:
+                from app.api.v1.auth import get_current_user as _resolve_ws_user
+                connected_user = await _resolve_ws_user(token)
+            except HTTPException:
+                dead.append(ws)
+                continue
+            if not await _can_access_conversation(conv_id, str(connected_user["_id"])):
+                dead.append(ws)
+                try:
+                    await ws.close(code=1008, reason="Conversation access revoked")
+                except Exception:
+                    pass
+                continue
             await ws.send_text(json.dumps(payload))
         except Exception:
             dead.append(ws)
     for ws in dead:
-        if conv_id in active_connections:
+        if conv_id in active_connections and ws in active_connections[conv_id]:
             active_connections[conv_id].remove(ws)
+    if conv_id in active_connections and not active_connections[conv_id]:
+        del active_connections[conv_id]
 
 
 def _subject_for(conv: dict) -> str:
@@ -1592,6 +1613,11 @@ async def websocket_endpoint(
         while True:
             data = await websocket.receive_text()
             try:
+                # Membership can change while a socket is open; re-check before
+                # accepting any client event, not only at connection time.
+                if not await _can_access_conversation(conversation_id, user_id):
+                    await websocket.close(code=1008, reason="Conversation access revoked")
+                    break
                 msg = json.loads(data)
                 if msg.get("type") == "typing":
                     await _broadcast(
