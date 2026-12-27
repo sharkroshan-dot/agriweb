@@ -16,6 +16,7 @@ export default function DeliveryPartnerPaymentsPage() {
   const [selectedPartnerId, setSelectedPartnerId] = useState("");
   const [search, setSearch] = useState("");
   const [selectedTripId, setSelectedTripId] = useState("");
+  const [paymentScope, setPaymentScope] = useState<"overall" | "trip">("overall");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("bank_transfer");
   const [paymentReference, setPaymentReference] = useState("");
@@ -63,6 +64,8 @@ export default function DeliveryPartnerPaymentsPage() {
   );
   const selectedPartner = partners.find((partner) => partner.id === selectedPartnerId) || null;
   const selectedTrip = selectedPartner?.trips.find((trip: any) => trip.id === selectedTripId) || null;
+  const paymentTargetBalance = paymentScope === "trip" ? Number(selectedTrip?.remainingBalance || 0) : Number(selectedPartner?.balance || 0);
+  const paymentTargetTrips = paymentScope === "trip" ? (selectedTrip ? [selectedTrip] : []) : (selectedPartner?.trips || []).filter((trip: any) => Number(trip.remainingBalance || 0) > 0).sort((a: any, b: any) => new Date(a.routeDate || 0).getTime() - new Date(b.routeDate || 0).getTime());
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["warehouseFarmCollectionSettlements"] });
     qc.invalidateQueries({ queryKey: ["warehousePartnerFinance"] });
@@ -93,21 +96,40 @@ export default function DeliveryPartnerPaymentsPage() {
   });
 
   const recordPayment = useMutation({
-    mutationFn: () => {
-      if (!selectedTrip) throw new Error("Select a completed farm collection trip");
-      return api.post("/warehouse/me/finance/payouts", {
-        deliveryPartnerId: String(selectedTrip.deliveryPartnerId || ""),
-        amount: Number(amount),
-        category: "farm_collection_trip",
-        referenceType: "pickup_route",
-        referenceId: selectedTrip.id,
-        paymentMethod: method,
-        paymentReference: paymentReference.trim(),
-        notes: notes.trim() || undefined,
-      });
+    mutationFn: async () => {
+      if (!selectedPartner) throw new Error("Select a delivery partner");
+      if (paymentScope === "trip" && !selectedTrip) throw new Error("Select a completed farm collection trip");
+      const requested = Number(amount);
+      if (!(requested > 0) || requested > paymentTargetBalance + 0.001) throw new Error("Enter an amount within the outstanding balance");
+      let remaining = requested;
+      const allocations: Array<{ trip: any; amount: number }> = [];
+      for (const trip of paymentTargetTrips) {
+        const balance = Number(trip.remainingBalance || 0);
+        if (balance <= 0) continue;
+        const part = Math.min(balance, remaining);
+        if (part > 0) allocations.push({ trip, amount: Math.round(part * 100) / 100 });
+        remaining = Math.round((remaining - part) * 100) / 100;
+        if (remaining <= 0.001) break;
+      }
+      if (remaining > 0.001) throw new Error("The selected trips do not have enough payable balance to cover this amount");
+      const results = [];
+      for (const item of allocations) {
+        const result = await api.post("/warehouse/me/finance/payouts", {
+          deliveryPartnerId: String(item.trip.deliveryPartnerId || selectedPartner.id || ""),
+          amount: item.amount,
+          category: "farm_collection_trip",
+          referenceType: "pickup_route",
+          referenceId: item.trip.id,
+          paymentMethod: method,
+          paymentReference: paymentReference.trim(),
+          notes: [notes.trim(), paymentScope === "overall" ? "Overall partner settlement allocation" : "Individual trip settlement"].filter(Boolean).join(" · ") || undefined,
+        });
+        results.push(result);
+      }
+      return { results, count: allocations.length };
     },
-    onSuccess: () => { toast.success("Farm collection payment recorded"); setAmount(""); setPaymentReference(""); setNotes(""); refresh(); },
-    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not record payment"),
+    onSuccess: (result) => { toast.success(paymentScope === "overall" ? "Overall partner payment allocated across " + result.count + " trip(s)" : "Trip payment recorded"); setAmount(""); setPaymentReference(""); setNotes(""); refresh(); },
+    onError: (error: any) => { refresh(); toast.error(error?.response?.data?.detail || error?.message || "Payment could not be completed. Refresh balances before retrying."); },
   });
 
   const loading = settlements.isLoading || finance.isLoading;
@@ -197,7 +219,7 @@ export default function DeliveryPartnerPaymentsPage() {
             {settlements.isLoading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading partners…</p>
               : settlements.isError ? <p className="py-8 text-center text-sm text-rose-700">Partner balances unavailable.</p>
               : filteredPartners.length ? filteredPartners.map((partner) => (
-                <button key={partner.id} type="button" onClick={() => { setSelectedPartnerId(partner.id); setSelectedTripId(""); setAmount(""); setPaymentReference(""); }} className={"w-full rounded-lg border p-3 text-left transition-colors " + (selectedPartnerId === partner.id ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/50")}>
+                <button key={partner.id} type="button" onClick={() => { setSelectedPartnerId(partner.id); setSelectedTripId(""); setPaymentScope("overall"); setAmount(partner.balance > 0 ? String(partner.balance) : ""); setPaymentReference(""); }} className={"w-full rounded-lg border p-3 text-left transition-colors " + (selectedPartnerId === partner.id ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/50")}>
                   <span className="flex items-start justify-between gap-2">
                     <span className="min-w-0"><span className="block truncate font-semibold">{partner.name}</span><span className="mt-1 block text-xs text-muted-foreground">{partner.trips.length} completed farm trip(s)</span></span>
                     <Badge variant={partner.balance > 0 ? "warning" : "success"}>{money(partner.balance)} due</Badge>
@@ -229,7 +251,7 @@ export default function DeliveryPartnerPaymentsPage() {
                 <table className="w-full min-w-[680px] text-sm">
                   <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Trip ID / Date</th><th className="p-3">Distance / Weight</th><th className="p-3 text-right">Earnings</th><th className="p-3 text-right">Paid</th><th className="p-3 text-right">Balance</th><th className="p-3">Status</th></tr></thead>
                   <tbody>
-                    {selectedPartner.trips.map((trip: any) => <tr key={trip.id} className={"border-t cursor-pointer " + (selectedTripId === trip.id ? "bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/30")} onClick={() => { setSelectedTripId(trip.id); setAmount(trip.remainingBalance > 0 ? String(trip.remainingBalance) : ""); setPaymentReference(""); }}>
+                    {selectedPartner.trips.map((trip: any) => <tr key={trip.id} className={"border-t cursor-pointer " + (selectedTripId === trip.id ? "bg-emerald-50 dark:bg-emerald-950/30" : "hover:bg-muted/30")} onClick={() => { setSelectedTripId(trip.id); setPaymentScope("trip"); setAmount(trip.remainingBalance > 0 ? String(trip.remainingBalance) : ""); setPaymentReference(""); }}>
                       <td className="p-3"><button type="button" className="text-left"><strong>{trip.routeNumber || trip.id}</strong><span className="block text-xs text-muted-foreground">{trip.routeDate ? new Date(trip.routeDate).toLocaleDateString("en-IN") : "Date not recorded"}</span></button></td>
                       <td className="p-3 text-xs">{trip.distanceKm != null ? Number(trip.distanceKm).toLocaleString("en-IN") + " km" : "—"}<span className="block text-muted-foreground">{trip.collectedWeightKg != null ? Number(trip.collectedWeightKg).toLocaleString("en-IN") + " kg" : "Weight unavailable"}</span></td>
                       <td className="p-3 text-right font-semibold">{trip.earnedAmount == null ? "—" : money(trip.earnedAmount)}</td>
@@ -245,25 +267,58 @@ export default function DeliveryPartnerPaymentsPage() {
         </Card>
 
         <Card className="min-w-0">
-          <CardHeader><CardTitle>Operations · Partner Payment</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Operations · Pay Delivery Partner</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            {!selectedPartner ? <p className="py-8 text-center text-sm text-muted-foreground">Select a partner to view payment operations.</p> : !selectedTrip ? <div className="space-y-2"><div className="rounded-lg bg-muted/50 p-3"><p className="font-semibold">{selectedPartner.name}</p><p className="text-xs text-muted-foreground">{selectedPartner.trips.length} completed trips · {money(selectedPartner.balance)} total balance</p></div><p className="py-5 text-center text-sm text-muted-foreground">Select a trip in the middle panel to make a payment.</p></div> : <>
+            {!selectedPartner ? <p className="py-8 text-center text-sm text-muted-foreground">Select a delivery partner to start an overall settlement payment.</p> : <>
               <div className="rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950/20">
-                <p className="font-semibold">{selectedPartner.name}</p><p className="text-xs text-muted-foreground">Selected trip: {selectedTrip.routeNumber}</p>
-                <div className="mt-2 grid grid-cols-3 gap-1 text-xs"><span>Earned<strong className="block">{money(selectedTrip.earnedAmount)}</strong></span><span>Paid<strong className="block text-emerald-700">{money(selectedTrip.paidAmount)}</strong></span><span>Balance<strong className="block text-amber-700">{money(selectedTrip.remainingBalance)}</strong></span></div>
+                <p className="font-semibold">{selectedPartner.name}</p>
+                <p className="text-xs text-muted-foreground">{selectedPartner.trips.length} completed Farm Collection trips</p>
+                <div className="mt-3 grid grid-cols-3 gap-1 text-xs">
+                  <span>Total earned<strong className="mt-1 block">{money(selectedPartner.earnings)}</strong></span>
+                  <span>Already paid<strong className="mt-1 block text-emerald-700">{money(selectedPartner.paid)}</strong></span>
+                  <span>Balance<strong className="mt-1 block text-amber-700">{money(selectedPartner.balance)}</strong></span>
+                </div>
               </div>
-              <label className="block text-sm">Payment amount<Input type="number" min="0.01" max={selectedTrip.remainingBalance || 0} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Enter payment amount" /></label>
-              <Button type="button" variant="outline" size="sm" onClick={() => setAmount(selectedTrip.remainingBalance > 0 ? String(selectedTrip.remainingBalance) : "")} disabled={selectedTrip.remainingBalance == null || selectedTrip.remainingBalance <= 0}>Use full trip balance</Button>
-              <label className="block text-sm">Payment mode<select className="mt-1 h-10 w-full rounded-md border bg-background px-3" value={method} onChange={(event) => setMethod(event.target.value)}><option value="cash">Cash payment</option><option value="upi">UPI / online payment</option><option value="bank_transfer">Bank transfer</option></select></label>
-              <label className="block text-sm">{method === "cash" ? "Cash voucher / receipt reference" : "UTR / transaction reference"}<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder={method === "cash" ? "Enter cash receipt number" : "Enter actual transaction UTR"} /></label>
+              <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 p-1">
+                <Button type="button" size="sm" variant={paymentScope === "overall" ? "default" : "ghost"} onClick={() => { setPaymentScope("overall"); setAmount(selectedPartner.balance > 0 ? String(selectedPartner.balance) : ""); setPaymentReference(""); }}>Overall (Partner)</Button>
+                <Button type="button" size="sm" variant={paymentScope === "trip" ? "default" : "ghost"} onClick={() => { setPaymentScope("trip"); setAmount(selectedTrip?.remainingBalance > 0 ? String(selectedTrip.remainingBalance) : ""); setPaymentReference(""); }}>Per Trip</Button>
+              </div>
+              {paymentScope === "overall" ? <div className="rounded-md border p-3 text-sm">
+                <p className="font-medium">Overall partner settlement</p>
+                <p className="mt-1 text-xs text-muted-foreground">Your payment will be allocated to the oldest unpaid completed trips first, then recorded against each trip. No trip selection is required.</p>
+                <p className="mt-2 text-lg font-semibold text-amber-700">{money(selectedPartner.balance)} outstanding</p>
+              </div> : selectedTrip ? <div className="rounded-md border p-3 text-sm">
+                <p className="font-medium">Selected trip: {selectedTrip.routeNumber || selectedTrip.id}</p>
+                <div className="mt-2 grid grid-cols-3 gap-1 text-xs"><span>Earned<strong className="block">{money(selectedTrip.earnedAmount)}</strong></span><span>Paid<strong className="block text-emerald-700">{money(selectedTrip.paidAmount)}</strong></span><span>Balance<strong className="block text-amber-700">{money(selectedTrip.remainingBalance)}</strong></span></div>
+              </div> : <p className="rounded-md border p-3 text-sm text-muted-foreground">Select a trip in the middle panel. The overall payment mode is available without selecting a trip.</p>}
+              <label className="block text-sm">Payment amount<Input type="number" min="0.01" max={paymentTargetBalance} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Enter payment amount" /></label>
+              <Button type="button" size="sm" variant="outline" onClick={() => setAmount(paymentTargetBalance > 0 ? String(paymentTargetBalance) : "")} disabled={paymentTargetBalance <= 0}>Use {paymentScope === "overall" ? "full partner balance" : "full trip balance"}</Button>
+              <label className="block text-sm">Payment method
+                <select className="mt-1 h-10 w-full rounded-md border bg-background px-3" value={method} onChange={(event) => { setMethod(event.target.value); setPaymentReference(""); }}>
+                  <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank transfer</option>
+                </select>
+              </label>
+              {method === "cash" ? <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/60 p-3 dark:bg-amber-950/10">
+                <p className="text-sm font-medium">Cash payment details</p>
+                <label className="block text-sm">Cash receipt / voucher number<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter cash receipt number" /></label>
+                <p className="text-xs text-muted-foreground">Record the receipt after cash has actually been handed to the partner.</p>
+              </div> : method === "upi" ? <div className="space-y-2 rounded-md border border-sky-200 bg-sky-50/60 p-3 dark:bg-sky-950/10">
+                <p className="text-sm font-medium">UPI payment details</p>
+                <label className="block text-sm">UPI transaction ID / UTR<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter successful UPI transaction ID" /></label>
+                <p className="text-xs text-muted-foreground">Complete the UPI transfer using the configured payment service, then enter its successful transaction reference.</p>
+              </div> : <div className="space-y-2 rounded-md border border-violet-200 bg-violet-50/60 p-3 dark:bg-violet-950/10">
+                <p className="text-sm font-medium">Bank transfer details</p>
+                <label className="block text-sm">Bank UTR / transaction reference<Input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Enter successful bank transfer UTR" /></label>
+                <p className="text-xs text-muted-foreground">Complete the NEFT / RTGS / IMPS transfer and enter the bank-confirmed UTR.</p>
+              </div>}
               <label className="block text-sm">Remarks (optional)<Input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Payment remarks" /></label>
-              <Button className="w-full" disabled={recordPayment.isPending || selectedTrip.remainingBalance == null || !(Number(amount) > 0) || Number(amount) > Number(selectedTrip.remainingBalance) + 0.001 || paymentReference.trim().length < 3 || availableFunding + 0.001 < Number(amount) || fundingRequired > 0} onClick={() => recordPayment.mutate()}>
-                {recordPayment.isPending ? "Recording payment…" : method === "cash" ? "Confirm cash payment" : "Confirm online payment"}
+              <Button className="w-full" disabled={recordPayment.isPending || !paymentTargetTrips.length || !(Number(amount) > 0) || Number(amount) > paymentTargetBalance + 0.001 || paymentReference.trim().length < 3 || availableFunding + 0.001 < Number(amount) || fundingRequired > 0 || selectedPartner.unknownEarnings > 0}>
+                {recordPayment.isPending ? "Processing allocation…" : method === "cash" ? "Record cash payment" : method === "upi" ? "Record UPI payment" : "Record bank transfer"}
               </Button>
               {fundingRequired > 0 && <p className="text-xs text-amber-700">Payment is locked until Admin funding is received. Current funding shortfall: {money(fundingRequired)}.</p>}
               {availableFunding + 0.001 < Number(amount) && <p className="text-xs text-amber-700">The payment amount exceeds available warehouse funding.</p>}
-              {selectedTrip.remainingBalance == null && <p className="text-xs text-amber-700">Trip earning is unavailable. Resolve the settlement calculation before payment.</p>}
-              <p className="text-xs text-muted-foreground">Cash and online payments are recorded against this completed Farm Collection trip. Enter the actual receipt or transaction reference.</p>
+              {selectedPartner.unknownEarnings > 0 && <p className="text-xs text-amber-700">{selectedPartner.unknownEarnings} trip earning(s) are unavailable. Resolve them before an overall payment to avoid an incorrect allocation.</p>}
+              <p className="text-xs text-muted-foreground">The page records a payment against the selected trip(s). Enter the actual cash receipt or successful UPI / bank transaction reference. A reference entered here is not itself proof of gateway settlement.</p>
             </>}
           </CardContent>
         </Card>
