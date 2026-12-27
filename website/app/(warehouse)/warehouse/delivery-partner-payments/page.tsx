@@ -230,10 +230,18 @@ export default function DeliveryPartnerPaymentsPage() {
             )}
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-[minmax(180px,0.7fr)_minmax(0,1fr)_auto] sm:items-end">
-            <label className="block text-sm">Funding request amount (₹)<Input type="number" min="1" max={fundingRequired} step="0.01" value={fundingRequestAmount || (fundingRequired > 0 ? String(fundingRequired) : "")} onChange={(event) => setFundingRequestAmount(event.target.value)} placeholder="Enter amount to request" /><span className="text-xs text-muted-foreground">Maximum required: {money(fundingRequired)}</span></label>
-            <label className="block text-sm">Request notes (optional)<Input value={requestNotes} onChange={(event) => setRequestNotes(event.target.value)} placeholder="Settlement period or supporting note" /></label>
-            <Button disabled={submitFunding.isPending || !fundingCanBeRequested} onClick={() => submitFunding.mutate()}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto] sm:items-end">
+            <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">
+              <span>Funding request amount (₹)</span>
+              <Input className="w-full" type="number" min="1" max={fundingRequired} step="0.01" value={fundingRequestAmount || (fundingRequired > 0 ? String(fundingRequired) : "")} onChange={(event) => setFundingRequestAmount(event.target.value)} placeholder="Enter amount to request" />
+              <span className="min-h-4 text-xs font-normal text-muted-foreground">Maximum required: {money(fundingRequired)}</span>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">
+              <span>Request notes (optional)</span>
+              <Input className="w-full" value={requestNotes} onChange={(event) => setRequestNotes(event.target.value)} placeholder="Settlement period or supporting note" />
+              <span className="min-h-4 text-xs font-normal text-transparent" aria-hidden="true">.</span>
+            </label>
+            <Button className="w-full sm:w-auto" disabled={submitFunding.isPending || !fundingCanBeRequested} onClick={() => submitFunding.mutate()}>
               {submitFunding.isPending ? "Sending request…" : "Request " + money(requestedFundingAmount) + " from Admin"}
             </Button>
           </div>
