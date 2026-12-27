@@ -66,10 +66,24 @@ def _order_role_access(order: dict, user: dict) -> bool:
     if role == "delivery":
         return same(order.get("deliveryPartnerId"))
     if role == "warehouse":
-        return any(same(order.get(k)) for k in (
+        if any(same(order.get(k)) for k in (
             "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
             "destinationWarehouseId", "currentWarehouseId", "warehouseManagerId"
-        ))
+        )):
+            return True
+        warehouse_ids = [order.get(k) for k in (
+            "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
+            "destinationWarehouseId", "currentWarehouseId"
+        ) if order.get(k)]
+        try:
+            from app.services.warehouse_service import WarehouseService
+            for warehouse_id in warehouse_ids:
+                warehouse = await WarehouseService.get_warehouse(str(warehouse_id))
+                if warehouse and same(warehouse.get("managerId")):
+                    return True
+        except Exception:
+            pass
+        return False
     if role == "business":
         return same(order.get("businessUserId"))
     return False
@@ -119,6 +133,18 @@ async def _notify_issue_participants(issue: dict, title: str, message: str):
         }
     if not recipients:
         recipients = set(str(x) for x in issue.get("participant_ids", []) if x)
+    try:
+        from app.services.warehouse_service import WarehouseService
+        warehouse_ids = [order.get(k) for k in (
+            "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
+            "destinationWarehouseId", "currentWarehouseId"
+        ) if order and order.get(k)]
+        for warehouse_id in warehouse_ids:
+            warehouse = await WarehouseService.get_warehouse(str(warehouse_id))
+            if warehouse and warehouse.get("managerId"):
+                recipients.add(str(warehouse["managerId"]))
+    except Exception:
+        pass
     for uid in recipients:
         await _notify(uid, title, message, data)
 
