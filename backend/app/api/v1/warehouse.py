@@ -19043,6 +19043,7 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
 
 class WarehouseFinanceReportRequest(BaseModel):
     requestedAmount: float = Field(..., ge=0)
+    category: str = Field("farm_collection_trip", pattern="^(farm_collection_trip|nearby_delivery|all_partner_payouts)$")
     notes: Optional[str] = Field(None, max_length=1000)
 
 
@@ -19061,6 +19062,7 @@ async def submit_warehouse_finance_report(payload: WarehouseFinanceReportRequest
         "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"),
         "summary": summary["data"],
         "requestedAmount": round(calculated_need, 2),
+        "category": payload.category,
         "notes": payload.notes,
         "submittedAt": now,
         "submittedBy": str(current_user["_id"]),
