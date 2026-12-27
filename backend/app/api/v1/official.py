@@ -126,9 +126,8 @@ async def _notify_issue_participants(issue: dict, title: str, message: str):
     if order:
         recipients = {
             str(order.get(k)) for k in (
-                "customerId", "farmerId", "warehouseId", "assignedWarehouseId",
-                "sourceWarehouseId", "destinationWarehouseId", "currentWarehouseId",
-                "warehouseManagerId", "deliveryPartnerId", "businessUserId"
+                "customerId", "farmerId", "deliveryPartnerId", "businessUserId",
+                "warehouseManagerId"
             ) if order.get(k)
         }
     if not recipients:
