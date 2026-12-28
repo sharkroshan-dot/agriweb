@@ -14,9 +14,16 @@ import toast from "react-hot-toast";
 const unwrap = (response: any) => response?.data?.data ?? response?.data ?? response ?? {};
 const inrLabel = (value: any) => String(value ?? "").trim() || "Not provided";
 
-export default function WarehouseDeliveryPartnersPage() {
+export function DeliveryPartnerManagementPage() {
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken;
+  const isLocalHub = (session?.user as any)?.facilityType === "local_hub";
+  const facilityLabel = isLocalHub ? "Local Hub" : "Main Warehouse";
+  const partnerListEndpoint = isLocalHub ? "/hub/me/delivery-partners" : "/warehouse/me/delivery-partners";
+  const partnerCreateEndpoint = "/facility/me/delivery-partners/create";
+  const partnerSearchEndpoint = "/facility/me/delivery-partners/search-existing";
+  const partnerAddEndpoint = "/facility/me/delivery-partners/add-existing";
+  const partnerRemoveEndpoint = isLocalHub ? "/hub/me/delivery-partners/" : "/warehouse/me/delivery-partners/";
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -38,8 +45,8 @@ export default function WarehouseDeliveryPartnersPage() {
   const setPartnerField = (key: string, value: string) => setNewPartner((current: any) => ({ ...current, [key]: value }));
 
   const partnersQuery = useQuery({
-    queryKey: ["warehouseDeliveryPartners"],
-    queryFn: async () => unwrap(await api.get("/warehouse/me/delivery-partners")),
+    queryKey: ["facilityDeliveryPartners", (session?.user as any)?.facilityId, (session?.user as any)?.facilityType],
+    queryFn: async () => unwrap(await api.get(partnerListEndpoint)),
     enabled: Boolean(accessToken),
     refetchInterval: 20000,
     retry: 1,
@@ -59,9 +66,9 @@ export default function WarehouseDeliveryPartnersPage() {
     return matchesSearch && (statusFilter === "all" || partner.status === statusFilter);
   }), [applications, search, statusFilter]);
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["warehouseDeliveryPartners"] });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["facilityDeliveryPartners"] });
   const removeMutation = useMutation({
-    mutationFn: (partnerId: string) => api.delete("/warehouse/me/delivery-partners/" + partnerId),
+    mutationFn: (partnerId: string) => api.delete(partnerRemoveEndpoint + partnerId),
     onSuccess: (response: any) => { toast.success(unwrap(response).message || "Partner removed"); refresh(); },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not remove partner"),
   });
@@ -81,7 +88,7 @@ export default function WarehouseDeliveryPartnersPage() {
 
 
   const createPartnerMutation = useMutation({
-    mutationFn: () => api.post("/warehouse/me/delivery-partners/create", {
+    mutationFn: () => api.post(partnerCreateEndpoint, {
       ...newPartner,
       vehicleYear: newPartner.vehicleYear ? Number(newPartner.vehicleYear) : null,
       capacity: Number(newPartner.capacity),
@@ -97,12 +104,12 @@ export default function WarehouseDeliveryPartnersPage() {
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not create delivery partner"),
   });
   const searchExistingMutation = useMutation({
-    mutationFn: async () => unwrap(await api.get("/warehouse/me/delivery-partners/search-existing", { params: { q: existingQuery.trim() } })),
+    mutationFn: async () => unwrap(await api.get(partnerSearchEndpoint, { params: { q: existingQuery.trim() } })),
     onSuccess: (data: any) => setExistingResults(data.partners || []),
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Partner search failed"),
   });
   const addExistingMutation = useMutation({
-    mutationFn: (identifier: string) => api.post("/warehouse/me/delivery-partners/add-existing", { identifier }),
+    mutationFn: (identifier: string) => api.post(partnerAddEndpoint, { identifier }),
     onSuccess: (response: any) => { toast.success(unwrap(response).message || "Existing partner added"); setExistingResults([]); setExistingQuery(""); refresh(); },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not add existing partner"),
   });
@@ -116,7 +123,7 @@ export default function WarehouseDeliveryPartnersPage() {
           <div className="mt-1 rounded-xl bg-emerald-100 p-2.5 text-emerald-700"><Users className="h-7 w-7"/></div>
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Delivery Partner Management</h1>
-            <p className="mt-1 text-sm text-muted-foreground">Create and manage delivery partners assigned to this Main Warehouse.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Create and manage delivery partners assigned exclusively to this {facilityLabel}.</p>
           </div>
         </div>
         <Button variant="outline" onClick={() => { partnersQuery.refetch(); directoryQuery.refetch(); }} disabled={partnersQuery.isFetching}>
@@ -141,7 +148,7 @@ export default function WarehouseDeliveryPartnersPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="rounded-full bg-emerald-600 p-2 text-white"><Users className="h-5 w-5"/></div>
-              <div><CardTitle className="text-base">Create Delivery Partner Account</CardTitle><CardDescription className="mt-1">Enter partner details. The account is assigned to this warehouse immediately; delivery assignments unlock after mobile verification and KYC.</CardDescription></div>
+              <div><CardTitle className="text-base">Create Delivery Partner Account</CardTitle><CardDescription className="mt-1">Enter partner details. The account is assigned to this {facilityLabel} immediately; delivery assignments unlock after mobile verification and KYC.</CardDescription></div>
             </div>
             <Button type="button" size="sm" variant={onboardingMode==="existing"?"default":"outline"} onClick={()=>setOnboardingMode(onboardingMode==="existing"?"new":"existing")}>
               <Search className="mr-2 h-4 w-4"/>{onboardingMode==="existing"?"Create New Partner":"Add Existing Partner"}
@@ -153,7 +160,7 @@ export default function WarehouseDeliveryPartnersPage() {
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div><p className="font-semibold">Delivery Partner account created and assigned</p>
                 <p className="mt-1">Partner ID: <strong>{createdAccount.partnerCode||"Assigned"}</strong> · Login using the registered mobile number or email address.</p>
-                <p className="mt-1 text-xs">Mobile verification: {createdAccount.otpSent?"OTP sent":"OTP delivery could not be confirmed"} · KYC: Pending · Warehouse membership: Assigned</p>
+                <p className="mt-1 text-xs">Mobile verification: {createdAccount.otpSent?"OTP sent":"OTP delivery could not be confirmed"} · KYC: Pending · {facilityLabel} membership: Assigned</p>
                 <p className="mt-1 text-xs">The password is securely hashed and is not displayed again. Share the initial password securely with the partner.</p>
               </div>
               <Button size="sm" variant="ghost" onClick={()=>setCreatedAccount(null)}>Dismiss</Button>
@@ -199,7 +206,7 @@ export default function WarehouseDeliveryPartnersPage() {
       <Card>
         <CardHeader className="border-b py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><CardTitle className="flex items-center gap-2 text-base"><Users className="h-5 w-5"/>Warehouse Delivery Partners</CardTitle><CardDescription>Manage partner profiles, verification, availability and warehouse membership.</CardDescription></div>
+            <div><CardTitle className="flex items-center gap-2 text-base"><Users className="h-5 w-5"/>{facilityLabel} Delivery Partners</CardTitle><CardDescription>Manage partner profiles, verification, availability and {facilityLabel.toLowerCase()} membership.</CardDescription></div>
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
               <div className="relative w-full sm:w-80"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" placeholder="Search name, Partner ID, phone or vehicle" value={search} onChange={e=>setSearch(e.target.value)}/></div>
               <select aria-label="Filter partners" className="h-10 rounded-md border bg-background px-3 text-sm" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
@@ -223,7 +230,7 @@ export default function WarehouseDeliveryPartnersPage() {
               <td className="p-3"><Badge variant={partner.isAvailable&&partner.isVerified&&partner.status==="approved"?"success":"secondary"}>{partner.isAvailable&&partner.isVerified&&partner.status==="approved"?"Available":"Unavailable"}</Badge></td>
               <td className="p-3"><div className="flex flex-wrap gap-2">
                 {partner.status==="approved"&&<Button size="sm" variant="outline" onClick={()=>{setTransferPartner(partner);setTargetFacility("");setTargetType("local_hub");}}><ArrowRightLeft className="mr-1 h-4 w-4"/>Transfer</Button>}
-                {["pending","approved","rejected"].includes(partner.status)&&<Button size="sm" variant="outline" className="text-rose-700 hover:text-rose-800" disabled={removeMutation.isPending} onClick={()=>{const warning=partner.status==="approved"?"Remove this partner from your warehouse? Active deliveries must be completed or reassigned first. Their AgriConnect login and history will remain.":"Remove this partner membership? Their AgriConnect login and history will remain.";if(window.confirm(warning))removeMutation.mutate(partner.deliveryPartnerId);}}><UserX className="mr-1 h-4 w-4"/>Remove</Button>}
+                {["pending","approved","rejected"].includes(partner.status)&&<Button size="sm" variant="outline" className="text-rose-700 hover:text-rose-800" disabled={removeMutation.isPending} onClick={()=>{const warning=partner.status==="approved"?"Remove this partner from your {facilityLabel}? Active deliveries must be completed or reassigned first. Their AgriConnect login and history will remain.":"Remove this partner membership? Their AgriConnect login and history will remain.";if(window.confirm(warning))removeMutation.mutate(partner.deliveryPartnerId);}}><UserX className="mr-1 h-4 w-4"/>Remove</Button>}
                 {partner.status==="revoked"&&<Badge variant="secondary">Removed</Badge>}
               </div></td>
             </tr>)}</tbody>
@@ -246,3 +253,6 @@ export default function WarehouseDeliveryPartnersPage() {
     </div>
   );
 }
+
+
+export default function WarehouseDeliveryPartnersPage() { return <DeliveryPartnerManagementPage />; }
