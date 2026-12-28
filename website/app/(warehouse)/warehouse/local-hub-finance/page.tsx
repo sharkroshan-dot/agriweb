@@ -89,7 +89,7 @@ export default function LocalHubFinancePage() {
         ["Funding Requests", requests.length],
         ["Awaiting Review", pending.length],
         ["Total Requested", money(requestedTotal)],
-        ["Approved / Allocated", money(approvedTotal)],
+        ["Approved / Allocated", money(data.allocatedAmount || approvedTotal)],
         ["Partner Payments Used", money(data.paidAmount || 0)],
       ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-xl font-bold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
