@@ -467,6 +467,11 @@ export default function FulfillmentDispatchPage() {
   // Keep selected order records even when route/search filters or polling change the visible rows.
   const [selectedOrderSnapshots, setSelectedOrderSnapshots] = useState<Record<string, any>>({});
   const [workflowFrame, setWorkflowFrame] = useState<{ href: string; title: string } | null>(null);
+  const [nearbyAssignmentOpen, setNearbyAssignmentOpen] = useState(false);
+  const [nearbyAssignmentRows, setNearbyAssignmentRows] = useState<any[]>([]);
+  const [nearbyPartnerByOrderId, setNearbyPartnerByOrderId] = useState<Record<string, string>>({});
+  const [nearbyAssignmentBusy, setNearbyAssignmentBusy] = useState(false);
+  const [nearbyAssignmentError, setNearbyAssignmentError] = useState("");
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   // Freeze the exact eligible selection when the assignment dialog opens.
   // Query polling can refresh the source rows while the dialog is open; the
@@ -502,6 +507,17 @@ export default function FulfillmentDispatchPage() {
     staleTime: 30000,
   });
   const transferPartners = transferPartnersQuery.data?.data?.data || transferPartnersQuery.data?.data || [];
+  const nearbyPartnersQuery = useQuery({
+    queryKey: ["warehouseFinalDeliveryPartners"],
+    queryFn: () => api.get("/warehouse/me/delivery-partners"),
+    enabled: nearbyAssignmentOpen,
+    staleTime: 15000,
+  });
+  const nearbyPartnerPayload = nearbyPartnersQuery.data?.data?.data || nearbyPartnersQuery.data?.data || {};
+  const nearbyPartners = (nearbyPartnerPayload.members || []).filter((partner: any) =>
+    partner.status === "approved" && partner.isVerified && partner.isAvailable
+  );
+
   const farmerQuery = useQuery({
     queryKey: ["unifiedFarmerFulfillmentTransfers"],
     queryFn: () => api.get("/warehouse/me/farmer-fulfillment-transfers"),
@@ -786,6 +802,19 @@ export default function FulfillmentDispatchPage() {
   };
   const processSelectedOrders = () => {
     if (!canProcessSelection || !selectedRouteKey || !selectedRouteConfig) return;
+    if (selectedRouteKey === "nearby") {
+      const invalid = selectedRows.find((row: any) => !/^[a-f0-9]{24}$/i.test(String(row.orderId || "")));
+      if (invalid) {
+        setNearbyAssignmentError("One or more selected orders is missing its customer order database ID. Refresh and select the orders again.");
+        setNearbyAssignmentRows([]);
+      } else {
+        setNearbyAssignmentError("");
+        setNearbyPartnerByOrderId({});
+        setNearbyAssignmentRows(selectedRows);
+      }
+      setNearbyAssignmentOpen(true);
+      return;
+    }
     if (selectedRouteKey === "same_district") {
       void openSameDistrictTransfer(selectedRows);
       return;
@@ -860,6 +889,49 @@ export default function FulfillmentDispatchPage() {
   };
   const refresh = async () => {
     await Promise.all([farmerQuery.refetch(), outgoingQuery.refetch(), consolidationQuery.refetch()]);
+  };
+  const confirmNearbyAssignments = async () => {
+    if (!nearbyAssignmentRows.length) return;
+    const missing = nearbyAssignmentRows.find((row: any) => !nearbyPartnerByOrderId[String(row.orderId)]);
+    if (missing) {
+      setNearbyAssignmentError("Choose an approved delivery partner for every selected order.");
+      return;
+    }
+    setNearbyAssignmentBusy(true);
+    setNearbyAssignmentError("");
+    let assignedCount = 0;
+    try {
+      for (const row of nearbyAssignmentRows) {
+        const orderId = String(row.orderId);
+        const partnerId = String(nearbyPartnerByOrderId[orderId]);
+        await api.put(
+          "/warehouse/me/farmer-fulfillment/" + encodeURIComponent(orderId) +
+          "/assign-nearby-delivery-partner?deliveryPartnerId=" + encodeURIComponent(partnerId),
+          {}
+        );
+        assignedCount += 1;
+      }
+      await refresh();
+      setNearbyAssignmentOpen(false);
+      setNearbyAssignmentRows([]);
+      setNearbyPartnerByOrderId({});
+      setSelectedIds([]);
+      setSelectedOrderSnapshots({});
+      setInspectedOrder(null);
+      setNearbyAssignmentError("");
+      // Keep the completed operation visible in the dashboard status after refresh.
+      setWorkflowFrame(null);
+      if (assignedCount) window.setTimeout(() => toast.success(assignedCount + " Nearby order(s) assigned to warehouse-owned delivery partners."), 0);
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail;
+      const message = typeof detail === "string" ? detail : detail?.message || error?.response?.data?.message || error?.message || "Unable to assign the Nearby delivery partner.";
+      setNearbyAssignmentError(assignedCount
+        ? assignedCount + " order(s) were assigned; the next assignment failed: " + message + " Refresh before retrying."
+        : message);
+      await refresh();
+    } finally {
+      setNearbyAssignmentBusy(false);
+    }
   };
   // Partner options are loaded after automatic Local Hub resolution.
   // The same approved source-warehouse team serves Farmer and Warehouse orders.
@@ -1393,6 +1465,52 @@ export default function FulfillmentDispatchPage() {
               ) : null}
             </CardContent>
           </Card>
+        </div>
+      )}
+      {nearbyAssignmentOpen && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-[2px] sm:p-6" role="dialog" aria-modal="true" aria-labelledby="nearby-assignment-title">
+          <div className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-emerald-300 bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-emerald-100 bg-gradient-to-r from-emerald-50 via-white to-sky-50 px-5 py-4">
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl bg-emerald-700 p-3 text-white"><Truck className="h-6 w-6"/></div>
+                <div><h2 id="nearby-assignment-title" className="text-xl font-bold text-slate-950">Nearby Direct Delivery</h2><p className="mt-1 text-sm text-slate-600">Assign each fully received order to a verified delivery partner owned by this warehouse.</p></div>
+              </div>
+              <Button size="sm" variant="outline" disabled={nearbyAssignmentBusy} onClick={() => { setNearbyAssignmentOpen(false); setNearbyAssignmentRows([]); setNearbyPartnerByOrderId({}); setNearbyAssignmentError(""); }}>Close</Button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+              <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">Nearby eligibility is validated by the backend using the current warehouse-to-customer road/distance classification. Only approved partners belonging to this warehouse are listed here. Orders must pass source-specific receipt, packing and quality checks.</div>
+              {nearbyPartnersQuery.isLoading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading approved warehouse delivery partners…</p>
+                : nearbyPartnersQuery.isError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">Could not load warehouse delivery partners. Refresh the partner list and try again.</p>
+                : nearbyPartners.length === 0 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">No verified and available final-delivery partners are approved for this warehouse. Open Delivery Partner Management and approve an eligible partner first.</div>
+                : null}
+              <div className="space-y-3">
+                {nearbyAssignmentRows.map((row: any) => {
+                  const key = String(row.orderId);
+                  const selectedPartner = nearbyPartners.find((partner: any) => String(partner.deliveryPartnerId) === String(nearbyPartnerByOrderId[key]));
+                  return <section key={key} className="rounded-xl border border-slate-200 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer order</p><p className="mt-1 font-semibold text-slate-950">{row.orderNumber || key}</p><p className="mt-1 text-sm text-slate-600">{row.customerName || "Customer"} · {row.itemSummary || "Order items"} · {row.quantitySummary || "Quantity unavailable"}</p></div><Badge variant="success">Nearby · {stageMeta[row.stage as Stage]?.label || "Ready to route"}</Badge></div>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(180px,.8fr)] sm:items-end">
+                      <label className="block text-xs font-semibold text-slate-700">Warehouse-owned delivery partner
+                        <select className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium" value={nearbyPartnerByOrderId[key] || ""} onChange={(event) => setNearbyPartnerByOrderId((current) => ({ ...current, [key]: event.target.value }))} disabled={nearbyPartnersQuery.isLoading || !nearbyPartners.length || nearbyAssignmentBusy}>
+                          <option value="">Select an approved partner</option>
+                          {nearbyPartners.map((partner: any) => <option key={partner.deliveryPartnerId} value={String(partner.deliveryPartnerId)}>{partner.name} · {partner.vehicleType || "Vehicle not specified"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}
+                        </select>
+                      </label>
+                      <div className="rounded-lg border bg-slate-50 p-3 text-xs">
+                        <p className="font-semibold text-slate-700">Selected vehicle</p><p className="mt-1 text-sm font-semibold text-slate-950">{selectedPartner ? [selectedPartner.vehicleNumber, selectedPartner.vehicleType].filter(Boolean).join(" · ") : "Choose a partner"}</p>
+                        <p className="mt-1 text-slate-500">{selectedPartner ? Number(selectedPartner.capacity || 0).toLocaleString("en-IN") + " kg registered capacity" : "Capacity and availability are revalidated by the backend."}</p>
+                      </div>
+                    </div>
+                  </section>;
+                })}
+              </div>
+              {nearbyAssignmentError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{nearbyAssignmentError}</p>}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-4">
+              <p className="text-xs text-slate-600">{nearbyAssignmentRows.length} order(s) · {nearbyAssignmentRows.filter((row: any) => nearbyPartnerByOrderId[String(row.orderId)]).length} partner(s) selected</p>
+              <div className="flex gap-2"><Button variant="outline" disabled={nearbyAssignmentBusy} onClick={() => setNearbyAssignmentOpen(false)}>Cancel</Button><Button disabled={nearbyAssignmentBusy || nearbyPartnersQuery.isLoading || !nearbyPartners.length || nearbyAssignmentRows.some((row: any) => !nearbyPartnerByOrderId[String(row.orderId)])} className="bg-emerald-700 hover:bg-emerald-800" onClick={() => void confirmNearbyAssignments()}>{nearbyAssignmentBusy ? "Assigning…" : "Confirm Nearby Partner Assignment"}<ArrowRight className="ml-2 h-4 w-4"/></Button></div>
+            </div>
+          </div>
         </div>
       )}
       {transferDialogOpen && (
