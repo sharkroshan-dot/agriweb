@@ -57,6 +57,8 @@ export default function LocalHubManagementPage() {
   const [receiptItems, setReceiptItems] = useState<any[]>([]);
   const [receiptQualityApproved, setReceiptQualityApproved] = useState(false);
   const [receiptNotes, setReceiptNotes] = useState("");
+  const [incomingSearch, setIncomingSearch] = useState("");
+  const [incomingTab, setIncomingTab] = useState("pending");
   const [settlementDate, setSettlementDate] = useState(new Date().toISOString().slice(0, 10));
   const [dailyTargetDraft, setDailyTargetDraft] = useState("10");
   const [settlementPaymentMethod, setSettlementPaymentMethod] = useState<Record<string, string>>({});
