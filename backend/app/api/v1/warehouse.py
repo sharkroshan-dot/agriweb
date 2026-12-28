@@ -162,6 +162,55 @@ def _is_explicit_warehouse_fulfillment(value: Any) -> bool:
     }
 
 
+def _incoming_indicates_warehouse_fulfillment(
+    order: Optional[Dict[str, Any]],
+    collection_job: Optional[Dict[str, Any]],
+) -> bool:
+    """Identify incoming rows that belong to warehouse-owned fulfilment.
+
+    Prefer explicit fulfilment metadata from either linked record. Farmer and
+    event transfer markers are deliberately excluded because those shipments
+    are already packed upstream and follow a different receiving workflow.
+    """
+    records = [record for record in (order, collection_job) if isinstance(record, dict)]
+    if not records:
+        return False
+
+    farmer_markers = {
+        "farmer", "farm_direct", "farmer_fulfillment",
+        "farmer_fulfillment_transfer", "farmer_to_warehouse",
+        "event_fulfillment_transfer",
+    }
+    marker_fields = (
+        "fulfillmentMethod", "fulfillment_method",
+        "fulfillmentType", "fulfillment_type",
+        "fulfillmentMode", "fulfillment_mode",
+        "shipmentType", "shipment_type",
+        "sourceMode", "source_mode",
+    )
+    normalized_values = {
+        str(record.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for record in records
+        for field in marker_fields
+        if record.get(field) is not None
+    }
+    if normalized_values.intersection(farmer_markers):
+        return False
+
+    if any(
+        _is_explicit_warehouse_fulfillment(record.get(field))
+        for record in records
+        for field in marker_fields
+    ):
+        return True
+
+    return any(
+        record.get("packingRequired") is True
+        or record.get("packing_required") is True
+        for record in records
+    )
+
+
 def _is_farmer_fulfillment_transfer_order(order: Dict[str, Any]) -> bool:
     """Recognize Farmer Fulfillment across current and legacy field variants."""
     fulfillment_method = str(
