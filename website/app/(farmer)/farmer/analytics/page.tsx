@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -153,7 +154,7 @@ export default function FarmerAnalyticsPage() {
         <Card className="rounded-2xl border-dashed border-emerald-200 bg-emerald-50/40 shadow-none">
           <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
             <div><p className="font-semibold text-slate-900">Your analytics journey starts with your first order</p><p className="mt-1 text-sm text-slate-600">Add products, keep stock updated and share your listings. Sales, customer trends and forecasts will appear here as data becomes available.</p></div>
-            <a href="/farmer/products" className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Manage products</a>
+            <Link href="/farmer/products" className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Manage products</Link>
           </CardContent>
         </Card>
       )}
