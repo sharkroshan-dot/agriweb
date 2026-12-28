@@ -1486,13 +1486,40 @@ async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequ
     now = datetime.utcnow()
     settlement_id = f"{hub_id}:{partner_id}:{work_date}"
     collection = MongoDB.get_collection("local_hub_daily_settlements")
+    allocations = MongoDB.get_collection("local_hub_fund_allocations")
+
+    # Atomically reserve this partner's one-day allocation before recording payment.
+    # This prevents concurrent requests from consuming the same allocation twice.
+    claimed = await allocations.update_one(
+        {"_id": allocation["_id"], "hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id),
+         "workDate": work_date, "status": "available", "usedAmount": {"$lt": 1000}},
+        {"$set": {"usedAmount": 1000, "status": "consumed", "paidAt": now, "settlementId": settlement_id}},
+    )
+    if not claimed.modified_count:
+        raise HTTPException(status_code=409, detail="This partner allocation has already been used. Refresh the settlement list.")
+
     try:
-        await collection.insert_one({"_id": settlement_id, "hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date, "amount": 1000, "status": "paid", "paymentMethod": payload.paymentMethod, "reference": payload.reference, "notes": payload.notes, "paidAt": now, "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now})
+        await collection.insert_one({
+            "_id": settlement_id, "hubId": ObjectId(hub_id), "parentWarehouseId": allocation["parentWarehouseId"],
+            "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date, "amount": 1000,
+            "status": "paid", "paymentMethod": payload.paymentMethod, "reference": payload.reference,
+            "notes": payload.notes, "fundAllocationId": allocation["_id"], "paidAt": now,
+            "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+        })
     except Exception:
+        # Release the allocation only when this request did not create the unique settlement.
+        await allocations.update_one(
+            {"_id": allocation["_id"], "settlementId": settlement_id, "status": "consumed"},
+            {"$set": {"usedAmount": 0, "status": "available"}, "$unset": {"paidAt": "", "settlementId": ""}},
+        )
         raise HTTPException(status_code=409, detail="A settlement already exists for this partner and date")
-    await MongoDB.get_collection("local_hub_daily_settlements").update_one({"_id": settlement_id}, {"$set": {"fundAllocationId": allocation["_id"], "parentWarehouseId": allocation["parentWarehouseId"]}})
-    await MongoDB.get_collection("local_hub_fund_allocations").update_one({"_id": allocation["_id"], "usedAmount": {"$lt": 1000}}, {"$set": {"usedAmount": 1000, "status": "consumed", "paidAt": now, "settlementId": settlement_id}})
-    await MongoDB.get_collection("local_hub_financial_ledger").insert_one({"parentWarehouseId": allocation["parentWarehouseId"], "hubId": ObjectId(hub_id), "type": "partner_payment", "amount": -1000, "workDate": work_date, "deliveryPartnerId": ObjectId(partner_id), "allocationId": allocation["_id"], "settlementId": settlement_id, "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now})
+
+    await MongoDB.get_collection("local_hub_financial_ledger").insert_one({
+        "parentWarehouseId": allocation["parentWarehouseId"], "hubId": ObjectId(hub_id),
+        "type": "partner_payment", "amount": -1000, "workDate": work_date,
+        "deliveryPartnerId": ObjectId(partner_id), "allocationId": allocation["_id"],
+        "settlementId": settlement_id, "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+    })
     return {"success": True, "data": {"settlementId": settlement_id, "amount": 1000, "status": "paid", "paidAt": now.isoformat()}, "message": "Daily delivery payment recorded"}
 
 
