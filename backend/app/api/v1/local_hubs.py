@@ -346,6 +346,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "capacity": float(payload.capacity), "isVerified": False, "updatedAt": now,
         }})
         partner_id = str(profile["_id"])
+        display_id = await delivery_repository.ensure_display_id(partner_id)
         membership = await MongoDB.get_collection("facility_delivery_partners").insert_one({
             "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
             "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(user_id),
@@ -354,7 +355,6 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "fuelType": payload.fuelType, "status": "pending", "createdAt": now,
             "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
         })
-        display_id = await delivery_repository.ensure_display_id(partner_id)
     except Exception as exc:
         if user and user.get("_id"):
             await user_repository.delete_user(str(user["_id"]))
