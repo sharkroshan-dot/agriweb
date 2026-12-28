@@ -1296,6 +1296,7 @@ async def get_hub_fund_requests(current_user: dict = Depends(get_current_user)):
             "id": str(row.get("_id")), "workDate": row.get("workDate"),
             "partnerIds": [str(value) for value in row.get("partnerIds", [])],
             "approvedPartnerIds": [str(value) for value in row.get("approvedPartnerIds", [])],
+            "partnerDetails": [{**item, "deliveryPartnerId": str(item.get("deliveryPartnerId") or "")} for item in row.get("partnerDetails", [])],
             "requestedAmount": float(row.get("requestedAmount") or 0), "approvedAmount": float(row.get("approvedAmount") or 0),
             "status": row.get("status"), "notes": row.get("notes") or "", "decisionNotes": row.get("decisionNotes") or "",
             "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
@@ -1318,6 +1319,8 @@ async def get_warehouse_local_hub_finance(current_user: dict = Depends(get_curre
     hubs = await MongoDB.get_collection("warehouses").find({"parentWarehouseId": parent_id, "facilityType": "local_hub", "deletedAt": None}).sort("name", 1).to_list(length=500)
     requests = await MongoDB.get_collection("local_hub_fund_requests").find({"parentWarehouseId": parent_id}).sort("requestedAt", -1).to_list(length=1000)
     allocations = await MongoDB.get_collection("local_hub_fund_allocations").find({"parentWarehouseId": parent_id}).to_list(length=5000)
+    payments = await MongoDB.get_collection("local_hub_daily_settlements").find({"parentWarehouseId": parent_id, "status": "paid"}).sort("paidAt", -1).to_list(length=5000)
+    ledger = await MongoDB.get_collection("local_hub_financial_ledger").find({"parentWarehouseId": parent_id}).sort("createdAt", -1).to_list(length=5000)
     hub_map = {str(row["_id"]): row for row in hubs}
     request_rows = []
     for row in requests:
@@ -1334,10 +1337,48 @@ async def get_warehouse_local_hub_finance(current_user: dict = Depends(get_curre
         })
     allocated = sum(float(row.get("amount") or 0) for row in allocations)
     used = sum(float(row.get("usedAmount") or 0) for row in allocations)
+    hub_finance = []
+    for hub in hubs:
+        hub_id = hub["_id"]
+        hub_requests = [row for row in requests if row.get("hubId") == hub_id]
+        hub_allocations = [row for row in allocations if row.get("hubId") == hub_id]
+        hub_payments = [row for row in payments if row.get("hubId") == hub_id]
+        hub_finance.append({
+            "id": str(hub_id), "name": hub.get("name") or "Local Hub",
+            "district": hub.get("district") or "", "managerName": hub.get("managerName") or "",
+            "requestedAmount": sum(float(row.get("requestedAmount") or 0) for row in hub_requests),
+            "approvedAmount": sum(float(row.get("amount") or 0) for row in hub_allocations),
+            "allocatedAmount": sum(float(row.get("amount") or 0) for row in hub_allocations),
+            "paidAmount": sum(float(row.get("amount") or 0) for row in hub_payments),
+            "availableAmount": sum(max(0, float(row.get("amount") or 0)-float(row.get("usedAmount") or 0)) for row in hub_allocations),
+            "pendingAmount": sum(float(row.get("requestedAmount") or 0) for row in hub_requests if row.get("status") in ("submitted", "under_review")),
+            "requestCount": len(hub_requests),
+        })
+    payment_rows = []
+    for row in payments:
+        hub = hub_map.get(str(row.get("hubId")), {})
+        partner_id = str(row.get("deliveryPartnerId") or "")
+        profile = await delivery_repository.get_by_id(partner_id) if ObjectId.is_valid(partner_id) else None
+        paid_at = row.get("paidAt")
+        payment_rows.append({
+            "settlementId": str(row.get("_id") or ""), "hubId": str(row.get("hubId") or ""),
+            "hubName": hub.get("name") or "Local Hub", "deliveryPartnerId": partner_id,
+            "partnerCode": await delivery_repository.ensure_display_id(partner_id) if ObjectId.is_valid(partner_id) else "",
+            "partnerName": (profile or {}).get("name") or "Delivery Partner",
+            "workDate": row.get("workDate"), "amount": float(row.get("amount") or 0),
+            "paymentMethod": row.get("paymentMethod") or "", "reference": row.get("reference") or "",
+            "notes": row.get("notes") or "", "paidAt": paid_at.isoformat() if isinstance(paid_at, datetime) else paid_at,
+        })
+    ledger_rows = [{
+        "id": str(row.get("_id") or ""), "hubId": str(row.get("hubId") or ""),
+        "type": row.get("type") or "", "amount": float(row.get("amount") or 0),
+        "workDate": row.get("workDate") or "", "createdAt": row.get("createdAt").isoformat() if isinstance(row.get("createdAt"), datetime) else row.get("createdAt"),
+    } for row in ledger]
     return {"success": True, "data": {
         "warehouse": {"id": str(parent_id), "name": parent.get("name") or parent.get("warehouseName") or "Main Warehouse"},
         "hubs": [{"id": str(row["_id"]), "name": row.get("name") or "Local Hub", "district": row.get("district") or ""} for row in hubs],
-        "requests": request_rows, "allocatedAmount": allocated, "paidAmount": used, "availableAllocatedAmount": max(0, allocated-used),
+        "hubFinance": hub_finance, "requests": request_rows, "payments": payment_rows, "ledger": ledger_rows,
+        "allocatedAmount": allocated, "paidAmount": used, "availableAllocatedAmount": max(0, allocated-used),
     }}
 
 
