@@ -46,7 +46,7 @@ class LocalHubCreate(BaseModel):
     managerName: str = Field(..., min_length=2, max_length=120)
     username: str = Field(..., min_length=3, max_length=60, pattern=r"^[a-zA-Z0-9_.-]+$")
     email: EmailStr
-    serviceAreas: List[str] = Field(default_factory=list, max_items=200)
+    serviceAreas: List[str] = Field(default_factory=list, max_length=200)
     pickupRadiusKm: float = Field(default=15, ge=1, le=100)
 
 
@@ -87,7 +87,7 @@ class WarehouseExistingPartnerAdd(BaseModel):
     identifier: str = Field(..., min_length=3, max_length=160)
 
 class LocalHubCoverageUpdate(BaseModel):
-    serviceAreas: List[str] = Field(default_factory=list, max_items=200)
+    serviceAreas: List[str] = Field(default_factory=list, max_length=200)
     pickupRadiusKm: float = Field(default=15, ge=1, le=100)
 
 
@@ -1202,7 +1202,7 @@ class HubDailyPaymentRequest(BaseModel):
 
 
 @router.post("/hub/me/daily-settlements/{partner_id}/pay")
-async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, regex=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
+async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
     work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     if not ObjectId.is_valid(partner_id):
@@ -1238,7 +1238,7 @@ class HubReceiptLine(BaseModel):
 
 
 class HubReceiptRequest(BaseModel):
-    items: List[HubReceiptLine] = Field(..., min_items=1, max_items=200)
+    items: List[HubReceiptLine] = Field(..., min_length=1, max_length=200)
     qualityApproved: bool = False
     notes: Optional[str] = Field(default=None, max_length=1000)
 
