@@ -230,6 +230,28 @@ async def delivery_apply_for_facility(payload: dict, current_user: dict = Depend
     return {"success": True, "data": {"applicationId": str(result.inserted_id), "status": "pending"}, "message": "Facility delivery partner application submitted"}
 
 
+@router.get("/facility/me/delivery-partner-directory")
+async def facility_delivery_partner_directory(current_user: dict = Depends(get_current_user)):
+    source_id, source_type, _ = await _facility_manager_context(current_user)
+    facilities = await MongoDB.get_collection("warehouses").find({"deletedAt": None}).sort("name", 1).to_list(length=1000)
+    output = []
+    for facility in facilities:
+        facility_type = "local_hub" if facility.get("facilityType") == "local_hub" else "warehouse"
+        facility_id = str(facility.get("_id") or "")
+        if facility_id == source_id and facility_type == source_type:
+            continue
+        if facility.get("isActive") is False or str(facility.get("status") or "active").lower() not in ("active", "approved"):
+            continue
+        output.append({
+            "id": facility_id,
+            "facilityType": facility_type,
+            "name": facility.get("name") or facility.get("warehouseName") or ("Local Hub" if facility_type == "local_hub" else "Warehouse"),
+            "district": facility.get("district") or ((facility.get("address") or {}).get("district") if isinstance(facility.get("address"), dict) else "") or "",
+            "address": facility.get("address") or {},
+        })
+    return {"success": True, "data": {"facilities": output}}
+
+
 @router.get("/warehouse/me/delivery-partners")
 async def list_warehouse_delivery_partners(current_user: dict = Depends(get_current_user)):
     facility_id, facility_type, facility = await _facility_manager_context(current_user)
