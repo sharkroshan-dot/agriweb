@@ -101,9 +101,14 @@ export default function DeliverySettlementPage() {
   const eligibleHandoverOrders = deliveredCod.filter((o) => o.settlementId && !["requested", "received", "verified"].includes(String(o.handoverStatus || "").toLowerCase()));
   const selectedHandoverOrders = eligibleHandoverOrders.filter((o) => selectedHandoverIds.includes(o.settlementId));
   const selectedHandoverTotal = selectedHandoverOrders.reduce((sum, o) => sum + Number(o.amount || 0), 0);
-  const commonHubIds = Array.from(new Set(selectedHandoverOrders.map((o) => String(o.assignedLocalHubId || "")).filter(Boolean)));
-  const assignedHubId = codOrders.assignedLocalHub?.id || codOrders.assignedLocalHub?._id || (commonHubIds.length === 1 ? commonHubIds[0] : "");
-  const assignedHubName = codOrders.assignedLocalHub?.name || selectedHandoverOrders[0]?.assignedLocalHubName || "Assigned Local Hub";
+  const commonFacilityKeys = Array.from(new Set(selectedHandoverOrders
+    .map((o) => [String(o.assignedFacilityId || o.assignedLocalHubId || ""), String(o.assignedFacilityType || (o.assignedLocalHubId ? "local_hub" : ""))].join("|"))
+    .filter((key) => key !== "|")));
+  const selectedFacilityKey = commonFacilityKeys.length === 1 ? commonFacilityKeys[0] : "";
+  const [assignedFacilityId, assignedFacilityType] = selectedFacilityKey.split("|");
+  const assignedFacilityName = selectedHandoverOrders[0]?.assignedFacilityName
+    || selectedHandoverOrders[0]?.assignedLocalHubName
+    || (assignedFacilityType === "local_hub" ? "Local Hub" : "Warehouse");
   const routeIds = Array.from(new Set(allCodOrders.map((o) => o.routeId || o.deliveryRouteId || o.route?.routeId).filter(Boolean)));
   const filteredHistory = history.filter((s) => {
     const searchText = String(s.orderNumber || s.orderId || "") + " " + String(s.reference || "") + " " + String(s.status || "");
@@ -120,10 +125,10 @@ export default function DeliverySettlementPage() {
   });
   const submitHandover = () => {
     const amount = Number(handoverAmount);
-    if (!assignedHubId) return toast.error("The assigned Local Hub could not be identified for these orders.");
+    if (!assignedFacilityId || !["warehouse", "local_hub"].includes(assignedFacilityType)) return toast.error("The final-delivery facility could not be identified for these orders.");
     if (!selectedHandoverIds.length) return toast.error("Select at least one delivered COD order.");
-    if (!Number.isFinite(amount) || amount <= 0 || amount > selectedHandoverTotal) return toast.error("Enter a valid amount not exceeding the selected COD cash.");
-    if (commonHubIds.length !== 1) return toast.error("Select orders assigned to the same Local Hub.");
+    if (!Number.isFinite(amount) || amount <= 0 || Math.abs(amount - selectedHandoverTotal) > 0.009) return toast.error("Handover amount must exactly match the cash total of the selected orders.");
+    if (commonFacilityKeys.length !== 1) return toast.error("Select delivered COD orders assigned by the same facility.");
     handoverMutation.mutate();
   };
   const submitMutation = useMutation({
@@ -156,7 +161,7 @@ export default function DeliverySettlementPage() {
     <div className="space-y-6">
       <header className="delivery-theme-banner relative isolate flex min-h-[112px] items-center overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-r from-[#effbe9] via-[#e9f8df] to-[#d5efc2] px-5 py-4 shadow-sm sm:px-7">
         <div className="pointer-events-none absolute inset-y-0 right-0 w-[48%] bg-gradient-to-l from-emerald-300/25 to-transparent"/>
-        <div className="relative z-10 flex items-center gap-4"><div className="rounded-xl bg-emerald-600 p-3 text-white shadow"><Banknote className="h-8 w-8"/></div><div className="h-12 w-px bg-emerald-700/50"/><div><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Cash on delivery</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">COD Collection</h1><p className="text-xs text-slate-600 sm:text-sm">Track all COD delivery orders, confirm delivery and manage cash handover to your Local Hub.</p></div></div>
+        <div className="relative z-10 flex items-center gap-4"><div className="rounded-xl bg-emerald-600 p-3 text-white shadow"><Banknote className="h-8 w-8"/></div><div className="h-12 w-px bg-emerald-700/50"/><div><p className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">Cash on delivery</p><h1 className="text-2xl font-bold tracking-tight text-slate-900">COD Collection</h1><p className="text-xs text-slate-600 sm:text-sm">Track delivered COD orders and hand over collected cash to the warehouse or Local Hub that assigned your final delivery.</p></div></div>
         <div className="relative z-10 ml-auto hidden sm:block"><Button variant="outline" size="sm" onClick={() => { refetch(); refetchCodOrders(); }} disabled={isLoading || codOrdersLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>
       </header>
 
@@ -224,13 +229,13 @@ export default function DeliverySettlementPage() {
               </Card>
 
               <Card>
-                <CardHeader className="border-b bg-emerald-50/70 pb-3"><CardTitle className="flex items-center gap-2"><Landmark className="h-5 w-5 text-emerald-700"/>Local Hub Handover</CardTitle><CardDescription>Cash collected from delivered COD orders that has not yet been recorded as handed over.</CardDescription></CardHeader>
+                <CardHeader className="border-b bg-emerald-50/70 pb-3"><CardTitle className="flex items-center gap-2"><Landmark className="h-5 w-5 text-emerald-700"/>Facility Cash Handover</CardTitle><CardDescription>Submit collected COD cash to the exact warehouse or Local Hub that assigned your final delivery.</CardDescription></CardHeader>
                 <CardContent className="space-y-4 p-4">
                   <div className="rounded-lg border p-3">
-                    <p className="text-xs text-muted-foreground">Assigned Local Hub</p>
-                    <p className="mt-1 font-semibold">{assignedHubName}</p>
-                    {codOrders.assignedLocalHub?.address && <p className="mt-1 flex items-start gap-1 text-xs text-muted-foreground"><MapPin className="h-3.5 w-3.5 shrink-0"/>{codOrders.assignedLocalHub.address}</p>}
-                    <p className="mt-1 text-xs text-muted-foreground">Hub is derived from the selected delivered orders.</p>
+                    <p className="text-xs text-muted-foreground">Assigned final-delivery facility</p>
+                    <p className="mt-1 font-semibold">{assignedFacilityName || codOrders.assignedFacility?.name || "Select delivered orders to identify the facility"}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{assignedFacilityType === "local_hub" ? "Local Hub" : assignedFacilityType === "warehouse" ? "Main Warehouse" : "Facility type unavailable"}{assignedFacilityId ? " · Facility ID " + assignedFacilityId : ""}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">The destination is taken from the facility that assigned the final delivery, not the order's original source warehouse.</p>
                   </div>
                   <div className="space-y-2 rounded-lg bg-muted/40 p-3 text-sm">
                     <div className="flex justify-between"><span>Total COD collected</span><strong>{inr(codOrders.cashCollected)}</strong></div>
@@ -242,8 +247,8 @@ export default function DeliverySettlementPage() {
                     {eligibleHandoverOrders.length === 0 ? <p className="rounded-lg border p-3 text-sm text-muted-foreground">No eligible delivered COD orders are available.</p> : <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border p-3">{eligibleHandoverOrders.map((order) => <label key={order.settlementId} className="flex cursor-pointer items-start gap-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={selectedHandoverIds.includes(order.settlementId)} onChange={(e) => setSelectedHandoverIds((current) => e.target.checked ? [...current, order.settlementId] : current.filter((id) => id !== order.settlementId))}/><span className="min-w-0 flex-1"><span className="block font-medium">{order.orderNumber}</span><span className="block text-xs text-muted-foreground">{order.customerName || "Customer"} · {order.assignedLocalHubName || "Assigned hub not recorded"}</span></span><strong>{inr(order.amount)}</strong></label>)}</div>}
                   </div>
                   <div><label className="mb-1 block text-sm font-semibold">Handover Amount</label><Input type="number" min="0.01" max={selectedHandoverTotal} step="0.01" value={handoverAmount} onChange={(e) => setHandoverAmount(e.target.value)} placeholder="Enter cash amount to hand over"/><p className="mt-1 text-xs text-muted-foreground">Maximum for selected orders: {inr(selectedHandoverTotal)}. Partial handover is allowed.</p></div>
-                  <Button className="w-full" onClick={submitHandover} disabled={handoverMutation.isPending || !eligibleHandoverOrders.length || !assignedHubId || !selectedHandoverIds.length}>{handoverMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin"/> : <Landmark className="mr-2 h-4 w-4"/>}{handoverMutation.isPending ? "Submitting..." : "Submit Handover Request"}</Button>
-                  <p className="text-xs text-muted-foreground">The request remains pending until assigned Local Hub staff physically verifies the cash.</p>
+                  <Button className="w-full" onClick={submitHandover} disabled={handoverMutation.isPending || !eligibleHandoverOrders.length || !assignedFacilityId || !["warehouse", "local_hub"].includes(assignedFacilityType) || commonFacilityKeys.length !== 1 || !selectedHandoverIds.length || Math.abs(Number(handoverAmount) - selectedHandoverTotal) > 0.009}>{handoverMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin"/> : <Landmark className="mr-2 h-4 w-4"/>}{handoverMutation.isPending ? "Submitting..." : "Submit Handover Request"}</Button>
+                  <p className="text-xs text-muted-foreground">The request remains pending until the assigning facility physically verifies the cash and issues a receipt.</p>
                 </CardContent>
               </Card>
             </div>
