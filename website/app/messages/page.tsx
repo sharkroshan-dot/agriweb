@@ -106,7 +106,11 @@ export default function MessagesPage() {
               {notices.length === 0 && <p className="p-5 text-sm text-slate-500">No notifications available yet.</p>}
               {notices.slice(0, 8).map((notice) => (
                 <button key={notice.id} onClick={() => {
-                  const target = notice.data?.actionUrl || notice.data?.url || (notice.data?.orderId ? `/orders/${notice.data.orderId}` : "/messages");
+                  void api.put(`/notifications/${notice.id}/read`).catch(() => {});
+                  const rawTarget = notice.data?.actionUrl || notice.data?.url;
+                  const target = typeof rawTarget === "string"
+                    ? rawTarget
+                    : rawTarget?.url || rawTarget?.path || (notice.data?.orderId ? `/orders/${notice.data.orderId}` : "/messages");
                   window.location.assign(target);
                 }} className="block w-full p-3 text-left hover:bg-emerald-50/50">
                   <div className="flex items-start gap-2">
