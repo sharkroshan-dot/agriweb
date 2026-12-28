@@ -2870,10 +2870,66 @@ async def deliver_order(
     order = await order_repository.get_by_id(str(assignment.get("orderId") or ""))
     if order and _is_cod_order(order):
         profile = await _get_or_create_partner(str(current_user["_id"]))
+        partner_profile_id = str(profile.get("_id") or "")
+
+        # Resolve the facility that actually assigned this final delivery.
+        # This must not fall back to the original source warehouse when the
+        # final-mile job was assigned by a Local Hub.
+        delivery_job_id = str(
+            order.get("deliveryPartnerJobId")
+            or assignment.get("deliveryPartnerJobId")
+            or assignment.get("jobId")
+            or ""
+        )
+        delivery_job = (
+            await delivery_job_repository.get_by_id(delivery_job_id)
+            if ObjectId.is_valid(delivery_job_id)
+            else None
+        )
+        facility_id = str(
+            (delivery_job or {}).get("assignedByFacilityId")
+            or (delivery_job or {}).get("localHubId")
+            or order.get("assignedFacilityId")
+            or ""
+        )
+        facility_type = str(
+            (delivery_job or {}).get("assignedByFacilityType")
+            or order.get("assignedFacilityType")
+            or ("local_hub" if (delivery_job or {}).get("localHubId") else "")
+        ).lower()
+        if facility_type not in {"warehouse", "local_hub"} and ObjectId.is_valid(facility_id):
+            membership = await MongoDB.get_collection("facility_delivery_partners").find_one({
+                "deliveryPartnerId": ObjectId(partner_profile_id),
+                "status": "approved",
+                "deletedAt": None,
+            })
+            if membership:
+                facility_id = str(membership.get("facilityId") or facility_id)
+                facility_type = str(membership.get("facilityType") or "").lower()
+
+        facility_name = ""
+        if ObjectId.is_valid(facility_id):
+            facility = await MongoDB.get_collection("warehouses").find_one({
+                "_id": ObjectId(facility_id),
+                "deletedAt": None,
+            })
+            facility_name = str((facility or {}).get("name") or (facility or {}).get("warehouseName") or "")
+
+        if facility_type in {"warehouse", "local_hub"} and ObjectId.is_valid(facility_id):
+            await order_repository.update({"_id": order["_id"]}, {
+                "assignedFacilityId": ObjectId(facility_id),
+                "assignedFacilityType": facility_type,
+                "assignedFacilityName": facility_name,
+                "finalDeliveryAssignedAt": order.get("finalDeliveryAssignedAt") or datetime.utcnow(),
+            })
+
         await cash_settlement_repository.mark_collected_on_delivery(
             str(order["_id"]),
-            [str(profile["_id"]), str(current_user["_id"])],
+            [partner_profile_id, str(current_user["_id"])],
             str(current_user["_id"]),
+            facility_id if ObjectId.is_valid(facility_id) else None,
+            facility_type if facility_type in {"warehouse", "local_hub"} else None,
+            facility_name or None,
         )
 
     return {
