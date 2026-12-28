@@ -319,10 +319,12 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "userId": prior.get("_id"), "deletedAt": None,
             "status": "approved",
         })
-        if prior.get("deletedAt") is not None and prior_role == "delivery" and prior_facility == facility_id and not prior_membership:
-            prior_profile = await delivery_repository.get_by_user_id(prior_id)
-            if prior_profile and prior_profile.get("deletedAt") is not None:
-                await MongoDB.get_collection("delivery_profiles").delete_one({"_id": prior_profile["_id"], "deletedAt": {"$ne": None}})
+        if prior.get("deletedAt") is not None and prior_role == "delivery" and prior_facility in ("", facility_id) and not prior_membership:
+            # A previous failed registration may have soft-deleted the user
+            # before facility metadata was written. The email AND phone both
+            # match this submitted payload, and no active membership exists.
+            prior_profile_query = {"userId": {"$in": [prior["_id"], str(prior["_id"])]}}
+            await MongoDB.get_collection("delivery_profiles").delete_many(prior_profile_query)
             await users.delete_one({"_id": prior["_id"], "deletedAt": {"$ne": None}})
         else:
             raise HTTPException(status_code=409, detail="This email address or mobile number already belongs to an account. Use Add Existing Partner to assign an existing Delivery Partner, or enter unused contact details.")
