@@ -175,9 +175,17 @@ class MongoDB:
         await cls.db.withdrawals.create_index([("status", 1), ("createdAt", -1)])
         await cls.db.withdrawals.create_index("razorpayPayoutId", sparse=True)
 
-        # Enforce one wallet movement per business reference/type. Resolve
-        # historical duplicate rows before deployment; do not silently weaken
-        # idempotency if this index cannot be built.
+        # Replace the legacy non-unique lookup index with the unique
+        # idempotency index. The key pattern is unchanged, so query support is
+        # preserved; MongoDB requires dropping the old index before changing
+        # its uniqueness option. Duplicate historical rows must be reconciled
+        # before this migration can complete.
+        try:
+            await cls.db.wallet_transactions.drop_index(
+                "referenceId_1_referenceType_1_type_1"
+            )
+        except Exception:
+            pass
         await cls.db.wallet_transactions.create_index(
             [("referenceId", 1), ("referenceType", 1), ("type", 1)],
             unique=True,
