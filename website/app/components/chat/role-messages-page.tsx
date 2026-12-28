@@ -96,6 +96,39 @@ function participantRole(conv: Conversation, userId: string): string {
   return conv.participants?.find((p) => p.id !== userId)?.role || "";
 }
 
+function roleDisplayName(role?: string): string {
+  const value = String(role || "").toLowerCase().replace(/[\\s-]+/g, "_");
+  const labels: Record<string, string> = {
+    customer: "Customer", buyer_customer: "Customer",
+    farmer: "Farmer", producer: "Farmer",
+    warehouse: "Warehouse", warehouse_manager: "Warehouse Manager",
+    main_warehouse: "Main Warehouse", warehouse_admin: "Warehouse Admin",
+    local_hub: "Local Hub", hub: "Local Hub", hub_manager: "Local Hub Manager",
+    local_hub_manager: "Local Hub Manager", localhub: "Local Hub",
+    delivery: "Delivery Partner", delivery_partner: "Delivery Partner",
+    delivery_agent: "Delivery Partner", partner: "Delivery Partner", driver: "Delivery Partner",
+    business: "Business Buyer", buyer: "Business Buyer", wholesaler: "Wholesaler",
+    business_buyer: "Business Buyer", cooperative: "Cooperative",
+    support: "Support", admin: "Admin", super_admin: "Super Admin",
+    operations: "Operations",
+  };
+  return labels[value] || (value ? value.replace(/_/g, " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase()) : "AgriConnect participant");
+}
+
+function conversationContextLabel(conv: Conversation): string {
+  const id = String(conv.id || "").toLowerCase();
+  const type = String(conv.conversation_type || "").toLowerCase();
+  if (id.startsWith("delivery-chat-") || type === "delivery" || type === "trip") return "Delivery";
+  if (id.startsWith("order-chat-") || type === "order" || conv.order_id) return "Order";
+  if (id.startsWith("product-chat-") || type === "product" || conv.product_id) return "Product";
+  if (id.startsWith("rfq-chat-") || type === "rfq") return "Business RFQ";
+  if (id.startsWith("cooperative-chat-") || type === "cooperative") return "Cooperative";
+  if (id.startsWith("support-") || type === "support") return "Support";
+  if (id.startsWith("official-") || type === "official") return "Official";
+  if (id.startsWith("issue-chat-") || type === "issue") return "Issue";
+  return "General";
+}
+
 type RoleFilter = "all" | "customer" | "farmers" | "warehouse" | "hubs" | "partners" | "business" | "support" | "cooperative";
 type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "operations" | "issues" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
@@ -803,8 +836,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 </div>
               )}
               {filtered.map((c) => {
-                const name = (conversationCategory(c) === "orders" || conversationCategory(c) === "products" || conversationCategory(c) === "operations" || conversationCategory(c) === "issues") && c.subject ? c.subject : participantName(c, userId);
+                const name = participantName(c, userId);
                 const role = participantRole(c, userId);
+                const roleLabel = roleDisplayName(role);
+                const contextLabel = conversationContextLabel(c);
                 const unread = c.unread_count || 0;
                 return (
                   <button
@@ -835,7 +870,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                         })()}
                         <p className="truncate text-xs text-gray-500">{lastMessageText(c)}</p>
                       </div>
-                      {role && <p className="mt-0.5 text-[10px] uppercase tracking-wide text-emerald-600">{role}</p>}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">{roleLabel}</span>
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">{contextLabel}</span>
+                      </div>
                     </div>
                     {unread > 0 && (
                       <Badge variant="destructive" className="h-5 min-w-5 shrink-0 px-1.5 text-[10px]">
@@ -1171,7 +1209,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <div className="flex flex-col items-center border-b pb-4 text-center">
                   <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-xl font-semibold text-emerald-800">{initials(activeName)}</div>
                   <h2 className="mt-3 font-semibold text-slate-900">{activeName}</h2>
-                  <p className="mt-1 text-xs capitalize text-slate-500">{activeRole.replaceAll("_", " ") || "AgriConnect participant"}</p>
+                  <p className="mt-1 text-xs capitalize text-slate-500">{roleDisplayName(activeRole)}</p>
                   <p className="mt-2 inline-flex items-center gap-1 text-xs text-slate-500">{presence.online ? <span className="h-2 w-2 rounded-full bg-emerald-500" /> : <span className="h-2 w-2 rounded-full bg-slate-300" />}{presence.online ? "Online" : "Offline"}</p>
                 </div>
                 <section>
@@ -1188,7 +1226,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     {(active.participants || (active.participant ? [active.participant] : [])).map((person) => (
                       <div key={person.id} className="flex items-center gap-2">
                         <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-xs font-semibold text-emerald-700">{initials(person.name)}</div>
-                        <div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800">{person.name}</p><p className="text-[11px] capitalize text-slate-500">{(person.role || "participant").replaceAll("_", " ")}</p></div>
+                        <div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800">{person.name}</p><p className="text-[11px] capitalize text-slate-500">{roleDisplayName(person.role)}</p></div>
                       </div>
                     ))}
                     {!active.participants?.length && !active.participant && <p className="text-xs text-slate-500">Participant details are not available.</p>}
