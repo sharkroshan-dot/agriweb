@@ -335,7 +335,6 @@ export default function LocalHubManagementPage() {
                       {hubFundRequestsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading requests…</p> : (hubFundRequestsQuery.data?.requests || []).length ? (hubFundRequestsQuery.data.requests as any[]).slice(0,6).map((request:any)=><div key={request.id} className="rounded-lg border p-3 text-sm"><div className="flex items-center justify-between gap-2"><strong>{request.workDate}</strong><Badge variant={request.status==="approved"?"success":request.status==="rejected"?"destructive":"warning"}>{readableStatus(request.status)}</Badge></div><div className="mt-1 flex justify-between"><span className="text-muted-foreground">Requested</span><strong>₹{Number(request.requestedAmount).toLocaleString("en-IN")}</strong></div><div className="flex justify-between"><span className="text-muted-foreground">Approved</span><strong>₹{Number(request.approvedAmount).toLocaleString("en-IN")}</strong></div>{request.decisionNotes && <p className="mt-1 text-xs text-muted-foreground">{request.decisionNotes}</p>}</div>) : <p className="text-sm text-muted-foreground">No funding requests submitted yet.</p>}
                     </div>
                     </>}
-                  </>}
                 </CardContent>
               </Card>
             </div>
