@@ -2439,9 +2439,15 @@ class PaymentService:
             if not entity:
                 return False
             payout_id = entity.get("id")
-            if not payout_id:
-                return False
-            withdrawal = await withdrawal_repository.get_by_razorpay_payout_id(payout_id)
+            notes = entity.get("notes") or {}
+            withdrawal = (
+                await withdrawal_repository.get_by_razorpay_payout_id(payout_id)
+                if payout_id else None
+            )
+            # If Razorpay accepted a payout but the API response timed out before
+            # its ID was persisted, its webhook notes still identify the request.
+            if not withdrawal and notes.get("withdrawal_id"):
+                withdrawal = await withdrawal_repository.get_by_id(str(notes["withdrawal_id"]))
             if not withdrawal:
                 logger.warning("Payout webhook %s for unknown payout %s", event, payout_id)
                 return False
@@ -2477,15 +2483,17 @@ class PaymentService:
                     expected_status="completed",
                 )
                 return True
-            if current_status not in ("processing", "payout_initiating", "payout_unknown"):
-                return False
-
-            claimed = await withdrawal_repository.update_status(
+            if current_status == "payout_failure_processing":
+                claimed = True  # Resume a prior interrupted reversal safely.
+            elif current_status in ("processing", "payout_initiating", "payout_unknown"):
+                claimed = await withdrawal_repository.update_status(
                 withdrawal_id, "payout_failure_processing",
                 {"razorpayStatus": entity.get("status") or event,
                  "payoutFailureEvent": event, "payoutFailureReceivedAt": now},
                 expected_status=current_status,
-            )
+                )
+            else:
+                return False
             if not claimed:
                 latest = await withdrawal_repository.get_by_id(withdrawal_id)
                 return bool(latest and latest.get("status") in ("failed", "payout_failure_processing"))
