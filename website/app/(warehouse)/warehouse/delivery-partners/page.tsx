@@ -19,6 +19,8 @@ export default function WarehouseDeliveryPartnersPage() {
   const accessToken = (session as any)?.accessToken;
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [newlyCreatedPartnerId, setNewlyCreatedPartnerId] = useState("");
   const [transferPartner, setTransferPartner] = useState<any>(null);
   const [targetFacility, setTargetFacility] = useState("");
   const [targetType, setTargetType] = useState("local_hub");
@@ -51,10 +53,11 @@ export default function WarehouseDeliveryPartnersPage() {
 
   const applications: any[] = partnersQuery.data?.applications || [];
   const directory: any[] = directoryQuery.data?.facilities || [];
-  const visible = useMemo(() => applications.filter((partner: any) =>
-    [partner.name, partner.phone, partner.email, partner.vehicleType, partner.vehicleNumber, partner.status]
-      .join(" ").toLowerCase().includes(search.toLowerCase())
-  ), [applications, search]);
+  const visible = useMemo(() => applications.filter((partner: any) => {
+    const matchesSearch = [partner.name, partner.partnerCode, partner.phone, partner.email, partner.vehicleType, partner.vehicleNumber, partner.status]
+      .join(" ").toLowerCase().includes(search.toLowerCase());
+    return matchesSearch && (statusFilter === "all" || partner.status === statusFilter);
+  }), [applications, search, statusFilter]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["warehouseDeliveryPartners"] });
   const reviewMutation = useMutation({
@@ -92,7 +95,8 @@ export default function WarehouseDeliveryPartnersPage() {
     onSuccess: (response: any) => {
       const data = unwrap(response);
       setCreatedAccount(data);
-      setNewPartner((current: any) => ({ ...current, password: "" }));
+      setNewlyCreatedPartnerId(data.deliveryPartnerId || "");
+      setNewPartner((current: any) => ({ ...current, password: "", confirmPassword: "" }));
       toast.success(data.message || "Delivery partner account created");
       refresh();
     },
@@ -193,12 +197,13 @@ export default function WarehouseDeliveryPartnersPage() {
           </div>}
         </CardContent>
       </Card>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
-          ["All applications", counts.all ?? applications.length],
-          ["Pending approval", counts.pending ?? applications.filter((x: any) => x.status === "pending").length],
-          ["Approved partners", counts.approved ?? applications.filter((x: any) => x.status === "approved").length],
-          ["Rejected applications", counts.rejected ?? applications.filter((x: any) => x.status === "rejected").length],
+          ["All partners", counts.all ?? applications.length],
+          ["Pending review", counts.pending ?? applications.filter((x: any) => x.status === "pending").length],
+          ["Approved", counts.approved ?? applications.filter((x: any) => x.status === "approved").length],
+          ["Rejected", counts.rejected ?? applications.filter((x: any) => x.status === "rejected").length],
+          ["Removed", counts.revoked ?? applications.filter((x: any) => x.status === "revoked").length],
         ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold tabular-nums">{partnersQuery.isError ? "—" : value}</p></CardContent></Card>)}
       </div>
 
@@ -206,13 +211,18 @@ export default function WarehouseDeliveryPartnersPage() {
         <CardHeader className="border-b">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div><CardTitle className="flex items-center gap-2"><Users className="h-5 w-5"/>Partner applications and members</CardTitle><CardDescription>Only verified delivery partners can be approved. One delivery partner can be owned by one facility at a time.</CardDescription></div>
-            <div className="relative w-full sm:w-72"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" placeholder="Search name, phone or vehicle" value={search} onChange={(event) => setSearch(event.target.value)}/></div>
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+              <div className="relative w-full sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" placeholder="Search name, Partner ID, phone…" value={search} onChange={(event) => setSearch(event.target.value)}/></div>
+              <select aria-label="Filter partners by membership status" className="h-10 rounded-md border bg-background px-3 text-sm" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                <option value="all">All statuses</option><option value="pending">Pending review</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Removed</option>
+              </select>
+            </div>
           </div>
         </CardHeader>
         <CardContent className="p-0">
           {partnersQuery.isLoading ? <p className="py-12 text-center text-sm text-muted-foreground">Loading delivery partners…</p>
             : partnersQuery.isError ? <p className="p-6 text-sm text-rose-700">Could not load warehouse delivery partners. Check the backend connection and refresh.</p>
-            : visible.length === 0 ? <div className="space-y-5 p-6 sm:p-8">
+            : visible.length === 0 && applications.length === 0 ? <div className="space-y-5 p-6 sm:p-8">
               <div className="text-center"><Truck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No delivery partner applications found</p><p className="mt-1 text-sm text-muted-foreground">This warehouse has no pending or approved partner applications yet.</p></div>
               <div className="grid gap-4 rounded-xl border bg-muted/20 p-4 md:grid-cols-2">
                 <div className="space-y-2">
@@ -239,24 +249,25 @@ export default function WarehouseDeliveryPartnersPage() {
               </div>
               <p className="text-xs text-muted-foreground">Use the registration panel above to create a new account or add an existing account. New memberships remain pending until mobile verification and KYC are complete.</p>
             </div>
-            : <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-sm">
-              <thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Delivery partner</th><th className="p-3">Vehicle</th><th className="p-3">Capacity</th><th className="p-3">Verification</th><th className="p-3">Availability</th><th className="p-3">Membership</th><th className="p-3">Actions</th></tr></thead>
-              <tbody>{visible.map((partner: any) => <tr key={partner.id} className="border-t">
-                <td className="p-3"><p className="font-semibold">{partner.name}</p><p className="text-xs text-muted-foreground">{partner.phone || partner.email || "Contact not available"}</p></td>
+            : visible.length === 0 ? <div className="p-10 text-center text-sm text-muted-foreground">No partners match this search or status filter. Change the filter or search term.</div>
+            : <div className="overflow-x-auto"><table className="w-full min-w-[1080px] text-sm">
+              <thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Delivery partner</th><th className="p-3">Vehicle</th><th className="p-3">Capacity</th><th className="p-3">Verification</th><th className="p-3">Availability</th><th className="p-3">Membership</th><th className="p-3">Joined</th><th className="p-3">Actions</th></tr></thead>
+              <tbody>{visible.map((partner: any) => <tr key={partner.id} className={"border-t " + (partner.deliveryPartnerId === newlyCreatedPartnerId ? "bg-emerald-50/70 dark:bg-emerald-950/20" : "")}>
+                <td className="p-3"><div className="flex items-center gap-2"><p className="font-semibold">{partner.name}</p>{partner.deliveryPartnerId === newlyCreatedPartnerId && <Badge variant="success">Just added</Badge>}</div><p className="text-xs text-muted-foreground">{partner.partnerCode || "Partner ID pending"} · {partner.phone || partner.email || "Contact not available"}</p></td>
                 <td className="p-3">{partner.vehicleType || "—"}<p className="text-xs text-muted-foreground">{partner.vehicleNumber || "—"}</p></td>
                 <td className="p-3">{partner.capacity ? partner.capacity + " kg" : "—"}</td>
                 <td className="p-3"><Badge variant={partner.isVerified ? "success" : "warning"}>{partner.isVerified ? "Verified" : "Not verified"}</Badge></td>
                 <td className="p-3"><Badge variant={partner.isAvailable ? "success" : "secondary"}>{partner.isAvailable ? "Available" : "Unavailable"}</Badge></td>
                 <td className="p-3"><Badge variant={partner.status === "approved" ? "success" : partner.status === "pending" ? "warning" : "secondary"}>{String(partner.status || "pending").replace(/_/g, " ")}</Badge></td>
+                <td className="p-3 text-xs text-muted-foreground">{partner.createdAt ? new Date(partner.createdAt).toLocaleDateString("en-IN") : "—"}</td>
                 <td className="p-3"><div className="flex flex-wrap gap-2">
                   {partner.status === "pending" && <>
                     <Button size="sm" disabled={reviewMutation.isPending || !partner.isVerified} onClick={() => reviewMutation.mutate({ applicationId: partner.id, decision: "approve" })}><UserCheck className="mr-1 h-4 w-4"/>Approve</Button>
                     <Button size="sm" variant="outline" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({ applicationId: partner.id, decision: "reject" })}>Reject</Button>
                   </>}
-                  {partner.status === "approved" && <>
-                    <Button size="sm" variant="outline" onClick={() => { setTransferPartner(partner); setTargetFacility(""); setTargetType("local_hub"); }}><ArrowRightLeft className="mr-1 h-4 w-4"/>Transfer ownership</Button>
-                    <Button size="sm" variant="outline" className="text-rose-700" disabled={removeMutation.isPending} onClick={() => { if (window.confirm("Remove this delivery partner from this warehouse? Active assignments must be completed or reassigned first.")) removeMutation.mutate(partner.deliveryPartnerId); }}><UserX className="mr-1 h-4 w-4"/>Remove</Button>
-                  </>}
+                  {partner.status === "approved" && <Button size="sm" variant="outline" onClick={() => { setTransferPartner(partner); setTargetFacility(""); setTargetType("local_hub"); }}><ArrowRightLeft className="mr-1 h-4 w-4"/>Transfer</Button>}
+                  {["pending", "approved", "rejected"].includes(partner.status) && <Button size="sm" variant="outline" className="text-rose-700" disabled={removeMutation.isPending} onClick={() => { const warning = partner.status === "approved" ? "Remove this partner from your warehouse? Active deliveries must be completed or reassigned first. Their AgriConnect account will not be deleted." : "Remove this pending/rejected membership from your warehouse? Their AgriConnect account will not be deleted."; if (window.confirm(warning)) removeMutation.mutate(partner.deliveryPartnerId); }}><UserX className="mr-1 h-4 w-4"/>Remove</Button>}
+                  {partner.status === "revoked" && <span className="text-xs text-muted-foreground">No longer assigned to this warehouse</span>}
                 </div></td>
               </tr>)}</tbody>
             </table></div>}
