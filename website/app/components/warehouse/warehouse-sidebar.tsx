@@ -61,7 +61,7 @@ const navSections = [
   {
     title: "Finance & Reporting",
     items: [
-      { name: "COD Cash Collection", href: "/warehouse/payments", icon: CreditCard },
+      { name: "COD Cash Collection", href: "/warehouse/cod-collection", icon: CreditCard },
       { name: "Partner Settlements", href: "/warehouse/delivery-partner-payments", icon: CreditCard },
       { name: "Reports", href: "/warehouse/analytics", icon: BarChart },
     ],
