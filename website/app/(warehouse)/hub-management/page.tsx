@@ -35,7 +35,8 @@ const displayLocation = (value: any): string => {
 export default function LocalHubManagementPage() {
   const { data: session } = useSession();
   const searchParams = useSearchParams();
-  const activeView = searchParams.get("view") || "dashboard";
+  const requestedView = searchParams.get("view") || "dashboard";
+  const activeView = requestedView === "cod-handover" ? "cash-collection" : requestedView;
   const isIncomingView = activeView === "incoming";
   const isCashCollectionView = activeView === "cash-collection";
   const isDailySettlementView = activeView === "partner-settlements";
