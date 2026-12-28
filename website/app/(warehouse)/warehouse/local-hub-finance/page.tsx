@@ -49,6 +49,10 @@ export default function LocalHubFinancePage() {
     [row.hubName, row.district, row.workDate, row.status].join(" ").toLowerCase().includes(search.toLowerCase())
   );
   const selected = visibleRequests.find((row) => row.id === selectedRequestId) || visibleRequests[0] || null;
+  const selectedHub = (data.hubFinance || []).find((hub: any) => hub.id === selectedHubId) || (data.hubFinance || [])[0] || null;
+  const [financeTab, setFinanceTab] = useState<"requests" | "payments" | "ledger">("requests");
+  const payments: any[] = data.payments || [];
+  const ledger: any[] = data.ledger || [];
   const pending = requests.filter((row) => ["submitted", "under_review"].includes(row.status));
   const requestedTotal = requests.reduce((sum, row) => sum + Number(row.requestedAmount || 0), 0);
   const approvedTotal = requests.reduce((sum, row) => sum + Number(row.approvedAmount || 0), 0);
@@ -105,7 +109,12 @@ export default function LocalHubFinancePage() {
         {!hubs.length && <p className="p-8 text-center text-sm text-muted-foreground">No Local Hubs are currently registered under this warehouse.</p>}
       </CardContent>
     </Card>
-    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_440px]">
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant={financeTab === "requests" ? "default" : "outline"} onClick={() => setFinanceTab("requests")}>Funding Requests ({requests.length})</Button>
+      <Button size="sm" variant={financeTab === "payments" ? "default" : "outline"} onClick={() => setFinanceTab("payments")}>Partner Payment History ({payments.length})</Button>
+      <Button size="sm" variant={financeTab === "ledger" ? "default" : "outline"} onClick={() => setFinanceTab("ledger")}>Financial Ledger ({ledger.length})</Button>
+    </div>
+    {financeTab === "payments" ? <Card><CardHeader><CardTitle className="text-base">Local Hub Partner Payment History</CardTitle></CardHeader><CardContent className="overflow-x-auto p-0"><table className="w-full min-w-[850px] text-sm"><thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Paid At</th><th className="p-3">Local Hub</th><th className="p-3">Partner</th><th className="p-3">Work Date</th><th className="p-3 text-right">Amount</th><th className="p-3">Method</th><th className="p-3">Reference</th></tr></thead><tbody>{payments.filter(row => selectedHubId === "all" || row.hubId === selectedHubId).map(row => <tr key={row.settlementId} className="border-t"><td className="p-3 whitespace-nowrap">{row.paidAt ? new Date(row.paidAt).toLocaleString("en-IN") : "—"}</td><td className="p-3">{row.hubName}</td><td className="p-3">{row.partnerName}<p className="text-xs text-muted-foreground">{row.partnerCode}</p></td><td className="p-3">{row.workDate}</td><td className="p-3 text-right font-semibold">{money(row.amount)}</td><td className="p-3">{String(row.paymentMethod || "").replaceAll("_", " ")}</td><td className="p-3">{row.reference || "—"}</td></tr>)}</tbody></table>{!payments.length && <p className="p-8 text-center text-sm text-muted-foreground">No partner payments recorded yet.</p>}</CardContent></Card> : financeTab === "ledger" ? <Card><CardHeader><CardTitle className="text-base">Local Hub Financial Ledger</CardTitle></CardHeader><CardContent className="overflow-x-auto p-0"><table className="w-full min-w-[700px] text-sm"><thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Local Hub</th><th className="p-3">Transaction</th><th className="p-3">Work Date</th><th className="p-3 text-right">Amount</th></tr></thead><tbody>{ledger.filter(row => selectedHubId === "all" || row.hubId === selectedHubId).map(row => <tr key={row.id} className="border-t"><td className="p-3">{row.createdAt ? new Date(row.createdAt).toLocaleString("en-IN") : "—"}</td><td className="p-3">{hubs.find((hub:any)=>hub.id===row.hubId)?.name || "Local Hub"}</td><td className="p-3">{String(row.type).replaceAll("_", " ")}</td><td className="p-3">{row.workDate || "—"}</td><td className={"p-3 text-right font-semibold " + (row.amount < 0 ? "text-rose-700" : "text-emerald-700")}>{money(row.amount)}</td></tr>)}</tbody></table>{!ledger.length && <p className="p-8 text-center text-sm text-muted-foreground">No financial ledger entries yet.</p>}</CardContent></Card> : <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_440px]">
       <Card className="min-w-0 overflow-hidden">
         <CardHeader className="space-y-3"><CardTitle className="text-base">Local Hub Funding Requests</CardTitle><div className="flex flex-wrap gap-2"><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search hub, district, date or status…" className="min-w-[220px] flex-1"/><Button variant={selectedHubId === "all" ? "default" : "outline"} onClick={() => setSelectedHubId("all")}>All Hubs</Button></div></CardHeader>
         <CardContent className="overflow-x-auto p-0">
@@ -140,7 +149,7 @@ export default function LocalHubFinancePage() {
           </>}
         </CardContent>
       </Card>
-    </div>
+    </div>}
     <p className="text-xs text-muted-foreground">Warehouse approval creates a hub-specific allocation record. It does not itself transfer bank funds. Actual payment execution and bank reconciliation must be recorded separately.</p>
   </div>;
 }
