@@ -104,13 +104,13 @@ export function WarehouseSidebar() {
     { title: "Hub Operations", items: [
       { name: "Incoming Orders & Receiving", href: "/hub-management?view=incoming", icon: PackageCheck },
       { name: "Delivery Operations", href: "/hub-management?view=delivery", icon: Truck },
-      { name: "Delivery Status", href: "/hub-management?view=delivery-status", icon: Route },
     ] },
     { title: "Delivery Network", items: [
       { name: "Delivery Partner Management", href: "/hub-management?view=delivery-partners", icon: Users },
     ] },
     { title: "Finance & Reporting", items: [
-      { name: "COD Cash Handover", href: "/hub-management?view=cod-handover", icon: CreditCard },
+      { name: "Cash Collection", href: "/hub-management?view=cash-collection", icon: CreditCard },
+      { name: "Partner Settlements", href: "/hub-management?view=partner-settlements", icon: Wallet },
       { name: "Reports", href: "/hub-management?view=reports", icon: BarChart },
     ] },
   ] : navSections;
