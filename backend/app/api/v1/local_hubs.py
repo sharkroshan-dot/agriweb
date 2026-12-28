@@ -56,7 +56,6 @@ class WarehouseDeliveryPartnerCreate(BaseModel):
     lastName: str = Field(..., min_length=1, max_length=60)
     phone: str = Field(..., min_length=8, max_length=20)
     email: EmailStr
-    username: str = Field(..., min_length=4, max_length=40, pattern=r"^[a-zA-Z0-9_.-]+$")
     password: str = Field(..., min_length=8, max_length=128)
     address: str = Field(..., min_length=5, max_length=500)
     emergencyContact: Optional[str] = Field(None, max_length=20)
@@ -77,10 +76,6 @@ class WarehouseDeliveryPartnerCreate(BaseModel):
     @validator("phone")
     def normalize_partner_phone(cls, value):
         return normalize_phone_number(value)
-
-    @validator("username")
-    def normalize_partner_username(cls, value):
-        return value.strip().lower()
 
     @validator("email")
     def normalize_partner_email(cls, value):
@@ -308,9 +303,8 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
     users = MongoDB.get_collection("users")
     email = str(payload.email).strip().lower()
     phone = normalize_phone_number(payload.phone)
-    username = payload.username.strip().lower()
-    if await users.find_one({"$or": [{"email": email}, {"phone": phone}, {"username": username}], "deletedAt": None}):
-        raise HTTPException(status_code=409, detail="Email, mobile number or login ID already belongs to an account. Use Add Existing Partner instead.")
+    if await users.find_one({"$or": [{"email": email}, {"phone": phone}], "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="Email address or mobile number already belongs to an account. Use Add Existing Partner instead.")
 
     valid_password, password_message = validate_password_strength(payload.password)
     if not valid_password:
@@ -330,7 +324,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
         user = await AuthService.register_user(user_data)
         user_id = str(user["_id"])
         await users.update_one({"_id": ObjectId(user_id)}, {"$set": {
-            "username": username, "mustChangePassword": True, "createdByFacilityId": ObjectId(facility_id),
+            "mustChangePassword": True, "createdByFacilityId": ObjectId(facility_id),
             "createdByFacilityType": "warehouse", "updatedAt": now,
         }})
         profile = await delivery_repository.get_by_user_id(user_id)
@@ -375,7 +369,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
 
     return {"success": True, "data": {
         "userId": user_id, "deliveryPartnerId": partner_id, "partnerCode": display_id,
-        "membershipId": str(membership.inserted_id), "username": username,
+        "membershipId": str(membership.inserted_id), "loginMethods": ["email", "phone"],
         "verificationRequired": True, "otpSent": otp_sent, "membershipStatus": "approved",
         "facilityName": facility.get("name") or facility.get("warehouseName") or "Main Warehouse",
     }, "message": "Delivery partner account created and assigned to this warehouse. Mobile verification and KYC are still required before delivery assignment."}
