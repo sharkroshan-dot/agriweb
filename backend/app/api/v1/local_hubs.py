@@ -165,6 +165,7 @@ async def _facility_delivery_partner_rows(facility_id: str, facility_type: str, 
         output.append({
             "id": str(row.get("_id") or ""),
             "deliveryPartnerId": partner_id,
+            "partnerCode": await delivery_repository.ensure_display_id(partner_id) if ObjectId.is_valid(partner_id) else "",
             "name": full_name or (profile or {}).get("name") or "Delivery Partner",
             "phone": (user or {}).get("phone") or (profile or {}).get("phone") or "",
             "email": (user or {}).get("email") or "",
@@ -467,7 +468,7 @@ async def list_warehouse_delivery_partners(current_user: dict = Depends(get_curr
     rows = await _facility_delivery_partner_rows(facility_id, facility_type, "all")
     return {"success": True, "data": {"facility": {"id": facility_id, "name": facility.get("name") or "Warehouse"}, "applications": rows,
         "members": [row for row in rows if row["status"] == "approved"],
-        "counts": {"all": len(rows), "pending": sum(1 for row in rows if row["status"] == "pending"), "approved": sum(1 for row in rows if row["status"] == "approved"), "rejected": sum(1 for row in rows if row["status"] == "rejected")}}}
+        "counts": {"all": len(rows), "pending": sum(1 for row in rows if row["status"] == "pending"), "approved": sum(1 for row in rows if row["status"] == "approved"), "rejected": sum(1 for row in rows if row["status"] == "rejected"), "revoked": sum(1 for row in rows if row["status"] == "revoked")}}}
 
 
 @router.put("/warehouse/me/delivery-partners/applications/{application_id}")
