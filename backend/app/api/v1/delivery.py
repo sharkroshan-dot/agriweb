@@ -4780,6 +4780,154 @@ def _partner_current_point(profile: dict) -> Optional[dict]:
     return None
 
 
+@router.get("/me/assigned-orders")
+async def get_my_assigned_delivery_orders(
+    status: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=200),
+    current_user: dict = Depends(get_current_user),
+):
+    """Return only jobs explicitly assigned to or accepted by this partner.
+
+    Unclaimed marketplace offers are intentionally excluded. They are served
+    by /me/jobs and /nearby-orders instead.
+    """
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can access assigned orders")
+
+    profile = await _get_or_create_partner(str(current_user["_id"]))
+    partner_id = str(profile["_id"])
+    user_id = str(current_user["_id"])
+    partner_values = [partner_id, user_id]
+    for value in (partner_id, user_id):
+        if ObjectId.is_valid(value):
+            partner_values.append(ObjectId(value))
+    partner_values = list({str(value): value for value in partner_values}.values())
+    statuses = [value.strip().lower() for value in (status or "all").split(",") if value.strip()]
+
+    results = []
+    seen_orders = set()
+
+    # First collect the canonical assignment records. This supplies the
+    # assignment ID required for pickup, proof-of-delivery and COD workflows.
+    assignments = []
+    seen_assignment_ids = set()
+    for key in (partner_id, user_id):
+        for assignment in await delivery_assignment_repository.get_by_delivery_partner(key, limit=limit):
+            assignment_id = str(assignment.get("_id") or "")
+            if assignment_id and assignment_id not in seen_assignment_ids:
+                seen_assignment_ids.add(assignment_id)
+                assignments.append(assignment)
+
+    for assignment in assignments:
+        order_id = str(assignment.get("orderId") or "")
+        if not order_id or order_id in seen_orders:
+            continue
+        row = await _enrich_assignment(assignment)
+        row["assignmentId"] = str(assignment.get("_id") or "")
+        row["orderId"] = order_id
+        row["isMarketplaceJob"] = False
+        row_status = str(row.get("status") or "").lower()
+        if statuses and statuses != ["all"] and row_status not in statuses:
+            continue
+        seen_orders.add(order_id)
+        results.append(row)
+
+    # Some older orders have a partner field but no assignment document.
+    for key in (partner_id, user_id):
+        for order in await order_repository.get_by_delivery_partner(key, limit=limit):
+            order_id = str(order.get("_id") or order.get("id") or "")
+            if not order_id or order_id in seen_orders:
+                continue
+            order["id"] = order_id
+            order["orderId"] = order_id
+            order["status"] = order.get("orderStatus") or order.get("status") or "assigned"
+            row = await _enrich_assignment(order)
+            row["assignmentId"] = None
+            row["orderId"] = order_id
+            row["isMarketplaceJob"] = False
+            row_status = str(row.get("status") or "").lower()
+            if statuses and statuses != ["all"] and row_status not in statuses:
+                continue
+            seen_orders.add(order_id)
+            results.append(row)
+
+    allowed_types = {
+        "customer_delivery", "last_mile_delivery", "business_delivery", "b2b_delivery",
+        "event_consolidated_delivery", "event_hub_transfer", "event_source_transfer",
+        "farmer_fulfillment_consolidated_delivery", "farmer_fulfillment_nearby_delivery",
+        "farmer_fulfillment_direct_warehouse_delivery",
+    }
+    job_statuses = [JOB_OPEN, JOB_ACCEPTED, "picked_up", "in_transit", "delivered", "completed"]
+    jobs = await delivery_job_repository.collection.find({
+        "$or": [
+            {"assignedPartnerId": {"$in": partner_values}},
+            {"acceptedBy": {"$in": partner_values}},
+        ],
+        "jobType": {"$in": sorted(allowed_types)},
+        "status": {"$in": job_statuses},
+        "deletedAt": None,
+    }).sort("updatedAt", -1).to_list(length=limit * 3)
+
+    for job in jobs:
+        job_type = str(job.get("jobType") or "").lower()
+        if job_type not in allowed_types:
+            continue
+        assigned_to = str(job.get("assignedPartnerId") or "")
+        accepted_by = str(job.get("acceptedBy") or "")
+        # Require direct ownership or acceptance by this partner. Being only
+        # eligible for an open marketplace offer does not count as assignment.
+        if assigned_to != partner_id and accepted_by != partner_id and assigned_to != user_id and accepted_by != user_id:
+            continue
+        order_id = str(job.get("orderId") or "")
+        if not order_id or order_id in seen_orders:
+            continue
+
+        serialized = serialize_job_for_partner(job, reveal=True)
+        raw_status = str(job.get("status") or "").lower()
+        display_status = (
+            "assigned" if raw_status == JOB_OPEN else
+            "accepted" if raw_status == JOB_ACCEPTED else
+            "delivered" if raw_status in {"delivered", "completed"} else
+            "in_transit" if raw_status in {"in_transit", "picked_up"} else raw_status
+        )
+        if statuses and statuses != ["all"] and display_status not in statuses:
+            continue
+        results.append({
+            "id": serialized.get("id") or str(job.get("_id")),
+            "jobId": str(job.get("_id")),
+            "orderId": order_id,
+            "orderNumber": serialized.get("orderNumber") or "",
+            "jobType": serialized.get("jobType") or job_type,
+            "status": display_status,
+            "priority": serialized.get("priority") or 1,
+            "priorityLabel": serialized.get("priorityLabel"),
+            "customerName": serialized.get("customerName") or "Customer",
+            "customerPhone": serialized.get("customerPhone"),
+            "address": serialized.get("deliveryAddress") or serialized.get("deliveryArea") or "",
+            "deliveryAddress": serialized.get("deliveryAddress") or serialized.get("deliveryArea") or "",
+            "pickup": serialized.get("pickup"),
+            "pickupName": serialized.get("pickupName"),
+            "pickupAddress": serialized.get("pickupAddress"),
+            "items": serialized.get("items") or [],
+            "totalAmount": serialized.get("earnings") or 0,
+            "weightKg": serialized.get("weightKg"),
+            "distance": serialized.get("distanceFromPartner") or serialized.get("distanceKm"),
+            "assignedAt": (job.get("updatedAt") or job.get("openedAt") or job.get("createdAt")).isoformat()
+                if hasattr(job.get("updatedAt") or job.get("openedAt") or job.get("createdAt"), "isoformat")
+                else job.get("updatedAt") or job.get("openedAt") or job.get("createdAt"),
+            "accepted": accepted_by in {partner_id, user_id},
+            "isMarketplaceJob": raw_status == JOB_OPEN and assigned_to in {partner_id, user_id},
+        })
+        seen_orders.add(order_id)
+
+    results.sort(key=lambda row: (
+        0 if str(row.get("status") or "").lower() in {"accepted", "picked_up", "in_transit"} else 1,
+        row.get("assignedAt") or "",
+        row.get("orderNumber") or "",
+    ))
+    return {"success": True, "data": {"deliveries": results[:limit], "total": len(results[:limit])}}
+
+
 @router.get("/me/deliveries")
 async def get_my_delivery_page(
     status: Optional[str] = Query(None),
