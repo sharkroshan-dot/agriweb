@@ -29,7 +29,7 @@ export default function WarehouseDeliveryPartnersPage() {
   const [existingResults, setExistingResults] = useState<any[]>([]);
   const [createdAccount, setCreatedAccount] = useState<any>(null);
   const [newPartner, setNewPartner] = useState<any>({
-    firstName: "", lastName: "", phone: "", email: "", username: "", password: "", confirmPassword: "",
+    firstName: "", lastName: "", phone: "", email: "", password: "", confirmPassword: "",
     address: "", emergencyContact: "", dateOfBirth: "", identityType: "", identityNumber: "",
     drivingLicenseNumber: "", drivingLicenseExpiry: "", vehicleType: "two_wheeler",
     vehicleNumber: "", vehicleModel: "", vehicleYear: "", fuelType: "petrol",
@@ -152,7 +152,7 @@ export default function WarehouseDeliveryPartnersPage() {
           {createdAccount && <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div><p className="font-semibold">Delivery Partner account created and assigned</p>
-                <p className="mt-1">Partner ID: <strong>{createdAccount.partnerCode||"Assigned"}</strong> · Login ID: <strong>{createdAccount.username}</strong></p>
+                <p className="mt-1">Partner ID: <strong>{createdAccount.partnerCode||"Assigned"}</strong> · Login using the registered mobile number or email address.</p>
                 <p className="mt-1 text-xs">Mobile verification: {createdAccount.otpSent?"OTP sent":"OTP delivery could not be confirmed"} · KYC: Pending · Warehouse membership: Assigned</p>
                 <p className="mt-1 text-xs">The password is securely hashed and is not displayed again. Share the initial password securely with the partner.</p>
               </div>
@@ -163,9 +163,9 @@ export default function WarehouseDeliveryPartnersPage() {
           {onboardingMode==="new" ? <form className="space-y-3" onSubmit={(event)=>{event.preventDefault();if(newPartner.password!==newPartner.confirmPassword){toast.error("Password and confirm password do not match");return;}createPartnerMutation.mutate();}}>
             <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
               {[
-                ["firstName","First Name","text",true],["lastName","Last Name","text",true],["phone","Mobile Number (+91)","tel",true],["email","Email Address","email",false],["username","Login ID","text",true],
+                ["firstName","First Name","text",true],["lastName","Last Name","text",true],["phone","Mobile Number (+91)","tel",true],["email","Email Address","email",true],
                 ["password","Temporary Password","password",true],["confirmPassword","Confirm Password","password",true],
-              ].map(([key,label,type,required]:any)=><label key={key} className="min-w-0 space-y-1 text-sm"><span className="font-medium">{label}{required&&<span className="text-rose-600"> *</span>}</span><Input type={type} required={required} minLength={key==="username"?4:key==="password"||key==="confirmPassword"?8:undefined} pattern={key==="username"?"[A-Za-z0-9_.-]+":undefined} autoComplete={key==="password"||key==="confirmPassword"?"new-password":undefined} value={newPartner[key]} onChange={e=>setPartnerField(key,key==="username"?e.target.value.toLowerCase():e.target.value)} placeholder={key==="username"?"e.g. dp_rajesh01":label}/></label>)}
+              ].map(([key,label,type,required]:any)=><label key={key} className="min-w-0 space-y-1 text-sm"><span className="font-medium">{label}{required&&<span className="text-rose-600"> *</span>}</span><Input type={type} required={required} minLength={key==="password"||key==="confirmPassword"?8:undefined} autoComplete={key==="password"||key==="confirmPassword"?"new-password":undefined} value={newPartner[key]} onChange={e=>setPartnerField(key,e.target.value)} placeholder={label}/></label>)}
               <label className="min-w-0 space-y-1 text-sm"><span className="font-medium">Vehicle Type <span className="text-rose-600">*</span></span><select required className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={newPartner.vehicleType} onChange={e=>setPartnerField("vehicleType",e.target.value)}><option value="two_wheeler">Two-wheeler</option><option value="three_wheeler">Three-wheeler</option><option value="four_wheeler">Four-wheeler</option><option value="mini_truck">Mini truck</option><option value="truck">Truck</option></select></label>
               <label className="min-w-0 space-y-1 text-sm"><span className="font-medium">Vehicle Registration Number <span className="text-rose-600">*</span></span><Input required value={newPartner.vehicleNumber} onChange={e=>setPartnerField("vehicleNumber",e.target.value.toUpperCase())} placeholder="TN 45 AB 1234"/></label>
               <label className="min-w-0 space-y-1 text-sm"><span className="font-medium">Vehicle Model</span><Input value={newPartner.vehicleModel} onChange={e=>setPartnerField("vehicleModel",e.target.value)} placeholder="Enter model"/></label>
@@ -185,7 +185,7 @@ export default function WarehouseDeliveryPartnersPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
               <p className="max-w-2xl text-xs text-muted-foreground">Identity details are collected for KYC. Entering them does not mean the partner is verified. Verification must be completed before delivery assignment.</p>
               <div className="flex gap-2">
-                <Button type="button" variant="outline" onClick={()=>setNewPartner({firstName:"",lastName:"",phone:"",email:"",username:"",password:"",confirmPassword:"",address:"",emergencyContact:"",dateOfBirth:"",identityType:"",identityNumber:"",drivingLicenseNumber:"",drivingLicenseExpiry:"",vehicleType:"two_wheeler",vehicleNumber:"",vehicleModel:"",vehicleYear:"",fuelType:"petrol",capacity:"25",insuranceNumber:"",insuranceExpiry:""})}>Clear Form</Button>
+                <Button type="button" variant="outline" onClick={()=>setNewPartner({firstName:"",lastName:"",phone:"",email:"",password:"",confirmPassword:"",address:"",emergencyContact:"",dateOfBirth:"",identityType:"",identityNumber:"",drivingLicenseNumber:"",drivingLicenseExpiry:"",vehicleType:"two_wheeler",vehicleNumber:"",vehicleModel:"",vehicleYear:"",fuelType:"petrol",capacity:"25",insuranceNumber:"",insuranceExpiry:""})}>Clear Form</Button>
                 <Button type="submit" disabled={createPartnerMutation.isPending}><Users className="mr-2 h-4 w-4"/>{createPartnerMutation.isPending?"Creating Account…":"Create Partner Account"}</Button>
               </div>
             </div>
