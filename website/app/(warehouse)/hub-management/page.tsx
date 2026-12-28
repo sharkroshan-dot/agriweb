@@ -277,28 +277,25 @@ export default function LocalHubManagementPage() {
                 {label:"Pending Payment",value:`₹${totalPayable.toLocaleString("en-IN")}`,icon:Clock3,tone:"bg-rose-50 text-rose-700"},
               ].map((item:any) => { const Icon=item.icon; return <Card key={item.label}><CardContent className="flex items-center gap-3 p-3"><span className={`rounded-xl p-2.5 ${item.tone}`}><Icon className="h-5 w-5"/></span><div className="min-w-0"><p className="text-xs text-muted-foreground">{item.label}</p><p className="text-xl font-bold tabular-nums">{item.value}</p></div></CardContent></Card>; })}
             </div>
-            <Card className="overflow-hidden border-emerald-200 shadow-sm">
-              <CardHeader className="border-b bg-emerald-50/70 pb-4">
-                <CardTitle className="flex items-center gap-2 text-base"><Wallet className="h-5 w-5 text-emerald-700"/>Request Funds from Main Warehouse</CardTitle>
-                <CardDescription>Submit the selected unpaid daily partner settlements to your parent Main Warehouse for review and fund allocation. The warehouse will approve, partially approve or reject the request.</CardDescription>
-              </CardHeader>
-              <CardContent className="grid gap-5 p-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-                <div className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1"><label className="text-sm font-medium">Request purpose</label><div className="flex h-10 items-center rounded-md border bg-muted/40 px-3 text-sm">Daily delivery partner payments</div></div>
-                    <div className="space-y-1"><label className="text-sm font-medium">Settlement work date</label><div className="flex h-10 items-center rounded-md border bg-muted/40 px-3 text-sm">{new Date(settlementDate+"T00:00:00").toLocaleDateString("en-IN",{day:"2-digit",month:"long",year:"numeric"})}</div></div>
-                  </div>
-                  <div className="space-y-1"><label className="text-sm font-medium" htmlFor="hub-fund-request-description">Request description</label><textarea id="hub-fund-request-description" value={fundRequestDescription} onChange={event=>setFundRequestDescription(event.target.value)} maxLength={1000} rows={3} placeholder="Example: Funds required to pay today's eligible delivery partners…" className="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-600"/></div>
-                  <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 text-sm text-blue-900"><p className="font-semibold">How this request works</p><p className="mt-1 text-xs leading-5 text-blue-800">Only selected partners with a confirmed delivery assignment are included. Each eligible partner adds ₹1,000. Delivered order count is for reporting only and does not change the daily payment.</p></div>
+            <Card className="border-violet-200 shadow-sm">
+              <CardHeader className="pb-3"><CardTitle className="flex flex-wrap items-center justify-between gap-2">Request Daily Partner Funding from Main Warehouse <Badge variant="secondary">Before partner payment</Badge></CardTitle><CardDescription>Like Farm Collection funding, request the required amount from your parent warehouse before recording delivery partner payments.</CardDescription></CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Selected partner balances to pay</p><p className="mt-1 text-xl font-semibold">{selectedSettlementIds.length} partner(s) · ₹{(selectedSettlementIds.length*1000).toLocaleString("en-IN")}</p></div>
+                  <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Available hub allocation</p><p className="mt-1 text-xl font-semibold">₹{Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}</p></div>
+                  <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Additional funding required</p><p className="mt-1 text-xl font-semibold text-amber-700">₹{Math.max(0,selectedSettlementIds.length*1000-Number(hubFundRequestsQuery.data?.availableAmount || 0)).toLocaleString("en-IN")}</p></div>
                 </div>
-                <div className="flex flex-col justify-between gap-4 rounded-lg border bg-muted/20 p-4">
-                  <div className="space-y-3">
-                    <div><p className="text-xs text-muted-foreground">Selected partner settlements</p><p className="text-2xl font-bold tabular-nums">{selectedSettlementIds.length}</p></div>
-                    <div className="border-t pt-3"><p className="text-xs text-muted-foreground">Request amount</p><p className="text-3xl font-bold tabular-nums text-emerald-700">₹{(selectedSettlementIds.length * 1000).toLocaleString("en-IN")}</p><p className="mt-1 text-xs text-muted-foreground">{selectedSettlementIds.length} eligible partner(s) × ₹1,000</p></div>
-                    <div className="border-t pt-3"><p className="text-xs text-muted-foreground">Available allocated balance</p><p className="text-lg font-semibold">₹{Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}</p></div>
-                  </div>
-                  <Button className="h-11 w-full bg-emerald-700 hover:bg-emerald-800" disabled={!selectedSettlementIds.length || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:selectedSettlementIds,notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Submitting request…":"Submit Fund Request"}</Button>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto] sm:items-end">
+                  <label className="flex min-w-0 flex-col gap-1 text-sm font-medium"><span>Funding request amount (₹)</span><Input className="w-full" value={String(selectedSettlementIds.length*1000)} readOnly/><span className="min-h-4 text-xs font-normal text-muted-foreground">Fixed rate: ₹1,000 per selected eligible partner</span></label>
+                  <label className="flex min-w-0 flex-col gap-1 text-sm font-medium"><span>Request notes (optional)</span><Input className="w-full" value={fundRequestDescription} onChange={event=>setFundRequestDescription(event.target.value)} placeholder="Settlement date or supporting note"/></label>
+                  <Button className="w-full sm:w-auto" disabled={!selectedSettlementIds.length || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:selectedSettlementIds,notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Sending request…":"Request ₹"+(selectedSettlementIds.length*1000).toLocaleString("en-IN")+" from Warehouse"}</Button>
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+                  <div><p className="font-medium">Latest warehouse request</p><p className="text-muted-foreground">{(hubFundRequestsQuery.data?.requests || []).length ? (()=>{const latest=(hubFundRequestsQuery.data.requests as any[])[0];return "₹"+Number(latest.requestedAmount||0).toLocaleString("en-IN")+" · "+new Date(latest.requestedAt||latest.createdAt).toLocaleString("en-IN")})() : "No funding request recorded yet"}</p></div>
+                  <Badge variant={(hubFundRequestsQuery.data?.requests || [])[0]?.status==="approved"?"success":(hubFundRequestsQuery.data?.requests || [])[0]?.status==="rejected"?"destructive":"secondary"}>{readableStatus((hubFundRequestsQuery.data?.requests || [])[0]?.status || "not_requested")}</Badge>
+                </div>
+                {(hubFundRequestsQuery.data?.requests || [])[0]?.decisionNotes && <p className="text-xs text-rose-700">Warehouse response: {(hubFundRequestsQuery.data.requests as any[])[0].decisionNotes}</p>}
+                <p className="text-xs text-muted-foreground">Payments remain locked until the parent warehouse approves and allocates funds. Approval is an internal allocation; it does not by itself confirm a bank transfer.</p>
               </CardContent>
             </Card>
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(430px,0.48fr)] 2xl:grid-cols-[minmax(0,1fr)_520px]">
