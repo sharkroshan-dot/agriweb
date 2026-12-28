@@ -237,7 +237,7 @@ export default function WarehouseDeliveryPartnersPage() {
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground">Direct account creation or invitation is not available in the current backend. Partners must submit the facility membership application first; this page handles approval and ongoing membership management.</p>
+              <p className="text-xs text-muted-foreground">Use the registration panel above to create a new account or add an existing account. New memberships remain pending until mobile verification and KYC are complete.</p>
             </div>
             : <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-sm">
               <thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Delivery partner</th><th className="p-3">Vehicle</th><th className="p-3">Capacity</th><th className="p-3">Verification</th><th className="p-3">Availability</th><th className="p-3">Membership</th><th className="p-3">Actions</th></tr></thead>
