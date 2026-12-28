@@ -3,7 +3,7 @@ from typing import Optional, List
 import secrets
 import os
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, EmailStr
 from app.api.v1.auth import get_current_user
 from app.database.mongodb import MongoDB
