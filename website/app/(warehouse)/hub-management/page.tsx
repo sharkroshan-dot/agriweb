@@ -11,6 +11,7 @@ import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
 import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck } from "lucide-react";
 import toast from "react-hot-toast";
+import { DeliveryPartnerManagementPage } from "../warehouse/delivery-partners/page";
 
 const unwrap = (value: any) => value?.data?.data ?? value?.data ?? value ?? {};
 const readableStatus = (value: string) => String(value || "pending").replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -297,22 +298,7 @@ export default function LocalHubManagementPage() {
           </CardContent>
         </Card>
       </section>}
-      {!result.mustChangePassword && isDeliveryPartnersView && <section className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-4">
-          {[
-            ["All applications", hubPartnerData.counts?.all ?? hubApplications.length],
-            ["Pending", hubPartnerData.counts?.pending ?? hubApplications.filter((x: any) => x.status === "pending").length],
-            ["Approved", hubPartnerData.counts?.approved ?? hubApplications.filter((x: any) => x.status === "approved").length],
-            ["Rejected", hubPartnerData.counts?.rejected ?? hubApplications.filter((x: any) => x.status === "rejected").length],
-          ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{hubPartnersQuery.isError ? "—" : value}</p></CardContent></Card>)}
-        </div>
-        <Card>
-          <CardHeader className="border-b"><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>Delivery partner applications</CardTitle><CardDescription>Partners approved here belong to this Local Hub only. A partner already owned by another facility must be transferred before approval.</CardDescription></div><div className="flex gap-2"><Input value={hubPartnerSearch} onChange={(event) => setHubPartnerSearch(event.target.value)} placeholder="Search name, phone or vehicle"/><Button size="sm" variant="outline" onClick={() => hubPartnersQuery.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div></CardHeader>
-          <CardContent className="p-0">
-            {hubPartnersQuery.isLoading ? <p className="py-10 text-center text-sm text-muted-foreground">Loading partner applications…</p> : hubPartnersQuery.isError ? <div className="p-6 text-sm text-rose-700">Could not load Local Hub partner applications. Check the backend API and refresh.</div> : filteredHubApplications.length === 0 ? <div className="p-8 text-center text-sm text-muted-foreground">No matching partner applications.</div> : <div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Delivery Partner</th><th className="p-3">Vehicle</th><th className="p-3">Capacity</th><th className="p-3">Verification</th><th className="p-3">Availability</th><th className="p-3">Status</th><th className="p-3">Action</th></tr></thead><tbody>{filteredHubApplications.map((partner: any) => <tr key={partner.id} className="border-t"><td className="p-3"><p className="font-semibold">{partner.name}</p><p className="text-xs text-muted-foreground">{partner.phone || partner.email || "Contact not available"}</p></td><td className="p-3">{partner.vehicleType || "—"}<p className="text-xs text-muted-foreground">{partner.vehicleNumber || "—"}</p></td><td className="p-3">{partner.capacity ? partner.capacity + " kg" : "—"}</td><td className="p-3"><Badge variant={partner.isVerified ? "success" : "warning"}>{partner.isVerified ? "Verified" : "Not verified"}</Badge></td><td className="p-3"><Badge variant={partner.isAvailable ? "success" : "secondary"}>{partner.isAvailable ? "Available" : "Unavailable"}</Badge></td><td className="p-3"><Badge variant={partner.status === "approved" ? "success" : partner.status === "pending" ? "warning" : "secondary"}>{readableStatus(partner.status)}</Badge></td><td className="p-3"><div className="flex gap-2">{partner.status === "pending" && <><Button size="sm" disabled={reviewHubPartner.isPending || !partner.isVerified} onClick={() => reviewHubPartner.mutate({ applicationId: partner.id, decision: "approve" })}><UserCheck className="mr-1 h-4 w-4"/>Approve</Button><Button size="sm" variant="outline" disabled={reviewHubPartner.isPending} onClick={() => reviewHubPartner.mutate({ applicationId: partner.id, decision: "reject" })}>Reject</Button></>}{partner.status === "approved" && <Button size="sm" variant="outline" className="text-rose-700" disabled={removeHubPartner.isPending} onClick={() => { if (window.confirm("Remove this partner from this Local Hub? Active jobs must be completed or reassigned first.")) removeHubPartner.mutate(partner.deliveryPartnerId); }}><UserX className="mr-1 h-4 w-4"/>Remove</Button>}</div></td></tr>)}</tbody></table></div>}
-          </CardContent>
-        </Card>
-      </section>}
+      {!result.mustChangePassword && isDeliveryPartnersView && <section className="w-full min-w-0"><DeliveryPartnerManagementPage /></section>}
       {!result.mustChangePassword && isReportsView && <section className="space-y-4">
         {hubReportsQuery.isLoading ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">Loading Local Hub reports…</p> : hubReportsQuery.isError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">Could not load reports. Refresh and check the API connection.</p> : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[
