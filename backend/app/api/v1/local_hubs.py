@@ -1388,120 +1388,139 @@ async def get_hub_fund_requests(current_user: dict = Depends(get_current_user)):
     }}
 
 
-class WarehouseDailyDeliveryPaymentRequest(BaseModel):
+class WarehouseDeliveryPartnerSettlementRequest(BaseModel):
+    amount: float = Field(..., gt=0, le=100000000)
     paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
     reference: Optional[str] = Field(default=None, max_length=160)
     notes: Optional[str] = Field(default=None, max_length=500)
+    periodStart: str = Field(..., pattern=r"^\\d{4}-\\d{2}-\\d{2}$")
+    periodEnd: str = Field(..., pattern=r"^\\d{4}-\\d{2}-\\d{2}$")
 
 
-@router.get("/warehouse/me/daily-delivery-settlements")
-async def get_warehouse_daily_delivery_settlements(date: str = Query(default=None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+@router.get("/warehouse/me/delivery-partner-settlements")
+async def get_warehouse_delivery_partner_settlements(start_date: str = Query(..., alias="startDate", pattern=r"^\\d{4}-\\d{2}-\\d{2}$"), end_date: str = Query(..., alias="endDate", pattern=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
     facility_id, facility_type, facility = await _facility_manager_context(current_user)
     if facility_type != "warehouse":
         raise HTTPException(status_code=403, detail="Only Main Warehouse managers can access this settlement page")
-    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     try:
-        day_start = datetime.strptime(work_date, "%Y-%m-%d")
+        start_day = datetime.strptime(start_date, "%Y-%m-%d")
+        end_day = datetime.strptime(end_date, "%Y-%m-%d")
     except ValueError:
-        raise HTTPException(status_code=422, detail="Date must use YYYY-MM-DD format")
-    day_end = day_start + timedelta(days=1)
+        raise HTTPException(status_code=422, detail="Dates must use YYYY-MM-DD format")
+    if end_day < start_day or (end_day-start_day).days > 366:
+        raise HTTPException(status_code=422, detail="Choose a valid settlement period of up to 367 days")
+    end_exclusive = end_day + timedelta(days=1)
     members = await _facility_delivery_partner_rows(facility_id, "warehouse", "approved")
     jobs = MongoDB.get_collection("delivery_jobs")
-    payments = MongoDB.get_collection("warehouse_daily_delivery_settlements")
+    payout_collection = MongoDB.get_collection("warehouse_delivery_partner_settlements")
     rows = []
     for member in members:
         partner_id = str(member.get("deliveryPartnerId") or "")
         if not ObjectId.is_valid(partner_id):
             continue
-        assigned = await jobs.count_documents({
+        assignment_filter = {
             "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
             "assignmentConfirmedAt": {"$ne": None},
-            "assignmentWorkDate": work_date,
+            "assignmentWorkDate": {"$gte": start_date, "$lte": end_date},
             "deletedAt": None,
             "$or": [
                 {"warehouseId": ObjectId(facility_id)}, {"warehouseId": facility_id},
                 {"facilityId": ObjectId(facility_id)}, {"facilityId": facility_id},
                 {"sourceWarehouseId": ObjectId(facility_id)}, {"sourceWarehouseId": facility_id},
             ],
-        })
+        }
+        assignment_rows = await jobs.find(assignment_filter, {"assignmentWorkDate": 1}).to_list(length=10000)
+        assigned_dates = sorted({str(row.get("assignmentWorkDate")) for row in assignment_rows if row.get("assignmentWorkDate")})
         delivered = await jobs.count_documents({
-            "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
-            "assignmentWorkDate": work_date,
-            "deletedAt": None,
-            "status": {"$in": ["delivered", "completed"]},
-            "$or": [
-                {"warehouseId": ObjectId(facility_id)}, {"warehouseId": facility_id},
-                {"facilityId": ObjectId(facility_id)}, {"facilityId": facility_id},
-                {"sourceWarehouseId": ObjectId(facility_id)}, {"sourceWarehouseId": facility_id},
-            ],
+            **assignment_filter, "status": {"$in": ["delivered", "completed"]},
         })
-        payment = await payments.find_one({"warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
+        payouts = await payout_collection.find({
+            "warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id),
+            "periodStart": {"$lte": end_date}, "periodEnd": {"$gte": start_date},
+            "status": "paid",
+        }).to_list(length=1000)
+        # Earnings are accrued at ₹1,000 for each distinct assigned work date.
+        # Existing settled periods are deducted from the overlapping accrued dates.
+        gross = len(assigned_dates) * 1000
+        already_paid = sum(float(row.get("amount") or 0) for row in payouts)
+        payable = max(0, gross - already_paid)
         rows.append({
-            **member, "deliveryPartnerId": partner_id, "assignedOrderCount": assigned,
-            "deliveredCount": delivered, "eligible": assigned > 0,
-            "payableAmount": 1000 if assigned > 0 else 0,
-            "paymentStatus": "paid" if payment else ("pending" if assigned > 0 else "not_assigned"),
-            "paymentMethod": (payment or {}).get("paymentMethod") or "",
-            "reference": (payment or {}).get("reference") or "",
-            "paidAt": (payment or {}).get("paidAt").isoformat() if isinstance((payment or {}).get("paidAt"), datetime) else (payment or {}).get("paidAt"),
+            **member, "deliveryPartnerId": partner_id, "assignedDays": len(assigned_dates),
+            "assignedOrderCount": len(assignment_rows), "deliveredCount": delivered,
+            "earnedAmount": gross, "paidAmount": already_paid, "payableAmount": payable,
+            "paymentStatus": "settled" if payable <= 0 and gross > 0 else ("pending" if payable > 0 else "not_assigned"),
         })
-    history = await payments.find({"warehouseId": ObjectId(facility_id)}).sort("paidAt", -1).limit(500).to_list(length=500)
-    paid_today = sum(float(row.get("amount") or 0) for row in history if row.get("workDate") == work_date)
-    eligible = sum(1 for row in rows if row["eligible"])
-    paid_count = sum(1 for row in rows if row["paymentStatus"] == "paid")
+    history_cursor = payout_collection.find({"warehouseId": ObjectId(facility_id)}).sort("paidAt", -1).limit(1000)
+    history_rows = await history_cursor.to_list(length=1000)
+    history = [{
+        "id": str(row.get("_id") or ""), "deliveryPartnerId": str(row.get("deliveryPartnerId") or ""),
+        "partnerName": row.get("partnerName") or "Delivery Partner",
+        "periodStart": row.get("periodStart"), "periodEnd": row.get("periodEnd"),
+        "amount": float(row.get("amount") or 0), "paymentMethod": row.get("paymentMethod") or "",
+        "reference": row.get("reference") or "",
+        "paidAt": row.get("paidAt").isoformat() if isinstance(row.get("paidAt"), datetime) else row.get("paidAt"),
+    } for row in history_rows]
+    total_earned = sum(row["earnedAmount"] for row in rows)
+    total_paid = sum(row["paidAmount"] for row in rows)
+    total_pending = sum(row["payableAmount"] for row in rows)
     return {"success": True, "data": {
         "facility": {"id": facility_id, "name": facility.get("name") or facility.get("warehouseName") or "Main Warehouse"},
-        "workDate": work_date, "partners": rows,
-        "summary": {"totalPartners": len(rows), "eligiblePartners": eligible, "paidPartners": paid_count,
-                    "pendingPartners": eligible-paid_count, "totalPayable": eligible*1000,
-                    "paidAmount": paid_today, "pendingAmount": (eligible-paid_count)*1000},
-        "history": [{
-            "id": str(row.get("_id") or ""), "deliveryPartnerId": str(row.get("deliveryPartnerId") or ""),
-            "workDate": row.get("workDate"), "amount": float(row.get("amount") or 0),
-            "paymentMethod": row.get("paymentMethod") or "", "reference": row.get("reference") or "",
-            "paidAt": row.get("paidAt").isoformat() if isinstance(row.get("paidAt"), datetime) else row.get("paidAt"),
-        } for row in history],
+        "periodStart": start_date, "periodEnd": end_date, "partners": rows, "history": history,
+        "summary": {"totalPartners": len(rows), "activePartners": sum(1 for row in rows if row["assignedDays"]),
+                    "totalEarned": total_earned, "totalPaid": total_paid, "totalPending": total_pending},
     }}
 
 
-@router.post("/warehouse/me/daily-delivery-settlements/{partner_id}/pay")
-async def pay_warehouse_daily_delivery_settlement(partner_id: str, payload: WarehouseDailyDeliveryPaymentRequest, date: str = Query(default=None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
-    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+@router.post("/warehouse/me/delivery-partner-settlements/{partner_id}/pay")
+async def pay_warehouse_delivery_partner_settlement(partner_id: str, payload: WarehouseDeliveryPartnerSettlementRequest, current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, facility = await _facility_manager_context(current_user)
     if facility_type != "warehouse":
-        raise HTTPException(status_code=403, detail="Only Main Warehouse managers can pay Main Warehouse delivery partners")
+        raise HTTPException(status_code=403, detail="Only Main Warehouse managers can settle Main Warehouse delivery partners")
     if not ObjectId.is_valid(partner_id):
         raise HTTPException(status_code=400, detail="Invalid delivery partner")
-    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     if payload.paymentMethod in ("upi", "bank_transfer") and not (payload.reference or "").strip():
         raise HTTPException(status_code=422, detail="A successful UPI / bank transaction reference is required")
+    if payload.periodEnd < payload.periodStart:
+        raise HTTPException(status_code=422, detail="Settlement end date must be on or after the start date")
     membership = await MongoDB.get_collection("facility_delivery_partners").find_one({
         "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
         "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None,
     })
     if not membership:
         raise HTTPException(status_code=403, detail="Partner is not an approved member of this Main Warehouse")
-    snapshot = await get_warehouse_daily_delivery_settlements(work_date, current_user)
+    snapshot = await get_warehouse_delivery_partner_settlements(payload.periodStart, payload.periodEnd, current_user)
     partner = next((row for row in snapshot["data"]["partners"] if row["deliveryPartnerId"] == partner_id), None)
-    if not partner or not partner["eligible"] or partner["paymentStatus"] == "paid":
-        raise HTTPException(status_code=409, detail="Partner is not eligible or this daily settlement has already been paid")
+    amount = round(float(payload.amount), 2)
+    if not partner or amount <= 0 or amount > float(partner["payableAmount"]) + 0.001:
+        raise HTTPException(status_code=409, detail="Settlement amount exceeds the partner's unpaid earned balance. Refresh and try again.")
     now = datetime.utcnow()
-    settlement_id = f"{facility_id}:{partner_id}:{work_date}"
-    try:
-        await MongoDB.get_collection("warehouse_daily_delivery_settlements").insert_one({
-            "_id": settlement_id, "warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id),
-            "workDate": work_date, "amount": 1000, "status": "paid", "paymentMethod": payload.paymentMethod,
-            "reference": (payload.reference or "").strip(), "notes": payload.notes, "paidAt": now,
-            "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now,
-        })
-    except Exception:
-        raise HTTPException(status_code=409, detail="Daily partner payment already exists. Refresh the page.")
-    await MongoDB.get_collection("warehouse_financial_ledger").insert_one({
-        "warehouseId": ObjectId(facility_id), "category": "customer_delivery_daily_wage",
-        "type": "partner_payment", "amount": -1000, "deliveryPartnerId": ObjectId(partner_id),
-        "workDate": work_date, "settlementId": settlement_id, "createdBy": ObjectId(str(current_user["_id"])),
-        "createdAt": now,
+    payout_collection = MongoDB.get_collection("warehouse_delivery_partner_settlements")
+    payout_id = ObjectId()
+    record = {
+        "_id": payout_id, "warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id),
+        "partnerName": partner.get("name") or partner.get("fullName") or "Delivery Partner",
+        "periodStart": payload.periodStart, "periodEnd": payload.periodEnd,
+        "amount": amount, "status": "paid", "paymentMethod": payload.paymentMethod,
+        "reference": (payload.reference or "").strip(), "notes": payload.notes,
+        "paidAt": now, "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+    }
+    # Conditional insert plus an overlap check prevents a second payout from
+    # being recorded for an already settled period.
+    overlap = await payout_collection.find_one({
+        "warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id),
+        "status": "paid", "periodStart": {"$lte": payload.periodEnd},
+        "periodEnd": {"$gte": payload.periodStart},
     })
-    return {"success": True, "data": {"settlementId": settlement_id, "amount": 1000, "status": "paid", "paidAt": now.isoformat()}, "message": "Daily customer delivery partner payment recorded"}
+    if overlap:
+        raise HTTPException(status_code=409, detail="This settlement period overlaps an existing payout. Select only the unpaid period.")
+    await payout_collection.insert_one(record)
+    await MongoDB.get_collection("warehouse_financial_ledger").insert_one({
+        "warehouseId": ObjectId(facility_id), "category": "customer_delivery_partner_settlement",
+        "type": "partner_payment", "amount": -amount, "deliveryPartnerId": ObjectId(partner_id),
+        "periodStart": payload.periodStart, "periodEnd": payload.periodEnd,
+        "settlementId": str(payout_id), "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+    })
+    return {"success": True, "data": {"settlementId": str(payout_id), "amount": amount, "status": "paid", "paidAt": now.isoformat()}, "message": "Delivery partner settlement recorded"}
 
 
 @router.get("/warehouse/me/local-hub-finance")
