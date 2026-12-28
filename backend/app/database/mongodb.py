@@ -162,6 +162,25 @@ class MongoDB:
             )
         except Exception as exc:
             logger.warning("Ledger idempotency index could not be created: %s", exc)
+        # Manual bank UTRs must not be reused for two withdrawal records.
+        # The partial index preserves compatibility with older records that
+        # predate normalized manual references.
+        try:
+            await cls.db.withdrawals.create_index(
+                "manualBankReferenceNormalized",
+                unique=True,
+                partialFilterExpression={"manualBankReferenceNormalized": {"$type": "string"}},
+                name="withdrawal_manual_utr_unique",
+            )
+        except Exception as exc:
+            logger.error(
+                "Withdrawal UTR unique index could not be created. Resolve duplicate historical UTRs before processing manual payouts: %s",
+                exc,
+            )
+        # Withdrawal status and provider reconciliation lookups.
+        await cls.db.withdrawals.create_index([("status", 1), ("createdAt", -1)])
+        await cls.db.withdrawals.create_index("razorpayPayoutId", sparse=True)
+
         # Wallet transaction recovery/idempotency lookups
         await cls.db.wallet_transactions.create_index([("referenceId", 1), ("referenceType", 1), ("type", 1)])
         await cls.db.wallet_transactions.create_index([("walletId", 1), ("createdAt", -1)])
