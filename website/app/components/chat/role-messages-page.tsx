@@ -96,7 +96,7 @@ function participantRole(conv: Conversation, userId: string): string {
   return conv.participants?.find((p) => p.id !== userId)?.role || "";
 }
 
-type RoleFilter = "all" | "customer" | "partners" | "business" | "support" | "cooperative";
+type RoleFilter = "all" | "customer" | "farmers" | "warehouse" | "hubs" | "partners" | "business" | "support" | "cooperative";
 type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "operations" | "issues" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
   { key: "all", label: "All Chats" }, { key: "official", label: "Official" },
@@ -119,20 +119,26 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 
 function roleBucket(role: string, conversationType?: string): RoleFilter {
   if (conversationType === "cooperative") return "cooperative";
-  const r = (role || "").toLowerCase();
-  if (r === "customer") return "customer";
-  if (["delivery", "delivery_partner", "partner", "driver"].includes(r)) return "partners";
-  if (["business", "buyer", "wholesaler"].includes(r)) return "business";
-  if (["support", "admin", "operations", "agent"].includes(r)) return "support";
+  const r = (role || "").toLowerCase().replace(/[\s-]+/g, "_");
+  if (r === "customer" || r === "buyer_customer") return "customer";
+  if (r === "farmer" || r === "producer") return "farmers";
+  if (["warehouse", "warehouse_manager", "main_warehouse", "warehouse_admin"].includes(r)) return "warehouse";
+  if (["local_hub", "hub", "hub_manager", "localhub"].includes(r)) return "hubs";
+  if (["delivery", "delivery_partner", "partner", "driver", "delivery_agent"].includes(r)) return "partners";
+  if (["business", "buyer", "wholesaler", "business_buyer"].includes(r)) return "business";
+  if (["support", "admin", "super_admin", "operations", "agent"].includes(r)) return "support";
   return "all";
 }
 
 const ROLE_FILTERS: { key: RoleFilter; label: string }[] = [
   { key: "customer", label: "Customers" },
-  { key: "partners", label: "Partners" },
-  { key: "business", label: "Buyers" },
+  { key: "farmers", label: "Farmers" },
+  { key: "warehouse", label: "Warehouse" },
+  { key: "hubs", label: "Local Hubs" },
+  { key: "partners", label: "Delivery Partners" },
+  { key: "business", label: "Business Buyers" },
   { key: "support", label: "Support" },
-  { key: "cooperative", label: "Cooperative" },
+  { key: "cooperative", label: "Cooperatives" },
 ];
 
 function lastMessageText(conv: Conversation): string {
@@ -643,6 +649,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const counts: Record<RoleFilter, number> = {
       all: all.length,
       customer: 0,
+      farmers: 0,
+      warehouse: 0,
+      hubs: 0,
       partners: 0,
       business: 0,
       support: 0,
