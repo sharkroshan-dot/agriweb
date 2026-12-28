@@ -7171,8 +7171,9 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
                 "sourceWarehouseId": ObjectId(warehouse_id),
                 "status": JOB_OPEN,
                 "updatedAt": datetime.utcnow(),
-            }, "$unset": {"acceptedBy": "", "acceptedAt": ""}},
-            }},
+            },
+            "$unset": {"acceptedBy": "", "acceptedAt": ""},
+            },
         )
     else:
         job_doc = build_job_document(patched_order, {
