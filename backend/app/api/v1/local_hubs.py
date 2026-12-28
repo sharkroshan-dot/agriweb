@@ -373,6 +373,235 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     return {"success": True, "data": {"hub": _safe(hub), "mustChangePassword": bool(current_user.get("mustChangePassword")), "orders": rows, "counts": {"incoming": sum(1 for r in rows if r["status"] in ("dispatched", "in_transit", "arrived_at_destination")), "received": sum(1 for r in rows if r["status"] in ("received", "ready_for_delivery")), "published": sum(1 for r in rows if r["published"])}}}
 
 
+
+@router.get("/hub/me/delivery-partners")
+async def list_hub_delivery_partners(current_user: dict = Depends(get_current_user)):
+    """Return only this Local Hub's partner applications and approved members."""
+    hub_id = _hub_id(current_user)
+    hub = await MongoDB.get_collection("warehouses").find_one({
+        "_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None,
+    })
+    if not hub:
+        raise HTTPException(status_code=404, detail="Assigned Local Hub was not found")
+
+    applications = await warehouse_pickup_team_repository.get_applications(hub_id, "all")
+    users = MongoDB.get_collection("users")
+    enriched = []
+    for row in applications:
+        partner_id = str(row.get("deliveryPartnerId") or "")
+        profile = await delivery_repository.get_by_id(partner_id) if ObjectId.is_valid(partner_id) else None
+        user_id = str(row.get("userId") or (profile or {}).get("userId") or "")
+        user = await users.find_one({"_id": ObjectId(user_id)}) if ObjectId.is_valid(user_id) else None
+        full_name = " ".join(part for part in (
+            str((user or {}).get("firstName") or "").strip(),
+            str((user or {}).get("lastName") or "").strip(),
+        ) if part).strip()
+        enriched.append({
+            "id": str(row.get("_id") or ""),
+            "deliveryPartnerId": partner_id,
+            "name": full_name or (profile or {}).get("name") or "Delivery Partner",
+            "phone": (user or {}).get("phone") or (profile or {}).get("phone") or "",
+            "email": (user or {}).get("email") or "",
+            "vehicleType": row.get("vehicleType") or (profile or {}).get("vehicleType") or "",
+            "vehicleNumber": row.get("vehicleNumber") or (profile or {}).get("vehicleNumber") or "",
+            "vehicleModel": row.get("vehicleModel") or "",
+            "capacity": row.get("capacity") or (profile or {}).get("capacity") or 0,
+            "fuelType": row.get("fuelType") or "",
+            "status": row.get("status") or "pending",
+            "isVerified": bool((profile or {}).get("isVerified")),
+            "isAvailable": bool((profile or {}).get("isAvailable", True)) and (profile or {}).get("status") in ("available", None),
+            "createdAt": row.get("createdAt").isoformat() if isinstance(row.get("createdAt"), datetime) else row.get("createdAt"),
+            "approvedAt": row.get("approvedAt").isoformat() if isinstance(row.get("approvedAt"), datetime) else row.get("approvedAt"),
+        })
+    return {
+        "success": True,
+        "data": {
+            "hub": {"id": hub_id, "name": hub.get("name") or hub.get("warehouseName") or "Local Hub"},
+            "applications": enriched,
+            "members": [row for row in enriched if row["status"] == "approved"],
+            "counts": {
+                "all": len(enriched),
+                "pending": sum(1 for row in enriched if row["status"] == "pending"),
+                "approved": sum(1 for row in enriched if row["status"] == "approved"),
+                "rejected": sum(1 for row in enriched if row["status"] == "rejected"),
+            },
+        },
+    }
+
+
+@router.put("/hub/me/delivery-partners/applications/{application_id}")
+async def review_hub_delivery_partner_application(
+    application_id: str,
+    decision: str = Query(..., pattern="^(approve|reject)$"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Approve/reject an application only for the Local Hub that owns this account."""
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(application_id):
+        raise HTTPException(status_code=400, detail="Invalid partner application ID")
+    applications = await warehouse_pickup_team_repository.get_applications(hub_id, "pending")
+    application = next((row for row in applications if str(row.get("_id")) == application_id), None)
+    if not application:
+        raise HTTPException(status_code=404, detail="Pending partner application was not found for this Local Hub")
+
+    partner_id = str(application.get("deliveryPartnerId") or "")
+    profile = await delivery_repository.get_by_id(partner_id) if ObjectId.is_valid(partner_id) else None
+    if decision == "approve":
+        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+            raise HTTPException(status_code=409, detail="Only an active, verified delivery partner can be approved")
+        existing_memberships = await warehouse_pickup_team_repository.get_memberships_for_partner(partner_id)
+        other_owner = next((row for row in existing_memberships if str(row.get("warehouseId") or "") != hub_id), None)
+        if other_owner:
+            raise HTTPException(status_code=409, detail="This delivery partner is already owned by another facility. Complete an explicit ownership transfer before approving here.")
+
+    now = datetime.utcnow()
+    update = {
+        "status": "approved" if decision == "approve" else "rejected",
+        "reviewedAt": now,
+        "reviewedBy": ObjectId(str(current_user["_id"])),
+    }
+    if decision == "approve":
+        update["approvedAt"] = now
+    await warehouse_pickup_team_repository.update_application(application_id, update)
+    return {
+        "success": True,
+        "data": {"applicationId": application_id, "deliveryPartnerId": partner_id, "status": update["status"]},
+        "message": "Delivery partner approved for this Local Hub" if decision == "approve" else "Delivery partner application rejected",
+    }
+
+
+@router.delete("/hub/me/delivery-partners/{partner_id}")
+async def remove_hub_delivery_partner(partner_id: str, current_user: dict = Depends(get_current_user)):
+    """Revoke one partner's membership without affecting another facility's records."""
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner ID")
+    memberships = await warehouse_pickup_team_repository.get_approved_members(hub_id)
+    member = next((row for row in memberships if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+    if not member:
+        raise HTTPException(status_code=404, detail="Approved partner was not found under this Local Hub")
+
+    jobs = MongoDB.get_collection("delivery_jobs")
+    active_job = await jobs.find_one({
+        "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+        "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
+        "status": {"$in": [JOB_OPEN, "accepted", "picked_up", "in_transit"]},
+        "deletedAt": None,
+    })
+    if active_job:
+        raise HTTPException(status_code=409, detail="This partner still has an active Local Hub delivery. Reassign or complete it before removing the partner.")
+
+    now = datetime.utcnow()
+    await MongoDB.get_collection("warehouse_pickup_team").update_one(
+        {"_id": member["_id"], "warehouseId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None},
+        {"$set": {"status": "revoked", "revokedAt": now, "revokedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}},
+    )
+    # Remove the revoked partner from still-open, unassigned jobs published by this hub.
+    await jobs.update_many(
+        {"localHubId": {"$in": [ObjectId(hub_id), hub_id]}, "status": JOB_OPEN, "deletedAt": None},
+        {"$pull": {"eligiblePartnerIds": {"$in": [ObjectId(partner_id), partner_id]}}},
+    )
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "status": "revoked"}, "message": "Delivery partner removed from this Local Hub"}
+
+
+@router.post("/hub/me/orders/{order_id}/assign-partner")
+async def assign_hub_delivery_partner(
+    order_id: str,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Restrict a published customer-delivery job to one approved partner of this Local Hub."""
+    hub_id = _hub_id(current_user)
+    if not ObjectId.is_valid(order_id):
+        raise HTTPException(status_code=400, detail="Invalid order ID")
+    partner_id = str(payload.get("deliveryPartnerId") or "").strip()
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=422, detail="Select a valid delivery partner")
+
+    memberships = await warehouse_pickup_team_repository.get_approved_members(hub_id)
+    membership = next((row for row in memberships if str(row.get("deliveryPartnerId") or "") == partner_id), None)
+    if not membership:
+        raise HTTPException(status_code=403, detail="The selected partner is not an approved member of this Local Hub")
+    profile = await delivery_repository.get_by_id(partner_id)
+    if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+        raise HTTPException(status_code=409, detail="The selected delivery partner is not active and verified")
+    if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
+        raise HTTPException(status_code=409, detail="The selected delivery partner is currently unavailable")
+
+    transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
+        "orderId": {"$in": [ObjectId(order_id), order_id]},
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "status": {"$in": ["received", "ready_for_delivery"]},
+        "deletedAt": None,
+    })
+    if not transfer:
+        raise HTTPException(status_code=409, detail="The order must be physically received at this Local Hub before final delivery assignment")
+
+    job = await delivery_job_repository.get_by_order_id(order_id)
+    if not job or str(job.get("localHubId") or "") != hub_id:
+        raise HTTPException(status_code=404, detail="Published delivery job from this Local Hub was not found")
+    if str(job.get("status") or "") in ("accepted", "picked_up", "in_transit", "delivered", "completed"):
+        current_partner = str(job.get("assignedPartnerId") or job.get("acceptedBy") or "")
+        if current_partner != partner_id:
+            raise HTTPException(status_code=409, detail="This delivery has already been accepted or started by another partner")
+    if job.get("status") not in (JOB_OPEN, "accepted"):
+        raise HTTPException(status_code=409, detail="Only an open or already accepted Local Hub delivery can be assigned")
+
+    now = datetime.utcnow()
+    update = {
+        "assignedPartnerId": ObjectId(partner_id),
+        "eligiblePartnerIds": [ObjectId(partner_id)],
+        "assignedByFacilityId": ObjectId(hub_id),
+        "assignedByFacilityType": "local_hub",
+        "assignedByFacilityManagerId": ObjectId(str(current_user["_id"])),
+        "assignmentMode": "facility_directed",
+        "updatedAt": now,
+    }
+    result = await MongoDB.get_collection("delivery_jobs").update_one(
+        {"_id": job["_id"], "localHubId": {"$in": [ObjectId(hub_id), hub_id]}, "status": {"$in": [JOB_OPEN, "accepted"]}},
+        {"$set": update},
+    )
+    if not result.modified_count:
+        latest = await delivery_job_repository.get_by_order_id(order_id)
+        if not latest or str(latest.get("assignedPartnerId") or "") != partner_id:
+            raise HTTPException(status_code=409, detail="Delivery job changed while assigning the partner. Refresh and retry.")
+    return {"success": True, "data": {"orderId": order_id, "deliveryPartnerId": partner_id, "status": "assigned"}, "message": "Order assigned to an approved Local Hub delivery partner"}
+
+
+@router.get("/hub/me/reports")
+async def get_hub_reports(current_user: dict = Depends(get_current_user)):
+    """Operational and COD summary for the authenticated Local Hub only."""
+    hub_id = _hub_id(current_user)
+    transfers = await MongoDB.get_collection("warehouse_order_transfers").find({
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "destinationFacilityType": "local_hub",
+        "deletedAt": None,
+    }).to_list(length=5000)
+    handovers = await MongoDB.get_collection("local_hub_cod_handovers").find({
+        "assignedLocalHubId": {"$in": [ObjectId(hub_id), hub_id]},
+    }).to_list(length=5000)
+    jobs = await MongoDB.get_collection("delivery_jobs").find({
+        "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": None,
+    }).to_list(length=5000)
+    delivered_statuses = {"delivered", "completed"}
+    return {
+        "success": True,
+        "data": {
+            "summary": {
+                "incomingTransfers": len(transfers),
+                "receivedOrders": sum(1 for row in transfers if str(row.get("status") or "").lower() in ("received", "ready_for_delivery")),
+                "publishedDeliveries": len(jobs),
+                "deliveredOrders": sum(1 for row in jobs if str(row.get("status") or "").lower() in delivered_statuses),
+                "pendingCodHandovers": round(sum(float(row.get("amount") or 0) for row in handovers if str(row.get("status") or "").lower() in ("requested", "under_review")), 2),
+                "confirmedCodHandovers": round(sum(float(row.get("receivedAmount") or 0) for row in handovers if str(row.get("status") or "").lower() == "received"), 2),
+                "rejectedCodHandovers": sum(1 for row in handovers if str(row.get("status") or "").lower() == "rejected"),
+            },
+            "updatedAt": datetime.utcnow().isoformat(),
+        },
+    }
+
+
 class CODHandoverConfirm(BaseModel):
     receivedAmount: float = Field(..., gt=0)
     notes: Optional[str] = Field(default=None, max_length=500)
