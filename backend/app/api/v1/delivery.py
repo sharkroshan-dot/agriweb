@@ -5623,6 +5623,15 @@ async def accept_delivery_job(
         pass
     await order_repository.update_order_field(order_id, "deliveryPartnerId", ObjectId(partner_id))
     await order_repository.update_order_field(order_id, "deliveryPartnerName", partner_name)
+    await order_repository.update_order_field(order_id, "deliveryPartnerJobId", ObjectId(str(job_id)))
+    assigned_facility_id = str(job.get("assignedByFacilityId") or job.get("localHubId") or "")
+    assigned_facility_type = str(job.get("assignedByFacilityType") or ("local_hub" if job.get("localHubId") else "")).lower()
+    if ObjectId.is_valid(assigned_facility_id) and assigned_facility_type in {"warehouse", "local_hub"}:
+        facility = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(assigned_facility_id), "deletedAt": None})
+        if facility:
+            await order_repository.update_order_field(order_id, "assignedFacilityId", ObjectId(assigned_facility_id))
+            await order_repository.update_order_field(order_id, "assignedFacilityType", assigned_facility_type)
+            await order_repository.update_order_field(order_id, "assignedFacilityName", facility.get("name") or facility.get("warehouseName") or ("Local Hub" if assigned_facility_type == "local_hub" else "Warehouse"))
     await order_repository.update_order_field(order_id, "partnerAssignmentOpen", False)
     await order_repository.update_order_field(order_id, "partnerRequested", False)
 
