@@ -1402,6 +1402,7 @@ async def decide_warehouse_local_hub_fund_request(request_id: str, payload: Ware
         await requests.update_one({"_id": request["_id"], "status": request["status"]}, {"$set": {
             "status": "rejected", "decisionNotes": payload.notes, "decidedBy": ObjectId(str(current_user["_id"])), "decidedAt": now, "updatedAt": now,
         }})
+        await MongoDB.get_collection("local_hub_settlement_audit_logs").insert_one({"event": "fund_request_rejected", "requestId": request["_id"], "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "amount": float(request.get("requestedAmount") or 0), "reason": payload.notes, "actorId": ObjectId(str(current_user["_id"])), "createdAt": now})
         return {"success": True, "data": {"status": "rejected"}, "message": "Funding request rejected"}
     requested_ids = [str(value) for value in request.get("partnerIds", [])]
     approved_ids = list(dict.fromkeys(payload.approvedPartnerIds if payload.action == "partial" else requested_ids))
@@ -1430,6 +1431,7 @@ async def decide_warehouse_local_hub_fund_request(request_id: str, payload: Ware
         "type": "fund_allocation", "amount": amount, "workDate": request["workDate"],
         "partnerIds": [ObjectId(value) for value in approved_ids], "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now,
     })
+    await MongoDB.get_collection("local_hub_settlement_audit_logs").insert_one({"event": "fund_request_"+new_status, "requestId": request["_id"], "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "partnerIds": [ObjectId(value) for value in approved_ids], "amount": amount, "notes": payload.notes, "actorId": ObjectId(str(current_user["_id"])), "createdAt": now})
     return {"success": True, "data": {"status": new_status, "approvedAmount": amount, "approvedPartnerCount": len(approved_ids)}, "message": "Funds allocated to the Local Hub"}
 
 
