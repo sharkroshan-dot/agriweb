@@ -1168,6 +1168,7 @@ async def get_hub_daily_settlements(date: str = Query(default=None, pattern=r"^\
                     {"completedAt": {"$gte": datetime.strptime(work_date, "%Y-%m-%d"), "$lt": datetime.strptime(work_date, "%Y-%m-%d") + timedelta(days=1)}}],
         })
         settlement = await settlement_collection.find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
+        allocation = await MongoDB.get_collection("local_hub_fund_allocations").find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
         assigned_today = bool(attendance and attendance.get("source") == "confirmed_delivery_assignment")
         assigned_count = await jobs_collection.count_documents({
             "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
@@ -1185,6 +1186,8 @@ async def get_hub_daily_settlements(date: str = Query(default=None, pattern=r"^\
             "deliveredCount": completed,
             "dailyDeliveryTarget": target,
             "eligibleAmount": 1000 if eligible else 0,
+            "fundingStatus": "consumed" if allocation and allocation.get("status") == "consumed" else ("allocated" if allocation else "not_allocated"),
+            "allocatedAmount": float((allocation or {}).get("amount") or 0),
             "paymentStatus": "paid" if settlement and settlement.get("status") == "paid" else ("eligible" if eligible else "not_eligible"),
             "settlement": {"id": str(settlement.get("_id")), "amount": settlement.get("amount"), "paidAt": settlement.get("paidAt").isoformat() if isinstance(settlement.get("paidAt"), datetime) else settlement.get("paidAt"), "paymentMethod": settlement.get("paymentMethod"), "reference": settlement.get("reference")} if settlement else None,
         })
