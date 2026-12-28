@@ -26,7 +26,6 @@ import {
   Building2,
   Landmark,
   UserPlus,
-  Clock,
   Check,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
