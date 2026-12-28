@@ -59,7 +59,7 @@ export default function DeliveryPartnerSettlementsPage() {
   return <div className="space-y-5 p-4 md:p-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h1 className="text-2xl font-bold">Delivery Partner Settlements</h1><p className="mt-1 text-sm text-muted-foreground">Accumulate fixed daily earnings and settle them weekly, fortnightly or monthly. Farm collection trip payments are managed separately.</p></div>
-      <div className="flex flex-wrap items-center gap-2"><label className="text-sm">Period from</label><Input className="w-auto" type="date" value={periodStart} onChange={e => {setPeriodStart(e.target.value);setSelectedId("");}}/><label className="text-sm">To</label><Input className="w-auto" type="date" value={periodEnd} onChange={e => {setPeriodEnd(e.target.value);setSelectedId("");}}/><Button variant="outline" onClick={() => settlements.refetch()}>Refresh</Button></div>
+      <div className="flex flex-wrap items-center gap-2"><label className="text-sm">Period from</label><Input className="w-auto" type="date" value={periodStart} onChange={e => {setPeriodStart(e.target.value);setSelectedId("");setPaymentAmount("");}}/><label className="text-sm">To</label><Input className="w-auto" type="date" value={periodEnd} onChange={e => {setPeriodEnd(e.target.value);setSelectedId("");}}/><Button variant="outline" onClick={() => settlements.refetch()}>Refresh</Button></div>
     </div>
 
     {settlements.isError && <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800">Could not load daily settlements. Check the backend connection and your Main Warehouse access.</div>}
@@ -84,7 +84,7 @@ export default function DeliveryPartnerSettlementsPage() {
               <td className="p-2"><p className="font-medium">{p.name || p.partnerName || "Delivery Partner"}</p><p className="text-xs text-muted-foreground">{p.partnerCode || p.partnerId || p.deliveryPartnerId}</p></td>
               <td className="p-2">{p.assignedOrderCount || 0}</td><td className="p-2">{p.assignedDays || 0}</td><td className="p-2">{p.deliveredCount || 0}</td><td className="p-2">{money(p.earnedAmount)}</td><td className="p-2">{money(p.paidAmount)}</td><td className="p-2 font-semibold">{money(p.payableAmount)}</td>
               <td className="p-2"><Badge variant={p.paymentStatus === "paid" ? "success" : p.eligible ? "warning" : "secondary"}>{p.paymentStatus === "settled" ? "Settled" : p.paymentStatus === "pending" ? "Unpaid balance" : "No assignments"}</Badge></td>
-              <td className="p-2"><Button size="sm" variant={selectedId === p.deliveryPartnerId ? "default" : "outline"} disabled={!(p.payableAmount > 0)} onClick={() => {setSelectedId(p.deliveryPartnerId);setReference("");}}>{p.payableAmount > 0 ? "Settle" : "Settled"}</Button></td>
+              <td className="p-2"><Button size="sm" variant={selectedId === p.deliveryPartnerId ? "default" : "outline"} disabled={!(p.payableAmount > 0)} onClick={() => {setSelectedId(p.deliveryPartnerId);setReference("");setPaymentAmount(String(p.payableAmount || ""));}}>{p.payableAmount > 0 ? "Settle" : "Settled"}</Button></td>
             </tr>)}</tbody>
           </table></div>
           {!filtered.length && <p className="py-8 text-center text-sm text-muted-foreground">{settlements.isLoading ? "Loading partners…" : "No approved delivery partners or assignments found for this date."}</p>}
