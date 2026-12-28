@@ -65,14 +65,20 @@ export default function LocalHubManagementPage() {
   const [settlementReferences, setSettlementReferences] = useState<Record<string, string>>({});
   const openReceiptForm = (order: any) => {
     setSelectedReceipt(order);
-    setReceiptItems((order.items || []).map((item: any) => ({
-      itemId: item.itemId,
-      productId: item.productId,
-      receivedQuantity: "",
-      damagedQuantity: "0",
-      rejectedQuantity: "0",
-      notes: "",
-    })));
+    setReceiptItems((order.items || []).map((item: any, index: number) => {
+      const expected = Number(item.expectedQuantity ?? item.quantity ?? item.allocatedQuantity ?? item.packedQuantity ?? 0);
+      return {
+        itemId: String(item.itemId || item._id || item.id || index),
+        productId: item.productId || item.product_id,
+        expectedQuantity: expected,
+        productName: item.productName || item.name || item.product?.name || "Produce",
+        unit: item.unit || item.measurementUnit || "kg",
+        receivedQuantity: String(expected),
+        damagedQuantity: "0",
+        rejectedQuantity: "0",
+        notes: "",
+      };
+    }));
     setReceiptQualityApproved(false);
     setReceiptNotes("");
   };
@@ -336,7 +342,7 @@ export default function LocalHubManagementPage() {
             </div>
           </>;
         })()}
-        {selectedReceipt && <Card className="border-emerald-300"><CardHeader className="border-b bg-emerald-50/60"><CardTitle>Verify & Receive — {selectedReceipt.transferNumber || selectedReceipt.orderNumber || "Incoming transfer"}</CardTitle><CardDescription>These orders were already packed at the Main Warehouse. Confirm physical quantities and inspect packaging and produce quality at arrival.</CardDescription></CardHeader><CardContent className="space-y-4 p-4"><div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[760px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Packed product</th><th className="p-3 text-right">Packed qty</th><th className="p-3">Received qty</th><th className="p-3">Damaged</th><th className="p-3">Rejected</th></tr></thead><tbody>{receiptItems.map((item: any,index: number) => <tr key={item.itemId || index} className="border-t"><td className="p-3"><p className="font-semibold">{selectedReceipt.items?.[index]?.productName || "Produce"}</p><p className="text-xs text-muted-foreground">{selectedReceipt.items?.[index]?.unit || "kg"}</p></td><td className="p-3 text-right font-semibold">{selectedReceipt.items?.[index]?.expectedQuantity || selectedReceipt.items?.[index]?.quantity || "—"}</td>{(["receivedQuantity","damagedQuantity","rejectedQuantity"] as const).map((field) => <td key={field} className="p-3"><Input type="number" min="0" step="0.001" value={item[field]} onChange={(event) => setReceiptItems((current) => current.map((row,rowIndex) => rowIndex === index ? {...row,[field]:event.target.value}:row))} className="w-28"/></td>)}</tr>)}</tbody></table></div><Input value={receiptNotes} onChange={(event) => setReceiptNotes(event.target.value)} placeholder="Receipt notes / shortages / damage details"/><label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={receiptQualityApproved} onChange={(event) => setReceiptQualityApproved(event.target.checked)}/><span><strong>Physical quantity and quality verified</strong><span className="mt-0.5 block text-xs text-muted-foreground">Confirm only if all packed quantities match and produce is accepted. Discrepancies keep the transfer blocked for review.</span></span></label><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setSelectedReceipt(null)}>Cancel</Button><Button disabled={receive.isPending || !receiptItems.length || receiptItems.some((item: any) => [item.receivedQuantity,item.damagedQuantity,item.rejectedQuantity].some((value: string) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0))} onClick={() => receive.mutate()}>{receive.isPending ? "Saving receipt..." : "Confirm Receipt"}</Button></div></CardContent></Card>}
+        {selectedReceipt && <Card className="border-emerald-300"><CardHeader className="border-b bg-emerald-50/60"><CardTitle>Verify & Receive — {selectedReceipt.transferNumber || selectedReceipt.orderNumber || "Incoming transfer"}</CardTitle><CardDescription>These orders were already packed at the Main Warehouse. Confirm physical quantities and inspect packaging and produce quality at arrival.</CardDescription></CardHeader><CardContent className="space-y-4 p-4"><div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[760px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Packed product</th><th className="p-3 text-right">Packed qty</th><th className="p-3">Received qty</th><th className="p-3">Damaged</th><th className="p-3">Rejected</th></tr></thead><tbody>{receiptItems.map((item: any,index: number) => <tr key={item.itemId || index} className="border-t"><td className="p-3"><p className="font-semibold">{item.productName || selectedReceipt.items?.[index]?.productName || "Produce"}</p><p className="text-xs text-muted-foreground">{item.unit || selectedReceipt.items?.[index]?.unit || "kg"}</p></td><td className="p-3 text-right font-semibold">{selectedReceipt.items?.[index]?.expectedQuantity || selectedReceipt.items?.[index]?.quantity || "—"}</td>{(["receivedQuantity","damagedQuantity","rejectedQuantity"] as const).map((field) => <td key={field} className="p-3"><Input type="number" min="0" step="0.001" value={item[field]} onChange={(event) => setReceiptItems((current) => current.map((row,rowIndex) => rowIndex === index ? {...row,[field]:event.target.value}:row))} className="w-28"/></td>)}</tr>)}</tbody></table></div><Input value={receiptNotes} onChange={(event) => setReceiptNotes(event.target.value)} placeholder="Receipt notes / shortages / damage details"/><label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={receiptQualityApproved} onChange={(event) => setReceiptQualityApproved(event.target.checked)}/><span><strong>Physical quantity and quality verified</strong><span className="mt-0.5 block text-xs text-muted-foreground">Confirm only if all packed quantities match and produce is accepted. Discrepancies keep the transfer blocked for review.</span></span></label><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setSelectedReceipt(null)}>Cancel</Button><Button disabled={receive.isPending || !receiptItems.length || receiptItems.some((item: any) => [item.receivedQuantity,item.damagedQuantity,item.rejectedQuantity].some((value: string) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0))} onClick={() => receive.mutate()}>{receive.isPending ? "Saving receipt..." : "Confirm Receipt"}</Button></div></CardContent></Card>}
       </section>}
 </> : <>
       <Card><CardHeader><CardTitle className="flex items-center gap-2"><Plus className="h-5 w-5" />Create Local Hub and Manager</CardTitle><CardDescription>Creates a hub under your warehouse and a manager login with the existing warehouse role. The manager's temporary login credentials are emailed to the registered address. Email delivery requires valid SMTP settings.</CardDescription></CardHeader><CardContent>
