@@ -1142,7 +1142,7 @@ class HubDailyTargetRequest(BaseModel):
 
 
 @router.get("/hub/me/daily-settlements")
-async def get_hub_daily_settlements(date: str = Query(default=None, regex=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
+async def get_hub_daily_settlements(date: str = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
     work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     try:
@@ -1196,7 +1196,7 @@ async def update_hub_daily_target(payload: HubDailyTargetRequest, current_user: 
 
 
 class HubDailyPaymentRequest(BaseModel):
-    paymentMethod: str = Field(..., regex=r"^(cash|bank_transfer|upi)$")
+    paymentMethod: str = Field(..., pattern=r"^(cash|bank_transfer|upi)$")
     reference: Optional[str] = Field(default=None, max_length=120)
     notes: Optional[str] = Field(default=None, max_length=500)
 
@@ -1204,7 +1204,7 @@ class HubDailyPaymentRequest(BaseModel):
 @router.post("/hub/me/daily-settlements/{partner_id}/pay")
 async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, regex=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
-    work_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     if not ObjectId.is_valid(partner_id):
         raise HTTPException(status_code=400, detail="Invalid delivery partner")
     membership = await MongoDB.get_collection("facility_delivery_partners").find_one({"facilityId": ObjectId(hub_id), "facilityType": "local_hub", "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
