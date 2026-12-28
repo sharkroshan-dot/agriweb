@@ -70,6 +70,22 @@ def _make_json_safe(value: Any) -> Any:
     return value
 
 
+def _address_fields(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a row with commonly used address fields promoted to its top level.
+
+    Keep the original nested address and all existing row fields intact. Explicit
+    top-level values take precedence over values copied from the nested address.
+    """
+    result = dict(row or {})
+    address = result.get("address")
+    if not isinstance(address, dict):
+        return result
+    for field in ("district", "city", "location", "locality", "state", "postalCode", "pincode"):
+        if result.get(field) in (None, "") and address.get(field) not in (None, ""):
+            result[field] = address[field]
+    return result
+
+
 def _dispatch_row_identifier(row: Dict[str, Any]) -> str:
     """Return a stable identifier for persisted and synthetic dispatch rows."""
     for field in ("_id", "id", "orderId", "order_id"):
