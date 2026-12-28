@@ -408,10 +408,10 @@ export default function BusinessContractsPage() {
                 </div>
                 <div className="flex flex-wrap gap-2 border-b border-slate-200 bg-white px-4 pt-3">
                   {([
-                    ["orders", <Truck className="h-4 w-4"/>, `Linked Orders (${orders.length})`],
-                    ["deliveries", <CalendarDays className="h-4 w-4"/>, "Daily Deliveries"],
-                    ["shortfall", <ArrowLeftRight className="h-4 w-4"/>, "Shortfall & Replacement"],
-                    ["details", <FileSignature className="h-4 w-4"/>, "Contract Details"],
+                    ["orders", <Truck key="orders-icon" className="h-4 w-4"/>, `Linked Orders (${orders.length})`],
+                    ["deliveries", <CalendarDays key="deliveries-icon" className="h-4 w-4"/>, "Daily Deliveries"],
+                    ["shortfall", <ArrowLeftRight key="shortfall-icon" className="h-4 w-4"/>, "Shortfall & Replacement"],
+                    ["details", <FileSignature key="details-icon" className="h-4 w-4"/>, "Contract Details"],
                   ] as const).map(([tab, icon, label]) => <button key={tab} onClick={() => setActiveContractTab(tab)} className={`inline-flex items-center gap-2 rounded-t-md px-3 py-2 text-xs font-semibold ${activeContractTab === tab ? "border-b-[3px] border-emerald-600 bg-emerald-50 text-emerald-800" : "text-slate-500 hover:bg-slate-50"}`}>{icon}{label}</button>)}
                 </div>
                 <div className="px-4 pb-4">
