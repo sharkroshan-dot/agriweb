@@ -94,6 +94,25 @@ function participantRole(conv: Conversation, userId: string): string {
 }
 
 type RoleFilter = "all" | "customer" | "partners" | "business" | "support" | "cooperative";
+type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "operations" | "issues" | "archived";
+const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
+  { key: "all", label: "All Chats" }, { key: "official", label: "Official" },
+  { key: "support", label: "Support" }, { key: "orders", label: "Orders" },
+  { key: "products", label: "Products" }, { key: "operations", label: "Operations" },
+  { key: "issues", label: "Issues" }, { key: "archived", label: "Archived" },
+];
+function conversationCategory(conv: Conversation): ConversationCategory {
+  const type = String(conv.conversation_type || "").toLowerCase();
+  const id = String(conv.id || "").toLowerCase();
+  if (conv.status === "archived") return "archived";
+  if (type === "official" || id.startsWith("official-")) return "official";
+  if (type === "support" || id.startsWith("support-")) return "support";
+  if (type === "product" || id.startsWith("product-chat-")) return "products";
+  if (type === "issue" || id.startsWith("issue-chat-")) return "issues";
+  if (type === "delivery" || id.startsWith("delivery-chat-") || type === "trip") return "operations";
+  if (type === "customer" || type === "order" || id.startsWith("order-chat-") || conv.order_id) return "orders";
+  return "all";
+}
 
 function roleBucket(role: string, conversationType?: string): RoleFilter {
   if (conversationType === "cooperative") return "cooperative";
@@ -204,7 +223,7 @@ function mapsLink(location: ChatLocation): string {
 
 export default function RoleMessagesPage({ role = "farmer" }: { role?: string }) {
   const { data: session, status } = useSession();
-  const userId = String((session?.user as any)?.id || "user-1");
+  const userId = String((session?.user as any)?.id || "");
   const roleName = role === "customer" ? "Customer" : role === "delivery" ? "Delivery Partner" : role === "business" ? "Business Buyer" : role === "warehouse" ? "Warehouse" : role === "admin" ? "Support Admin" : "Farmer";
   const userName = (session?.user as any)?.name || roleName;
   const userRole = (session?.user as any)?.role || role;
@@ -220,6 +239,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [sending, setSending] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [categoryFilter, setCategoryFilter] = useState<ConversationCategory>("all");
   const [uploading, setUploading] = useState(false);
   const [sharingLocation, setSharingLocation] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
@@ -241,11 +261,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [nearBottom, setNearBottom] = useState(true);
 
   useEffect(() => {
-    if (status !== "authenticated") return;
+    if (status !== "authenticated" || !userId) return;
     let cancelled = false;
     const load = async () => {
       try {
-        const res: any = await api.get("/chat/conversations", { params: { user_id: userId } });
+        const res: any = await api.get("/chat/conversations");
         if (cancelled) return;
         const list: Conversation[] = res?.data || res?.conversations || [];
         setConversations(list);
@@ -356,7 +376,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const wsBase = host.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
     const accessToken = (session?.user as any)?.accessToken || (session as any)?.accessToken || "";
     const tokenParam = accessToken ? `&token=${encodeURIComponent(accessToken)}` : "";
-    const wsUrl = `${wsBase}/api/v1/chat/ws/${activeId}?user_id=${encodeURIComponent(userId)}&user_name=${encodeURIComponent(userName)}&user_role=${encodeURIComponent(userRole)}${tokenParam}`;
+    const wsUrl = `${wsBase}/api/v1/chat/ws/`${activeId}?token=`${encodeURIComponent(accessToken)}`;
 
     let socket: WebSocket | null = null;
     let closedByUs = false;
@@ -601,6 +621,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const matching = conversations.filter((c) => {
       const role = roleBucket(participantRole(c, userId), c.conversation_type);
       if (roleFilter !== "all" && role !== roleFilter) return false;
+      if (categoryFilter !== "all" && conversationCategory(c) !== categoryFilter) return false;
       if (!q) return true;
       return (
         participantName(c, userId).toLowerCase().includes(q) ||
@@ -609,7 +630,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       );
     });
     return dedupeByContact(matching);
-  }, [conversations, search, userId, roleFilter]);
+  }, [conversations, search, userId, roleFilter, categoryFilter]);
 
   const roleCounts = useMemo(() => {
     const all = dedupeByContact(conversations);
@@ -645,6 +666,18 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const goBackToList = () => {
     setMobileView("list");
   };
+
+  const categoryFilters = (
+    <div className="flex flex-wrap gap-1.5 border-b bg-white px-3 py-2">
+      {CONVERSATION_CATEGORIES.map(({ key, label }) => {
+        const count = key === "all" ? conversations.length : conversations.filter((item) => conversationCategory(item) === key).length;
+        return <button key={key} type="button" onClick={() => setCategoryFilter(key)} aria-pressed={categoryFilter === key}
+          className={cn("rounded-full px-3 py-1.5 text-xs font-medium", categoryFilter === key ? "bg-emerald-700 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")}>
+          {label}<span className={cn("ml-1.5 rounded-full px-1.5 py-0.5 text-[10px]", categoryFilter === key ? "bg-white/20" : "bg-slate-100")}>{count}</span>
+        </button>;
+      })}
+    </div>
+  );
 
   const roleFilters = (
     <div className="flex flex-wrap items-center gap-2">
@@ -717,7 +750,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
               mobileView === "list" ? "flex" : "hidden"
             )}
           >
-            <div className="border-b bg-white p-3">
+            <div className="border-b bg-white">
+              {categoryFilters}
+              <div className="p-3">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
