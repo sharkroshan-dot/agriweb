@@ -1,5 +1,6 @@
-import RoleMessagesPage from "../../../components/chat/role-messages-page";
+import { redirect } from "next/navigation";
 
+// All signed-in roles use the shared AgriConnect Official communication workspace.
 export default function FarmerMessagesPage() {
-  return <RoleMessagesPage role="farmer" />;
+  redirect("/messages");
 }
