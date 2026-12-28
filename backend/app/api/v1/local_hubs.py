@@ -21,7 +21,9 @@ from app.services.delivery_job_service import (
     passes_vehicle_type,
     passes_capacity,
 )
-from app.core.security import Security
+from app.core.security import Security, validate_password_strength
+from app.services.auth_service import AuthService
+from app.utils.helpers import normalize_phone_number
 from app.services.order_service import geocode_address
 from app.services.notification_service import NotificationService
 from app.services.warehouse_collection_service import warehouse_collection_districts, normalize_collection_district
@@ -46,6 +48,47 @@ class LocalHubCreate(BaseModel):
     serviceAreas: List[str] = Field(default_factory=list, max_items=200)
     pickupRadiusKm: float = Field(default=15, ge=1, le=100)
 
+
+
+
+class WarehouseDeliveryPartnerCreate(BaseModel):
+    firstName: str = Field(..., min_length=1, max_length=60)
+    lastName: str = Field(..., min_length=1, max_length=60)
+    phone: str = Field(..., min_length=8, max_length=20)
+    email: EmailStr
+    username: str = Field(..., min_length=4, max_length=40, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(..., min_length=8, max_length=128)
+    address: str = Field(..., min_length=5, max_length=500)
+    emergencyContact: Optional[str] = Field(None, max_length=20)
+    dateOfBirth: Optional[str] = None
+    identityType: Optional[str] = Field(None, max_length=40)
+    identityNumber: Optional[str] = Field(None, max_length=80)
+    drivingLicenseNumber: Optional[str] = Field(None, max_length=80)
+    drivingLicenseExpiry: Optional[str] = None
+    vehicleType: str = Field(..., min_length=2, max_length=40)
+    vehicleNumber: str = Field(..., min_length=4, max_length=30)
+    vehicleModel: Optional[str] = Field(None, max_length=100)
+    vehicleYear: Optional[int] = Field(None, ge=1980, le=2100)
+    fuelType: Optional[str] = Field(None, max_length=30)
+    capacity: float = Field(..., gt=0, le=5000)
+    insuranceNumber: Optional[str] = Field(None, max_length=100)
+    insuranceExpiry: Optional[str] = None
+
+    @validator("phone")
+    def normalize_partner_phone(cls, value):
+        return normalize_phone_number(value)
+
+    @validator("username")
+    def normalize_partner_username(cls, value):
+        return value.strip().lower()
+
+    @validator("email")
+    def normalize_partner_email(cls, value):
+        return str(value).strip().lower()
+
+
+class WarehouseExistingPartnerAdd(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=160)
 
 class LocalHubCoverageUpdate(BaseModel):
     serviceAreas: List[str] = Field(default_factory=list, max_items=200)
@@ -251,6 +294,161 @@ async def facility_delivery_partner_directory(current_user: dict = Depends(get_c
         })
     return {"success": True, "data": {"facilities": output}}
 
+
+
+
+@router.post("/warehouse/me/delivery-partners/create")
+async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCreate, current_user: dict = Depends(get_current_user)):
+    """Create a delivery login/profile and a pending membership for this warehouse."""
+    facility_id, facility_type, facility = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only a main warehouse can create its delivery partners")
+
+    users = MongoDB.get_collection("users")
+    email = str(payload.email).strip().lower()
+    phone = normalize_phone_number(payload.phone)
+    username = payload.username.strip().lower()
+    if await users.find_one({"$or": [{"email": email}, {"phone": phone}, {"username": username}], "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="Email, mobile number or login ID already belongs to an account. Use Add Existing Partner instead.")
+
+    valid_password, password_message = validate_password_strength(payload.password)
+    if not valid_password:
+        raise HTTPException(status_code=422, detail=password_message)
+
+    now = datetime.utcnow()
+    user_data = {
+        "email": email, "phone": phone, "password": payload.password,
+        "first_name": payload.firstName.strip(), "last_name": payload.lastName.strip(),
+        "role": "delivery", "vehicleType": payload.vehicleType,
+        "vehicleNumber": payload.vehicleNumber.strip().upper(),
+        "vehicleModel": payload.vehicleModel, "vehicleYear": payload.vehicleYear,
+        "capacity": float(payload.capacity), "fuelType": payload.fuelType,
+    }
+    user = None
+    try:
+        user = await AuthService.register_user(user_data)
+        user_id = str(user["_id"])
+        await users.update_one({"_id": ObjectId(user_id)}, {"$set": {
+            "username": username, "mustChangePassword": True, "createdByFacilityId": ObjectId(facility_id),
+            "createdByFacilityType": "warehouse", "updatedAt": now,
+        }})
+        profile = await delivery_repository.get_by_user_id(user_id)
+        if not profile:
+            raise RuntimeError("Delivery profile creation failed")
+        await delivery_repository.update({"_id": profile["_id"]}, {"$set": {
+            "address": payload.address.strip(), "emergencyContact": payload.emergencyContact,
+            "dateOfBirth": payload.dateOfBirth, "identityType": payload.identityType,
+            "identityNumber": payload.identityNumber, "drivingLicenseNumber": payload.drivingLicenseNumber,
+            "drivingLicenseExpiry": payload.drivingLicenseExpiry, "insuranceNumber": payload.insuranceNumber,
+            "insuranceExpiry": payload.insuranceExpiry, "vehicleNumber": payload.vehicleNumber.strip().upper(),
+            "vehicleType": payload.vehicleType, "vehicleModel": payload.vehicleModel,
+            "vehicleYear": payload.vehicleYear, "fuelType": payload.fuelType,
+            "capacity": float(payload.capacity), "isVerified": False, "updatedAt": now,
+        }})
+        partner_id = str(profile["_id"])
+        membership = await MongoDB.get_collection("facility_delivery_partners").insert_one({
+            "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
+            "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(user_id),
+            "vehicleType": payload.vehicleType, "vehicleNumber": payload.vehicleNumber.strip().upper(),
+            "vehicleModel": payload.vehicleModel, "capacity": float(payload.capacity),
+            "fuelType": payload.fuelType, "status": "pending", "createdAt": now,
+            "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
+        })
+        display_id = await delivery_repository.ensure_display_id(partner_id)
+    except Exception as exc:
+        if user and user.get("_id"):
+            await user_repository.delete_user(str(user["_id"]))
+            profile = await delivery_repository.get_by_user_id(str(user["_id"]))
+            if profile:
+                await delivery_repository.update({"_id": profile["_id"]}, {"$set": {"deletedAt": now, "updatedAt": now}})
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(status_code=500, detail="Could not complete delivery partner onboarding. No active membership was created.") from exc
+
+    try:
+        from app.api.v1.auth import _send_registration_otp
+        otp_result = await _send_registration_otp(user, phone)
+        otp_sent = bool(otp_result.get("sent"))
+    except Exception:
+        otp_sent = False
+
+    return {"success": True, "data": {
+        "userId": user_id, "deliveryPartnerId": partner_id, "partnerCode": display_id,
+        "membershipId": str(membership.inserted_id), "username": username,
+        "verificationRequired": True, "otpSent": otp_sent, "membershipStatus": "pending",
+        "facilityName": facility.get("name") or facility.get("warehouseName") or "Main Warehouse",
+    }, "message": "Delivery partner login and profile created. Mobile verification and KYC approval are required before warehouse approval and delivery assignment."}
+
+
+@router.get("/warehouse/me/delivery-partners/search-existing")
+async def search_existing_warehouse_delivery_partner(q: str = Query(..., min_length=3, max_length=160), current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only a main warehouse can add delivery partners")
+    term = q.strip()
+    users = MongoDB.get_collection("users")
+    candidates = []
+    if "@" in term:
+        candidates = await users.find({"email": term.lower(), "role": "delivery", "deletedAt": None}, {"passwordHash": 0}).limit(10).to_list(length=10)
+    else:
+        candidates = await users.find({"$or": [{"phone": term}, {"username": term.lower()}], "role": "delivery", "deletedAt": None}, {"passwordHash": 0}).limit(10).to_list(length=10)
+    output = []
+    for user in candidates:
+        uid = str(user["_id"])
+        profile = await delivery_repository.get_by_user_id(uid)
+        if not profile:
+            continue
+        partner_id = str(profile["_id"])
+        membership = await MongoDB.get_collection("facility_delivery_partners").find_one({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
+        same_facility = bool(membership and str(membership.get("facilityId")) == facility_id and membership.get("facilityType") == "warehouse")
+        output.append({
+            "userId": uid, "deliveryPartnerId": partner_id,
+            "partnerCode": await delivery_repository.ensure_display_id(partner_id),
+            "name": " ".join(x for x in [user.get("firstName", ""), user.get("lastName", "")] if x).strip(),
+            "phone": user.get("phone") or "", "email": user.get("email") or "",
+            "username": user.get("username") or "", "isVerified": bool(user.get("isVerified") and profile.get("isVerified")),
+            "vehicleType": profile.get("vehicleType") or "", "vehicleNumber": profile.get("vehicleNumber") or "",
+            "capacity": profile.get("capacity") or profile.get("maxCapacityKg") or 0,
+            "currentFacility": membership.get("facilityId") if membership else None,
+            "alreadyInThisWarehouse": same_facility,
+            "ownedByAnotherFacility": bool(membership and not same_facility),
+        })
+    return {"success": True, "data": {"partners": output}}
+
+
+@router.post("/warehouse/me/delivery-partners/add-existing")
+async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPartnerAdd, current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only a main warehouse can add delivery partners")
+    term = payload.identifier.strip()
+    users = MongoDB.get_collection("users")
+    user = await users.find_one({"$or": [{"email": term.lower()}, {"phone": term}, {"username": term.lower()}], "role": "delivery", "deletedAt": None})
+    if not user:
+        raise HTTPException(status_code=404, detail="No existing Delivery Partner account found. Create a new partner account instead.")
+    profile = await delivery_repository.get_by_user_id(str(user["_id"]))
+    if not profile:
+        raise HTTPException(status_code=409, detail="This account does not have a completed Delivery Partner profile.")
+    partner_id = str(profile["_id"])
+    memberships = MongoDB.get_collection("facility_delivery_partners")
+    owner = await memberships.find_one({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
+    if owner:
+        if str(owner.get("facilityId")) == facility_id and owner.get("facilityType") == "warehouse":
+            raise HTTPException(status_code=409, detail="This partner is already assigned to your warehouse.")
+        raise HTTPException(status_code=409, detail="This partner already belongs to another facility. Use the formal ownership-transfer workflow.")
+    pending = await memberships.find_one({"facilityId": ObjectId(facility_id), "facilityType": "warehouse", "deliveryPartnerId": ObjectId(partner_id), "status": "pending", "deletedAt": None})
+    if pending:
+        raise HTTPException(status_code=409, detail="An application for this partner is already pending.")
+    now = datetime.utcnow()
+    result = await memberships.insert_one({
+        "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
+        "deliveryPartnerId": ObjectId(partner_id), "userId": user["_id"],
+        "vehicleType": profile.get("vehicleType"), "vehicleNumber": profile.get("vehicleNumber"),
+        "vehicleModel": profile.get("vehicleModel"), "capacity": profile.get("capacity") or profile.get("maxCapacityKg"),
+        "fuelType": profile.get("fuelType"), "status": "pending", "createdAt": now,
+        "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
+    })
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "membershipId": str(result.inserted_id), "status": "pending"}, "message": "Existing delivery partner added for verification and warehouse approval."}
 
 @router.get("/warehouse/me/delivery-partners")
 async def list_warehouse_delivery_partners(current_user: dict = Depends(get_current_user)):
