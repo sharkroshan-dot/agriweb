@@ -6872,23 +6872,47 @@ async def publish_nearby_farmer_fulfillment_delivery(
         raise HTTPException(status_code=409, detail="Customer-pickup orders cannot be published for delivery")
     if str(order.get("orderStatus") or order.get("status") or "").strip().lower() in ("cancelled", "canceled", "refunded", "delivered", "completed"):
         raise HTTPException(status_code=409, detail="A cancelled or completed order cannot be published")
-    incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
-    if not incoming:
-        raise HTTPException(status_code=409, detail="Confirm physical receipt in Incoming Stock before publishing delivery")
-    for row in incoming:
-        expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
-        received = None
-        for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty"):
-            if row.get(key) is not None:
-                try: received = float(row.get(key) or 0)
-                except (TypeError, ValueError): received = 0.0
-                break
-        if received is None:
-            received = expected if str(row.get("status") or "").lower() in ("received", "stored") else 0.0
-        if str(row.get("status") or "").lower() not in ("received", "stored") or received + 1e-9 < expected:
-            raise HTTPException(status_code=409, detail="The complete shipment must be physically received before publishing delivery")
-    if not farmer_receipts_quality_approved(incoming):
-        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before publishing delivery.")
+    is_farmer_fulfillment = _is_farmer_fulfillment_transfer_order(order)
+    if is_farmer_fulfillment:
+        incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+        if not incoming:
+            raise HTTPException(status_code=409, detail="Confirm physical receipt in Incoming Stock before publishing delivery")
+        for row in incoming:
+            expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
+            received = None
+            for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty"):
+                if row.get(key) is not None:
+                    try: received = float(row.get(key) or 0)
+                    except (TypeError, ValueError): received = 0.0
+                    break
+            if received is None:
+                received = expected if str(row.get("status") or "").lower() in ("received", "stored") else 0.0
+            if str(row.get("status") or "").lower() not in ("received", "stored") or received + 1e-9 < expected:
+                raise HTTPException(status_code=409, detail="The complete shipment must be physically received before publishing delivery")
+        if not farmer_receipts_quality_approved(incoming):
+            raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before publishing delivery.")
+    else:
+        # Warehouse-origin customer orders must have a complete, verified
+        # packing task at this exact warehouse before final-mile publication.
+        tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+        warehouse_tasks = [
+            task for task in tasks
+            if str(task.get("warehouseId") or "") == warehouse_id
+            and _is_warehouse_dispatch_task(order, task, warehouse_id)
+        ]
+        verified_tasks = [
+            task for task in warehouse_tasks
+            if task.get("verified") is True
+            and str(task.get("status") or "").lower() in ("verified", "ready_for_dispatch")
+            and bool(task.get("packingItems"))
+            and all(
+                float(line.get("packedQuantity") or 0) + 1e-9 >= float(line.get("quantityRequired") or 0) > 0
+                for line in task.get("packingItems") or []
+            )
+        ]
+        if not verified_tasks or order.get("shortageResolutionRequired"):
+            raise HTTPException(status_code=409, detail="Complete packing, quantity verification and quality inspection at this warehouse before publishing Nearby delivery.")
+
     address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
     if not isinstance(address, dict):
         address = {}
@@ -6945,7 +6969,7 @@ async def publish_nearby_farmer_fulfillment_delivery(
     if not job_id:
         raise HTTPException(status_code=409, detail="Could not publish the Nearby delivery request")
     now = datetime.utcnow()
-    await order_repository.update({"_id": ObjectId(order_id)}, {"deliveryPartnerJobId": ObjectId(str(job_id)), "deliveryPickupLocation": pickup, "deliveryResponsibility": "delivery_partner", "deliveryDecisionStatus": "partner_search", "partnerAssignmentOpen": True, "nearbyDeliveryPublishedAt": now, "nearbyDeliveryEligiblePartnerCount": len(eligible_ids), "logisticsMode": "farmer_to_delivery_partner", "farmerFulfillmentRouteType": "nearby", "updatedAt": now})
+    await order_repository.update({"_id": ObjectId(order_id)}, {"deliveryPartnerJobId": ObjectId(str(job_id)), "deliveryPickupLocation": pickup, "deliveryResponsibility": "delivery_partner", "deliveryDecisionStatus": "partner_search", "partnerAssignmentOpen": True, "nearbyDeliveryPublishedAt": now, "nearbyDeliveryEligiblePartnerCount": len(eligible_ids), "logisticsMode": "farmer_to_delivery_partner" if is_farmer_fulfillment else "warehouse_to_customer_direct_delivery", "farmerFulfillmentRouteType": "nearby", "updatedAt": now})
     for partner in eligible:
         try:
             await NotificationService.send_custom_notification(str(partner.get("userId") or ""), f"Nearby delivery available for order {order.get('orderNumber') or order_id}. Accept it in your delivery jobs to claim it.", title="New Nearby Delivery Job", data={"type": "delivery_job_available", "jobId": str(job_id), "orderId": order_id})
@@ -7007,21 +7031,43 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
         existing_assigned_partner = str(order.get("deliveryPartnerId") or "")
         if existing_assigned_partner and existing_assigned_partner != deliveryPartnerId:
             raise HTTPException(status_code=409, detail="A different final delivery partner is already assigned to this order")
-    incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
-    if not incoming:
-        raise HTTPException(status_code=409, detail="Confirm physical receipt in Incoming Stock before assigning final delivery")
-    def _received_quantity(row: dict) -> float:
-        for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty"):
-            if row.get(key) is not None:
-                try: return float(row.get(key) or 0)
-                except (TypeError, ValueError): return 0.0
-        return float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0) if str(row.get("status") or "").lower() in ("received", "stored") else 0.0
-    for row in incoming:
-        expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
-        if str(row.get("status") or "").lower() not in ("received", "stored") or _received_quantity(row) + 1e-9 < expected:
-            raise HTTPException(status_code=409, detail="The complete shipment must be physically received before final delivery assignment")
-    if not farmer_receipts_quality_approved(incoming):
-        raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before final delivery assignment.")
+    is_farmer_fulfillment = _is_farmer_fulfillment_transfer_order(order)
+    if is_farmer_fulfillment:
+        incoming = await _get_farmer_fulfillment_incoming_rows(order, warehouse_id)
+        if not incoming:
+            raise HTTPException(status_code=409, detail="Confirm physical receipt in Incoming Stock before assigning final delivery")
+        def _received_quantity(row: dict) -> float:
+            for key in ("quantityReceived", "receivedQuantity", "actualReceivedQuantity", "actualQuantityReceived", "receivedQty"):
+                if row.get(key) is not None:
+                    try: return float(row.get(key) or 0)
+                    except (TypeError, ValueError): return 0.0
+            return float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0) if str(row.get("status") or "").lower() in ("received", "stored") else 0.0
+        for row in incoming:
+            expected = float(row.get("quantity") or row.get("expectedQuantity") or row.get("plannedQuantity") or 0)
+            if str(row.get("status") or "").lower() not in ("received", "stored") or _received_quantity(row) + 1e-9 < expected:
+                raise HTTPException(status_code=409, detail="The complete shipment must be physically received before final delivery assignment")
+        if not farmer_receipts_quality_approved(incoming):
+            raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before final delivery assignment.")
+    else:
+        tasks = await warehouse_packing_repository.get_by_order_all(order_id)
+        warehouse_tasks = [
+            task for task in tasks
+            if str(task.get("warehouseId") or "") == warehouse_id
+            and _is_warehouse_dispatch_task(order, task, warehouse_id)
+        ]
+        verified_tasks = [
+            task for task in warehouse_tasks
+            if task.get("verified") is True
+            and str(task.get("status") or "").lower() in ("verified", "ready_for_dispatch")
+            and bool(task.get("packingItems"))
+            and all(
+                float(line.get("packedQuantity") or 0) + 1e-9 >= float(line.get("quantityRequired") or 0) > 0
+                for line in task.get("packingItems") or []
+            )
+        ]
+        if not verified_tasks or order.get("shortageResolutionRequired"):
+            raise HTTPException(status_code=409, detail="Complete packing, quantity verification and quality inspection at this warehouse before assigning final delivery.")
+
     member = await MongoDB.get_collection("facility_delivery_partners").find_one({
         "facilityId": ObjectId(warehouse_id),
         "facilityType": "warehouse",
@@ -7181,7 +7227,7 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
         "deliveryPickupLocation": pickup,
         # Persist the corrected route so this recovered single-source order
         # no longer carries the stale multi-warehouse consolidation mode.
-        "logisticsMode": "farmer_to_delivery_partner",
+        "logisticsMode": "farmer_to_delivery_partner" if is_farmer_fulfillment else "warehouse_to_customer_direct_delivery",
         "farmerFulfillmentRouteType": "nearby",
         "deliveryDecisionStatus": "partner_pending",
         "partnerAssignmentOpen": False,
