@@ -24,19 +24,14 @@ const navSections = [
     ],
   },
   {
-    title: "Local Hub Management",
+    title: "Facility Management",
     items: [
       { name: "Manage Local Hubs", href: "/hub-management", icon: Warehouse },
-    ],
-  },
-  {
-    title: "Delivery Network",
-    items: [
       { name: "Delivery Partner Management", href: "/warehouse/delivery-partners", icon: Users },
     ],
   },
   {
-    title: "Shared Pickup & Receiving",
+    title: "Pickup & Receiving",
     items: [
       { name: "Pickup Partners", href: "/pickup-team", icon: Users },
       { name: "Farm Collection", href: "/collections", icon: Truck },
@@ -45,25 +40,53 @@ const navSections = [
     ],
   },
   {
-    title: "Unified Fulfillment Operations",
+    title: "B2B Operations",
     items: [
-      { name: "Fulfillment & Dispatch", href: "/warehouse/fulfillment-dispatch", icon: Truck },
-      { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
-      { name: "Packing & Quality Check", href: "/packing", icon: ClipboardCheck },
+      { name: "B2B Pickup & Fulfillment", href: "/warehouse/b2b-fulfillment", icon: Truck },
+      { name: "B2B Fulfillment Workspace", href: "/warehouse/b2b-fulfillment-workspace", icon: PackageCheck },
     ],
   },
   {
-    title: "Hub Transfers",
+    title: "Farmer & Customer Orders",
     items: [
+      { name: "Farmer Fulfillment Orders", href: "/warehouse/farmer-fulfillment", icon: Route },
+      { name: "Customer Orders", href: "/warehouse/orders", icon: PackageCheck },
+      { name: "Quality Inspection", href: "/warehouse/quality-inspection", icon: ClipboardCheck },
+      { name: "Packing & Quality Check", href: "/packing", icon: PackageCheck },
+    ],
+  },
+  {
+    title: "Fulfillment & Dispatch",
+    items: [
+      { name: "Fulfillment & Dispatch", href: "/warehouse/fulfillment-dispatch", icon: Truck },
+      { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
+      { name: "Multi-Warehouse Consolidation", href: "/warehouse/multi-warehouse-consolidation", icon: Boxes },
+      { name: "Outgoing / Dispatch", href: "/outgoing", icon: ArrowUp },
       { name: "Hub Transfers", href: "/transfers", icon: ArrowLeftRight },
+    ],
+  },
+  {
+    title: "Storage & Inventory",
+    items: [
+      { name: "Cold Storage", href: "/cold-storage", icon: Snowflake },
+      { name: "Stock", href: "/stock", icon: Package },
     ],
   },
   {
     title: "Finance & Reporting",
     items: [
       { name: "COD Cash Collection", href: "/warehouse/cod-collection", icon: CreditCard },
+      { name: "Warehouse Payments", href: "/warehouse/payments", icon: CreditCard },
       { name: "Partner Settlements", href: "/warehouse/delivery-partner-payments", icon: CreditCard },
-      { name: "Reports", href: "/warehouse/analytics", icon: BarChart },
+      { name: "Reports & Analytics", href: "/warehouse/analytics", icon: BarChart },
+    ],
+  },
+  {
+    title: "Account & Settings",
+    items: [
+      { name: "Profile", href: "/warehouse/profile", icon: Users },
+      { name: "Settings", href: "/warehouse/settings", icon: Gauge },
+      { name: "Workflow Guide", href: "/warehouse/workflow", icon: ClipboardCheck },
     ],
   },
 ];
