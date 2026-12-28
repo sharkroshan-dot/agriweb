@@ -1141,7 +1141,7 @@ class HubDailyTargetRequest(BaseModel):
 
 
 @router.get("/hub/me/daily-settlements")
-async def get_hub_daily_settlements(date: str = Query(default=None, regex=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+async def get_hub_daily_settlements(date: str = Query(default=None, regex=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
     work_date = date or datetime.utcnow().strftime("%Y-%m-%d")
     try:
@@ -1201,7 +1201,7 @@ class HubDailyPaymentRequest(BaseModel):
 
 
 @router.post("/hub/me/daily-settlements/{partner_id}/pay")
-async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, regex=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, regex=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
     work_date = date or datetime.utcnow().strftime("%Y-%m-%d")
     if not ObjectId.is_valid(partner_id):
