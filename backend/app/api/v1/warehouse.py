@@ -8477,9 +8477,18 @@ async def _sync_b2b_orders_after_destination_transfer_receipt(
         explicit_quality = [value for value in quality_values if value]
         quality_failed = any(value in {"failed", "fail", "rejected"} for value in explicit_quality)
         quality_passed = bool(linked_rows) and all(
-            value in {"passed", "pass", "approved", "accepted", "good", "ok"}
+            (
+                str(
+                    row.get("qualityCheck") or row.get("warehouseQualityCheck")
+                    or row.get("qualityStatus") or row.get("inspectionStatus") or ""
+                ).strip().lower()
+                in {"passed", "pass", "approved", "accepted", "good", "ok"}
+            )
             or (
-                not value
+                not str(
+                    row.get("qualityCheck") or row.get("warehouseQualityCheck")
+                    or row.get("qualityStatus") or row.get("inspectionStatus") or ""
+                ).strip()
                 and (
                     row.get("qualityCheckRequired") is False
                     or str(row.get("sourceMode") or "").strip().lower() == "warehouse_to_warehouse_transfer"
