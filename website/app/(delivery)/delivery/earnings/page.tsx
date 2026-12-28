@@ -27,6 +27,13 @@ export default function DeliveryEarningsPage() {
     enabled: Boolean(accessToken),
     retry: 1,
   });
+  const { data: dailyPayData, isLoading: dailyPayLoading, refetch: refetchDailyPay } = useQuery({
+    queryKey: ["deliveryDailyAssignmentPay"],
+    queryFn: () => api.get("/delivery/me/daily-earnings"),
+    enabled: Boolean(accessToken),
+    refetchInterval: 30000,
+    retry: 1,
+  });
   const { data: pickupData, isFetching: pickupFetching, refetch: refetchPickup } = useQuery({
     queryKey: ["deliveryFarmPickupEarnings"],
     queryFn: () => api.get("/delivery/me/pickup-routes"),
@@ -44,6 +51,8 @@ export default function DeliveryEarningsPage() {
   }, [settingsData?.data]);
 
   const d = data?.data || {};
+  const dailyPay = dailyPayData?.data?.data || dailyPayData?.data || {};
+  const dailyPayRows: any[] = dailyPay.settlements || [];
   const today = Number(d.todayEarnings || 0);
   const week = Number(d.weekEarnings || 0);
   const month = Number(d.monthEarnings || 0);
@@ -125,9 +134,26 @@ export default function DeliveryEarningsPage() {
           {label:"This Week",value:inr(week),sub:"Current week",icon:TrendingUp,tone:"violet"},
         ].map((item)=>{const Icon=item.icon;return <Card key={item.label} className="border-slate-200 shadow-sm"><CardContent className="flex items-center gap-3 p-4"><span className={`rounded-full p-3 ${item.tone==="amber"?"bg-amber-50 text-amber-600":item.tone==="blue"?"bg-blue-50 text-blue-600":item.tone==="violet"?"bg-violet-50 text-violet-600":"bg-emerald-50 text-emerald-700"}`}><Icon className="h-5 w-5"/></span><div className="min-w-0"><p className="text-xs text-muted-foreground">{item.label}</p><p className="text-xl font-bold tracking-tight">{item.value}</p><p className="text-[11px] text-muted-foreground">{item.sub}</p></div></CardContent></Card>})}
       </section>
+      <Card className="border-emerald-200/70">
+        <CardHeader className="border-b">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div><CardTitle className="flex items-center gap-2 text-base"><Wallet className="h-4 w-4 text-emerald-700"/>Fixed daily customer-delivery payment</CardTitle><CardDescription>One confirmed customer-delivery assignment for the day qualifies for ₹1,000. Completed-order count does not change this payment.</CardDescription></div>
+            <Button type="button" size="sm" variant="outline" onClick={() => refetchDailyPay()} disabled={dailyPayLoading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4 pt-4">
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="rounded-lg bg-emerald-50 p-3"><p className="text-xs text-emerald-800">Today's daily pay</p><p className="mt-1 text-xl font-bold text-emerald-900">{inr(dailyPay.earnedAmount)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Assigned orders</p><p className="mt-1 text-xl font-bold">{dailyPay.assignedOrders || 0}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivered orders</p><p className="mt-1 text-xl font-bold">{dailyPay.deliveredOrders || 0}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Payment status</p><p className="mt-1 text-sm font-bold capitalize">{String(dailyPay.paymentStatus || "not_assigned").replaceAll("_"," ")}</p></div>
+          </div>
+          {dailyPayLoading ? <p className="text-sm text-muted-foreground">Loading daily assignment payment…</p> : dailyPayRows.length ? <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Paying Local Hub</th><th className="p-3 text-right">Assigned</th><th className="p-3 text-right">Delivered</th><th className="p-3 text-right">Daily pay</th><th className="p-3">Settlement</th></tr></thead><tbody>{dailyPayRows.map((row:any,i:number)=><tr key={`${row.facilityName}-${i}`} className="border-t"><td className="p-3 font-medium">{row.facilityName}</td><td className="p-3 text-right">{row.assignedOrders}</td><td className="p-3 text-right">{row.deliveredOrders}</td><td className="p-3 text-right font-semibold">{inr(row.amount)}</td><td className="p-3"><Badge variant={row.status==="paid"?"success":"warning"}>{row.status==="paid"?"Paid":"Awaiting payment"}</Badge>{row.status==="paid"&&<p className="mt-1 text-xs text-muted-foreground">{row.paymentMethod} · {row.paidAt?new Date(row.paidAt).toLocaleString("en-IN"):""}</p>}</td></tr>)}</tbody></table></div> : <p className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">No confirmed Local Hub customer-delivery assignment has been recorded for today.</p>}
+        </CardContent>
+      </Card>
       <section className="grid gap-3 md:grid-cols-2">
         <Card className="border-emerald-200/70">
-          <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><Truck className="h-4 w-4 text-emerald-700"/>Customer delivery earnings</CardTitle><CardDescription>Last-mile delivery work, calculated from completed customer deliveries.</CardDescription></CardHeader>
+          <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-base"><Truck className="h-4 w-4 text-emerald-700"/>Customer delivery earnings</CardTitle><CardDescription>Fixed daily payment eligibility is based on confirmed assignment, not completed-order count.</CardDescription></CardHeader>
           <CardContent className="grid grid-cols-2 gap-3">
             <div><p className="text-xs text-muted-foreground">Today</p><p className="text-lg font-bold">{inr(today)}</p></div>
             <div><p className="text-xs text-muted-foreground">This month</p><p className="text-lg font-bold">{inr(month)}</p></div>
