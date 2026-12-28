@@ -4837,6 +4837,13 @@ async def get_my_assigned_delivery_orders(
         row = await _enrich_assignment(assignment)
         row["assignmentId"] = str(assignment.get("_id") or "")
         row["orderId"] = order_id
+        linked_order = await order_repository.get_by_id(order_id)
+        linked_job_id = (
+            (linked_order or {}).get("deliveryPartnerJobId")
+            or assignment.get("deliveryPartnerJobId")
+            or ""
+        )
+        row["jobId"] = str(linked_job_id or "")
         row["isMarketplaceJob"] = False
         row_status = str(row.get("status") or "").lower()
         if statuses and statuses != ["all"] and row_status not in statuses:
@@ -5433,6 +5440,40 @@ async def accept_delivery_job(
         if not transfer:
             await delivery_job_repository.release_job(job_id)
             raise HTTPException(status_code=409, detail="This Local Hub shipment has not passed physical quantity and quality verification")
+    elif assigned_facility_type == "warehouse":
+        warehouse_id = str(job.get("assignedByFacilityId") or job.get("sourceWarehouseId") or "")
+        if (
+            not ObjectId.is_valid(warehouse_id)
+            or str(job.get("sourceWarehouseId") or warehouse_id) != warehouse_id
+            or str(job.get("assignedPartnerId") or "") != partner_id
+            or str(order.get("deliveryPartnerJobId") or "") != str(job_id)
+        ):
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=409, detail="Warehouse-directed assignment no longer matches this order and partner")
+        warehouse = await MongoDB.get_collection("warehouses").find_one({
+            "_id": ObjectId(warehouse_id),
+            "deletedAt": None,
+            "$or": [
+                {"facilityType": {"$ne": "local_hub"}},
+                {"facilityType": {"$exists": False}},
+            ],
+        })
+        if not warehouse or warehouse.get("isActive") is False:
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=404, detail="The assigning warehouse is no longer active")
+        membership = await MongoDB.get_collection("facility_delivery_partners").find_one({
+            "facilityId": ObjectId(warehouse_id),
+            "facilityType": "warehouse",
+            "deliveryPartnerId": ObjectId(partner_id),
+            "status": "approved",
+            "deletedAt": None,
+        })
+        if not membership:
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=403, detail="You are no longer an approved final-delivery partner of this warehouse")
+        if order_status.lower() in {"cancelled", "canceled", "delivered", "completed", "refunded"}:
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=409, detail="This order is no longer eligible for final delivery")
     elif order_status not in ACCEPTABLE_ORDER_STATUSES:
         await delivery_job_repository.release_job(job_id)
         raise HTTPException(
