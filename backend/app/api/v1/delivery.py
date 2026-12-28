@@ -2863,7 +2863,19 @@ async def deliver_order(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Failed to complete delivery. Check OTP or delivery status."
         )
-    
+
+    # COD cash is collected only after the delivery service confirms the OTP
+    # and transitions the assignment to Delivered. Keep this idempotent in the
+    # settlement repository so repeated callbacks cannot create duplicate cash.
+    order = await order_repository.get_by_id(str(assignment.get("orderId") or ""))
+    if order and _is_cod_order(order):
+        profile = await _get_or_create_partner(str(current_user["_id"]))
+        await cash_settlement_repository.mark_collected_on_delivery(
+            str(order["_id"]),
+            [str(profile["_id"]), str(current_user["_id"])],
+            str(current_user["_id"]),
+        )
+
     return {
         "success": True,
         "data": assignment,
@@ -5391,10 +5403,37 @@ async def accept_delivery_job(
         await delivery_job_repository.release_job(job_id)
         raise HTTPException(status_code=404, detail="Order for this job no longer exists")
 
-    # The order must have reached the pickup-ready stage of the pipeline
-    # (the farmer has processed it and marked it ready for delivery).
+    # A Local Hub may release a job only after physically receiving and
+    # quality-verifying the linked shipment. This path must not be blocked by
+    # legacy checkout/order statuses: the hub receipt is the authoritative gate.
     order_status = str(order.get("orderStatus") or "")
-    if order_status not in ACCEPTABLE_ORDER_STATUSES:
+    assigned_facility_type = str(job.get("assignedByFacilityType") or "")
+    if assigned_facility_type == "local_hub":
+        hub_id = str(job.get("localHubId") or job.get("assignedByFacilityId") or "")
+        if not ObjectId.is_valid(hub_id):
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=409, detail="Local Hub delivery job has no valid facility owner")
+        membership = await MongoDB.get_collection("facility_delivery_partners").find_one({
+            "facilityId": ObjectId(hub_id),
+            "facilityType": "local_hub",
+            "deliveryPartnerId": ObjectId(partner_id),
+            "status": "approved",
+            "deletedAt": None,
+        })
+        if not membership:
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=403, detail="You are no longer an approved delivery partner of this Local Hub")
+        transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+            "status": "received",
+            "receiptStatus": "approved",
+            "deletedAt": None,
+        })
+        if not transfer:
+            await delivery_job_repository.release_job(job_id)
+            raise HTTPException(status_code=409, detail="This Local Hub shipment has not passed physical quantity and quality verification")
+    elif order_status not in ACCEPTABLE_ORDER_STATUSES:
         await delivery_job_repository.release_job(job_id)
         raise HTTPException(
             status_code=400,
