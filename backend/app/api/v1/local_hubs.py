@@ -1328,9 +1328,15 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    transfer = await transfers.find_one({"orderId": {"$in": [ObjectId(order_id), order_id]}, "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "status": "received", "deletedAt": None})
+    transfer = await transfers.find_one({
+        "orderId": {"$in": [ObjectId(order_id), order_id]},
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "status": "received",
+        "receiptStatus": "approved",
+        "deletedAt": None,
+    })
     if not transfer:
-        raise HTTPException(status_code=409, detail="Confirm physical receipt at this hub before publishing the order")
+        raise HTTPException(status_code=409, detail="Complete item quantity and quality verification at this hub before publishing the order")
     # Every customer-delivery job published by a Local Hub is restricted to
     # that hub's own verified partner pool. It must never become a global job
     # visible to delivery partners belonging to other facilities.
