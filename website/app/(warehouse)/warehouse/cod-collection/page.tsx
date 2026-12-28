@@ -169,3 +169,7 @@ export function FacilityCodCollectionPage() {
     </div>
   );
 }
+
+export default function WarehouseCodCollectionPage() {
+  return <FacilityCodCollectionPage />;
+}
