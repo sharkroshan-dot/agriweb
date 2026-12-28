@@ -1388,6 +1388,122 @@ async def get_hub_fund_requests(current_user: dict = Depends(get_current_user)):
     }}
 
 
+class WarehouseDailyDeliveryPaymentRequest(BaseModel):
+    paymentMethod: str = Field(..., pattern="^(upi|bank_transfer|cash)$")
+    reference: Optional[str] = Field(default=None, max_length=160)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.get("/warehouse/me/daily-delivery-settlements")
+async def get_warehouse_daily_delivery_settlements(date: str = Query(default=None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, facility = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only Main Warehouse managers can access this settlement page")
+    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+    try:
+        day_start = datetime.strptime(work_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Date must use YYYY-MM-DD format")
+    day_end = day_start + timedelta(days=1)
+    members = await _facility_delivery_partner_rows(facility_id, "warehouse", "approved")
+    jobs = MongoDB.get_collection("delivery_jobs")
+    payments = MongoDB.get_collection("warehouse_daily_delivery_settlements")
+    rows = []
+    for member in members:
+        partner_id = str(member.get("deliveryPartnerId") or "")
+        if not ObjectId.is_valid(partner_id):
+            continue
+        assigned = await jobs.count_documents({
+            "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
+            "assignmentConfirmedAt": {"$ne": None},
+            "assignmentWorkDate": work_date,
+            "deletedAt": None,
+            "$or": [
+                {"warehouseId": ObjectId(facility_id)}, {"warehouseId": facility_id},
+                {"facilityId": ObjectId(facility_id)}, {"facilityId": facility_id},
+                {"sourceWarehouseId": ObjectId(facility_id)}, {"sourceWarehouseId": facility_id},
+            ],
+        })
+        delivered = await jobs.count_documents({
+            "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
+            "assignmentWorkDate": work_date,
+            "deletedAt": None,
+            "status": {"$in": ["delivered", "completed"]},
+            "$or": [
+                {"warehouseId": ObjectId(facility_id)}, {"warehouseId": facility_id},
+                {"facilityId": ObjectId(facility_id)}, {"facilityId": facility_id},
+                {"sourceWarehouseId": ObjectId(facility_id)}, {"sourceWarehouseId": facility_id},
+            ],
+        })
+        payment = await payments.find_one({"warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
+        rows.append({
+            **member, "deliveryPartnerId": partner_id, "assignedOrderCount": assigned,
+            "deliveredCount": delivered, "eligible": assigned > 0,
+            "payableAmount": 1000 if assigned > 0 else 0,
+            "paymentStatus": "paid" if payment else ("pending" if assigned > 0 else "not_assigned"),
+            "paymentMethod": (payment or {}).get("paymentMethod") or "",
+            "reference": (payment or {}).get("reference") or "",
+            "paidAt": (payment or {}).get("paidAt").isoformat() if isinstance((payment or {}).get("paidAt"), datetime) else (payment or {}).get("paidAt"),
+        })
+    history = await payments.find({"warehouseId": ObjectId(facility_id)}).sort("paidAt", -1).limit(500).to_list(length=500)
+    paid_today = sum(float(row.get("amount") or 0) for row in history if row.get("workDate") == work_date)
+    eligible = sum(1 for row in rows if row["eligible"])
+    paid_count = sum(1 for row in rows if row["paymentStatus"] == "paid")
+    return {"success": True, "data": {
+        "facility": {"id": facility_id, "name": facility.get("name") or facility.get("warehouseName") or "Main Warehouse"},
+        "workDate": work_date, "partners": rows,
+        "summary": {"totalPartners": len(rows), "eligiblePartners": eligible, "paidPartners": paid_count,
+                    "pendingPartners": eligible-paid_count, "totalPayable": eligible*1000,
+                    "paidAmount": paid_today, "pendingAmount": (eligible-paid_count)*1000},
+        "history": [{
+            "id": str(row.get("_id") or ""), "deliveryPartnerId": str(row.get("deliveryPartnerId") or ""),
+            "workDate": row.get("workDate"), "amount": float(row.get("amount") or 0),
+            "paymentMethod": row.get("paymentMethod") or "", "reference": row.get("reference") or "",
+            "paidAt": row.get("paidAt").isoformat() if isinstance(row.get("paidAt"), datetime) else row.get("paidAt"),
+        } for row in history],
+    }}
+
+
+@router.post("/warehouse/me/daily-delivery-settlements/{partner_id}/pay")
+async def pay_warehouse_daily_delivery_settlement(partner_id: str, payload: WarehouseDailyDeliveryPaymentRequest, date: str = Query(default=None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only Main Warehouse managers can pay Main Warehouse delivery partners")
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner")
+    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+    if payload.paymentMethod in ("upi", "bank_transfer") and not (payload.reference or "").strip():
+        raise HTTPException(status_code=422, detail="A successful UPI / bank transaction reference is required")
+    membership = await MongoDB.get_collection("facility_delivery_partners").find_one({
+        "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
+        "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None,
+    })
+    if not membership:
+        raise HTTPException(status_code=403, detail="Partner is not an approved member of this Main Warehouse")
+    snapshot = await get_warehouse_daily_delivery_settlements(work_date, current_user)
+    partner = next((row for row in snapshot["data"]["partners"] if row["deliveryPartnerId"] == partner_id), None)
+    if not partner or not partner["eligible"] or partner["paymentStatus"] == "paid":
+        raise HTTPException(status_code=409, detail="Partner is not eligible or this daily settlement has already been paid")
+    now = datetime.utcnow()
+    settlement_id = f"{facility_id}:{partner_id}:{work_date}"
+    try:
+        await MongoDB.get_collection("warehouse_daily_delivery_settlements").insert_one({
+            "_id": settlement_id, "warehouseId": ObjectId(facility_id), "deliveryPartnerId": ObjectId(partner_id),
+            "workDate": work_date, "amount": 1000, "status": "paid", "paymentMethod": payload.paymentMethod,
+            "reference": (payload.reference or "").strip(), "notes": payload.notes, "paidAt": now,
+            "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+        })
+    except Exception:
+        raise HTTPException(status_code=409, detail="Daily partner payment already exists. Refresh the page.")
+    await MongoDB.get_collection("warehouse_financial_ledger").insert_one({
+        "warehouseId": ObjectId(facility_id), "category": "customer_delivery_daily_wage",
+        "type": "partner_payment", "amount": -1000, "deliveryPartnerId": ObjectId(partner_id),
+        "workDate": work_date, "settlementId": settlement_id, "createdBy": ObjectId(str(current_user["_id"])),
+        "createdAt": now,
+    })
+    return {"success": True, "data": {"settlementId": settlement_id, "amount": 1000, "status": "paid", "paidAt": now.isoformat()}, "message": "Daily customer delivery partner payment recorded"}
+
+
 @router.get("/warehouse/me/local-hub-finance")
 async def get_warehouse_local_hub_finance(current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
