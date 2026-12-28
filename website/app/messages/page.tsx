@@ -64,8 +64,8 @@ export default function MessagesPage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-[1600px] space-y-4 px-3 py-4 sm:px-5 lg:px-6">
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white p-4 shadow-sm">
+    <main className="mx-auto w-full max-w-[1800px] space-y-3 px-2 py-3 sm:px-4 lg:px-5">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white p-3 shadow-sm">
         <div className="flex items-center gap-3">
           <span className="rounded-xl bg-emerald-100 p-2.5 text-emerald-700"><ShieldCheck className="h-6 w-6" /></span>
           <div>
@@ -87,7 +87,7 @@ export default function MessagesPage() {
         </button>
       </div>
 
-      <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <div className={`grid min-w-0 gap-3 ${view === "conversations" ? "grid-cols-1" : "xl:grid-cols-[minmax(0,1fr)_320px]"}`}>
         <section className="min-w-0">
           {view === "conversations" ? (
             <RoleMessagesPage role={roleMap[role] || "customer"} />
@@ -96,7 +96,7 @@ export default function MessagesPage() {
           )}
         </section>
 
-        <aside className="space-y-4">
+        <aside className={`space-y-4 ${view === "conversations" ? "hidden" : ""}`}>
           <section className="overflow-hidden rounded-2xl border bg-white shadow-sm">
             <div className="flex items-center justify-between border-b bg-slate-50 px-4 py-3">
               <div className="flex items-center gap-2 font-semibold text-slate-800"><Bell className="h-4 w-4 text-emerald-700" /> Official notifications</div>
