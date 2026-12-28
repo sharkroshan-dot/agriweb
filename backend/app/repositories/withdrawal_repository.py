@@ -76,17 +76,30 @@ class WithdrawalRepository(BaseRepository):
         self,
         withdrawal_id: str,
         status: str,
-        extra: Optional[Dict[str, Any]] = None
+        extra: Optional[Dict[str, Any]] = None,
+        expected_status: Optional[str] = None,
     ) -> bool:
-        """Update a withdrawal's status and optional extra fields."""
+        """Update a withdrawal, optionally requiring an atomic current-status match.
+
+        Supplying expected_status turns this into compare-and-set. This is
+        required for money-moving transitions so concurrent Admin requests or
+        duplicate provider callbacks cannot both claim the same withdrawal.
+        """
         try:
             obj_id = ObjectId(withdrawal_id)
-            data: Dict[str, Any] = {"status": status}
+            query: Dict[str, Any] = {"_id": obj_id, "deletedAt": None}
+            if expected_status is not None:
+                query["status"] = expected_status
+            data: Dict[str, Any] = {
+                "status": status,
+                "updatedAt": datetime.utcnow(),
+            }
             if extra:
                 data.update(extra)
-            return await self.update({"_id": obj_id}, data)
+            result = await self.collection.update_one(query, {"$set": data})
+            return result.modified_count == 1
         except Exception as e:
-            logger.error(f"Error updating withdrawal status: {str(e)}")
+            logger.error("Error updating withdrawal status: %s", e)
             return False
 
 
