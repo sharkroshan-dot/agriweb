@@ -76,7 +76,7 @@ export function DeliverySidebar() {
     {
       label: "Customer Delivery",
       items: [
-        { name: "Assigned Orders", href: "/delivery/deliveries", icon: PackageCheck, badge: todayCount > 0 ? todayCount : undefined },
+        { name: "Assigned Orders", href: "/delivery/assigned-orders", icon: PackageCheck, badge: todayCount > 0 ? todayCount : undefined },
         { name: "Order Map & Available Orders", href: "/delivery/orders", icon: Truck },
         { name: "My Routes", href: "/delivery/route", icon: Route },
         { name: "My Deliveries", href: "/delivery/history", icon: History },
