@@ -499,22 +499,45 @@ async def review_warehouse_delivery_partner_application(application_id: str, dec
 
 @router.delete("/warehouse/me/delivery-partners/{partner_id}")
 async def remove_warehouse_delivery_partner(partner_id: str, current_user: dict = Depends(get_current_user)):
+    """Revoke this warehouse's membership without deleting the partner's login or profile."""
     facility_id, facility_type, _ = await _facility_manager_context(current_user)
     if facility_type != "warehouse":
         raise HTTPException(status_code=403, detail="Only main warehouse managers can remove warehouse delivery partners")
     if not ObjectId.is_valid(partner_id):
         raise HTTPException(status_code=400, detail="Invalid delivery partner ID")
     collection = MongoDB.get_collection("facility_delivery_partners")
-    member = await collection.find_one({"facilityId": ObjectId(facility_id), "facilityType": "warehouse", "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
+    member = await collection.find_one({
+        "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
+        "deliveryPartnerId": ObjectId(partner_id), "status": {"$in": ["approved", "pending", "rejected"]},
+        "deletedAt": None,
+    })
     if not member:
-        raise HTTPException(status_code=404, detail="Approved delivery partner not found for this warehouse")
-    active_job = await MongoDB.get_collection("delivery_jobs").find_one({"assignedByFacilityId": ObjectId(facility_id), "assignedPartnerId": ObjectId(partner_id), "status": {"$in": [JOB_OPEN, "accepted", "picked_up", "in_transit"]}, "deletedAt": None})
-    if active_job:
-        raise HTTPException(status_code=409, detail="Reassign or complete this partner's active delivery before removing them")
+        raise HTTPException(status_code=404, detail="Active or pending partner membership was not found for this warehouse")
+
+    if member.get("status") == "approved":
+        active_job = await MongoDB.get_collection("delivery_jobs").find_one({
+            "assignedByFacilityId": ObjectId(facility_id),
+            "assignedPartnerId": ObjectId(partner_id),
+            "status": {"$in": [JOB_OPEN, "accepted", "picked_up", "in_transit"]},
+            "deletedAt": None,
+        })
+        if active_job:
+            raise HTTPException(status_code=409, detail="Reassign or complete this partner's active delivery before removing them")
+
     now = datetime.utcnow()
-    await collection.update_one({"_id": member["_id"], "status": "approved"}, {"$set": {"status": "revoked", "revokedAt": now, "revokedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
-    await MongoDB.get_collection("delivery_jobs").update_many({"assignedByFacilityId": ObjectId(facility_id), "status": JOB_OPEN, "assignedPartnerId": {"$exists": False}}, {"$pull": {"eligiblePartnerIds": ObjectId(partner_id)}})
-    return {"success": True, "data": {"deliveryPartnerId": partner_id, "status": "revoked"}, "message": "Delivery partner removed from this warehouse"}
+    await collection.update_one(
+        {"_id": member["_id"], "status": member.get("status")},
+        {"$set": {
+            "status": "revoked", "revokedAt": now,
+            "revokedBy": ObjectId(str(current_user["_id"])),
+            "revokedFromStatus": member.get("status"), "updatedAt": now,
+        }},
+    )
+    await MongoDB.get_collection("delivery_jobs").update_many(
+        {"assignedByFacilityId": ObjectId(facility_id), "status": JOB_OPEN, "assignedPartnerId": {"$exists": False}},
+        {"$pull": {"eligiblePartnerIds": ObjectId(partner_id)}},
+    )
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "status": "revoked"}, "message": "Delivery partner removed from this warehouse. Their AgriConnect login and profile remain active."}
 
 
 @router.post("/facility/me/delivery-partners/{partner_id}/transfer-ownership")
