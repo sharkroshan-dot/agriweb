@@ -19079,7 +19079,7 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
         # Farm collection trip settlement: base fare covers the first 3 km;
         # the distance rate includes fuel, and collected weight is paid separately.
         included_km = 3.0
-        distance_rate = 18.0
+        distance_rate = 15.0
         weight_rate = 0.50
 
         def collected_weight_kg(value, depth=0):
@@ -19147,7 +19147,7 @@ async def get_warehouse_farm_collection_settlements(current_user: dict = Depends
                 "tollParking": 0,
                 "distanceKm": round(measured_distance_km, 2),
                 "totalAmount": earned,
-                "formula": "base fare + (distance beyond 3 km × ₹18/km) + (collected weight × ₹0.50/kg); fuel included; no waiting charge",
+                "formula": "base fare + (distance beyond 3 km × ₹15/km) + (collected weight × ₹0.50/kg); fuel included; no waiting charge",
             }
 
 
@@ -19414,7 +19414,7 @@ async def create_warehouse_partner_payout(payload: WarehousePartnerPayoutRequest
             except (TypeError, ValueError):
                 distance_value = 0.0
             if distance_value > 0 and weight > 0:
-                earned = round(500 + max(0.0, distance_value - 3.0) * 18.0 + weight * 0.50, 2)
+                earned = round(500 + max(0.0, distance_value - 3.0) * 15.0 + weight * 0.50, 2)
         try:
             earned_value = round(float(earned), 2) if earned is not None else None
         except (TypeError, ValueError):
