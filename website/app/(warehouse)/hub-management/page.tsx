@@ -326,7 +326,7 @@ export default function LocalHubManagementPage() {
                     </div>
                     <div className="space-y-2">
                       <p className="text-sm font-semibold">Selected for funding request</p>
-                      <p className="text-2xl font-bold text-emerald-700">₹{selectedSettlementIds.length * 1000 .toLocaleString("en-IN")}</p>
+                      <p className="text-2xl font-bold text-emerald-700">₹{(selectedSettlementIds.length * 1000).toLocaleString("en-IN")}</p>
                       <p className="text-xs text-muted-foreground">{selectedSettlementIds.length} partner settlement(s) selected. Each eligible partner requires ₹1,000.</p>
                       <Button className="h-12 w-full bg-emerald-700 text-base hover:bg-emerald-800" disabled={!selectedSettlementIds.length || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:selectedSettlementIds,notes:"Daily delivery partner settlement funding request"})}>{createHubFundRequest.isPending?"Submitting request…":"Request Funds from Main Warehouse"}</Button>
                     </div>
