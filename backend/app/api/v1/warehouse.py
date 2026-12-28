@@ -6921,9 +6921,20 @@ async def publish_nearby_farmer_fulfillment_delivery(
     elif existing:
         raise HTTPException(status_code=409, detail="Another delivery job already exists for this order")
     required_weight = job_weight_kg(order)
+    # Nearby final-mile jobs are restricted to delivery partners explicitly
+    # approved by this source warehouse. Farm pickup memberships are a separate
+    # relationship and must not grant customer-delivery assignment rights.
+    facility_members = await MongoDB.get_collection("facility_delivery_partners").find({
+        "facilityId": ObjectId(warehouse_id),
+        "facilityType": "warehouse",
+        "status": "approved",
+        "deletedAt": None,
+    }).to_list(length=500)
+    facility_partner_ids = {str(row.get("deliveryPartnerId") or "") for row in facility_members}
     eligible = await eligible_partners_for_job(float(source_coords[1]), float(source_coords[0]), required_weight, job_type="farmer_fulfillment_nearby_delivery")
+    eligible = [partner for partner in eligible if str(partner.get("id") or "") in facility_partner_ids]
     if not eligible:
-        raise HTTPException(status_code=409, detail="No available, verified delivery partners with sufficient capacity are currently nearby. Try publishing again later.")
+        raise HTTPException(status_code=409, detail="No approved, available warehouse delivery partners with sufficient capacity are currently nearby. Approve a verified partner or try again later.")
     eligible_ids = [str(p["id"]) for p in eligible]
     pickup = {"type": "warehouse", "id": warehouse_id, "name": warehouse.get("name") or "Source Warehouse", "address": source.get("address") or warehouse.get("address") or "", "coordinates": [float(source_coords[0]), float(source_coords[1])]}
     patched = dict(order)
@@ -7011,13 +7022,18 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
             raise HTTPException(status_code=409, detail="The complete shipment must be physically received before final delivery assignment")
     if not farmer_receipts_quality_approved(incoming):
         raise HTTPException(status_code=409, detail="Every packed item must pass warehouse quality inspection before final delivery assignment.")
-    members = await warehouse_pickup_team_repository.get_approved_members(warehouse_id)
-    member = next((m for m in members if str(m.get("deliveryPartnerId") or "") == deliveryPartnerId), None)
+    member = await MongoDB.get_collection("facility_delivery_partners").find_one({
+        "facilityId": ObjectId(warehouse_id),
+        "facilityType": "warehouse",
+        "deliveryPartnerId": ObjectId(deliveryPartnerId),
+        "status": "approved",
+        "deletedAt": None,
+    })
     if not member:
-        raise HTTPException(status_code=400, detail="Select an approved delivery partner assigned to this warehouse")
+        raise HTTPException(status_code=400, detail="Select an approved final-delivery partner owned by this warehouse")
     profile_id = str(member.get("deliveryPartnerId") or "")
     partner_profile = await delivery_repository.get_by_id(profile_id) if ObjectId.is_valid(profile_id) else None
-    user_id = str((partner_profile or {}).get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
+    user_id = str((partner_profile or {}).get("userId") or member.get("userId") or "")
     if not ObjectId.is_valid(profile_id) or not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=400, detail="The selected delivery partner profile is incomplete")
     if order.get("deliveryPartnerId") and str(order.get("deliveryPartnerId")) != profile_id:
