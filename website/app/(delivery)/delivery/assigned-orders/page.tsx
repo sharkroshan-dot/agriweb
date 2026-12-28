@@ -8,7 +8,7 @@ import { api } from "../../../lib/api/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
-import { CheckCircle, Clock3, MapPin, Navigation, PackageCheck, RefreshCw, Truck } from "lucide-react";
+import { CheckCircle, Clock3, MapPin, PackageCheck, RefreshCw, Truck } from "lucide-react";
 import toast from "react-hot-toast";
 
 const inr = (value: any) => `₹${Number(value || 0).toLocaleString("en-IN")}`;
@@ -69,7 +69,7 @@ export default function AssignedOrdersPage() {
     }
   };
 
-  const updateAssignment = async (delivery: any, action: "pickup" | "dispatch" | "complete") => {
+  const updateAssignment = async (delivery: any, action: "pickup" | "complete") => {
     const assignmentId = getAssignmentId(delivery);
     if (!assignmentId) return toast.error("The delivery assignment has not been created yet. Refresh after accepting the order.");
     const orderId = getOrderId(delivery);
@@ -77,14 +77,11 @@ export default function AssignedOrdersPage() {
     try {
       if (action === "pickup") {
         await api.put(`/delivery/assignments/${assignmentId}/pickup`);
-        toast.success("Order marked as picked up");
-      } else if (action === "dispatch") {
-        await api.put(`/delivery/assignments/${assignmentId}/deliver`);
-        toast.success("Order is now in transit");
+        toast.success("Order picked up. It is now in transit.");
       } else {
         const otp = window.prompt("Enter the 6-digit delivery OTP shown by the customer.");
         if (otp === null) return;
-        if (!/^\d{6}$/.test(otp.trim())) return toast.error("Enter the customer's 6-digit delivery OTP.");
+        if (!/^\\d{6}$/.test(otp.trim())) return toast.error("Enter the customer's 6-digit delivery OTP.");
         await api.put(`/delivery/assignments/${assignmentId}/deliver`, { otp: otp.trim() });
         toast.success("Delivery verified and completed");
       }
@@ -124,7 +121,7 @@ export default function AssignedOrdersPage() {
       <Card>
         <CardHeader className="border-b">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><CardTitle className="flex items-center gap-2"><PackageCheck className="h-5 w-5"/>Your assigned work</CardTitle><CardDescription>Use the action shown on each order to move it through acceptance, pickup, transit and delivery confirmation.</CardDescription></div>
+            <div><CardTitle className="flex items-center gap-2"><PackageCheck className="h-5 w-5"/>Your assigned work</CardTitle><CardDescription>Accept the assignment, confirm physical pickup (which moves it into transit), then complete customer delivery with the 6-digit OTP.</CardDescription></div>
             <div className="flex gap-2">
               <Button size="sm" variant={statusFilter === "active" ? "default" : "outline"} onClick={() => setStatusFilter("active")}>Active ({activeCount})</Button>
               <Button size="sm" variant={statusFilter === "completed" ? "default" : "outline"} onClick={() => setStatusFilter("completed")}>Completed ({completedCount})</Button>
@@ -165,8 +162,7 @@ export default function AssignedOrdersPage() {
                   <div className="flex flex-wrap gap-2">
                     {!accepted && !completed && <Button size="sm" disabled={busy} onClick={() => accept(delivery)}><CheckCircle className="mr-1.5 h-4 w-4"/>{busy ? "Accepting…" : "Accept order"}</Button>}
                     {status === "accepted" && <Button size="sm" disabled={busy} onClick={() => updateAssignment(delivery, "pickup")}>Confirm pickup</Button>}
-                    {status === "picked_up" && <Button size="sm" disabled={busy} onClick={() => updateAssignment(delivery, "dispatch")}><Navigation className="mr-1.5 h-4 w-4"/>Start delivery</Button>}
-                    {status === "in_transit" && <Button size="sm" disabled={busy} onClick={() => updateAssignment(delivery, "complete")}><CheckCircle className="mr-1.5 h-4 w-4"/>Complete with OTP</Button>}
+                    {(status === "picked_up" || status === "in_transit") && <Button size="sm" disabled={busy} onClick={() => updateAssignment(delivery, "complete")}><CheckCircle className="mr-1.5 h-4 w-4"/>Complete with OTP</Button>}
                     {completed && <Badge variant="success">Delivery completed</Badge>}
                     <Button size="sm" variant="outline" asChild><Link href={`/delivery/route?orderId=${encodeURIComponent(orderId)}`}>Open route</Link></Button>
                   </div>
