@@ -629,11 +629,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         (c.subject || "").toLowerCase().includes(q)
       );
     });
-    return dedupeByContact(matching);
+    return matching;
   }, [conversations, search, userId, roleFilter, categoryFilter]);
 
   const roleCounts = useMemo(() => {
-    const all = dedupeByContact(conversations);
+    const all = conversations;
     const counts: Record<RoleFilter, number> = {
       all: all.length,
       customer: 0,
@@ -787,7 +787,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 </div>
               )}
               {filtered.map((c) => {
-                const name = participantName(c, userId);
+                const name = (conversationCategory(c) === "orders" || conversationCategory(c) === "products" || conversationCategory(c) === "operations" || conversationCategory(c) === "issues") && c.subject ? c.subject : participantName(c, userId);
                 const role = participantRole(c, userId);
                 const unread = c.unread_count || 0;
                 return (
