@@ -20,7 +20,7 @@ export function Select({ className, value, onValueChange, children, ...props }: 
   return (
     <div className="relative">
       <select
-        className={cn("h-10 w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2 pr-8 text-sm text-slate-700 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/10", className)}
+        className={cn("h-10 w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2 pr-8 text-sm text-slate-700 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/10 dark:border-[var(--border-strong)] dark:bg-[var(--input)] dark:text-[var(--input-foreground)]", className)}
         value={value}
         onChange={(event) => onValueChange?.(event.target.value)}
         aria-label={props["aria-label"] ?? props.title ?? "Select an option"}
@@ -39,7 +39,7 @@ export function SelectTrigger({ className, children }: React.HTMLAttributes<HTML
 }
 
 export function SelectValue({ placeholder }: { placeholder?: string }) {
-  return <span className="text-sm text-slate-500">{placeholder}</span>;
+  return <span className="text-sm text-slate-500 dark:text-[var(--muted-foreground)]">{placeholder}</span>;
 }
 
 export function SelectContent({ children }: { children: React.ReactNode }) {

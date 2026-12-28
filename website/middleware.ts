@@ -16,7 +16,7 @@ const ROLE_PROTECTED_PREFIXES: Record<string, string> = {
 const CUSTOMER_ONLY_PREFIXES = [
   "/cart", "/checkout", "/orders", "/profile", "/reviews", "/wallet",
   "/refunds", "/subscriptions", "/agripoints", "/alerts", "/pickups",
-  "/my-deliveries", "/delivery-slots", "/bulk-orders", "/coupons",
+  "/my-deliveries", "/delivery-slots", "/bulk-orders",
   "/wishlist", "/harvests", "/payments",
 ];
 
@@ -59,7 +59,7 @@ export default withAuth(
         const { pathname } = req.nextUrl;
         const publicPaths = [
           "/", "/login", "/register", "/verify", "/search", "/product", "/categories",
-          "/roadmap", "/api", "/_next", "/images", "/marketplace", "/nearby", "/trace",
+          "/roadmap", "/api", "/_next", "/images", "/marketplace", "/nearby", "/trace", "/cooperative-invite",
         ];
         if (publicPaths.some((p) => matches(pathname, p))) return true;
         return !!token;

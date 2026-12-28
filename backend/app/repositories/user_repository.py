@@ -3,6 +3,7 @@ from bson import ObjectId
 from datetime import datetime
 from app.repositories.base_repository import BaseRepository
 from app.utils.helpers import normalize_phone_number, escape_regex
+from pymongo.errors import DuplicateKeyError
 import logging
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,47 @@ class UserRepository(BaseRepository):
         except ValueError:
             normalized_phone = phone
         return await self.find_one({"phone": normalized_phone, "deletedAt": None})
-    
+
+    async def get_by_phone_excluding_user(
+        self, phone: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Find another account using the same phone, regardless of legacy formatting."""
+        normalized_phone = normalize_phone_number(phone)
+        try:
+            current_user_id = ObjectId(user_id)
+        except Exception as exc:
+            raise ValueError("Unable to validate the current account while checking phone ownership.") from exc
+
+        exact_match = await self.find_one({
+            "phone": normalized_phone,
+            "deletedAt": None,
+            "_id": {"$ne": current_user_id},
+        })
+        if exact_match:
+            return exact_match
+
+        # Older users may have a local 10-digit number or a country-code number
+        # saved without the current +country-code formatting. Compare normalized
+        # values instead of relying only on exact MongoDB string equality.
+        cursor = self.collection.find(
+            {
+                "_id": {"$ne": current_user_id},
+                "deletedAt": None,
+                "phone": {"$exists": True, "$nin": ["", None]},
+            },
+            {"_id": 1, "phone": 1},
+        )
+        async for candidate in cursor:
+            stored_phone = str(candidate.get("phone") or "").strip()
+            if not stored_phone:
+                continue
+            try:
+                if normalize_phone_number(stored_phone) == normalized_phone:
+                    return candidate
+            except ValueError:
+                continue
+        return None
+
     async def get_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Get user by ID."""
         try:
@@ -53,13 +94,23 @@ class UserRepository(BaseRepository):
         return await self.create(user_data)
     
     async def update_user(self, user_id: str, data: Dict[str, Any]) -> bool:
-        """Update user."""
+        """Update user and surface unique-phone conflicts to the API layer."""
         try:
             obj_id = ObjectId(user_id)
-            data["updatedAt"] = datetime.utcnow()
-            return await self.update({"_id": obj_id}, data)
+            update_data = dict(data)
+            update_data["updatedAt"] = datetime.utcnow()
+            result = await self.collection.update_one(
+                {"_id": obj_id, "deletedAt": None},
+                {"$set": update_data},
+            )
+            return result.matched_count > 0
+        except DuplicateKeyError as exc:
+            logger.warning("Duplicate user field while updating user %s: %s", user_id, exc)
+            if "phone" in data:
+                raise ValueError("This phone number is already assigned to another account. Enter a number that is not in use.") from exc
+            raise
         except Exception as e:
-            logger.error(f"Error updating user: {str(e)}")
+            logger.error("Error updating user %s: %s", user_id, str(e), exc_info=True)
             return False
     
     async def update_last_login(self, user_id: str) -> bool:

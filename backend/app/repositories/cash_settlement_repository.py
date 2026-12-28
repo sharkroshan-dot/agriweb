@@ -86,7 +86,7 @@ class CashSettlementRepository(BaseRepository):
             except Exception:
                 pass
             pipeline = [
-                {"$match": {"deliveryPartnerId": {"$in": values}, "deletedAt": None}},
+                {"$match": {"deliveryPartnerId": {"$in": values}, "deletedAt": None, "cashCollectedAt": {"$ne": None}}},
                 {"$group": {
                     "_id": None,
                     "cashCollected": {"$sum": "$amount"},
@@ -293,6 +293,85 @@ class CashSettlementRepository(BaseRepository):
             )
         except Exception as e:
             logger.error(f"Error submitting cash settlement: {str(e)}")
+            return False
+
+    async def mark_collected_on_delivery(
+        self,
+        order_id: str,
+        delivery_partner_ids: List[str],
+        delivered_by: str,
+        assigned_facility_id: Optional[str] = None,
+        assigned_facility_type: Optional[str] = None,
+        assigned_facility_name: Optional[str] = None,
+    ) -> bool:
+        """Atomically mark COD collected after verified delivery and bind its facility/partner.
+
+        COD settlements are often created when checkout payment succeeds, before
+        warehouse/hub assignment has happened. Accept an unbound settlement here,
+        but never overwrite a settlement already owned by a different partner.
+        """
+        try:
+            partner_values: List[Any] = []
+            for value in delivery_partner_ids:
+                if value:
+                    partner_values.append(str(value))
+                    if ObjectId.is_valid(str(value)):
+                        partner_values.append(ObjectId(str(value)))
+            if not partner_values:
+                return False
+            primary_partner_id = str(delivery_partner_ids[0])
+            now = datetime.utcnow()
+            set_values = {
+                "deliveryPartnerId": ObjectId(primary_partner_id) if ObjectId.is_valid(primary_partner_id) else primary_partner_id,
+                "deliveryStatus": "delivered",
+                "cashCollectedAt": now,
+                "deliveredBy": delivered_by,
+                "deliveredAt": now,
+                "updatedAt": now,
+            }
+            if assigned_facility_id and ObjectId.is_valid(assigned_facility_id):
+                set_values["assignedFacilityId"] = ObjectId(assigned_facility_id)
+            if assigned_facility_type in {"warehouse", "local_hub"}:
+                set_values["assignedFacilityType"] = assigned_facility_type
+            if assigned_facility_name:
+                set_values["assignedFacilityName"] = assigned_facility_name
+            result = await self.collection.update_one(
+                {
+                    "orderId": ObjectId(order_id),
+                    "$or": [
+                        {"deliveryPartnerId": {"$in": partner_values}},
+                        {"deliveryPartnerId": None},
+                        {"deliveryPartnerId": {"$exists": False}},
+                        {"deliveryPartnerId": ""},
+                    ],
+                    "deliveryStatus": {"$ne": "delivered"},
+                    "deletedAt": None,
+                },
+                {"$set": set_values},
+            )
+            return result.modified_count > 0
+        except Exception as e:
+            logger.error("Error marking COD cash collected for order %s: %s", order_id, e)
+            return False
+
+    async def request_handover(self, settlement_id: str, requested_by: str) -> bool:
+        """Record that the delivery partner has returned COD cash to the assigned Local Hub for physical verification."""
+        try:
+            return await self.update(
+                {
+                    "_id": ObjectId(settlement_id),
+                    "status": {"$in": ["pending_remit", "rejected"]},
+                    "handoverStatus": {"$nin": ["requested", "received"]},
+                },
+                {
+                    "handoverStatus": "requested",
+                    "handoverRequestedAt": datetime.utcnow(),
+                    "handoverRequestedBy": requested_by,
+                    "handoverAmount": None,
+                },
+            )
+        except Exception as e:
+            logger.error(f"Error requesting Local Hub COD handover: {str(e)}")
             return False
 
     async def verify_settlement(

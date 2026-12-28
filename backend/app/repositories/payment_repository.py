@@ -58,7 +58,11 @@ class PaymentRepository(BaseRepository):
             return await self.find_many(
                 {
                     "userId": ObjectId(user_id),
-                    "deletedAt": None
+                    "deletedAt": None,
+                    # Show one parent group transaction in the buyer's payments
+                    # list. Child allocations remain attached to each B2B order
+                    # for payment history and accounting traceability.
+                    "paymentContext": {"$ne": "b2b_group_allocation"},
                 },
                 skip=skip,
                 limit=limit,
@@ -192,7 +196,12 @@ class PaymentRepository(BaseRepository):
         date_to: Optional[datetime] = None
     ) -> Dict[str, Any]:
         """Get payment statistics."""
-        filter = {"deletedAt": None}
+        # Count the parent consolidated payment once; child allocations
+        # are order-level audit records, not additional cash receipts.
+        filter = {
+            "deletedAt": None,
+            "paymentContext": {"$ne": "b2b_group_allocation"},
+        }
         
         if user_id:
             filter["userId"] = ObjectId(user_id)

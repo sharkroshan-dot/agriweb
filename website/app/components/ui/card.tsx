@@ -5,7 +5,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
   return (
     <div
       className={cn(
-        "group overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-shadow duration-150",
+        "group overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-sm transition-shadow duration-150 dark:border-[var(--border)] dark:bg-[var(--card)] dark:text-[var(--card-foreground)]",
         className
       )}
       {...props}
@@ -20,7 +20,7 @@ export function CardHeader({
   return (
     <div
       className={cn(
-        "space-y-1.5 border-b border-slate-100 p-4 sm:p-5",
+        "space-y-1.5 border-b border-slate-100 p-4 sm:p-5 dark:border-[var(--border)] dark:bg-[var(--surface-subtle)]",
         className
       )}
       {...props}
@@ -35,7 +35,7 @@ export function CardTitle({
   return (
     <h3
       className={cn(
-        "text-base font-bold leading-6 tracking-tight text-slate-900 sm:text-lg",
+        "text-base font-bold leading-6 tracking-tight text-slate-900 sm:text-lg dark:text-[var(--foreground)]",
         className
       )}
       {...props}
@@ -50,7 +50,7 @@ export function CardDescription({
   return (
     <p
       className={cn(
-        "text-sm leading-5 text-slate-500",
+        "text-sm leading-5 text-slate-500 dark:text-[var(--muted-foreground)]",
         className
       )}
       {...props}
@@ -80,7 +80,7 @@ export function CardFooter({
   return (
     <div
       className={cn(
-        "border-t border-slate-100 p-4 sm:p-5",
+        "border-t border-slate-100 p-4 sm:p-5 dark:border-[var(--border)]",
         className
       )}
       {...props}

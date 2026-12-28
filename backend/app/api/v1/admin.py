@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException, Depends, Query
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime, timedelta
 from bson import ObjectId
+from pydantic import BaseModel, Field
 import logging
 
 from app.database.mongodb import MongoDB
@@ -11,6 +12,108 @@ from app.utils.helpers import escape_regex
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+class PickupAreaMasterRequest(BaseModel):
+    district: str = Field(..., min_length=2, max_length=120)
+    name: str = Field(..., min_length=2, max_length=120)
+    taluk: Optional[str] = Field(None, max_length=120)
+    aliases: List[str] = Field(default_factory=list)
+    isActive: bool = True
+
+
+@router.get("/pickup-area-master")
+async def list_pickup_area_master(
+    district: Optional[str] = Query(None),
+    current_user: dict = Depends(require_role("admin")),
+):
+    collection = MongoDB.get_collection("district_pickup_areas")
+    query = {"deletedAt": None}
+    if district:
+        query["districtKey"] = "".join(ch for ch in district.casefold() if ch.isalnum())
+    rows = await collection.find(query).sort([("district", 1), ("name", 1)]).to_list(length=5000)
+    for row in rows:
+        row["id"] = str(row.pop("_id"))
+    return {"success": True, "data": {"areas": rows}}
+
+
+@router.post("/pickup-area-master")
+async def create_pickup_area_master(
+    payload: PickupAreaMasterRequest,
+    current_user: dict = Depends(require_role("admin")),
+):
+    collection = MongoDB.get_collection("district_pickup_areas")
+    district = " ".join(payload.district.split())
+    name = " ".join(payload.name.split())
+    district_key = "".join(ch for ch in district.casefold() if ch.isalnum())
+    name_key = " ".join(name.casefold().split())
+    existing = await collection.find_one({
+        "districtKey": district_key, "nameKey": name_key, "deletedAt": None,
+    })
+    if existing:
+        raise HTTPException(status_code=409, detail="This pickup area already exists in the district")
+    now = datetime.utcnow()
+    doc = {
+        "district": district, "districtKey": district_key,
+        "name": name, "nameKey": name_key,
+        "taluk": " ".join(payload.taluk.split()) if payload.taluk else None,
+        "aliases": sorted({" ".join(x.split()) for x in payload.aliases if x and x.strip()}),
+        "isActive": payload.isActive, "createdAt": now, "updatedAt": now,
+        "createdBy": str(current_user.get("_id") or ""),
+        "deletedAt": None,
+    }
+    result = await collection.insert_one(doc)
+    return {"success": True, "data": {"id": str(result.inserted_id)}, "message": "Pickup area created"}
+
+
+@router.put("/pickup-area-master/{area_id}")
+async def update_pickup_area_master(
+    area_id: str,
+    payload: PickupAreaMasterRequest,
+    current_user: dict = Depends(require_role("admin")),
+):
+    if not ObjectId.is_valid(area_id):
+        raise HTTPException(status_code=400, detail="Invalid pickup area ID")
+    collection = MongoDB.get_collection("district_pickup_areas")
+    district = " ".join(payload.district.split())
+    name = " ".join(payload.name.split())
+    district_key = "".join(ch for ch in district.casefold() if ch.isalnum())
+    name_key = " ".join(name.casefold().split())
+    duplicate = await collection.find_one({
+        "_id": {"$ne": ObjectId(area_id)}, "districtKey": district_key,
+        "nameKey": name_key, "deletedAt": None,
+    })
+    if duplicate:
+        raise HTTPException(status_code=409, detail="This pickup area already exists in the district")
+    result = await collection.update_one(
+        {"_id": ObjectId(area_id), "deletedAt": None},
+        {"$set": {
+            "district": district, "districtKey": district_key,
+            "name": name, "nameKey": name_key,
+            "taluk": " ".join(payload.taluk.split()) if payload.taluk else None,
+            "aliases": sorted({" ".join(x.split()) for x in payload.aliases if x and x.strip()}),
+            "isActive": payload.isActive, "updatedAt": datetime.utcnow(),
+        }},
+    )
+    if not result.matched_count:
+        raise HTTPException(status_code=404, detail="Pickup area not found")
+    return {"success": True, "message": "Pickup area updated"}
+
+
+@router.delete("/pickup-area-master/{area_id}")
+async def delete_pickup_area_master(
+    area_id: str,
+    current_user: dict = Depends(require_role("admin")),
+):
+    if not ObjectId.is_valid(area_id):
+        raise HTTPException(status_code=400, detail="Invalid pickup area ID")
+    result = await MongoDB.get_collection("district_pickup_areas").update_one(
+        {"_id": ObjectId(area_id), "deletedAt": None},
+        {"$set": {"isActive": False, "deletedAt": datetime.utcnow(), "updatedAt": datetime.utcnow()}},
+    )
+    if not result.matched_count:
+        raise HTTPException(status_code=404, detail="Pickup area not found")
+    return {"success": True, "message": "Pickup area deleted"}
+
 
 @router.get("/workflow")
 async def platform_workflow(current_user: dict = Depends(require_role("admin"))):
@@ -479,3 +582,115 @@ async def respond_to_complaint(
     if not result:
         raise HTTPException(404, "Complaint not found")
     return {"message": "Response submitted", "complaintId": complaint_id}
+
+
+# ---------------------------------------------------------------------------
+# Admin warehouse funding and finance report oversight
+# ---------------------------------------------------------------------------
+class WarehouseFundingRequest(BaseModel):
+    warehouseId: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0)
+    transferReference: str = Field(..., min_length=3, max_length=120)
+    reportId: Optional[str] = None
+    transferMethod: str = Field("NEFT", pattern="^(NEFT|RTGS|IMPS|UPI|Bank transfer)$")
+    transferDate: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+class WarehouseFinanceReviewRequest(BaseModel):
+    action: str = Field(..., pattern="^(approve|reject|request_correction)$")
+    approvedAmount: Optional[float] = Field(None, ge=0)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+@router.get("/warehouse-finance")
+async def admin_list_warehouse_finance(current_user: dict = Depends(require_role("admin"))):
+    funds = MongoDB.get_collection("warehouse_funding_ledger")
+    reports = MongoDB.get_collection("warehouse_finance_reports")
+    payouts = MongoDB.get_collection("warehouse_partner_payouts")
+    funding_rows = await funds.find({}).sort("createdAt", -1).to_list(length=5000)
+    report_rows = await reports.find({}).sort("submittedAt", -1).to_list(length=5000)
+    payout_rows = await payouts.find({}).sort("createdAt", -1).to_list(length=5000)
+    return {"success": True, "data": {"funding": [{**x, "id": str(x.pop("_id"))} for x in funding_rows], "reports": [{**x, "id": str(x.pop("_id"))} for x in report_rows], "payouts": [{**x, "id": str(x.pop("_id"))} for x in payout_rows]}}
+
+
+@router.post("/warehouse-funding")
+async def admin_fund_warehouse(payload: WarehouseFundingRequest, current_user: dict = Depends(require_role("admin"))):
+    if not ObjectId.is_valid(payload.warehouseId):
+        raise HTTPException(status_code=400, detail="Invalid warehouse ID")
+    warehouse = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(payload.warehouseId), "deletedAt": None})
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    reports = MongoDB.get_collection("warehouse_finance_reports")
+    report = None
+    if payload.reportId:
+        if not ObjectId.is_valid(payload.reportId):
+            raise HTTPException(status_code=400, detail="Invalid finance report ID")
+        report = await reports.find_one({"_id": ObjectId(payload.reportId), "warehouseId": payload.warehouseId})
+        if not report or report.get("status") != "approved":
+            raise HTTPException(status_code=409, detail="Only an approved report for this warehouse can receive funding")
+        approved_amount = float(report.get("approvedAmount") or 0)
+        previous_funding = await MongoDB.get_collection("warehouse_funding_ledger").find({"reportId": payload.reportId}).to_list(length=1000)
+        if sum(float(x.get("amount") or 0) for x in previous_funding) + payload.amount > approved_amount + 0.001:
+            raise HTTPException(status_code=400, detail="Funding exceeds the approved amount for this report")
+    now = datetime.utcnow()
+    normalized_reference = payload.transferReference.strip()
+    duplicate_reference = await MongoDB.get_collection("warehouse_funding_ledger").find_one({"transferReference": normalized_reference})
+    if duplicate_reference:
+        raise HTTPException(status_code=409, detail="This bank transfer reference has already been recorded")
+    transfer_date = None
+    if payload.transferDate:
+        try:
+            transfer_date = datetime.strptime(payload.transferDate, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Transfer date must use YYYY-MM-DD format")
+    row = {"warehouseId": payload.warehouseId, "warehouseName": warehouse.get("name") or warehouse.get("warehouseName"), "direction": "credit", "amount": round(payload.amount, 2), "reportId": payload.reportId, "transferMethod": payload.transferMethod, "transferDate": transfer_date, "transferReference": normalized_reference, "notes": payload.notes, "status": "funded", "createdAt": now, "createdBy": str(current_user.get("_id") or "")}
+    result = await MongoDB.get_collection("warehouse_funding_ledger").insert_one(row)
+    if report:
+        new_funded = round(float(report.get("fundedAmount") or 0) + payload.amount, 2)
+        remaining_approved = max(0.0, round(float(report.get("approvedAmount") or 0) - new_funded, 2))
+        await reports.update_one({"_id": ObjectId(payload.reportId)}, {"$set": {"fundedAmount": new_funded, "fundedAt": now, "status": "transferred" if remaining_approved <= 0.001 else "partially_funded", "updatedAt": now}, "$push": {"fundingHistory": {"fundingId": str(result.inserted_id), "amount": round(payload.amount, 2), "transferMethod": payload.transferMethod, "transferDate": transfer_date, "transferReference": normalized_reference, "recordedAt": now, "recordedBy": str(current_user.get("_id") or "")}}})
+    row["id"] = str(result.inserted_id)
+    return {"success": True, "data": {"funding": {**row, "createdAt": now.isoformat()}}, "message": "Warehouse funding recorded"}
+
+
+@router.get("/warehouse-finance/reports")
+async def admin_warehouse_finance_reports(current_user: dict = Depends(require_role("admin"))):
+    reports = await MongoDB.get_collection("warehouse_finance_reports").find({}).sort("submittedAt", -1).to_list(length=1000)
+    return {"success": True, "data": {"reports": [{**x, "id": str(x.pop("_id"))} for x in reports]}}
+
+
+@router.post("/warehouse-finance/reports/{report_id}/review")
+async def admin_review_warehouse_finance_report(
+    report_id: str,
+    payload: WarehouseFinanceReviewRequest,
+    current_user: dict = Depends(require_role("admin")),
+):
+    if not ObjectId.is_valid(report_id):
+        raise HTTPException(status_code=400, detail="Invalid finance report ID")
+    reports = MongoDB.get_collection("warehouse_finance_reports")
+    report = await reports.find_one({"_id": ObjectId(report_id)})
+    if not report or not report.get("submittedAt"):
+        raise HTTPException(status_code=404, detail="Submitted warehouse finance report not found")
+    can_correct_zero_approval = report.get("status") == "approved" and float(report.get("approvedAmount") or 0) <= 0 and float(report.get("fundedAmount") or 0) <= 0
+    if report.get("status") not in {"submitted", "correction_requested"} and not can_correct_zero_approval:
+        raise HTTPException(status_code=409, detail="This report has already been reviewed")
+    now = datetime.utcnow()
+    update = {
+        "status": {"approve": "approved", "reject": "rejected", "request_correction": "correction_requested"}[payload.action],
+        "reviewedAt": now,
+        "reviewedBy": str(current_user.get("_id") or ""),
+        "reviewNotes": payload.notes,
+        "updatedAt": now,
+    }
+    if payload.action == "approve":
+        if payload.approvedAmount is None:
+            raise HTTPException(status_code=400, detail="Enter the approved funding amount")
+        update["approvedAmount"] = round(payload.approvedAmount, 2)
+    result = await reports.update_one(
+        {"_id": ObjectId(report_id), "$or": [{"status": {"$in": ["submitted", "correction_requested"]}}, {"status": "approved", "approvedAmount": {"$lte": 0}, "fundedAmount": {"$in": [None, 0]}}]},
+        {"$set": update, "$push": {"reviewHistory": {"action": payload.action, "approvedAmount": update.get("approvedAmount"), "notes": payload.notes, "reviewedAt": now, "reviewedBy": str(current_user.get("_id") or "")}}},
+    )
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="Report was updated by another admin. Refresh and review again.")
+    return {"success": True, "data": {"reportId": report_id, "status": update["status"], "approvedAmount": update.get("approvedAmount")}, "message": "Warehouse finance report review saved"}

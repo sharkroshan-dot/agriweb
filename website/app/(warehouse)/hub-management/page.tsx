@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
@@ -9,8 +9,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../..
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
-import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, CircleCheck } from "lucide-react";
+import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck, CalendarDays, Building2 } from "lucide-react";
 import toast from "react-hot-toast";
+import { DeliveryPartnerManagementPage } from "../warehouse/delivery-partners/page";
+import { FacilityCodCollectionPage } from "../warehouse/cod-collection/page";
 
 const unwrap = (value: any) => value?.data?.data ?? value?.data ?? value ?? {};
 const readableStatus = (value: string) => String(value || "pending").replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -33,13 +35,116 @@ const displayLocation = (value: any): string => {
 export default function LocalHubManagementPage() {
   const { data: session } = useSession();
   const searchParams = useSearchParams();
-  const isIncomingView = searchParams.get("view") === "incoming";
+  const requestedView = searchParams.get("view") || "dashboard";
+  const activeView = requestedView === "cod-handover" ? "cash-collection" : requestedView;
+  const isIncomingView = activeView === "incoming";
+  const isCashCollectionView = activeView === "cash-collection";
+  const isDailySettlementView = activeView === "partner-settlements";
+  const isDeliveryOperationsView = activeView === "delivery";
+
+  const isDeliveryPartnersView = activeView === "delivery-partners";
+  const isReportsView = activeView === "reports";
   const isHubManager = (session?.user as any)?.facilityType === "local_hub";
   const qc = useQueryClient();
-  const [form, setForm] = useState({ name: "", district: "", state: "Tamil Nadu", address: "", capacity: "5000", managerName: "", username: "", email: "" });
+  const [form, setForm] = useState({ name: "", district: "", state: "Tamil Nadu", address: "", capacity: "5000", managerName: "", username: "", email: "", serviceAreas: "", pickupRadiusKm: "15" });
+  const [coverageDrafts, setCoverageDrafts] = useState<Record<string, { serviceAreas: string; pickupRadiusKm: string }>>({});
   const [createdCredentials, setCreatedCredentials] = useState<any>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [hubPartnerSearch, setHubPartnerSearch] = useState("");
+  const [partnerByOrderId, setPartnerByOrderId] = useState<Record<string, string>>({});
+  const [selectedReceipt, setSelectedReceipt] = useState<any>(null);
+  const [receiptItems, setReceiptItems] = useState<any[]>([]);
+  const [receiptQualityApproved, setReceiptQualityApproved] = useState(false);
+  const [receiptNotes, setReceiptNotes] = useState("");
+  const [incomingSearch, setIncomingSearch] = useState("");
+  const [incomingTab, setIncomingTab] = useState("pending");
+  const [incomingDateRange, setIncomingDateRange] = useState("today");
+  const [selectedIncomingTransferId, setSelectedIncomingTransferId] = useState<string | null>(null);
+  const [settlementDate, setSettlementDate] = useState(() => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10); });
+  const [settlementPaymentMethod, setSettlementPaymentMethod] = useState<Record<string, string>>({});
+  const [settlementReferences, setSettlementReferences] = useState<Record<string, string>>({});
+  const [settlementUpiIds, setSettlementUpiIds] = useState<Record<string, string>>({});
+  const [settlementTab, setSettlementTab] = useState<"pending" | "paid" | "all">("pending");
+  const [settlementSearch, setSettlementSearch] = useState("");
+  const [selectedSettlementPartnerId, setSelectedSettlementPartnerId] = useState("");
+  const [settlementRemarks, setSettlementRemarks] = useState<Record<string, string>>({});
+  const [settlementPartnerFilter, setSettlementPartnerFilter] = useState("all");
+  const [settlementStatusFilter, setSettlementStatusFilter] = useState("all");
+  const [selectedSettlementIds, setSelectedSettlementIds] = useState<string[]>([]);
+  const [fundRequestDescription, setFundRequestDescription] = useState("");
+  const [hubBankDraft, setHubBankDraft] = useState({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" });
+  const [confirmHubBankNumber, setConfirmHubBankNumber] = useState("");
+
+  const openReceiptForm = (order: any) => {
+    setSelectedReceipt(order);
+    setReceiptItems((order.items || []).map((item: any, index: number) => {
+      const expected = Number(item.expectedQuantity ?? item.quantity ?? item.allocatedQuantity ?? item.packedQuantity ?? 0);
+      return {
+        itemId: String(item.itemId || item._id || item.id || index),
+        productId: item.productId || item.product_id,
+        expectedQuantity: expected,
+        productName: item.productName || item.name || item.product?.name || "Produce",
+        unit: item.unit || item.measurementUnit || "kg",
+        receivedQuantity: String(expected),
+        damagedQuantity: "0",
+        rejectedQuantity: "0",
+        notes: "",
+      };
+    }));
+    setReceiptQualityApproved(false);
+    setReceiptNotes("");
+  };
+  const hubPartnersQuery = useQuery({
+    queryKey: ["hubDeliveryPartners"],
+    queryFn: async () => unwrap(await api.get("/hub/me/delivery-partners")),
+    enabled: Boolean(session?.user && isHubManager && (isDeliveryOperationsView || isDeliveryPartnersView)),
+    refetchInterval: 15000,
+    retry: 1,
+  });
+  const dailySettlementsQuery = useQuery({ queryKey: ["hubDailySettlements", settlementDate], queryFn: async () => unwrap(await api.get("/hub/me/daily-settlements", { params: { date: settlementDate } })), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), refetchInterval: 15000, retry: 1 });
+  const hubFundRequestsQuery = useQuery({ queryKey: ["hubFundRequests"], queryFn: async () => unwrap(await api.get("/hub/me/fund-requests")), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), refetchInterval: 20000, retry: 1 });
+  const hubBankAccountQuery = useQuery({ queryKey: ["hubPayoutBankAccount"], queryFn: async () => unwrap(await api.get("/hub/me/bank-account")), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), retry: 1 });
+  const savedHubBank = hubBankAccountQuery.data?.bankAccount || null;
+  const saveHubBankAccount = useMutation({ mutationFn: () => api.put("/hub/me/bank-account", { ...hubBankDraft, accountHolderName: hubBankDraft.accountHolderName.trim(), bankName: hubBankDraft.bankName.trim(), accountNumber: hubBankDraft.accountNumber.trim(), ifscCode: hubBankDraft.ifscCode.trim().toUpperCase() }), onSuccess: () => { toast.success("Local Hub bank account saved. Confirm the account number to continue."); setHubBankDraft({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" }); setConfirmHubBankNumber(""); qc.invalidateQueries({ queryKey: ["hubPayoutBankAccount"] }); }, onError: (error:any) => toast.error(error?.response?.data?.detail || "Could not save Local Hub bank account") });
+  const confirmHubBankAccount = useMutation({ mutationFn: () => api.post("/hub/me/bank-account/confirm", { accountNumber: confirmHubBankNumber.trim() }), onSuccess: () => { toast.success("Local Hub bank account confirmed"); setConfirmHubBankNumber(""); qc.invalidateQueries({ queryKey: ["hubPayoutBankAccount"] }); }, onError: (error:any) => toast.error(error?.response?.data?.detail || "Could not confirm Local Hub bank account") });
+  const createHubFundRequest = useMutation({ mutationFn: (payload: { workDate: string; partnerIds: string[]; notes?: string }) => api.post("/hub/me/fund-requests", payload), onSuccess: () => { toast.success("Funding request submitted to your parent warehouse"); setSelectedSettlementIds([]); qc.invalidateQueries({ queryKey: ["hubFundRequests"] }); qc.invalidateQueries({ queryKey: ["hubDailySettlements"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not submit funding request") });
+  const [settlementHistoryOpen, setSettlementHistoryOpen] = useState(false);
+  const settlementHistoryQuery = useQuery({ queryKey: ["hubDailySettlementHistory"], queryFn: async () => unwrap(await api.get("/hub/me/daily-settlements/history", { params: { limit: 200 } })), enabled: Boolean(session?.user && isHubManager && isDailySettlementView && settlementHistoryOpen), staleTime: 15000, retry: 1 });
+  const payDailySettlement = useMutation({ mutationFn: ({ partnerId, method, reference, notes }: { partnerId: string; method: string; reference: string; notes?: string }) => api.post(`/hub/me/daily-settlements/${partnerId}/pay`, { paymentMethod: method, reference: reference || undefined, notes: notes || undefined }, { params: { date: settlementDate } }), onSuccess: () => { toast.success("₹1,000 daily partner payment recorded"); qc.invalidateQueries({ queryKey: ["hubDailySettlements"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not record daily payment") });
+  const hubReportsQuery = useQuery({
+    queryKey: ["hubOperationalReports"],
+    queryFn: async () => unwrap(await api.get("/hub/me/reports")),
+    enabled: Boolean(session?.user && isHubManager && isReportsView),
+    refetchInterval: 30000,
+    retry: 1,
+  });
+  const reviewHubPartner = useMutation({
+    mutationFn: ({ applicationId, decision }: { applicationId: string; decision: "approve" | "reject" }) =>
+      api.put("/hub/me/delivery-partners/applications/" + applicationId, undefined, { params: { decision } }),
+    onSuccess: (response: any) => {
+      toast.success(unwrap(response).message || "Partner application updated");
+      qc.invalidateQueries({ queryKey: ["hubDeliveryPartners"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not review partner application"),
+  });
+  const removeHubPartner = useMutation({
+    mutationFn: (partnerId: string) => api.delete("/hub/me/delivery-partners/" + partnerId),
+    onSuccess: (response: any) => {
+      toast.success(unwrap(response).message || "Delivery partner removed");
+      qc.invalidateQueries({ queryKey: ["hubDeliveryPartners"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not remove delivery partner"),
+  });
+  const assignHubPartner = useMutation({
+    mutationFn: ({ orderId, partnerId }: { orderId: string; partnerId: string }) =>
+      api.post("/hub/me/orders/" + orderId + "/assign-partner", { deliveryPartnerId: partnerId }),
+    onSuccess: (response: any) => {
+      toast.success(unwrap(response).message || "Order assigned to delivery partner");
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not assign delivery partner"),
+  });
   const hubsQuery = useQuery({
     queryKey: ["warehouse-local-hubs"],
     queryFn: async () => unwrap(await api.get(isHubManager ? "/hub/me/dashboard" : "/warehouse/me/local-hubs")),
@@ -48,14 +153,19 @@ export default function LocalHubManagementPage() {
     retry: 1,
   });
   const createHub = useMutation({
-    mutationFn: async () => unwrap(await api.post("/warehouse/me/local-hubs", { ...form, capacity: Number(form.capacity) })),
+    mutationFn: async () => unwrap(await api.post("/warehouse/me/local-hubs", { ...form, capacity: Number(form.capacity), serviceAreas: form.serviceAreas.split(/[,;]+|\r?\n/).map((value) => value.trim()).filter(Boolean), pickupRadiusKm: Number(form.pickupRadiusKm) })),
     onSuccess: (result) => {
       setCreatedCredentials(result);
-      setForm({ name: "", district: "", state: "Tamil Nadu", address: "", capacity: "5000", managerName: "", username: "", email: "" });
+      setForm({ name: "", district: "", state: "Tamil Nadu", address: "", capacity: "5000", managerName: "", username: "", email: "", serviceAreas: "", pickupRadiusKm: "15" });
       qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
       toast.success(result?.data?.emailSent ? "Local hub created; login credentials emailed to the manager" : "Local hub created, but credential email failed. Copy the temporary password below.");
     },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not create local hub"),
+  });
+  const updateCoverage = useMutation({
+    mutationFn: ({ id, value }: { id: string; value: { serviceAreas: string[]; pickupRadiusKm: number } }) => api.patch(`/warehouse/me/local-hubs/${id}/coverage`, value),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] }); qc.invalidateQueries({ queryKey: ["warehousePickupAreaDirectory"] }); toast.success("Local Hub pickup coverage saved"); },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not update Local Hub coverage"),
   });
   const resendLogin = useMutation({
     mutationFn: (id: string) => api.post(`/warehouse/me/local-hubs/${id}/resend-login`, {}),
@@ -67,31 +177,41 @@ export default function LocalHubManagementPage() {
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not email login details. Check backend SMTP settings."),
   });
   const receive = useMutation({
-    mutationFn: (id: string) => api.post(`/hub/me/transfers/${id}/receive`, {}),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] }); toast.success("Physical receipt confirmed"); },
-    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not confirm receipt"),
+    mutationFn: () => api.post(`/hub/me/transfers/${selectedReceipt.transferId}/receive`, {
+      items: receiptItems.map((item) => ({
+        itemId: item.itemId,
+        productId: item.productId || undefined,
+        receivedQuantity: Number(item.receivedQuantity),
+        damagedQuantity: Number(item.damagedQuantity),
+        rejectedQuantity: Number(item.rejectedQuantity),
+        notes: item.notes || undefined,
+      })),
+      qualityApproved: receiptQualityApproved,
+      notes: receiptNotes || undefined,
+    }),
+    onSuccess: (response: any) => {
+      const data = unwrap(response);
+      setSelectedReceipt(null);
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+      if (data.receiptStatus === "approved") toast.success(data.message || "Receipt quantities and quality verified");
+      else toast.error(data.message || "Receipt discrepancy recorded. Resolve it before publishing.");
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not save receipt verification"),
   });
   const changePassword = useMutation({ mutationFn: () => api.post("/hub/me/change-password", { currentPassword, newPassword }), onSuccess: () => { setCurrentPassword(""); setNewPassword(""); qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] }); toast.success("Password changed successfully"); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not change password") });
   const bulkProcess = useMutation({
     mutationFn: async () => {
-      const pendingReceipt = orders.filter((order: any) => !["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()));
-      const pendingPublish = orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && !order.published);
-      const failed: string[] = [];
-      let receivedCount = 0;
-      let publishedCount = 0;
-      // Receive first; publish only after the API confirms receipt.
-      for (const order of pendingReceipt) {
-        try {
-          await api.post(`/hub/me/transfers/${order.transferId}/receive`, {});
-          receivedCount += 1;
-        } catch (error: any) {
-          failed.push(`${order.orderNumber || order.transferId}: ${error?.response?.data?.detail || error?.message || "receipt failed"}`);
-        }
-      }
-      // Refresh server state before publishing so only confirmed receipts are published.
+      // Bulk action is deliberately limited to already verified receipts.
+      // Physical quantity and quality confirmation must be completed per shipment.
       const refreshed: any = unwrap(await api.get("/hub/me/dashboard"));
       const refreshedOrders = refreshed.orders || refreshed.data?.orders || [];
-      const publishable = refreshedOrders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && !order.published);
+      const publishable = refreshedOrders.filter((order: any) =>
+        ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) &&
+        order.receiptStatus === "approved" &&
+        !order.published
+      );
+      const failed: string[] = [];
+      let publishedCount = 0;
       for (const order of publishable) {
         try {
           await api.post(`/hub/me/orders/${order.orderId}/publish`, {});
@@ -100,14 +220,14 @@ export default function LocalHubManagementPage() {
           failed.push(`${order.orderNumber || order.orderId}: ${error?.response?.data?.detail || error?.message || "publish failed"}`);
         }
       }
-      return { receivedCount, publishedCount, failed };
+      return { publishedCount, failed };
     },
     onSuccess: (result: any) => {
       qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
-      if (result.failed.length) toast.error(`Processed with ${result.failed.length} issue(s). Check the order cards and retry.`);
-      else toast.success(`Completed: ${result.receivedCount} shipment(s) received and ${result.publishedCount} order(s) published for delivery.`);
+      if (result.failed.length) toast.error(`Published with ${result.failed.length} issue(s). Check the affected orders and retry.`);
+      else toast.success(`Published ${result.publishedCount} verified order(s) for final delivery.`);
     },
-    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not process incoming orders"),
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not publish verified orders"),
   });
   const publish = useMutation({
     mutationFn: (id: string) => api.post(`/hub/me/orders/${id}/publish`, {}),
@@ -119,53 +239,302 @@ export default function LocalHubManagementPage() {
   const orders = result.orders || result.data?.orders || [];
   const hub = result.hub || result.data?.hub || {};
   const credentialData = createdCredentials?.data || createdCredentials;
+  const hubPartnerData = hubPartnersQuery.data || {};
+  const hubApplications: any[] = hubPartnerData.applications || [];
+  const hubMembers: any[] = hubPartnerData.members || hubApplications.filter((partner: any) => partner.status === "approved");
+  const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isVerified && partner.isAvailable);
+  const filteredHubApplications = hubApplications.filter((partner: any) =>
+    [partner.name, partner.phone, partner.email, partner.vehicleNumber, partner.status].join(" ").toLowerCase().includes(hubPartnerSearch.toLowerCase())
+  );
+  const reportSummary = hubReportsQuery.data?.summary || {};
   const canCreate = Boolean(form.name.trim() && form.district.trim() && form.state.trim() && form.address.trim() && Number(form.capacity) > 0 && form.managerName.trim() && form.username.trim() && form.email.trim());
 
-  return <div className="mx-auto max-w-6xl space-y-6">
+  return <div className="warehouse-hub-management-page w-full max-w-none space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><p className="text-sm font-medium text-emerald-700">Local Hub Operations</p><h1 className="mt-1 text-2xl font-bold tracking-tight">{isHubManager ? (isIncomingView ? "Incoming Orders" : (hub.name || "Local Hub Dashboard")) : "Local Hub Management"}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{isHubManager ? (isIncomingView ? "Process shipments sent to your hub: confirm physical receipt, then publish eligible orders for final-mile delivery." : "Monitor your hub activity and incoming shipment totals. Open Incoming Orders to process transfers.") : "Create a local hub and provision its manager account. Hub managers use the same warehouse role but are restricted to their assigned hub."}</p></div>
-      <Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>
+      <div><p className="text-sm font-medium text-emerald-700">Local Hub Operations</p><h1 className="mt-1 text-2xl font-bold tracking-tight">{isHubManager ? (isCashCollectionView ? "Cash Collection" : isDailySettlementView ? "Partner Settlements" : isIncomingView ? "Incoming Orders & Receiving" : isDeliveryOperationsView ? "Delivery Operations" : isDeliveryPartnersView ? "Delivery Partner Management" : isReportsView ? "Local Hub Reports" : (hub.name || "Local Hub Dashboard")) : "Local Hub Management"}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{isHubManager ? (isCashCollectionView ? "Receive and reconcile cash collected by delivery partners assigned to this Local Hub." : isDailySettlementView ? "Settle daily payments for delivery partners. Any partner with at least one delivery assignment for the day is eligible for ₹1,000 (delivery count does not affect payment)." : isIncomingView ? "Verify the received quantity and quality before confirming a shipment. Only verified receipts can move to final delivery." : isDeliveryOperationsView ? "Classify physically received orders, assign local delivery partners and monitor every delivery status." : isDeliveryPartnersView ? "Review applications and manage delivery partners owned by this Local Hub." : isReportsView ? "Review this Local Hub’s receiving, delivery and cash collection performance." : "Monitor your hub activity and incoming shipment totals.") : "Create a local hub and provision its manager account. Hub managers use the same warehouse role but are restricted to their assigned hub."}</p></div>
+      {isDailySettlementView ? <div className="flex items-center gap-2 rounded-xl border bg-card px-3 py-2"><CalendarDays className="h-4 w-4 text-muted-foreground" /><span className="text-xs text-muted-foreground">Work date</span><Input aria-label="Settlement work date" type="date" value={settlementDate} onChange={(event) => setSettlementDate(event.target.value)} className="w-[155px] border-0 shadow-none" /></div> : !isCashCollectionView && <Button variant="outline" onClick={() => { hubsQuery.refetch(); }} disabled={hubsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>}
     </div>
 
     {isHubManager ? <>
       {result.mustChangePassword && <Card className="rounded-xl border-amber-300"><CardHeader><CardTitle>Change temporary password</CardTitle><CardDescription>Set a new password before processing shipments.</CardDescription></CardHeader><CardContent><form className="grid gap-4 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); changePassword.mutate(); }}><div className="space-y-1.5"><label className="text-sm font-medium">Temporary password</label><Input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required minLength={8} /></div><div className="space-y-1.5"><label className="text-sm font-medium">New password</label><Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required minLength={8} /></div><div className="sm:col-span-2"><Button type="submit" disabled={changePassword.isPending || currentPassword.length < 8 || newPassword.length < 8}>{changePassword.isPending ? "Updating…" : "Save new password"}</Button></div></form></CardContent></Card>}
-      {!result.mustChangePassword && !isIncomingView && <>
+      {!result.mustChangePassword && isCashCollectionView && <FacilityCodCollectionPage />}
+      {!result.mustChangePassword && isDailySettlementView && <section className="space-y-4">
+        {dailySettlementsQuery.isLoading ? <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">Loading partner settlements…</CardContent></Card> : dailySettlementsQuery.isError ? <Card><CardContent className="p-6 text-sm text-rose-700">Could not load settlements. Refresh and verify the Local Hub API.</CardContent></Card> : (() => {
+          const data = dailySettlementsQuery.data || {};
+          const partners: any[] = data.partners || [];
+          const assigned = partners.filter((p: any) => p.assignedToday);
+          const payable = assigned.filter((p: any) => p.paymentStatus !== "paid");
+          const fundingPartners = payable.filter((p: any) => p.fundingStatus !== "allocated");
+          const fundingRequestAmount = fundingPartners.length * 1000;
+          const paid = partners.filter((p: any) => p.paymentStatus === "paid");
+          const totalPayable = payable.reduce((sum: number, p: any) => sum + Number(p.eligibleAmount || 0), 0);
+          const paidTotal = paid.reduce((sum: number, p: any) => sum + Number(p.settlement?.amount || 1000), 0);
+          const filtered = partners.filter((p: any) => [p.name, p.partnerCode, p.phone, p.deliveryPartnerId].join(" ").toLowerCase().includes(settlementSearch.toLowerCase()))
+            .filter((p: any) => settlementPartnerFilter === "all" || (settlementPartnerFilter === "assigned" ? p.assignedToday : !p.assignedToday))
+            .filter((p: any) => settlementStatusFilter === "all" || (settlementStatusFilter === "pending" ? p.assignedToday && p.paymentStatus !== "paid" : settlementStatusFilter === "paid" ? p.paymentStatus === "paid" : !p.assignedToday))
+            .filter((p: any) => settlementTab === "all" || (settlementTab === "pending" ? p.assignedToday && p.paymentStatus !== "paid" : settlementTab === "paid" ? p.paymentStatus === "paid" : true));
+          const selected = filtered.find((p: any) => p.deliveryPartnerId === selectedSettlementPartnerId) || filtered[0] || null;
+          return <>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+              {[
+                {label:"Delivery Partners",value:partners.length,icon:Users,tone:"bg-emerald-50 text-emerald-700"},
+                {label:"Assigned Today",value:assigned.length,icon:Truck,tone:"bg-blue-50 text-blue-700"},
+                {label:"Total to Pay",value:`₹${totalPayable.toLocaleString("en-IN")}`,icon:Wallet,tone:"bg-amber-50 text-amber-700"},
+                {label:"Paid to Partners",value:`₹${paidTotal.toLocaleString("en-IN")}`,icon:CheckCircle2,tone:"bg-emerald-50 text-emerald-700"},
+                {label:"Available Hub Funding",value:`₹${Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}`,icon:Building2,tone:"bg-sky-50 text-sky-700"},
+              ].map((item:any) => { const Icon=item.icon; return <Card key={item.label}><CardContent className="flex items-center gap-3 p-3"><span className={`rounded-xl p-2.5 ${item.tone}`}><Icon className="h-5 w-5"/></span><div className="min-w-0"><p className="text-xs text-muted-foreground">{item.label}</p><p className="text-xl font-bold tabular-nums">{item.value}</p></div></CardContent></Card>; })}
+            </div>
+            <Card className="border-violet-200 shadow-sm">
+              <CardHeader className="pb-3"><CardTitle className="flex flex-wrap items-center justify-between gap-2">Request Local Hub Partner Payment Funding from Main Warehouse <Badge variant="secondary">Before partner payment</Badge></CardTitle><CardDescription>Request internal funding for eligible unpaid delivery partners. Each assigned partner is payable ₹1,000 for the working day, regardless of the number of orders delivered.</CardDescription></CardHeader>
+              <CardContent className="space-y-4">
+                <div className="rounded-lg border p-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div><p className="text-sm font-semibold">Local Hub bank account for Main Warehouse funding</p><p className="text-xs text-muted-foreground">This is the Local Hub's own beneficiary account, separate from the Main Warehouse bank account.</p></div>
+                    <Badge variant={savedHubBank?.verificationStatus === "confirmed" ? "success" : savedHubBank ? "warning" : "secondary"}>{savedHubBank?.verificationStatus === "confirmed" ? "Confirmed" : savedHubBank ? "Pending confirmation" : "Not added"}</Badge>
+                  </div>
+                  {hubBankAccountQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading Local Hub bank details…</p> : savedHubBank?.maskedAccountNumber ? <>
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 dark:bg-emerald-950/10">
+                      <p className="text-sm font-semibold">{savedHubBank.accountHolderName}</p><p className="text-sm text-muted-foreground">{savedHubBank.bankName} · Account {savedHubBank.maskedAccountNumber}</p><p className="text-xs text-muted-foreground">IFSC: {savedHubBank.ifscCode}</p>
+                      {savedHubBank.verificationStatus !== "confirmed" ? <div className="mt-3 flex flex-wrap items-end gap-2"><label className="min-w-[220px] flex-1 text-xs font-medium">Re-enter saved account number<Input type="password" inputMode="numeric" autoComplete="off" value={confirmHubBankNumber} onChange={event=>setConfirmHubBankNumber(event.target.value)} placeholder="Enter account number"/></label><Button size="sm" disabled={confirmHubBankAccount.isPending || confirmHubBankNumber.trim().length<6} onClick={()=>confirmHubBankAccount.mutate()}>{confirmHubBankAccount.isPending ? "Confirming…" : "Confirm account"}</Button></div> : <p className="mt-2 text-xs font-medium text-emerald-700">Bank account confirmed. You can submit funding requests.</p>}
+                    </div>
+                    <Button type="button" size="sm" variant="outline" onClick={()=>{setHubBankDraft({accountHolderName:"",bankName:"",accountNumber:"",ifscCode:""});setConfirmHubBankNumber("");}}>Update bank account</Button>
+                  </> : null}
+                  {(!savedHubBank?.maskedAccountNumber || hubBankDraft.accountNumber) && <div className="space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="text-xs font-medium">Account holder name<Input value={hubBankDraft.accountHolderName} onChange={event=>setHubBankDraft(current=>({...current,accountHolderName:event.target.value}))} placeholder="Name as per bank account"/></label>
+                      <label className="text-xs font-medium">Bank name<Input value={hubBankDraft.bankName} onChange={event=>setHubBankDraft(current=>({...current,bankName:event.target.value}))} placeholder="Bank name"/></label>
+                      <label className="text-xs font-medium">Account number<Input type="password" inputMode="numeric" autoComplete="off" value={hubBankDraft.accountNumber} onChange={event=>setHubBankDraft(current=>({...current,accountNumber:event.target.value.replace(/\\D/g,"")}))} placeholder="Bank account number"/></label>
+                      <label className="text-xs font-medium">IFSC code<Input value={hubBankDraft.ifscCode} onChange={event=>setHubBankDraft(current=>({...current,ifscCode:event.target.value.toUpperCase()}))} maxLength={11} placeholder="11-character IFSC"/></label>
+                    </div>
+                    <Button size="sm" variant="outline" disabled={saveHubBankAccount.isPending || hubBankDraft.accountHolderName.trim().length<2 || hubBankDraft.bankName.trim().length<2 || hubBankDraft.accountNumber.trim().length<6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(hubBankDraft.ifscCode.trim().toUpperCase())} onClick={()=>saveHubBankAccount.mutate()}>{saveHubBankAccount.isPending ? "Saving…" : "Save Local Hub bank details"}</Button>
+                    <p className="text-xs text-muted-foreground">Saving or changing account details resets confirmation. Confirm the newly saved account before submitting a request.</p>
+                  </div>}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Eligible partner balances to pay</p><p className="mt-1 text-xl font-semibold">{payable.length} partner(s) · ₹{totalPayable.toLocaleString("en-IN")}</p></div>
+                  <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Available Local Hub allocation</p><p className="mt-1 text-xl font-semibold">₹{Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}</p></div>
+                  <div className="rounded-lg border border-violet-300 bg-violet-50 p-3 dark:bg-violet-950/20"><p className="text-xs text-muted-foreground">Funding required for unallocated settlements</p><p className="mt-1 text-2xl font-bold text-violet-800 dark:text-violet-300">₹{fundingRequestAmount.toLocaleString("en-IN")}</p><p className="text-xs text-muted-foreground">{fundingPartners.length} partner(s) × ₹1,000 fixed daily rate</p></div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto] sm:items-start">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label className="text-sm font-medium" htmlFor="hub-funding-request-amount">Funding request amount (₹)</label>
+                    <Input id="hub-funding-request-amount" className="w-full" value={String(fundingRequestAmount)} readOnly/>
+                    <p className="min-h-4 text-xs font-normal text-muted-foreground">Automatically calculated from eligible unpaid partners without an allocation.</p>
+                  </div>
+                  <label className="flex min-w-0 flex-col gap-1 text-sm font-medium"><span>Request notes (optional)</span><Input className="w-full" value={fundRequestDescription} onChange={event=>setFundRequestDescription(event.target.value)} placeholder="Settlement date or supporting note"/></label>
+                  <Button className="w-full self-end sm:w-auto" disabled={!fundingPartners.length || savedHubBank?.verificationStatus !== "confirmed" || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:fundingPartners.map((partner:any)=>partner.deliveryPartnerId),notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Sending request…":"Request ₹"+fundingRequestAmount.toLocaleString("en-IN")+" from Warehouse"}</Button>
+                </div>
+                {savedHubBank?.verificationStatus !== "confirmed" && <p className="text-sm text-amber-700">Save and confirm the Local Hub bank account above before submitting a funding request. The request button remains disabled until confirmation.</p>}
+                {fundingPartners.length===0 && <p className="text-sm text-emerald-700">All eligible partner settlements for this date are already allocated, or no partner payment is currently due.</p>}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+                  <div><p className="font-medium">Latest Main Warehouse request</p><p className="text-muted-foreground">{(hubFundRequestsQuery.data?.requests || []).length ? (()=>{const latest=(hubFundRequestsQuery.data.requests as any[])[0];return "₹"+Number(latest.requestedAmount||0).toLocaleString("en-IN")+" · "+new Date(latest.requestedAt||latest.createdAt).toLocaleString("en-IN")})() : "No funding request recorded yet"}</p></div>
+                  <Badge variant={(hubFundRequestsQuery.data?.requests || [])[0]?.status==="approved"?"success":(hubFundRequestsQuery.data?.requests || [])[0]?.status==="rejected"?"destructive":"secondary"}>{readableStatus((hubFundRequestsQuery.data?.requests || [])[0]?.status || "not_requested")}</Badge>
+                </div>
+                {(hubFundRequestsQuery.data?.requests || [])[0]?.decisionNotes && <p className="text-xs text-rose-700">Warehouse response: {(hubFundRequestsQuery.data.requests as any[])[0].decisionNotes}</p>}
+                <p className="text-xs text-muted-foreground">This is an internal allocation from the parent Main Warehouse to this Local Hub, not a bank transfer. Partner payments remain locked until the specific settlement allocation is approved and received in the hub ledger. Farm Collection funding and COD cash are maintained separately.</p>
+              </CardContent>
+            </Card>
+            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(430px,0.48fr)] 2xl:grid-cols-[minmax(0,1fr)_520px]">
+              <Card className="min-w-0 overflow-hidden">
+                <CardHeader className="space-y-3 border-b pb-3">
+                  <div className="flex flex-wrap gap-2">
+                    {([{id:"pending",label:`Pending Settlement (${payable.length})`},{id:"paid",label:`Paid Settlements (${paid.length})`},{id:"all",label:"All Settlements"},{id:"history",label:"Settlement History"}] as const).map(tab => <Button key={tab.id} size="sm" variant={settlementTab===tab.id?"default":"outline"} className={settlementTab===tab.id?"bg-emerald-700 hover:bg-emerald-800":""} onClick={()=>{setSettlementTab(tab.id);if(tab.id==="history")setSettlementHistoryOpen(true);}}>{tab.label}</Button>)}
+                  </div>
+                  <div className="grid gap-2 md:grid-cols-[minmax(220px,1fr)_170px_190px_auto]">
+                    <Input value={settlementSearch} onChange={e=>setSettlementSearch(e.target.value)} placeholder="Search partner name, ID or phone…" className="min-w-[220px] flex-1"/>
+                    <select aria-label="Partner filter" className="h-10 rounded-md border bg-background px-3 text-sm" value={settlementPartnerFilter} onChange={e=>setSettlementPartnerFilter(e.target.value)}><option value="all">All Partners</option><option value="assigned">Assigned Partners</option><option value="not_assigned">Not Assigned</option></select><select aria-label="Payment status filter" className="h-10 rounded-md border bg-background px-3 text-sm" value={settlementStatusFilter} onChange={e=>setSettlementStatusFilter(e.target.value)}><option value="all">All Payment Status</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="not_eligible">Not Eligible</option></select><Button size="sm" variant="outline" onClick={()=>dailySettlementsQuery.refetch()} disabled={dailySettlementsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  {settlementTab === "history" ? <div className="overflow-x-auto">{settlementHistoryQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading settlement history…</p> : settlementHistoryQuery.isError ? <p className="p-8 text-center text-sm text-rose-700">Could not load settlement history.</p> : <table className="w-full min-w-[820px] text-sm"><thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Paid Date</th><th className="p-3">Partner ID</th><th className="p-3">Delivery Partner</th><th className="p-3">Work Date</th><th className="p-3 text-right">Amount</th><th className="p-3">Method</th><th className="p-3">Reference</th></tr></thead><tbody>{(settlementHistoryQuery.data?.history || []).map((row:any)=><tr key={row.settlementId} className="border-t"><td className="p-3 whitespace-nowrap">{row.paidAt?new Date(row.paidAt).toLocaleString("en-IN"):"—"}</td><td className="p-3 font-semibold text-emerald-700">{row.partnerCode || row.deliveryPartnerId}</td><td className="p-3">{row.partnerName}</td><td className="p-3">{row.workDate || "—"}</td><td className="p-3 text-right font-bold">₹{Number(row.amount || 0).toLocaleString("en-IN")}</td><td className="p-3">{readableStatus(row.paymentMethod || "—")}</td><td className="p-3">{row.reference || "—"}</td></tr>)}</tbody></table>}{!settlementHistoryQuery.isLoading && !settlementHistoryQuery.isError && !(settlementHistoryQuery.data?.history || []).length && <p className="p-8 text-center text-sm text-muted-foreground">No recorded daily settlements yet.</p>}</div> : <div className="overflow-x-auto">
+                    <table className="w-full min-w-[900px] text-sm">
+                      <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Select</th><th className="p-3">Date</th><th className="p-3">Partner ID</th><th className="p-3">Delivery Partner</th><th className="p-3 text-right">Assigned</th><th className="p-3 text-right">Delivered</th><th className="p-3">Attendance</th><th className="p-3 text-right">Payable</th><th className="p-3">Status</th></tr></thead>
+                      <tbody>{filtered.map((partner:any) => <tr key={partner.deliveryPartnerId} onClick={()=>setSelectedSettlementPartnerId(partner.deliveryPartnerId)} className={`cursor-pointer border-t transition-colors hover:bg-emerald-50/60 ${selected?.deliveryPartnerId===partner.deliveryPartnerId?"bg-emerald-50":""}`}>
+                        <td className="p-3"><input aria-label={"Select "+partner.name+" for funding request"} type="checkbox" disabled={!partner.assignedToday || partner.paymentStatus==="paid"} checked={selectedSettlementIds.includes(partner.deliveryPartnerId)} onClick={e=>e.stopPropagation()} onChange={e=>setSelectedSettlementIds(current=>e.target.checked?[...current,partner.deliveryPartnerId]:current.filter(id=>id!==partner.deliveryPartnerId))}/></td><td className="p-3 whitespace-nowrap">{new Date(settlementDate+"T00:00:00").toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"})}</td>
+                        <td className="p-3 font-semibold text-emerald-700">{partner.partnerCode || partner.deliveryPartnerId}</td>
+                        <td className="p-3"><p className="font-semibold">{partner.name}</p><p className="text-xs text-muted-foreground">{partner.phone || "Phone unavailable"}</p></td>
+                        <td className="p-3 text-right font-semibold">{partner.assignedOrderCount ?? 0}</td>
+                        <td className="p-3 text-right">{partner.deliveredCount ?? 0}</td>
+                        <td className="p-3">{partner.assignedToday?<Badge variant="success">Full Day</Badge>:<Badge variant="secondary">Not Assigned</Badge>}</td>
+                        <td className="p-3 text-right font-bold">{partner.eligibleAmount? `₹${Number(partner.eligibleAmount).toLocaleString("en-IN")}`:"₹0"}</td>
+                        <td className="p-3">{partner.paymentStatus==="paid"?<Badge variant="success">Paid</Badge>:partner.assignedToday?<Badge variant="warning">Pending</Badge>:<Badge variant="secondary">Not Eligible</Badge>}</td>
+                      </tr>)}</tbody>
+                    </table>
+                  </div>}
+                  {settlementTab !== "history" && filtered.length===0 && <p className="p-10 text-center text-sm text-muted-foreground">No partners match this settlement filter.</p>}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t p-3 text-xs text-muted-foreground"><span>{filtered.length} partner record(s) · Daily rate ₹1,000</span><span>Assigned order count is for reporting only; it does not change daily pay.</span></div>
+                </CardContent>
+              </Card>
+              <Card className="min-h-[720px] overflow-hidden border-emerald-200 shadow-sm xl:sticky xl:top-20">
+                <CardHeader className="border-b bg-emerald-50/70 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Wallet className="h-5 w-5 text-emerald-700"/>Settlement Operation</CardTitle><CardDescription>Review the selected partner and record their daily payment.</CardDescription></CardHeader>
+                <CardContent className="space-y-5 p-5">
+                  {!selected ? <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">Select a partner from the settlement table to view payment details.</div> : <>
+                    <div className="flex items-center justify-between gap-2"><div><p className="font-bold">{selected.name}</p><p className="text-xs text-muted-foreground">{selected.partnerCode || selected.deliveryPartnerId}</p></div>{selected.paymentStatus==="paid"?<Badge variant="success">Paid</Badge>:selected.assignedToday?<Badge variant="warning">Pending Payment</Badge>:<Badge variant="secondary">Not Eligible</Badge>}</div>
+                    <div className="space-y-3 rounded-lg bg-muted/40 p-4 text-sm">
+                      <div className="flex justify-between gap-3"><span className="text-muted-foreground">Working Date</span><strong>{new Date(settlementDate+"T00:00:00").toLocaleDateString("en-IN")}</strong></div>
+                      <div className="flex justify-between gap-3"><span className="text-muted-foreground">Assigned Orders</span><strong>{selected.assignedOrderCount ?? 0}</strong></div>
+                      <div className="flex justify-between gap-3"><span className="text-muted-foreground">Delivered Orders</span><strong>{selected.deliveredCount ?? 0}</strong></div>
+                      <div className="flex justify-between gap-3"><span className="text-muted-foreground">Attendance</span><strong>{selected.assignedToday?"Full Day":"Not Assigned"}</strong></div>
+                      <div className="flex justify-between gap-3 border-t pt-2"><span className="font-semibold">Daily Payment</span><strong className="text-lg text-emerald-700">{selected.eligibleAmount===1000?"₹1,000":"₹0"}</strong></div>
+                    </div>
+                    <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-4 space-y-2">
+                      <p className="font-semibold text-blue-900">Funding is managed by your Main Warehouse</p>
+                      <p className="text-sm text-blue-800">Select eligible unpaid partners in the table and submit a funding request. Your parent warehouse reviews and allocates funds. You can record partner payments only after funds are allocated.</p>
+                      <p className="text-xs text-blue-700">Current allocated balance: ₹{Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}</p>
+                    </div>
+                    <div className="space-y-3 border-t pt-4">
+                      <p className="font-semibold">Record Partner Payment</p>
+                      {selected.paymentStatus === "paid" ? <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">₹1,000 payment is already recorded for this partner and work date.</p> : selected.fundingStatus === "allocated" ? <>
+                        <label className="block space-y-1 text-sm"><span className="font-medium">Payment method</span><select className="h-10 w-full rounded-md border bg-background px-3" value={settlementPaymentMethod[selected.deliveryPartnerId] || "upi"} onChange={event=>setSettlementPaymentMethod(current=>({...current,[selected.deliveryPartnerId]:event.target.value}))}><option value="upi">UPI</option><option value="bank_transfer">Bank Transfer</option><option value="cash">Cash</option></select></label>
+                        <label className="block space-y-1 text-sm"><span className="font-medium">Transaction reference (required for UPI / bank transfer)</span><Input value={settlementReferences[selected.deliveryPartnerId] || ""} onChange={event=>setSettlementReferences(current=>({...current,[selected.deliveryPartnerId]:event.target.value}))} placeholder="UPI UTR / bank reference"/></label>
+                        <Button className="w-full bg-emerald-700 hover:bg-emerald-800" disabled={payDailySettlement.isPending || ((settlementPaymentMethod[selected.deliveryPartnerId] || "upi") !== "cash" && !(settlementReferences[selected.deliveryPartnerId] || "").trim())} onClick={()=>payDailySettlement.mutate({partnerId:selected.deliveryPartnerId,method:settlementPaymentMethod[selected.deliveryPartnerId] || "upi",reference:settlementReferences[selected.deliveryPartnerId] || ""})}>{payDailySettlement.isPending ? "Recording payment…" : "Confirm ₹1,000 Partner Payment"}</Button>
+                      </> : <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{selected.assignedToday ? "This partner's settlement has not yet been allocated by the Main Warehouse. Payment is locked until allocation is available." : "A confirmed delivery assignment is required to qualify for the ₹1,000 daily payment."}</p>}
+                    </div>
+                    <div className="space-y-2 border-t pt-4">
+                      <p className="font-semibold">Funding Request History</p>
+                      {hubFundRequestsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading requests…</p> : (hubFundRequestsQuery.data?.requests || []).length ? (hubFundRequestsQuery.data.requests as any[]).slice(0,6).map((request:any)=><div key={request.id} className="rounded-lg border p-3 text-sm"><div className="flex items-center justify-between gap-2"><strong>{request.workDate}</strong><Badge variant={request.status==="approved"?"success":request.status==="rejected"?"destructive":"warning"}>{readableStatus(request.status)}</Badge></div><div className="mt-1 flex justify-between"><span className="text-muted-foreground">Requested</span><strong>₹{Number(request.requestedAmount).toLocaleString("en-IN")}</strong></div><div className="flex justify-between"><span className="text-muted-foreground">Approved</span><strong>₹{Number(request.approvedAmount).toLocaleString("en-IN")}</strong></div>{request.decisionNotes && <p className="mt-1 text-xs text-muted-foreground">{request.decisionNotes}</p>}</div>) : <p className="text-sm text-muted-foreground">No funding requests submitted yet.</p>}
+                    </div>
+                    </>}
+                </CardContent>
+              </Card>
+            </div>
+          </>;
+        })()}
+      </section>}
+      {!result.mustChangePassword && activeView === "dashboard" && <>
         <Card className="overflow-hidden rounded-xl border-primary/15 bg-gradient-to-r from-primary/[0.06] to-transparent shadow-sm"><CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-3"><div className="rounded-xl bg-primary/10 p-3 text-primary"><Warehouse className="h-6 w-6"/></div><div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Your assigned facility</p><h2 className="mt-1 text-xl font-bold">{hub.name || "Local hub"}</h2><p className="mt-1 flex items-start gap-1.5 text-sm text-muted-foreground"><MapPin className="mt-0.5 h-4 w-4 shrink-0"/>{[displayLocation(hub.address), displayLocation(hub.taluk), displayLocation(hub.district), displayLocation(hub.state)].filter(Boolean).join(", ") || "Hub location details are not available. Ask the warehouse manager to update the hub address."}</p></div></div><Badge variant="outline" className="w-fit">Local Hub Manager</Badge></CardContent></Card>
         <div className="grid gap-3 sm:grid-cols-3">
           {[["Incoming", (result.counts || {}).incoming ?? 0, "Awaiting physical receipt", PackageCheck], ["Received", (result.counts || {}).received ?? 0, "Receipt confirmed", ClipboardCheck], ["Published", (result.counts || {}).published ?? 0, "Available to delivery partners", Truck]].map(([label, value, hint, Icon]: any) => <Card key={String(label)} className="rounded-xl shadow-sm"><CardContent className="flex items-center gap-3 p-4"><div className="rounded-lg bg-muted p-2.5"><Icon className="h-5 w-5 text-primary"/></div><div className="min-w-0"><p className="text-sm text-muted-foreground">{label}</p><p className="text-2xl font-bold tabular-nums">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></div></CardContent></Card>)}
         </div>
       </>}
-      {!result.mustChangePassword && searchParams.get("view") === "delivery" && <Card className="rounded-xl shadow-sm"><CardHeader className="border-b bg-muted/20"><CardTitle>Delivery Status</CardTitle><CardDescription>Track the orders sent to delivery partners, see the assigned partner when available, and check whether each order is delivered.</CardDescription></CardHeader><CardContent className="space-y-3 p-4">
-        <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-sm text-muted-foreground">Orders in hub workflow</p><p className="mt-1 text-2xl font-bold">{orders.length}</p></div><div className="rounded-lg border p-3"><p className="text-sm text-muted-foreground">Published / in progress</p><p className="mt-1 text-2xl font-bold">{orders.filter((order: any) => Boolean(order.published) && !["delivered","completed","proof_of_delivery","pod_submitted"].includes(String(order.deliveryStatus || order.jobStatus || order.orderStatus || order.status || "").toLowerCase())).length}</p></div><div className="rounded-lg border p-3"><p className="text-sm text-muted-foreground">Delivered</p><p className="mt-1 text-2xl font-bold">{orders.filter((order: any) => ["delivered","completed","proof_of_delivery","pod_submitted"].includes(String(order.deliveryStatus || order.jobStatus || order.orderStatus || order.status || "").toLowerCase())).length}</p></div></div>
-        {hubsQuery.isLoading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading delivery status…</p> : orders.length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><PackageCheck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No orders to track yet</p><p className="mt-1 text-sm text-muted-foreground">Orders routed through this hub will appear here.</p></div> : orders.map((order: any) => {
-          const status = String(order.deliveryStatus || order.jobStatus || order.orderStatus || order.status || "pending").toLowerCase();
-          const delivered = ["delivered","completed","proof_of_delivery","pod_submitted"].includes(status);
-          const published = Boolean(order.published) || ["published","assigned","out_for_delivery","in_transit"].includes(status);
-          const partner = order.deliveryPartnerName || order.partnerName || order.assignedPartnerName || order.deliveryPartner?.name || order.partner?.name || order.deliveryPersonName || order.driverName;
-          const address = order.deliveryAddress || order.customerAddress || order.destinationAddress || order.address;
-          return <div key={order.transferId || order.orderId || order.orderNumber} className="overflow-hidden rounded-xl border"><div className="flex flex-wrap items-start justify-between gap-3 border-b bg-muted/20 p-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Customer order</p><p className="mt-1 break-all font-semibold">{order.orderNumber || order.orderId || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} · Quantity: {order.quantity ?? "—"}</p></div><Badge className={delivered ? "bg-emerald-100 text-emerald-800" : published ? "bg-blue-100 text-blue-800" : ""}>{delivered ? "Delivered" : published ? "Published / in progress" : readableStatus(status)}</Badge></div><div className="grid gap-3 p-4 md:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery status</p><p className="mt-1 font-semibold">{delivered ? "Delivered" : readableStatus(order.deliveryStatus || order.jobStatus || order.status)}</p><p className="mt-1 text-xs text-muted-foreground">{delivered ? "Delivery marked complete." : "Not confirmed delivered yet."}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery partner</p><p className="mt-1 break-words font-semibold">{partner || (published ? "Assignment details unavailable" : "Not assigned yet")}</p><p className="mt-1 text-xs text-muted-foreground">{order.deliveryPartnerPhone || order.partnerPhone || order.deliveryPartner?.phone || ""}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Customer destination</p><p className="mt-1 break-words text-sm font-medium">{displayLocation(address) || "Customer delivery address is not available"}</p></div></div></div>;
-        })}
-      </CardContent></Card>}
-      {!result.mustChangePassword && isIncomingView && <Card className="rounded-xl shadow-sm"><CardHeader className="border-b bg-muted/20 pb-4"><CardTitle>Shipment processing</CardTitle><CardDescription>Follow these steps for every order arriving from the warehouse.</CardDescription><div className="grid gap-2 pt-2 sm:grid-cols-3"><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-amber-100 p-1.5 text-amber-800"><PackageCheck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">1. Receive shipment</p><p className="text-xs text-muted-foreground">Confirm physical arrival</p></div></div><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-blue-100 p-1.5 text-blue-800"><ClipboardCheck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">2. Check receipt status</p><p className="text-xs text-muted-foreground">Only after goods arrive</p></div></div><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-emerald-100 p-1.5 text-emerald-800"><Truck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">3. Publish for delivery</p><p className="text-xs text-muted-foreground">After receipt is confirmed</p></div></div></div></CardHeader><CardContent className="p-4 sm:p-5">
-          {orders.length > 0 && <div className="mb-4 flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Bulk order processing</p><p className="text-xs leading-5 text-muted-foreground">Confirm receipt for pending shipments, then publish every successfully received, unpublished order for delivery.</p></div><Button onClick={() => bulkProcess.mutate()} disabled={bulkProcess.isPending || hubsQuery.isLoading} className="shrink-0">{bulkProcess.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Processing all orders…</> : <><Truck className="mr-2 h-4 w-4"/>Process all orders</>}</Button></div>}
-          {hubsQuery.isLoading ? <div className="space-y-3">{[1,2].map((n) => <div key={n} className="h-36 animate-pulse rounded-xl bg-muted"/>)}</div> : orders.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-muted"><PackageCheck className="h-6 w-6 text-muted-foreground"/></div><p className="mt-3 font-semibold">No incoming shipments</p><p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">When the warehouse dispatches an order to this hub, it will appear here. Refresh to check for new transfers.</p><Button className="mt-4" variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh shipments</Button></div> : <div className="space-y-4">{orders.map((order: any) => {
-            const transferStatus = String(order.status || "").toLowerCase();
-            const receivedStatus = ["received", "ready_for_delivery"].includes(transferStatus);
-            const isPublished = Boolean(order.published);
-            return <div key={order.transferId} className="overflow-hidden rounded-xl border shadow-sm">
-              <div className="flex flex-col gap-3 border-b bg-muted/20 p-4 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Incoming shipment</p><h3 className="mt-1 break-words text-base font-bold">{order.orderNumber || "Order reference unavailable"}</h3><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} <span className="px-1">·</span> Quantity: <span className="font-semibold text-foreground">{order.quantity ?? "—"}</span></p></div><Badge className={"w-fit " + (isPublished ? "bg-emerald-100 text-emerald-800" : receivedStatus ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-800")}>{isPublished ? "Published to delivery" : receivedStatus ? "Received at hub" : readableStatus(order.status || "dispatched")}</Badge></div>
-              <div className="grid gap-3 p-4 sm:grid-cols-2"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Order status</p><p className="mt-1 text-sm font-semibold">{readableStatus(order.orderStatus)}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Transfer status</p><p className="mt-1 text-sm font-semibold">{readableStatus(order.status)}</p></div></div>
-              <div className="flex flex-col gap-3 border-t p-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 h-4 w-4 shrink-0"/>{isPublished ? "This order has been published to delivery partners." : receivedStatus ? "Receipt is confirmed. You can publish this order for final-mile delivery." : "Confirm only after the shipment has physically arrived and been checked."}</div><div className="flex flex-col gap-2 sm:min-w-[220px]">{!receivedStatus && <Button onClick={() => receive.mutate(order.transferId)} disabled={receive.isPending} className="w-full"><PackageCheck className="mr-2 h-4 w-4"/>{receive.isPending ? "Confirming receipt…" : "Confirm physical receipt"}</Button>}<Button variant={receivedStatus && !isPublished ? "default" : "outline"} onClick={() => publish.mutate(order.orderId)} disabled={publish.isPending || isPublished || transferStatus !== "received"} className="w-full"><Truck className="mr-2 h-4 w-4"/>{isPublished ? "Published to delivery partners" : "Publish for delivery"}</Button></div></div>
-            </div>;
-          })}</div>}
-        </CardContent></Card>}
-    </> : <>
+      {!result.mustChangePassword && isDeliveryOperationsView && <section className="space-y-4">
+        <Card className="border-emerald-200 shadow-sm">
+          <CardHeader className="border-b bg-emerald-50/60">
+            <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5 text-emerald-700"/>Final-mile delivery workflow</CardTitle>
+            <CardDescription>Only orders with confirmed physical receipt can be published. Published orders can be assigned only to verified, available partners approved by this Local Hub.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 p-4">
+            {hubPartnersQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading hub-owned delivery partners…</p> : approvedHubMembers.length === 0 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No verified and available Local Hub partners are approved. Open Delivery Partner Management and approve an eligible partner before publishing final-mile jobs.</div> : <p className="text-xs text-emerald-800">{approvedHubMembers.length} verified, available partner(s) are available for this Local Hub.</p>}
+            {orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><PackageCheck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders ready for final delivery</p><p className="mt-1 text-sm text-muted-foreground">Confirm the physical receipt in Incoming Orders first.</p></div> : orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).map((order: any) => {
+              const published = Boolean(order.published);
+              const currentPartner = order.deliveryPartnerName || order.assignedPartnerName || "";
+              const selectedPartner = partnerByOrderId[order.orderId] || order.deliveryPartnerId || "";
+              return <div key={order.orderId} className="rounded-xl border p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div><p className="text-xs font-semibold uppercase text-muted-foreground">Customer order</p><p className="mt-1 font-semibold">{order.orderNumber || order.orderId}</p><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} · Qty {order.quantity ?? "—"}</p><p className="mt-1 text-xs text-muted-foreground">Partner: {order.deliveryPartnerName || order.assignedPartnerName || order.partnerName || (order.deliveryPartnerId ? "Assigned" : "Not assigned")}</p></div>
+                  <div className="flex flex-wrap items-center gap-2"><Badge variant={published ? "success" : "warning"}>{published ? "Published for final delivery" : "Received · Not published"}</Badge><Badge variant="outline">{readableStatus(order.deliveryStatus || order.jobStatus || order.deliveryJobStatus || (order.deliveryPartnerId ? "assigned" : "awaiting_assignment"))}</Badge></div>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                  <div className="space-y-2">
+                    {published ? <>
+                      <label className="block text-xs font-semibold">Approved Local Hub delivery partner</label>
+                      <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={selectedPartner} onChange={(event) => setPartnerByOrderId((current) => ({ ...current, [order.orderId]: event.target.value }))}>
+                        <option value="">Select approved partner</option>
+                        {approvedHubMembers.map((partner: any) => <option key={partner.deliveryPartnerId} value={partner.deliveryPartnerId}>{partner.name} · {partner.vehicleType || "Vehicle not specified"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}
+                      </select>
+                      <p className="text-xs text-muted-foreground">{currentPartner ? "Currently assigned: " + currentPartner : "No partner assigned yet. Only partners approved by this hub are selectable."}</p>
+                    </> : <p className="text-xs text-muted-foreground">Publish this received order to create a customer-delivery job restricted to this Local Hub’s approved partner pool.</p>}
+                  </div>
+                  {published ? <Button disabled={!selectedPartner || assignHubPartner.isPending || !approvedHubMembers.some((partner: any) => partner.deliveryPartnerId === selectedPartner)} onClick={() => assignHubPartner.mutate({ orderId: String(order.orderId), partnerId: selectedPartner })}> <UserCheck className="mr-2 h-4 w-4"/>Assign partner</Button> : <Button disabled={publish.isPending || !approvedHubMembers.length} onClick={() => publish.mutate(String(order.orderId))}><Truck className="mr-2 h-4 w-4"/>Publish for delivery</Button>}
+                </div>
+              </div>;
+            })}
+          </CardContent>
+        </Card>
+      </section>}
+      {!result.mustChangePassword && isDeliveryPartnersView && <section className="w-full min-w-0"><DeliveryPartnerManagementPage /></section>}
+      {!result.mustChangePassword && isReportsView && <section className="space-y-4">
+        {hubReportsQuery.isLoading ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">Loading Local Hub reports…</p> : hubReportsQuery.isError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">Could not load reports. Refresh and check the API connection.</p> : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {[
+            ["Incoming transfers", reportSummary.incomingTransfers ?? 0],
+            ["Physically received orders", reportSummary.receivedOrders ?? 0],
+            ["Published delivery jobs", reportSummary.publishedDeliveries ?? 0],
+            ["Completed deliveries", reportSummary.deliveredOrders ?? 0],
+            ["COD handover pending", "₹" + Number(reportSummary.pendingCodHandovers || 0).toLocaleString("en-IN")],
+            ["COD handover confirmed", "₹" + Number(reportSummary.confirmedCodHandovers || 0).toLocaleString("en-IN")],
+            ["Rejected COD handovers", reportSummary.rejectedCodHandovers ?? 0],
+          ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><div className="flex items-center gap-2 text-muted-foreground"><BarChart3 className="h-4 w-4"/><p className="text-xs">{label}</p></div><p className="mt-2 text-2xl font-bold tabular-nums">{value}</p></CardContent></Card>)}
+        </div>}
+      </section>}
+
+      {!result.mustChangePassword && isIncomingView && <section className="space-y-4">
+        {(() => {
+          const allRows = orders.filter((order: any) => Boolean(order.transferId));
+          const localDateKey = (date: Date) => {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, "0");
+            const day = String(date.getDate()).padStart(2, "0");
+            return year + "-" + month + "-" + day;
+          };
+          const today = new Date();
+          const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+          const yesterday = new Date(startOfToday);
+          yesterday.setDate(yesterday.getDate() - 1);
+          const startOfWeek = new Date(startOfToday);
+          startOfWeek.setDate(startOfWeek.getDate() - ((startOfWeek.getDay() + 6) % 7));
+          const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+          const rangeStart = incomingDateRange === "today" ? localDateKey(startOfToday)
+            : incomingDateRange === "yesterday" ? localDateKey(yesterday)
+            : incomingDateRange === "week" ? localDateKey(startOfWeek)
+            : incomingDateRange === "month" ? localDateKey(startOfMonth) : "";
+          const rows = incomingDateRange === "all" ? allRows : allRows.filter((order: any) => {
+            const transferDate = String(order.dispatchedAt || order.transferDate || order.createdAt || order.updatedAt || "").slice(0, 10);
+            return transferDate && transferDate >= rangeStart && ((incomingDateRange !== "today" && incomingDateRange !== "yesterday") || transferDate === rangeStart);
+          });
+          const received = rows.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && order.receiptStatus === "approved");
+          const discrepancies = rows.filter((order: any) => order.receiptStatus === "review_required" || order.status === "receipt_review_required");
+          const pending = rows.filter((order: any) => !received.includes(order) && !discrepancies.includes(order));
+          const filtered = (incomingTab === "pending" ? pending : incomingTab === "received" ? received : incomingTab === "discrepancies" ? discrepancies : rows).filter((order: any) => [order.transferId, order.orderNumber, order.sourceWarehouseName, order.productSummary].join(" ").toLowerCase().includes(incomingSearch.toLowerCase()));
+          const selected = filtered.find((order: any) => String(order.transferId) === String(selectedIncomingTransferId)) || filtered[0] || null;
+          const countOrders = (order: any) => Number(order.packedOrderCount || order.orderCount || 1);
+          const weight = (order: any) => Number(order.totalWeight || order.quantity || (order.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || item.packedQuantity || 0), 0));
+          return <>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+              {[
+                ["Incoming Transfers", rows.length, Truck, "bg-sky-50 text-sky-700"],
+                ["Total Packed Orders", rows.reduce((sum: number, row: any) => sum + countOrders(row), 0), PackageCheck, "bg-amber-50 text-amber-700"],
+                ["Received Today", received.length, CheckCircle2, "bg-emerald-50 text-emerald-700"],
+                ["Pending Receipt", pending.length, PackageCheck, "bg-violet-50 text-violet-700"],
+                ["Discrepancy", discrepancies.length, XCircle, "bg-rose-50 text-rose-700"],
+              ].map(([label, value, Icon, tone]: any) => <Card key={label}><CardContent className="flex items-center gap-3 p-4"><div className={"rounded-xl p-3 " + tone}><Icon className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{value}</p></div></CardContent></Card>)}
+            </div>
+            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_540px] 2xl:grid-cols-[minmax(0,1fr)_620px]">
+              <Card className="min-w-0 overflow-hidden">
+                <CardContent className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant={incomingTab === "pending" ? "default" : "outline"} onClick={() => setIncomingTab("pending")}>Pending Receipts ({pending.length})</Button>
+                      <Button size="sm" variant={incomingTab === "received" ? "default" : "outline"} onClick={() => setIncomingTab("received")}>Received ({received.length})</Button>
+                      <Button size="sm" variant={incomingTab === "all" ? "default" : "outline"} onClick={() => setIncomingTab("all")}>All Receipts</Button>
+                      <Button size="sm" variant={incomingTab === "discrepancies" ? "default" : "outline"} onClick={() => setIncomingTab("discrepancies")}>Discrepancies ({discrepancies.length})</Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2"><select aria-label="Transfer date range" value={incomingDateRange} onChange={(event) => setIncomingDateRange(event.target.value)} className="h-9 rounded-md border bg-background px-3 text-sm"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month">This month</option><option value="all">All dates</option></select><Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button></div>
+                  </div>
+                  <Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/>
+                  {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
+                </CardContent>
+              </Card>
+              <Card className="min-h-[520px] overflow-hidden xl:min-h-[640px]">
+                {selected ? <><CardHeader className="border-b bg-emerald-50/70 p-4"><div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">{selected.transferNumber || selected.transferCode || "Incoming transfer"}</CardTitle><Badge variant={received.includes(selected) ? "success" : discrepancies.includes(selected) ? "destructive" : "outline"}>{received.includes(selected) ? "Received" : discrepancies.includes(selected) ? "Discrepancy" : readableStatus(selected.status || "Arrived")}</Badge></div><CardDescription>Packed Farmer Fulfillment transfer</CardDescription></CardHeader><CardContent className="space-y-4 p-4">
+                  <div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-xs text-muted-foreground">From</p><p className="font-semibold">{selected.sourceWarehouseName || selected.warehouseName || "Main Warehouse"}</p></div><div><p className="text-xs text-muted-foreground">Packed orders</p><p className="font-semibold">{countOrders(selected)}</p></div><div><p className="text-xs text-muted-foreground">Total weight</p><p className="font-semibold">{weight(selected).toLocaleString("en-IN")} kg</p></div><div><p className="text-xs text-muted-foreground">Dispatched</p><p className="font-semibold">{selected.dispatchedAt ? new Date(selected.dispatchedAt).toLocaleString("en-IN") : "—"}</p></div></div>
+                  <div className="border-t pt-3"><h3 className="mb-2 font-semibold">Packed order summary</h3><div className="overflow-hidden rounded-lg border"><table className="w-full text-xs"><thead className="bg-muted/50"><tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Packed Qty</th></tr></thead><tbody>{(selected.items || []).map((item: any,index: number) => <tr key={item.itemId || item._id || index} className="border-t"><td className="p-2">{item.productName || item.name || item.product?.name || "Produce"}</td><td className="p-2 text-right">{Number(item.quantity || item.packedQuantity || item.allocatedQuantity || 0).toLocaleString("en-IN")} {item.unit || "kg"}</td></tr>)}</tbody></table></div></div>
+                  {!received.includes(selected) && <Button className="w-full" onClick={() => openReceiptForm(selected)} disabled={!selected.items?.length}><ClipboardCheck className="mr-2 h-4 w-4"/>Verify & Receive Transfer</Button>}
+                </CardContent></> : <CardContent className="p-8 text-center text-sm text-muted-foreground">Select a transfer to view packed order details.</CardContent>}
+              </Card>
+            </div>
+          </>;
+        })()}
+        {selectedReceipt && <Card className="border-emerald-300"><CardHeader className="border-b bg-emerald-50/60"><CardTitle>Verify & Receive — {selectedReceipt.transferNumber || selectedReceipt.orderNumber || "Incoming transfer"}</CardTitle><CardDescription>These orders were already packed at the Main Warehouse. Confirm physical quantities and inspect packaging and produce quality at arrival.</CardDescription></CardHeader><CardContent className="space-y-4 p-4"><div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[760px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Packed product</th><th className="p-3 text-right">Packed qty</th><th className="p-3">Received qty</th><th className="p-3">Damaged</th><th className="p-3">Rejected</th></tr></thead><tbody>{receiptItems.map((item: any,index: number) => <tr key={item.itemId || index} className="border-t"><td className="p-3"><p className="font-semibold">{item.productName || selectedReceipt.items?.[index]?.productName || "Produce"}</p><p className="text-xs text-muted-foreground">{item.unit || selectedReceipt.items?.[index]?.unit || "kg"}</p></td><td className="p-3 text-right font-semibold">{selectedReceipt.items?.[index]?.expectedQuantity || selectedReceipt.items?.[index]?.quantity || "—"}</td>{(["receivedQuantity","damagedQuantity","rejectedQuantity"] as const).map((field) => <td key={field} className="p-3"><Input type="number" min="0" step="0.001" value={item[field]} onChange={(event) => setReceiptItems((current) => current.map((row,rowIndex) => rowIndex === index ? {...row,[field]:event.target.value}:row))} className="w-28"/></td>)}</tr>)}</tbody></table></div><Input value={receiptNotes} onChange={(event) => setReceiptNotes(event.target.value)} placeholder="Receipt notes / shortages / damage details"/><label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={receiptQualityApproved} onChange={(event) => setReceiptQualityApproved(event.target.checked)}/><span><strong>Physical quantity and quality verified</strong><span className="mt-0.5 block text-xs text-muted-foreground">Confirm only if all packed quantities match and produce is accepted. Discrepancies keep the transfer blocked for review.</span></span></label><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setSelectedReceipt(null)}>Cancel</Button><Button disabled={receive.isPending || !receiptItems.length || receiptItems.some((item: any) => [item.receivedQuantity,item.damagedQuantity,item.rejectedQuantity].some((value: string) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0))} onClick={() => receive.mutate()}>{receive.isPending ? "Saving receipt..." : "Confirm Receipt"}</Button></div></CardContent></Card>}
+      </section>}
+</> : <>
       <Card><CardHeader><CardTitle className="flex items-center gap-2"><Plus className="h-5 w-5" />Create Local Hub and Manager</CardTitle><CardDescription>Creates a hub under your warehouse and a manager login with the existing warehouse role. The manager's temporary login credentials are emailed to the registered address. Email delivery requires valid SMTP settings.</CardDescription></CardHeader><CardContent>
         <form className="grid gap-4 md:grid-cols-2" onSubmit={(event) => { event.preventDefault(); createHub.mutate(); }}>
           <div className="space-y-1"><label className="text-sm font-medium">Hub name</label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Coimbatore Local Hub" required /></div>
           <div className="space-y-1"><label className="text-sm font-medium">District</label><Input value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} required /></div>
           <div className="space-y-1"><label className="text-sm font-medium">State</label><Input value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} required /></div>
           <div className="space-y-1"><label className="text-sm font-medium">Capacity (project units)</label><Input type="number" min="1" value={form.capacity} onChange={(e) => setForm({ ...form, capacity: e.target.value })} required /></div>
+          <div className="space-y-1 md:col-span-2"><label className="text-sm font-medium">Pickup service areas (villages / localities)</label><Input value={form.serviceAreas} onChange={(e) => setForm({ ...form, serviceAreas: e.target.value })} placeholder="Manachanallur, Samayapuram, Siruganur" /><p className="text-xs text-muted-foreground">Enter comma-separated villages/localities this hub explicitly serves. Explicit coverage takes priority over radius matching.</p></div>
+          <div className="space-y-1"><label className="text-sm font-medium">GPS fallback radius (km)</label><Input type="number" min="1" max="100" value={form.pickupRadiusKm} onChange={(e) => setForm({ ...form, pickupRadiusKm: e.target.value })} required /><p className="text-xs text-muted-foreground">Used only when a farm is not in an explicitly assigned service area and both farm and hub have verified GPS coordinates.</p></div>
           <div className="space-y-1 md:col-span-2"><label className="text-sm font-medium">Full address</label><Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Street, area, landmark or pincode" required /><p className="text-xs text-muted-foreground">Map coordinates are generated automatically from this address. Enter an accurate address so distance and routing workflows use the correct location.</p></div>
           <div className="space-y-1"><label className="text-sm font-medium">Manager name</label><Input value={form.managerName} onChange={(e) => setForm({ ...form, managerName: e.target.value })} required /></div>
           <div className="space-y-1"><label className="text-sm font-medium">Username</label><Input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} autoComplete="off" required /></div>
@@ -175,7 +544,15 @@ export default function LocalHubManagementPage() {
       </CardContent></Card>
       {credentialData?.temporaryPassword && <Card className="border-emerald-300"><CardHeader><CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-emerald-700" />Hub Created Successfully</CardTitle><CardDescription>{credentialData.emailSent ? `Login credentials were emailed to ${credentialData.manager?.email}.` : "The credential email was not sent. Check SMTP settings and securely share the temporary password below."} Ask the manager to change the password after signing in.</CardDescription></CardHeader><CardContent className="space-y-3"><div className="rounded-lg bg-muted p-3 text-sm"><p><strong>Hub:</strong> {credentialData.hub?.name}</p><p><strong>Username:</strong> {credentialData.manager?.username}</p><p><strong>Sign-in email:</strong> {credentialData.manager?.email}</p><p className="mt-2 break-all"><strong>Temporary password:</strong> {credentialData.temporaryPassword}</p></div><Button variant="outline" onClick={() => { const c = credentialData; navigator.clipboard.writeText(`Hub: ${c.hub?.name}\nUsername: ${c.manager?.username}\nEmail: ${c.manager?.email}\nTemporary password: ${c.temporaryPassword}`); toast.success("Temporary credentials copied"); }}><Copy className="mr-2 h-4 w-4" />Copy credentials</Button></CardContent></Card>}
       <Card><CardHeader><CardTitle>Managed Local Hubs</CardTitle><CardDescription>Hubs created under your warehouse.</CardDescription></CardHeader><CardContent>
-        {hubsQuery.isLoading ? <p className="py-6 text-sm text-muted-foreground">Loading local hubs…</p> : hubs.length === 0 ? <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">No local hubs created yet.</p> : <div className="space-y-3">{hubs.map((item: any) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"><div><p className="font-semibold">{item.name}</p><p className="text-sm text-muted-foreground">{item.district}, {item.state}</p><p className="mt-1 text-xs text-muted-foreground">Manager: {item.manager?.name || "—"} · {item.manager?.email || "No email"}</p></div><div className="flex items-center gap-2"><Badge variant="outline">{readableStatus(item.status)}</Badge><Button size="sm" variant="outline" disabled={resendLogin.isPending || !item.manager?.email || !item.manager?.username} onClick={() => { if (window.confirm(`Generate a new temporary password and email it to ${item.manager?.email}? The manager current password will be replaced only if the email is sent successfully.`)) resendLogin.mutate(String(item.id || item._id)); }}><RefreshCw className="mr-2 h-4 w-4" />{resendLogin.isPending ? "Sending…" : "Resend Login Details"}</Button></div></div>)}</div>}
+        {hubsQuery.isLoading ? <p className="py-6 text-sm text-muted-foreground">Loading local hubs…</p> : hubs.length === 0 ? <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">No local hubs created yet.</p> : <div className="space-y-3">{hubs.map((item: any) => <div key={item.id} className="rounded-xl border p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-semibold">{item.name}</p><p className="text-sm text-muted-foreground">{item.district}, {item.state}</p><p className="mt-1 text-xs text-muted-foreground">Manager: {item.manager?.name || "—"} · {item.manager?.email || "No email"}</p></div><div className="flex items-center gap-2"><Badge variant="outline">{readableStatus(item.status)}</Badge><Button size="sm" variant="outline" disabled={resendLogin.isPending || !item.manager?.email || !item.manager?.username} onClick={() => { if (window.confirm(`Generate a new temporary password and email it to ${item.manager?.email}? The manager current password will be replaced only if the email is sent successfully.`)) resendLogin.mutate(String(item.id || item._id)); }}><RefreshCw className="mr-2 h-4 w-4" />{resendLogin.isPending ? "Sending…" : "Resend Login Details"}</Button></div></div>
+          {(() => { const id = String(item.id || item._id); const draft = coverageDrafts[id] || { serviceAreas: (item.serviceAreas || []).join(", "), pickupRadiusKm: String(item.pickupRadiusKm || 15) }; return <div className="grid gap-3 rounded-lg bg-muted/30 p-3 md:grid-cols-[minmax(0,1fr)_150px_auto] md:items-end">
+            <div className="space-y-1"><label className="text-xs font-medium">Pickup service areas</label><Input value={draft.serviceAreas} onChange={(e) => setCoverageDrafts((current) => ({ ...current, [id]: { ...draft, serviceAreas: e.target.value } }))} placeholder="Village/locality names, comma-separated" /></div>
+            <div className="space-y-1"><label className="text-xs font-medium">Fallback radius (km)</label><Input type="number" min="1" max="100" value={draft.pickupRadiusKm} onChange={(e) => setCoverageDrafts((current) => ({ ...current, [id]: { ...draft, pickupRadiusKm: e.target.value } }))} /></div>
+            <Button size="sm" disabled={updateCoverage.isPending || !Number(draft.pickupRadiusKm) || Number(draft.pickupRadiusKm) < 1 || Number(draft.pickupRadiusKm) > 100} onClick={() => updateCoverage.mutate({ id, value: { serviceAreas: draft.serviceAreas.split(/[,;]+|\r?\n/).map((value) => value.trim()).filter(Boolean), pickupRadiusKm: Number(draft.pickupRadiusKm) } })}>Save pickup coverage</Button>
+            <p className="text-xs text-muted-foreground md:col-span-3">Explicit locality assignments are preferred. Verified farm GPS coordinates use the radius only when no explicit hub area matches.</p>
+          </div>; })()}
+        </div>)}</div>}
       </CardContent></Card>
     </>}
   </div>;

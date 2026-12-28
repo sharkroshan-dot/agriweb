@@ -61,7 +61,20 @@ class PaymentService:
         # Never trust a client-supplied payment amount. The payment intent
         # must be created for the authoritative order total.
         try:
-            expected_amount = round(float(order.get("totalAmount") or order.get("total") or 0), 2)
+            total_amount = round(float(order.get("totalAmount") or order.get("total") or 0), 2)
+            if order.get("businessUserId"):
+                payment_status = str(order.get("paymentStatus") or "pending").lower()
+                if payment_status == "paid":
+                    paid_so_far = total_amount
+                elif order.get("paidAmount") is not None:
+                    paid_so_far = float(order.get("paidAmount") or 0)
+                elif payment_status == "advance":
+                    paid_so_far = float(order.get("advanceAmount") or 0)
+                else:
+                    paid_so_far = 0.0
+                expected_amount = round(max(0.0, total_amount - paid_so_far), 2)
+            else:
+                expected_amount = total_amount
             requested_amount = round(float(amount or 0), 2)
         except (TypeError, ValueError):
             return {"error": "Invalid payment amount"}
@@ -290,7 +303,8 @@ class PaymentService:
         # ledger entry, revenue split, or notification for an already-successful
         # payment.
         if payment.get("status") == PaymentStatus.SUCCESS:
-            return payment
+            if payment.get("paymentContext") != "b2b_group" or payment.get("groupAllocationCompletedAt"):
+                return payment
 
         success = False
         mark_success = getattr(payment_repository, "mark_success_if_pending", None)
@@ -356,6 +370,204 @@ class PaymentService:
                 )
             return await payment_repository.get_by_id(payment_id)
 
+        if payment.get("paymentContext") == "b2b_group":
+            from app.repositories.base_repository import BaseRepository
+            from app.services.ledger_service import ledger_service
+
+            b2b_order_repo = BaseRepository("b2b_orders")
+            allocations = payment.get("b2bGroupAllocations") or []
+            user_id = str(payment.get("userId") or "")
+            allocated_total = 0.0
+            allocation_summaries = []
+            gateway_reference = gateway_response.get("razorpay_payment_id") or payment.get("transactionId")
+
+            for allocation in allocations:
+                order_id = str(allocation.get("orderId") or "")
+                if not ObjectId.is_valid(order_id):
+                    logger.error("B2B group payment %s contains invalid order ID", payment_id)
+                    return None
+                order_oid = ObjectId(order_id)
+                order = await b2b_order_repo.get_by_id(order_id)
+                if not order or str(order.get("businessUserId") or "") != user_id:
+                    logger.error("B2B group payment %s cannot find owned order %s", payment_id, order_id)
+                    return None
+
+                child_filter = {
+                    "parentGroupPaymentId": ObjectId(payment_id),
+                    "orderId": order_oid,
+                    "deletedAt": None,
+                }
+                child_payment = await payment_repository.find_one(child_filter)
+                if not child_payment:
+                    child_id = await payment_repository.create_payment({
+                        "orderId": order_oid,
+                        "userId": payment.get("userId"),
+                        "amount": round(float(allocation.get("amount") or 0), 2),
+                        "currency": "INR",
+                        "paymentMethod": "razorpay",
+                        "status": PaymentStatus.SUCCESS,
+                        "paymentContext": "b2b_group_allocation",
+                        "parentGroupPaymentId": ObjectId(payment_id),
+                        "transactionId": f"b2b_group_{payment_id}_{order_id}",
+                        "gatewayTransactionId": gateway_reference,
+                        "gatewayResponse": gateway_response,
+                    })
+                    if not child_id:
+                        logger.error("Could not create B2B group allocation payment for order %s", order_id)
+                        return None
+                    child_payment = await payment_repository.get_by_id(child_id)
+                child_payment_id = str(child_payment["_id"])
+                child_oid = ObjectId(child_payment_id)
+
+                already_allocated = child_payment_id in {
+                    str(value) for value in (order.get("onlinePaymentIds") or [])
+                }
+                amount = round(float(child_payment.get("amount") or allocation.get("amount") or 0), 2)
+                total_amount = round(float(order.get("totalAmount") or order.get("total") or 0), 2)
+                payment_status = str(order.get("paymentStatus") or "pending").lower()
+                if payment_status == "paid":
+                    paid_before = total_amount
+                elif order.get("paidAmount") is not None:
+                    paid_before = float(order.get("paidAmount") or 0)
+                elif payment_status == "advance":
+                    paid_before = float(order.get("advanceAmount") or 0)
+                else:
+                    paid_before = 0.0
+                current_due = round(max(0.0, total_amount - paid_before), 2)
+
+                if already_allocated:
+                    allocated_total = round(allocated_total + amount, 2)
+                    allocation_summaries.append({
+                        "orderId": order_id,
+                        "paymentId": child_payment_id,
+                        "amountApplied": amount,
+                        "amountUnapplied": 0.0,
+                    })
+                else:
+                    # Guard against a separate payment having settled this
+                    # portion after the group checkout was created. Never
+                    # over-credit a supplier order.
+                    applied_amount = min(amount, current_due)
+                    if applied_amount <= 0.009:
+                        allocation_summaries.append({
+                            "orderId": order_id, "paymentId": child_payment_id,
+                            "amountApplied": 0.0, "amountUnapplied": amount,
+                        })
+                        continue
+
+                    paid_after = round(min(total_amount, paid_before + applied_amount), 2)
+                    fully_paid = paid_after + 0.01 >= total_amount
+                    now = datetime.utcnow()
+                    history = list(order.get("statusHistory") or [])
+                    history.append({
+                        "status": str(order.get("status") or "confirmed"),
+                        "previousStatus": str(order.get("status") or "confirmed"),
+                        "action": "payment_received",
+                        "title": "Consolidated B2B online payment received",
+                        "actorRole": "business",
+                        "actorId": user_id,
+                        "details": (
+                            f"₹{applied_amount:.2f} was allocated from consolidated payment {payment_id}. "
+                            f"Total paid: ₹{paid_after:.2f} of ₹{total_amount:.2f}."
+                        ),
+                        "timestamp": now,
+                        "metadata": {
+                            "paymentId": child_payment_id,
+                            "groupPaymentId": payment_id,
+                            "razorpayPaymentId": gateway_reference,
+                            "amountPaid": applied_amount,
+                            "totalPaid": paid_after,
+                            "amountDue": round(max(0.0, total_amount - paid_after), 2),
+                        },
+                    })
+                    result = await b2b_order_repo.collection.update_one(
+                        {
+                            "_id": order_oid,
+                            "businessUserId": order.get("businessUserId"),
+                            "onlinePaymentIds": {"$ne": child_oid},
+                        },
+                        {
+                            "$set": {
+                                "paymentStatus": "paid" if fully_paid else "advance",
+                                "paymentMode": (
+                                    "cod" if str(order.get("paymentMode") or order.get("paymentMethod") or "").strip().lower().replace("-", "_").replace(" ", "_") in ("cod", "cash_on_delivery")
+                                    else "razorpay"
+                                ),
+                                "lastOnlinePaymentAt": now,
+                                "lastOnlinePaymentId": child_oid,
+                                "paymentId": child_oid,
+                                "paymentTransactionId": gateway_reference,
+                                "paidAt": now,
+                                "codAmountDue": round(max(0.0, total_amount - paid_after), 2),
+                                "statusHistory": history,
+                                "updatedAt": now,
+                            },
+                            "$inc": {
+                                "paidAmount": applied_amount,
+                                "onlinePaidAmount": applied_amount,
+                            },
+                            "$addToSet": {"onlinePaymentIds": child_oid},
+                        },
+                    )
+                    if not result.modified_count:
+                        latest = await b2b_order_repo.get_by_id(order_id)
+                        if child_payment_id not in {str(value) for value in (latest or {}).get("onlinePaymentIds", [])}:
+                            logger.error("Could not allocate group payment %s to order %s", payment_id, order_id)
+                            return None
+                    else:
+                        order = await b2b_order_repo.get_by_id(order_id)
+
+                if child_payment.get("status") != PaymentStatus.SUCCESS:
+                    await payment_repository.update_payment_status(
+                        child_payment_id, PaymentStatus.SUCCESS,
+                        {"groupPaymentId": payment_id, "razorpayPaymentId": gateway_reference},
+                    )
+                    child_payment = await payment_repository.get_by_id(child_payment_id)
+                from app.repositories.payment_split_repository import payment_split_repository
+                existing_split = await payment_split_repository.get_by_payment_id(child_payment_id)
+                if not existing_split:
+                    try:
+                        await PaymentService.create_payment_splits(child_payment_id)
+                    except Exception:
+                        logger.exception("Could not create supplier payment split for B2B order %s", order_id)
+
+                if not already_allocated:
+                    applied_amount = min(amount, current_due)
+                    allocated_total = round(allocated_total + applied_amount, 2)
+                    allocation_summaries.append({
+                        "orderId": order_id,
+                        "paymentId": child_payment_id,
+                        "amountApplied": applied_amount,
+                        "amountUnapplied": round(max(0.0, amount - current_due), 2),
+                    })
+
+            now = datetime.utcnow()
+            await payment_repository.update(
+                {"_id": ObjectId(payment_id)},
+                {
+                    "groupAllocationStatus": "completed",
+                    "groupAllocationCompletedAt": now,
+                    "groupAllocationSummaries": allocation_summaries,
+                    "allocatedAmount": allocated_total,
+                    "unallocatedAmount": round(max(0.0, float(payment.get("amount") or 0) - allocated_total), 2),
+                    "updatedAt": now,
+                },
+            )
+            await ledger_service.record(
+                amount=float(payment.get("amount") or 0),
+                direction="credit",
+                entry_type="payment_received",
+                user_id=user_id,
+                payment_id=payment_id,
+                reference=gateway_reference,
+                metadata={
+                    "paymentContext": "b2b_group",
+                    "orderIds": [str(value) for value in (payment.get("b2bGroupOrderIds") or [])],
+                    "allocations": allocation_summaries,
+                },
+            )
+            return await payment_repository.get_by_id(payment_id)
+
         # Update payment state without resurrecting an order that was already
         # cancelled while payment confirmation was in flight.
         order = None
@@ -367,7 +579,64 @@ class PaymentService:
                 from app.repositories.base_repository import BaseRepository
                 order_repo_for_payment = BaseRepository("b2b_orders")
                 order = await order_repo_for_payment.get_by_id(str(payment["orderId"]))
-            if order and order.get("orderStatus") != "cancelled":
+            if order and order.get("businessUserId"):
+                total_amount = round(float(order.get("totalAmount") or order.get("total") or 0), 2)
+                existing_status = str(order.get("paymentStatus") or "pending").lower()
+                if existing_status == "paid":
+                    paid_before = total_amount
+                elif order.get("paidAmount") is not None:
+                    paid_before = float(order.get("paidAmount") or 0)
+                elif existing_status == "advance":
+                    paid_before = float(order.get("advanceAmount") or 0)
+                else:
+                    paid_before = 0.0
+                paid_amount = round(min(total_amount, paid_before + float(payment.get("amount") or 0)), 2)
+                fully_paid = paid_amount + 0.01 >= total_amount
+                paid_at = datetime.utcnow()
+                current_status = str(order.get("status") or "confirmed")
+                history = list(order.get("statusHistory") or [])
+                history.append({
+                    "status": current_status,
+                    "previousStatus": current_status,
+                    "action": "payment_received",
+                    "title": "B2B online payment received",
+                    "actorRole": "business",
+                    "actorId": str(payment.get("userId") or order.get("businessUserId") or ""),
+                    "details": (
+                        f"Razorpay payment of ₹{float(payment.get('amount') or 0):.2f} was verified. "
+                        f"Total paid: ₹{paid_amount:.2f} of ₹{total_amount:.2f}."
+                    ),
+                    "timestamp": paid_at,
+                    "metadata": {
+                        "paymentId": payment_id,
+                        "razorpayOrderId": gateway_response.get("razorpay_order_id"),
+                        "razorpayPaymentId": gateway_response.get("razorpay_payment_id"),
+                        "amountPaid": float(payment.get("amount") or 0),
+                        "totalPaid": paid_amount,
+                        "amountDue": round(max(0.0, total_amount - paid_amount), 2),
+                    },
+                })
+                await order_repo_for_payment.update(
+                    {"_id": payment["orderId"]},
+                    {
+                        "paymentStatus": "paid" if fully_paid else "advance",
+                        "paymentMode": (
+                            "cod" if str(order.get("paymentMode") or order.get("paymentMethod") or "").strip().lower().replace("-", "_").replace(" ", "_") in ("cod", "cash_on_delivery")
+                            else "razorpay"
+                        ),
+                        "onlinePaidAmount": round(float(order.get("onlinePaidAmount") or 0) + float(payment.get("amount") or 0), 2),
+                        "lastOnlinePaymentAt": paid_at,
+                        "lastOnlinePaymentId": payment_id,
+                        "paidAmount": paid_amount,
+                        "codAmountDue": round(max(0.0, total_amount - paid_amount), 2),
+                        "paymentId": payment_id,
+                        "paymentTransactionId": gateway_response.get("razorpay_payment_id"),
+                        "paidAt": paid_at,
+                        "statusHistory": history,
+                        "updatedAt": paid_at,
+                    },
+                )
+            elif order and order.get("orderStatus") != "cancelled":
                 await order_repo_for_payment.update(
                     {"_id": payment["orderId"]},
                     {"paymentStatus": "paid", "status": "confirmed", "orderStatus": "confirmed"}
@@ -391,7 +660,7 @@ class PaymentService:
         # Warehouse fulfillment starts only after payment is confirmed.
         # Create one incoming-stock work item per order line; the order is
         # deliberately not marked ready for delivery until warehouse dispatch.
-        if order and str(order.get("fulfillmentMethod") or "farmer") == "warehouse" and order.get("warehouseId"):
+        if order and not order.get("businessUserId") and str(order.get("fulfillmentMethod") or "farmer") == "warehouse" and order.get("warehouseId"):
             try:
                 from app.repositories.incoming_stock_repository import incoming_stock_repository
                 existing = await incoming_stock_repository.get_by_warehouse_id(
@@ -449,6 +718,93 @@ class PaymentService:
 
         # Get updated payment
         return await payment_repository.get_by_id(payment_id)
+
+    @staticmethod
+    async def create_b2b_group_payment_intent(
+        business_user_id: str,
+        allocations: List[Dict[str, Any]],
+        description: str = "Consolidated B2B business order",
+    ) -> Dict[str, Any]:
+        """Create one Razorpay payment for several original B2B order portions."""
+        if not allocations:
+            return {"error": "No outstanding B2B balance was supplied"}
+        if not (settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET):
+            return {"error": "Online payment is temporarily unavailable. Configure Razorpay test/live keys."}
+
+        try:
+            normalized = [
+                {
+                    "orderId": str(row["orderId"]),
+                    "amount": round(float(row["amount"]), 2),
+                }
+                for row in allocations
+                if float(row.get("amount") or 0) > 0
+            ]
+            total_amount = round(sum(row["amount"] for row in normalized), 2)
+            if not normalized or total_amount <= 0:
+                return {"error": "There is no outstanding balance to pay"}
+            if any(not ObjectId.is_valid(row["orderId"]) for row in normalized):
+                return {"error": "A B2B order has an invalid identifier"}
+        except (KeyError, TypeError, ValueError):
+            return {"error": "Invalid consolidated B2B payment allocations"}
+
+        from app.services.user_service import UserService
+        customer = await UserService.get_user_by_id(str(business_user_id))
+        if not customer:
+            return {"error": "Business buyer account not found"}
+
+        payer_id: Any = ObjectId(str(business_user_id)) if ObjectId.is_valid(str(business_user_id)) else str(business_user_id)
+        payment_data = {
+            "userId": payer_id,
+            "amount": total_amount,
+            "currency": "INR",
+            "paymentMethod": "razorpay",
+            "status": PaymentStatus.PENDING,
+            "paymentContext": "b2b_group",
+            "b2bGroupOrderIds": [ObjectId(row["orderId"]) for row in normalized],
+            "b2bGroupAllocations": normalized,
+            "groupAllocationStatus": "pending",
+            "description": description[:180],
+        }
+        payment_id = await payment_repository.create_payment(payment_data)
+        if not payment_id:
+            return {"error": "Could not create consolidated B2B payment record"}
+
+        try:
+            razorpay_order = razorpay_client.order.create({
+                "amount": int(round(total_amount * 100)),
+                "currency": "INR",
+                "receipt": f"b2b_group_{payment_id}"[:40],
+                "notes": {
+                    "payment_id": payment_id,
+                    "payment_context": "b2b_group",
+                    "order_count": str(len(normalized)),
+                    "business_user_id": str(business_user_id),
+                },
+            })
+            await payment_repository.update_transaction_id(payment_id, razorpay_order["id"])
+            return {
+                "payment_id": payment_id,
+                "key_id": settings.RAZORPAY_KEY_ID,
+                "order_id": razorpay_order["id"],
+                "amount": razorpay_order["amount"],
+                "currency": razorpay_order["currency"],
+                "name": settings.PROJECT_NAME,
+                "description": description[:180],
+                "prefill": {
+                    "name": f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip() or "Business buyer",
+                    "email": customer.get("email") or "",
+                    "contact": customer.get("phone") or "",
+                },
+                "theme": {"color": "#059669"},
+                "order_count": len(normalized),
+            }
+        except Exception as exc:
+            logger.exception("Could not create consolidated B2B Razorpay order")
+            await payment_repository.update_payment_status(
+                payment_id, PaymentStatus.FAILED, {"reason": str(exc)[:500]}
+            )
+            return {"error": "Unable to start consolidated online checkout. Please try again."}
 
     @staticmethod
     async def verify_razorpay_payment(
@@ -948,16 +1304,19 @@ class PaymentService:
             delivery_share = 0.0
             platform_share = round(commission, 2)
         else:
-            # Home delivery model: farmer/delivery/platform percentages of the
-            # amount collected.
-            farmer_share = round(amount * settings.COD_FARMER_COMMISSION_RATE, 2)  # % to farmer
-            delivery_share = round(amount * settings.COD_PARTNER_COMMISSION_RATE, 2)  # % to delivery
-            platform_share = round(amount * (1 - settings.COD_FARMER_COMMISSION_RATE - settings.COD_PARTNER_COMMISSION_RATE), 2)  # remainder to platform
+            # The ₹1/kg customer contribution belongs to the platform and must
+            # never be included in the farmer or delivery-partner percentage split.
+            customer_contribution = min(
+                max(0.0, float(order.get("customerPlatformContribution") or 0)),
+                max(0.0, float(amount or 0)),
+            )
+            distributable_amount = max(0.0, float(amount or 0) - customer_contribution)
+            farmer_share = round(distributable_amount * settings.COD_FARMER_COMMISSION_RATE, 2)
+            delivery_share = round(distributable_amount * settings.COD_PARTNER_COMMISSION_RATE, 2)
+            platform_share = round(float(amount or 0) - farmer_share - delivery_share, 2)
 
-            # Optional delivery-fee split: when the admin has configured
-            # partnerDeliveryEarningRate, the partner's earning is derived from
-            # the actual delivery fee (rate x deliveryCharge) and the platform
-            # keeps the logistics remainder. Opt-in; unchanged by default.
+            # Optional delivery-fee split: when configured, partner earnings are
+            # derived from the actual delivery fee; the platform retains the rest.
             if order.get("deliveryPartnerId"):
                 delivery_charge = float(order.get("deliveryCharge") or 0)
                 if delivery_charge > 0:
@@ -965,8 +1324,8 @@ class PaymentService:
                     rate = await get_partner_earning_rate()
                     if rate is not None:
                         partner_earning = round(delivery_charge * rate, 2)
-                        delivery_share = min(partner_earning, max(amount - farmer_share, 0))
-                        platform_share = round(amount - farmer_share - delivery_share, 2)
+                        delivery_share = min(partner_earning, max(distributable_amount - farmer_share, 0))
+                        platform_share = round(float(amount or 0) - farmer_share - delivery_share, 2)
         
         splits = [
             {
@@ -1132,7 +1491,8 @@ class PaymentService:
             "platformShare": platform_share,
             "amountToRemit": amount_to_remit,
             "status": "pending_remit",
-            "cashCollectedAt": datetime.utcnow(),
+            "deliveryStatus": "pending_delivery",
+            "cashCollectedAt": None,
             "dueAt": due_at,
         })
         logger.info(f"COD cash settlement recorded for order {order.get('orderNumber', '')}")
@@ -1758,161 +2118,180 @@ class PaymentService:
         if blocked:
             return {"error": blocked}
 
-        # Create withdrawal request.
+        # Create a withdrawal request for Admin review. Reserve the amount now so
+        # the farmer cannot spend funds while the request is being checked.
         withdrawal_data = {
             "walletId": wallet["_id"],
             "userId": ObjectId(user_id),
             "amount": amount,
             "bankAccount": data.bankAccount,
-            "status": "processing",
-            "createdAt": datetime.utcnow()
+            "status": "pending_admin_review",
+            "createdAt": datetime.utcnow(),
+            "reservedAt": datetime.utcnow(),
         }
         withdrawal_id = await withdrawal_repository.create(withdrawal_data)
         if not withdrawal_id:
             return {"error": "Failed to create withdrawal request"}
 
-        from app.services.ledger_service import ledger_service
-        # Reserve wallet funds before recording the withdrawal ledger entry.
-        # The ledger must never show a completed debit when the wallet reservation
-        # itself failed.
-        # Atomically reserve the funds. The repository performs the
-        # sufficient-balance check in the same database update.
-        reserved = await wallet_repository.update_balance(
-            str(wallet["_id"]), amount, "debit"
-        )
+        reserved = await wallet_repository.update_balance(str(wallet["_id"]), amount, "debit")
         if not reserved:
-            await withdrawal_repository.update_status(
-                withdrawal_id,
-                "failed",
-                {"reason": "Insufficient wallet balance at reservation time"},
-            )
+            await withdrawal_repository.update_status(withdrawal_id, "failed", {
+                "reason": "Insufficient wallet balance at reservation time",
+            })
             return {"error": "Insufficient balance"}
 
+        from app.services.ledger_service import ledger_service
         await ledger_service.record(
             amount=amount,
             direction="debit",
-            entry_type="withdrawal",
+            entry_type="withdrawal_reservation",
             user_id=user_id,
             reference=withdrawal_id,
             metadata={"bankAccountHash": PaymentService._bank_account_hash(data.bankAccount)},
         )
-
         wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
         await wallet_transaction_repository.create_transaction({
             "walletId": wallet["_id"],
             "userId": wallet["userId"],
             "amount": amount,
             "type": "debit",
-            "description": "Withdrawal to bank",
+            "description": "Withdrawal reserved - awaiting Admin review",
             "referenceId": ObjectId(withdrawal_id),
             "referenceType": "withdrawal",
             "balanceAfter": float(wallet_after.get("balance", 0)) if wallet_after else 0,
         })
-
-        async def _release_funds(reason: str) -> None:
-            """Refund reserved funds to the wallet when the payout fails."""
-            await wallet_repository.update_balance(
-                str(wallet["_id"]), amount, "credit"
-            )
-            wallet_now = await wallet_repository.get_by_id(str(wallet["_id"]))
-            await wallet_transaction_repository.create_transaction({
-                "walletId": wallet["_id"],
-                "userId": wallet["userId"],
-                "amount": amount,
-                "type": "credit",
-                "description": f"Withdrawal failed - {reason}",
-                "referenceId": ObjectId(withdrawal_id),
-                "referenceType": "withdrawal",
-                "balanceAfter": float(wallet_now.get("balance", 0)) if wallet_now else 0,
-            })
-
-        if not await PaymentService._payouts_enabled():
-            # Development mode: simulate a successful transfer.
-            await withdrawal_repository.update_status(withdrawal_id, "completed", {
-                "razorpayPayoutId": f"payout_sim_{withdrawal_id}",
-                "processedAt": datetime.utcnow(),
-                "simulated": True,
-            })
-            wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
-            await NotificationService.send_wallet_debit(
-                user_id, amount, wallet_after.get("balance", 0) if wallet_after else 0
-            )
-            return {
-                "success": True,
-                "withdrawalId": withdrawal_id,
-                "amount": amount,
-                "status": "completed",
-                "simulated": True,
-                "message": "Withdrawal completed (simulated). Funds transferred to your account.",
-            }
-
-        # Real RazorpayX payout.
-        try:
-            user = await user_repository.get_by_id(user_id)
-            if not user:
-                raise ValueError("User not found")
-            contact_id = await PaymentService._get_or_create_razorpay_contact(user)
-            fund_account_id = await PaymentService._get_or_create_razorpay_fund_account(
-                user_id, contact_id, data.bankAccount
-            )
-            _account_type, _fund_details, mode = await PaymentService._build_fund_account_payload(data.bankAccount)
-            payout = await PaymentService._create_razorpay_payout(
-                withdrawal_id, user_id, amount,
-                contact_id, fund_account_id, mode,
-            )
-        except Exception as e:
-            logger.error(f"Razorpay payout error for withdrawal {withdrawal_id}: {str(e)}")
-            await withdrawal_repository.update_status(withdrawal_id, "failed", {
-                "error": str(e),
-                "failedAt": datetime.utcnow(),
-            })
-            await _release_funds(str(e)[:200])
-            return {"error": f"Payout failed: {str(e)}"}
-
-        # Payout created successfully. Use the actual RazorpayX status to decide
-        # whether the transfer is already processed or still queued (finalised
-        # later by the payout webhook).
-        payout_status = str(payout.get("status") or "processed").lower()
-        if payout_status == "processed":
-            status = "completed"
-            extra = {
-                "razorpayPayoutId": payout.get("id"),
-                "razorpayContactId": payout.get("contact_id"),
-                "razorpayFundAccountId": payout.get("fund_account_id"),
-                "razorpayStatus": payout.get("status"),
-                "processedAt": datetime.utcnow(),
-            }
-            message = (
-                f"Withdrawal of Rs {amount} successful. Funds have been "
-                f"transferred to your account via {mode}."
-            )
-        else:
-            status = "processing"
-            extra = {
-                "razorpayPayoutId": payout.get("id"),
-                "razorpayContactId": payout.get("contact_id"),
-                "razorpayFundAccountId": payout.get("fund_account_id"),
-                "razorpayStatus": payout.get("status"),
-            }
-            message = (
-                f"Withdrawal of Rs {amount} initiated. Funds will reach your "
-                f"account via {mode} once Razorpay processes the payout."
-            )
-
-        await withdrawal_repository.update_status(withdrawal_id, status, extra)
-        wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
-        await NotificationService.send_wallet_debit(
-            user_id, amount, wallet_after.get("balance", 0) if wallet_after else 0
-        )
         return {
             "success": True,
             "withdrawalId": withdrawal_id,
             "amount": amount,
-            "status": status,
-            "razorpayPayoutId": payout.get("id"),
-            "message": message,
+            "status": "pending_admin_review",
+            "message": "Withdrawal request submitted. Admin will verify and approve it before payout.",
         }
-    
+
+    @staticmethod
+    async def approve_withdrawal(withdrawal_id: str, admin_id: str) -> Dict[str, Any]:
+        """Admin approval starts a real payout; simulation never marks funds as paid."""
+        withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
+        if not withdrawal:
+            return {"error": "Withdrawal request not found"}
+        if withdrawal.get("status") not in ("pending_admin_review", "approved"):
+            return {"error": "Only requests awaiting Admin review can be approved"}
+        wallet = await wallet_repository.get_by_id(str(withdrawal.get("walletId")))
+        if not wallet:
+            return {"error": "Wallet not found for withdrawal"}
+
+        amount = round(float(withdrawal.get("amount") or 0), 2)
+        bank_account = withdrawal.get("bankAccount") or {}
+        await withdrawal_repository.update_status(withdrawal_id, "approved", {
+            "approvedAt": datetime.utcnow(),
+            "approvedBy": ObjectId(admin_id),
+        })
+
+        if not await PaymentService._payouts_enabled():
+            # No provider is configured: keep the reserved amount and wait for
+            # Admin to make the bank transfer outside the app and record its UTR.
+            return {
+                "success": True,
+                "withdrawalId": withdrawal_id,
+                "amount": amount,
+                "status": "approved",
+                "simulated": False,
+                "message": "Approved for manual bank transfer. Record the bank reference after the transfer; this is not marked paid.",
+            }
+
+        try:
+            user = await user_repository.get_by_id(str(withdrawal.get("userId")))
+            if not user:
+                raise ValueError("Farmer account not found")
+            contact_id = await PaymentService._get_or_create_razorpay_contact(user)
+            fund_account_id = await PaymentService._get_or_create_razorpay_fund_account(
+                str(withdrawal.get("userId")), contact_id, bank_account
+            )
+            _account_type, _fund_details, mode = await PaymentService._build_fund_account_payload(bank_account)
+            payout = await PaymentService._create_razorpay_payout(
+                withdrawal_id, str(withdrawal.get("userId")), amount,
+                contact_id, fund_account_id, mode,
+            )
+            provider_status = str(payout.get("status") or "queued").lower()
+            final_status = "completed" if provider_status == "processed" else "processing"
+            await withdrawal_repository.update_status(withdrawal_id, final_status, {
+                "razorpayPayoutId": payout.get("id"),
+                "razorpayContactId": contact_id,
+                "razorpayFundAccountId": fund_account_id,
+                "razorpayStatus": provider_status,
+                "processedAt": datetime.utcnow() if final_status == "completed" else None,
+            })
+            return {
+                "success": True,
+                "withdrawalId": withdrawal_id,
+                "amount": amount,
+                "status": final_status,
+                "razorpayPayoutId": payout.get("id"),
+                "message": "Payout submitted to RazorpayX; final status depends on provider confirmation.",
+            }
+        except Exception as exc:
+            logger.exception("Admin-approved payout failed for withdrawal %s", withdrawal_id)
+            await withdrawal_repository.update_status(withdrawal_id, "approved", {
+                "payoutError": str(exc)[:500],
+            })
+            return {"error": f"Payout could not be initiated: {str(exc)[:300]}"}
+
+    @staticmethod
+    async def reject_withdrawal(withdrawal_id: str, admin_id: str, reason: str) -> Dict[str, Any]:
+        """Reject a pending request and restore the reserved wallet funds once."""
+        withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
+        if not withdrawal:
+            return {"error": "Withdrawal request not found"}
+        if withdrawal.get("status") != "pending_admin_review":
+            return {"error": "Only requests awaiting Admin review can be rejected"}
+        wallet_id = str(withdrawal.get("walletId"))
+        amount = round(float(withdrawal.get("amount") or 0), 2)
+        if not await wallet_repository.update_balance(wallet_id, amount, "credit"):
+            return {"error": "Could not restore reserved wallet funds"}
+        wallet_now = await wallet_repository.get_by_id(wallet_id)
+        await wallet_transaction_repository.create_transaction({
+            "walletId": withdrawal["walletId"],
+            "userId": withdrawal["userId"],
+            "amount": amount,
+            "type": "credit",
+            "description": "Withdrawal rejected - funds returned to wallet",
+            "referenceId": ObjectId(withdrawal_id),
+            "referenceType": "withdrawal",
+            "balanceAfter": float(wallet_now.get("balance", 0)) if wallet_now else 0,
+        })
+        from app.services.ledger_service import ledger_service
+        await ledger_service.record(
+            amount=amount,
+            direction="credit",
+            entry_type="withdrawal_reversal",
+            user_id=str(withdrawal.get("userId")),
+            reference=withdrawal_id,
+            metadata={"reason": reason, "adminId": admin_id},
+        )
+        await withdrawal_repository.update_status(withdrawal_id, "rejected", {
+            "rejectedAt": datetime.utcnow(),
+            "rejectedBy": ObjectId(admin_id),
+            "rejectionReason": reason,
+            "fundsRestoredAt": datetime.utcnow(),
+        })
+        return {"success": True, "withdrawalId": withdrawal_id, "status": "rejected"}
+
+    @staticmethod
+    async def mark_withdrawal_paid(withdrawal_id: str, admin_id: str, reference: str) -> Dict[str, Any]:
+        """Admin records an externally completed bank transfer with its UTR/reference."""
+        withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
+        if not withdrawal:
+            return {"error": "Withdrawal request not found"}
+        if withdrawal.get("status") != "approved":
+            return {"error": "Only an approved withdrawal can be marked paid"}
+        await withdrawal_repository.update_status(withdrawal_id, "completed", {
+            "manualBankReference": reference.strip(),
+            "paidAt": datetime.utcnow(),
+            "paidBy": ObjectId(admin_id),
+            "payoutMethod": "manual_bank_transfer",
+        })
+        return {"success": True, "withdrawalId": withdrawal_id, "status": "completed"}
+
     @staticmethod
     async def get_wallet_info(user_id: str) -> Dict[str, Any]:
         """Get wallet information."""

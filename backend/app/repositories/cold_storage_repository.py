@@ -32,8 +32,9 @@ class ColdStorageRepository(BaseRepository):
         limit: int = 100
     ) -> List[Dict[str, Any]]:
         try:
+            warehouse_ref = ObjectId(warehouse_id)
             return await self.find_many(
-                {"warehouseId": ObjectId(warehouse_id), "deletedAt": None},
+                {"warehouseId": {"$in": [warehouse_ref, warehouse_id]}, "deletedAt": None},
                 skip=skip,
                 limit=limit,
                 sort=[("updatedAt", -1)]

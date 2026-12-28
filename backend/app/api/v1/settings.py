@@ -11,7 +11,7 @@ import logging
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-USER_SETTING_ROLES = {"customer", "farmer", "delivery", "warehouse"}
+USER_SETTING_ROLES = {"customer", "farmer", "business", "delivery", "warehouse", "admin"}
 MAX_SETTINGS_BYTES = 250_000
 
 

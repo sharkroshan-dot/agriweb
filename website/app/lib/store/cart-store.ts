@@ -24,7 +24,7 @@ interface CartStore {
 	addItem: (item: CartItem) => void;
 	removeItem: (id: string, variantId?: string) => void;
 	updateQuantity: (id: string, quantity: number, variantId?: string) => void;
-	updateItem: (id: string, patch: Partial<CartItem>) => void;
+	updateItem: (id: string, patch: Partial<CartItem>, variantId?: string) => void;
 	clearCart: () => void;
 	getTotal: () => number;
 	getItemCount: () => number;
@@ -52,13 +52,17 @@ export const useCartStore = create<CartStore>()(
 			removeItem: (id, variantId) => set((state) => ({
 				items: state.items.filter((i) => !(i.id === id && (variantId === undefined || i.variantId === variantId))),
 			})),
-			updateQuantity: (id, quantity) =>
+			updateQuantity: (id, quantity, variantId) =>
 				set((state) => ({
-					items: state.items.map((i) => (i.id === id ? { ...i, quantity: Math.max(1, quantity) } : i)),
+					items: state.items.map((i) => (i.id === id && (variantId === undefined || i.variantId === variantId) ? { ...i, quantity: Math.max(1, quantity) } : i)),
 				})),
-			updateItem: (id, patch) =>
+			updateItem: (id, patch, variantId) =>
 				set((state) => ({
-					items: state.items.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+					items: state.items.map((i) =>
+						i.id === id && (variantId === undefined || i.variantId === variantId)
+							? { ...i, ...patch }
+							: i
+					),
 				})),
 			clearCart: () => set({ items: [] }),
 			getTotal: () => {
@@ -72,6 +76,25 @@ export const useCartStore = create<CartStore>()(
 		}),
 		{
 			name: "cart-storage",
+			version: 2,
+			migrate: (persistedState: any, version: number) => {
+				if (version < 2 && persistedState?.items) {
+					return {
+						...persistedState,
+						items: persistedState.items.map((item: CartItem) => {
+							const perKg = ["kg", "kilogram", "kilograms"].includes(String(item.unit || "").trim().toLowerCase());
+							if (!perKg) return item;
+							return {
+								...item,
+								price: Number(item.price || 0) + 1,
+								originalPrice: item.originalPrice == null ? item.originalPrice : Number(item.originalPrice) + 1,
+								bulkPrice: item.bulkPrice == null ? item.bulkPrice : Number(item.bulkPrice) + 1,
+							};
+						}),
+					};
+				}
+				return persistedState as CartStore;
+			},
 		}
 	)
 );

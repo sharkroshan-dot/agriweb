@@ -50,7 +50,7 @@ class WithdrawalRepository(BaseRepository):
                     "$match": {
                         "userId": ObjectId(user_id),
                         "deletedAt": None,
-                        "status": {"$in": ["pending", "processing", "completed"]}
+                        "status": {"$in": ["pending", "pending_admin_review", "approved", "processing", "completed"]}
                     }
                 },
                 {"$group": {"_id": None, "total": {"$sum": "$amount"}}}

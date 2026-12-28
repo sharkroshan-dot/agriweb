@@ -469,6 +469,16 @@ async def get_my_withdrawals(
     })
 
     for w in withdrawals:
+        # Older development builds incorrectly marked simulated withdrawals as
+        # completed. Reopen them for Admin review; simulation is not proof of
+        # a bank transfer. The wallet debit was already reserved by that flow.
+        if w.get("status") == "completed" and w.get("simulated"):
+            await withdrawal_repository.update_status(str(w["_id"]), "pending_admin_review", {
+                "legacySimulatedCompletion": True,
+                "legacySimulationReopenedAt": datetime.utcnow(),
+            })
+            w["status"] = "pending_admin_review"
+            w["legacySimulatedCompletion"] = True
         w["id"] = str(w["_id"])
         w["bankAccount"] = w.get("bankAccount") or {}
 
@@ -617,6 +627,15 @@ async def get_all_withdrawals(
 
     from app.services.user_service import UserService
     for w in withdrawals:
+        # Legacy simulated completions are not bank transfers. Reopen them for
+        # Admin review so they cannot continue to appear as paid.
+        if w.get("status") == "completed" and w.get("simulated"):
+            await withdrawal_repository.update_status(str(w["_id"]), "pending_admin_review", {
+                "legacySimulatedCompletion": True,
+                "legacySimulationReopenedAt": datetime.utcnow(),
+            })
+            w["status"] = "pending_admin_review"
+            w["legacySimulatedCompletion"] = True
         w["id"] = str(w["_id"])
         user = await UserService.get_user_by_id(str(w.get("userId")))
         if user:
@@ -640,6 +659,51 @@ async def get_all_withdrawals(
             }
         }
     }
+
+@router.post("/admin/withdrawals/{withdrawal_id}/approve")
+async def approve_farmer_withdrawal(
+    withdrawal_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can approve withdrawals")
+    result = await PaymentService.approve_withdrawal(withdrawal_id, str(current_user["_id"]))
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {"success": True, "data": result}
+
+
+@router.post("/admin/withdrawals/{withdrawal_id}/reject")
+async def reject_farmer_withdrawal(
+    withdrawal_id: str,
+    reason: str = Body(..., embed=True, min_length=3, max_length=500),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can reject withdrawals")
+    result = await PaymentService.reject_withdrawal(
+        withdrawal_id, str(current_user["_id"]), reason
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {"success": True, "data": result}
+
+
+@router.post("/admin/withdrawals/{withdrawal_id}/mark-paid")
+async def mark_farmer_withdrawal_paid(
+    withdrawal_id: str,
+    reference: str = Body(..., embed=True, min_length=3, max_length=120),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can confirm bank transfers")
+    result = await PaymentService.mark_withdrawal_paid(
+        withdrawal_id, str(current_user["_id"]), reference
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return {"success": True, "data": result}
+
 
 # ============== ADMIN ENDPOINTS ==============
 

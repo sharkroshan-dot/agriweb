@@ -329,7 +329,9 @@ export default function EventSourcingPage() {
               <h2 className="font-semibold">Products and available farmers</h2>
               <p className="text-sm text-slate-500">
                 {isFamilyWeekly
-                  ? "Smart sourcing can split your basket across suitable farmers based on live stock and distance."
+                  ? request.preferSameFarmers
+                    ? "Your previous week's farmers are prioritised first for each product. Other eligible farmers cover any quantity they cannot supply."
+                    : "Smart sourcing can split your basket across suitable farmers based on live stock and distance."
                   : "One event order can be fulfilled by multiple farmers."}
               </p>
             </div>
@@ -365,6 +367,9 @@ export default function EventSourcingPage() {
                           <span className="flex items-center gap-2">
                             <Truck className="h-4 w-4 text-emerald-600" />
                             <span className="font-medium">{a.farmName}</span>
+                            {a.preferredFromPreviousWeek ? (
+                              <Badge variant="success" className="text-[10px]">Previous week's farmer</Badge>
+                            ) : null}
                             {a.distanceKm < 999 ? (
                               <span className="flex items-center gap-1 text-xs text-slate-500"><MapPin className="h-3.5 w-3.5" />{a.distanceKm} km</span>
                             ) : null}
