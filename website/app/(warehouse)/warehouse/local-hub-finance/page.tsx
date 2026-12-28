@@ -142,6 +142,15 @@ export default function LocalHubFinancePage() {
               <div className="flex justify-between"><span className="text-muted-foreground">Approved amount</span><strong>{money(selected.approvedAmount)}</strong></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Request status</span><strong>{String(selected.status).replaceAll("_", " ")}</strong></div>
             </div>
+            <div className="rounded-lg border p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold">Local Hub beneficiary bank account</p><Badge variant={selected.bankAccount?.verificationStatus === "confirmed" ? "success" : "warning"}>{selected.bankAccount?.verificationStatus === "confirmed" ? "Confirmed by hub" : "Not confirmed"}</Badge></div>
+              {selected.bankAccount?.accountNumber ? <>
+                <p className="text-sm font-medium">{selected.bankAccount.accountHolderName}</p>
+                <p className="text-sm text-muted-foreground">{selected.bankAccount.bankName} · Account •••• {String(selected.bankAccount.accountNumber).slice(-4)}</p>
+                <p className="text-xs text-muted-foreground">IFSC: {selected.bankAccount.ifscCode}</p>
+                <p className="text-xs text-muted-foreground">Beneficiary details are a snapshot captured when the request was submitted. Verify independently before any external bank transfer.</p>
+              </> : <p className="text-sm text-amber-700">This request has no bank-account snapshot. Ask the Local Hub to save and confirm its beneficiary account, then submit a new request.</p>}
+            </div>
             {selected.notes && <p className="text-sm text-muted-foreground">Hub note: {selected.notes}</p>}
             {selected.decisionNotes && <p className="rounded-md bg-muted p-3 text-sm">Previous decision: {selected.decisionNotes}</p>}
             {["submitted", "under_review"].includes(selected.status) ? <>
