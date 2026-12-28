@@ -105,7 +105,33 @@ export default function WarehouseDeliveryPartnersPage() {
         <CardContent className="p-0">
           {partnersQuery.isLoading ? <p className="py-12 text-center text-sm text-muted-foreground">Loading delivery partners…</p>
             : partnersQuery.isError ? <p className="p-6 text-sm text-rose-700">Could not load warehouse delivery partners. Check the backend connection and refresh.</p>
-            : visible.length === 0 ? <div className="p-10 text-center"><Truck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No delivery partner applications found</p><p className="mt-1 text-sm text-muted-foreground">Partners can apply to this warehouse from their profile’s facility membership section.</p></div>
+            : visible.length === 0 ? <div className="space-y-5 p-6 sm:p-8">
+              <div className="text-center"><Truck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No delivery partner applications found</p><p className="mt-1 text-sm text-muted-foreground">This warehouse has no pending or approved partner applications yet.</p></div>
+              <div className="grid gap-4 rounded-xl border bg-muted/20 p-4 md:grid-cols-2">
+                <div className="space-y-2">
+                  <p className="text-sm font-semibold">Partner onboarding</p>
+                  <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+                    <li>The delivery partner signs in to their Delivery Partner account.</li>
+                    <li>They complete verification and vehicle details in Profile.</li>
+                    <li>They open Facility Membership, select this Main Warehouse and submit an application.</li>
+                    <li>The application appears here for warehouse review.</li>
+                  </ol>
+                </div>
+                <div className="space-y-2">
+                  <p className="text-sm font-semibold">Warehouse operations</p>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+                    <li>Approve only active, verified partners.</li>
+                    <li>Approved partners can be selected for this warehouse’s nearby final-mile deliveries.</li>
+                    <li>Transfer ownership or remove a partner after active assignments are completed or reassigned.</li>
+                  </ul>
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <Button size="sm" variant="outline" onClick={() => partnersQuery.refetch()} disabled={partnersQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh applications</Button>
+                    <Button size="sm" onClick={() => window.location.assign("/warehouse/delivery-partner-payments")}>Open partner settlements</Button>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">Direct account creation or invitation is not available in the current backend. Partners must submit the facility membership application first; this page handles approval and ongoing membership management.</p>
+            </div>
             : <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-sm">
               <thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Delivery partner</th><th className="p-3">Vehicle</th><th className="p-3">Capacity</th><th className="p-3">Verification</th><th className="p-3">Availability</th><th className="p-3">Membership</th><th className="p-3">Actions</th></tr></thead>
               <tbody>{visible.map((partner: any) => <tr key={partner.id} className="border-t">
