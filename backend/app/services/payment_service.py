@@ -2170,34 +2170,45 @@ class PaymentService:
 
     @staticmethod
     async def approve_withdrawal(withdrawal_id: str, admin_id: str) -> Dict[str, Any]:
-        """Admin approval starts a real payout; simulation never marks funds as paid."""
+        """Approve exactly once; never automatically retry an uncertain provider call."""
         withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
         if not withdrawal:
             return {"error": "Withdrawal request not found"}
-        if withdrawal.get("status") not in ("pending_admin_review", "approved"):
-            return {"error": "Only requests awaiting Admin review can be approved"}
+        if withdrawal.get("status") != "pending_admin_review":
+            return {"error": "Only a pending Admin-review request can be approved; refresh and reconcile its current status"}
+
+        amount = round(float(withdrawal.get("amount") or 0), 2)
+        if amount <= 0:
+            return {"error": "Withdrawal amount is invalid"}
         wallet = await wallet_repository.get_by_id(str(withdrawal.get("walletId")))
         if not wallet:
             return {"error": "Wallet not found for withdrawal"}
 
-        amount = round(float(withdrawal.get("amount") or 0), 2)
-        bank_account = withdrawal.get("bankAccount") or {}
-        await withdrawal_repository.update_status(withdrawal_id, "approved", {
-            "approvedAt": datetime.utcnow(),
-            "approvedBy": ObjectId(admin_id),
-        })
-
+        now = datetime.utcnow()
         if not await PaymentService._payouts_enabled():
-            # No provider is configured: keep the reserved amount and wait for
-            # Admin to make the bank transfer outside the app and record its UTR.
+            claimed = await withdrawal_repository.update_status(
+                withdrawal_id, "approved",
+                {"approvedAt": now, "approvedBy": ObjectId(admin_id), "payoutMethod": "manual_bank_transfer"},
+                expected_status="pending_admin_review",
+            )
+            if not claimed:
+                return {"error": "This withdrawal was updated by another Admin. Refresh before taking action."}
             return {
-                "success": True,
-                "withdrawalId": withdrawal_id,
-                "amount": amount,
-                "status": "approved",
-                "simulated": False,
-                "message": "Approved for manual bank transfer. Record the bank reference after the transfer; this is not marked paid.",
+                "success": True, "withdrawalId": withdrawal_id, "amount": amount,
+                "status": "approved", "simulated": False,
+                "message": "Approved for manual bank transfer. Transfer externally, verify the bank confirmation, then record its UTR. Approval itself does not send money.",
             }
+
+        # Claim before calling the external provider. A timeout after submission
+        # is ambiguous; keep payout_initiating for manual/provider reconciliation
+        # rather than issuing a second transfer.
+        claimed = await withdrawal_repository.update_status(
+            withdrawal_id, "payout_initiating",
+            {"approvedAt": now, "approvedBy": ObjectId(admin_id), "payoutAttemptStartedAt": now},
+            expected_status="pending_admin_review",
+        )
+        if not claimed:
+            return {"error": "This withdrawal was updated by another Admin. Refresh before taking action."}
 
         try:
             user = await user_repository.get_by_id(str(withdrawal.get("userId")))
@@ -2205,91 +2216,126 @@ class PaymentService:
                 raise ValueError("Farmer account not found")
             contact_id = await PaymentService._get_or_create_razorpay_contact(user)
             fund_account_id = await PaymentService._get_or_create_razorpay_fund_account(
-                str(withdrawal.get("userId")), contact_id, bank_account
+                str(withdrawal.get("userId")), contact_id, withdrawal.get("bankAccount") or {}
             )
-            _account_type, _fund_details, mode = await PaymentService._build_fund_account_payload(bank_account)
+            _account_type, _fund_details, mode = await PaymentService._build_fund_account_payload(
+                withdrawal.get("bankAccount") or {}
+            )
             payout = await PaymentService._create_razorpay_payout(
                 withdrawal_id, str(withdrawal.get("userId")), amount,
                 contact_id, fund_account_id, mode,
             )
             provider_status = str(payout.get("status") or "queued").lower()
+            payout_id = payout.get("id")
+            if not payout_id:
+                raise RuntimeError("Provider response did not include a payout ID; reconcile with RazorpayX before retrying")
             final_status = "completed" if provider_status == "processed" else "processing"
             await withdrawal_repository.update_status(withdrawal_id, final_status, {
-                "razorpayPayoutId": payout.get("id"),
+                "razorpayPayoutId": payout_id,
                 "razorpayContactId": contact_id,
                 "razorpayFundAccountId": fund_account_id,
                 "razorpayStatus": provider_status,
                 "processedAt": datetime.utcnow() if final_status == "completed" else None,
-            })
+            }, expected_status="payout_initiating")
             return {
-                "success": True,
-                "withdrawalId": withdrawal_id,
-                "amount": amount,
-                "status": final_status,
-                "razorpayPayoutId": payout.get("id"),
-                "message": "Payout submitted to RazorpayX; final status depends on provider confirmation.",
+                "success": True, "withdrawalId": withdrawal_id, "amount": amount,
+                "status": final_status, "razorpayPayoutId": payout_id,
+                "message": "Payout submitted to RazorpayX; wait for the signed provider webhook for final confirmation.",
             }
         except Exception as exc:
-            logger.exception("Admin-approved payout failed for withdrawal %s", withdrawal_id)
-            await withdrawal_repository.update_status(withdrawal_id, "approved", {
+            logger.exception("Payout initiation outcome requires reconciliation for withdrawal %s", withdrawal_id)
+            await withdrawal_repository.update_status(withdrawal_id, "payout_unknown", {
                 "payoutError": str(exc)[:500],
-            })
-            return {"error": f"Payout could not be initiated: {str(exc)[:300]}"}
+                "payoutReconciliationRequiredAt": datetime.utcnow(),
+            }, expected_status="payout_initiating")
+            return {
+                "error": "Payout submission outcome is uncertain. Do not retry or make a second transfer; reconcile this withdrawal against RazorpayX before changing its status."
+            }
 
     @staticmethod
     async def reject_withdrawal(withdrawal_id: str, admin_id: str, reason: str) -> Dict[str, Any]:
-        """Reject a pending request and restore the reserved wallet funds once."""
+        """Reject and restore a reserved amount with an idempotent wallet credit."""
         withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
         if not withdrawal:
             return {"error": "Withdrawal request not found"}
-        if withdrawal.get("status") != "pending_admin_review":
-            return {"error": "Only requests awaiting Admin review can be rejected"}
+        if withdrawal.get("status") not in ("pending_admin_review", "rejection_processing"):
+            return {"error": "Only a pending review or interrupted rejection can be processed"}
+
         wallet_id = str(withdrawal.get("walletId"))
         amount = round(float(withdrawal.get("amount") or 0), 2)
-        if not await wallet_repository.update_balance(wallet_id, amount, "credit"):
-            return {"error": "Could not restore reserved wallet funds"}
+        if amount <= 0:
+            return {"error": "Withdrawal amount is invalid"}
+
+        if withdrawal.get("status") == "pending_admin_review":
+            claimed = await withdrawal_repository.update_status(
+                withdrawal_id, "rejection_processing",
+                {"rejectionStartedAt": datetime.utcnow(), "rejectedBy": ObjectId(admin_id), "rejectionReason": reason},
+                expected_status="pending_admin_review",
+            )
+            if not claimed:
+                return {"error": "This withdrawal was updated by another Admin. Refresh before taking action."}
+
+        wallet = await wallet_repository.get_by_id(wallet_id)
+        if not wallet:
+            return {"error": "Wallet not found; rejection remains pending reconciliation"}
+
+        restored = await wallet_repository.credit_withdrawal_reversal_once(
+            wallet_id, amount, withdrawal_id
+        )
+        if not restored:
+            return {"error": "Wallet funds could not be restored; rejection remains pending reconciliation"}
+
         wallet_now = await wallet_repository.get_by_id(wallet_id)
         await wallet_transaction_repository.create_transaction({
-            "walletId": withdrawal["walletId"],
-            "userId": withdrawal["userId"],
-            "amount": amount,
-            "type": "credit",
+            "walletId": withdrawal["walletId"], "userId": withdrawal["userId"],
+            "amount": amount, "type": "credit",
             "description": "Withdrawal rejected - funds returned to wallet",
-            "referenceId": ObjectId(withdrawal_id),
-            "referenceType": "withdrawal",
+            "referenceId": ObjectId(withdrawal_id), "referenceType": "withdrawal",
             "balanceAfter": float(wallet_now.get("balance", 0)) if wallet_now else 0,
         })
         from app.services.ledger_service import ledger_service
         await ledger_service.record(
-            amount=amount,
-            direction="credit",
-            entry_type="withdrawal_reversal",
+            amount=amount, direction="credit", entry_type="withdrawal_reversal",
             user_id=str(withdrawal.get("userId")),
-            reference=withdrawal_id,
+            reference=f"withdrawal_reversal:{withdrawal_id}",
             metadata={"reason": reason, "adminId": admin_id},
         )
-        await withdrawal_repository.update_status(withdrawal_id, "rejected", {
-            "rejectedAt": datetime.utcnow(),
-            "rejectedBy": ObjectId(admin_id),
-            "rejectionReason": reason,
-            "fundsRestoredAt": datetime.utcnow(),
-        })
+        completed = await withdrawal_repository.update_status(
+            withdrawal_id, "rejected",
+            {"rejectedAt": datetime.utcnow(), "fundsRestoredAt": datetime.utcnow()},
+            expected_status="rejection_processing",
+        )
+        if not completed:
+            latest = await withdrawal_repository.get_by_id(withdrawal_id)
+            if not latest or latest.get("status") != "rejected":
+                return {"error": "Funds were restored; final rejection status requires reconciliation"}
         return {"success": True, "withdrawalId": withdrawal_id, "status": "rejected"}
 
     @staticmethod
     async def mark_withdrawal_paid(withdrawal_id: str, admin_id: str, reference: str) -> Dict[str, Any]:
-        """Admin records an externally completed bank transfer with its UTR/reference."""
+        """Record a verified external transfer once; never initiate the transfer here."""
+        reference = (reference or "").strip()
+        if len(reference) < 3 or len(reference) > 120:
+            return {"error": "Enter a valid bank UTR/reference (3-120 characters)"}
         withdrawal = await withdrawal_repository.get_by_id(withdrawal_id)
         if not withdrawal:
             return {"error": "Withdrawal request not found"}
         if withdrawal.get("status") != "approved":
             return {"error": "Only an approved withdrawal can be marked paid"}
-        await withdrawal_repository.update_status(withdrawal_id, "completed", {
-            "manualBankReference": reference.strip(),
-            "paidAt": datetime.utcnow(),
-            "paidBy": ObjectId(admin_id),
-            "payoutMethod": "manual_bank_transfer",
-        })
+        updated = await withdrawal_repository.update_status(
+            withdrawal_id, "completed",
+            {
+                "manualBankReference": reference,
+                "manualBankReferenceNormalized": reference.casefold(),
+                "paidAt": datetime.utcnow(),
+                "paidBy": ObjectId(admin_id),
+                "payoutMethod": "manual_bank_transfer",
+                "paymentConfirmationAttested": True,
+            },
+            expected_status="approved",
+        )
+        if not updated:
+            return {"error": "This withdrawal was updated by another Admin. Refresh and verify its current status."}
         return {"success": True, "withdrawalId": withdrawal_id, "status": "completed"}
 
     @staticmethod
