@@ -59,6 +59,8 @@ export default function LocalHubManagementPage() {
   const [receiptNotes, setReceiptNotes] = useState("");
   const [incomingSearch, setIncomingSearch] = useState("");
   const [incomingTab, setIncomingTab] = useState("pending");
+  const [incomingDate, setIncomingDate] = useState("");
+  const [selectedIncomingTransferId, setSelectedIncomingTransferId] = useState<string | null>(null);
   const [settlementDate, setSettlementDate] = useState(new Date().toISOString().slice(0, 10));
   const [dailyTargetDraft, setDailyTargetDraft] = useState("10");
   const [settlementPaymentMethod, setSettlementPaymentMethod] = useState<Record<string, string>>({});
@@ -301,12 +303,13 @@ export default function LocalHubManagementPage() {
 
       {!result.mustChangePassword && isIncomingView && <section className="space-y-4">
         {(() => {
-          const rows = orders.filter((order: any) => Boolean(order.transferId));
+          const allRows = orders.filter((order: any) => Boolean(order.transferId));
+          const rows = incomingDate ? allRows.filter((order: any) => String(order.dispatchedAt || order.transferDate || order.createdAt || order.updatedAt || "").slice(0, 10) === incomingDate) : allRows;
           const received = rows.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && order.receiptStatus === "approved");
           const discrepancies = rows.filter((order: any) => order.receiptStatus === "review_required" || order.status === "receipt_review_required");
           const pending = rows.filter((order: any) => !received.includes(order) && !discrepancies.includes(order));
           const filtered = (incomingTab === "pending" ? pending : incomingTab === "received" ? received : incomingTab === "discrepancies" ? discrepancies : rows).filter((order: any) => [order.transferId, order.orderNumber, order.sourceWarehouseName, order.productSummary].join(" ").toLowerCase().includes(incomingSearch.toLowerCase()));
-          const selected = filtered[0] || null;
+          const selected = filtered.find((order: any) => String(order.transferId) === String(selectedIncomingTransferId)) || filtered[0] || null;
           const countOrders = (order: any) => Number(order.packedOrderCount || order.orderCount || 1);
           const weight = (order: any) => Number(order.totalWeight || order.quantity || (order.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || item.packedQuantity || 0), 0));
           return <>
@@ -319,7 +322,7 @@ export default function LocalHubManagementPage() {
                 ["Discrepancy", discrepancies.length, XCircle, "bg-rose-50 text-rose-700"],
               ].map(([label, value, Icon, tone]: any) => <Card key={label}><CardContent className="flex items-center gap-3 p-4"><div className={"rounded-xl p-3 " + tone}><Icon className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{value}</p></div></CardContent></Card>)}
             </div>
-            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_440px] 2xl:grid-cols-[minmax(0,1fr)_480px]">
               <Card className="min-w-0 overflow-hidden">
                 <CardContent className="space-y-3 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -331,8 +334,8 @@ export default function LocalHubManagementPage() {
                     </div>
                     <Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button>
                   </div>
-                  <Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/>
-                  {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} className={"border-t " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
+                  <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px]"><Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/><div className="flex items-center gap-2"><label htmlFor="incoming-transfer-date" className="shrink-0 text-xs font-medium text-muted-foreground">Transfer date</label><Input id="incoming-transfer-date" type="date" value={incomingDate} onChange={(event) => { setIncomingDate(event.target.value); setSelectedIncomingTransferId(null); }} className="min-w-0"/>{incomingDate && <Button size="sm" variant="ghost" onClick={() => { setIncomingDate(""); setSelectedIncomingTransferId(null); }}>All</Button>}</div></div>
+                  {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
                 </CardContent>
               </Card>
               <Card className="overflow-hidden">
