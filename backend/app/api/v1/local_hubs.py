@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Optional, List
 import secrets
 import os
@@ -1121,7 +1122,7 @@ async def assign_hub_delivery_partner(
     # Reassignments retain the original check-in timestamp for this partner only;
     # the new partner receives their own attendance record.
     attendance = MongoDB.get_collection("local_hub_daily_attendance")
-    work_date = now.strftime("%Y-%m-%d")
+    work_date = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     await attendance.update_one(
         {"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date},
         {"$set": {"attendanceStatus": "full_day", "source": "confirmed_delivery_assignment", "lastAssignedAt": now, "updatedAt": now},
@@ -1143,7 +1144,7 @@ class HubDailyTargetRequest(BaseModel):
 @router.get("/hub/me/daily-settlements")
 async def get_hub_daily_settlements(date: str = Query(default=None, regex=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
-    work_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     try:
         datetime.strptime(work_date, "%Y-%m-%d")
     except ValueError:
