@@ -99,6 +99,8 @@ export default function LocalHubManagementPage() {
     retry: 1,
   });
   const dailySettlementsQuery = useQuery({ queryKey: ["hubDailySettlements", settlementDate], queryFn: async () => unwrap(await api.get("/hub/me/daily-settlements", { params: { date: settlementDate } })), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), refetchInterval: 15000, retry: 1 });
+  const [settlementHistoryOpen, setSettlementHistoryOpen] = useState(false);
+  const settlementHistoryQuery = useQuery({ queryKey: ["hubDailySettlementHistory"], queryFn: async () => unwrap(await api.get("/hub/me/daily-settlements/history", { params: { limit: 200 } })), enabled: Boolean(session?.user && isHubManager && isDailySettlementView && settlementHistoryOpen), staleTime: 15000, retry: 1 });
   const payDailySettlement = useMutation({ mutationFn: ({ partnerId, method, reference }: { partnerId: string; method: string; reference: string }) => api.post(`/hub/me/daily-settlements/${partnerId}/pay`, { paymentMethod: method, reference: reference || undefined }, { params: { date: settlementDate } }), onSuccess: () => { toast.success("₹1,000 daily partner payment recorded"); qc.invalidateQueries({ queryKey: ["hubDailySettlements"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not record daily payment") });
   const hubReportsQuery = useQuery({
     queryKey: ["hubOperationalReports"],
@@ -269,11 +271,11 @@ export default function LocalHubManagementPage() {
                 {label:"Pending Payment",value:`₹${totalPayable.toLocaleString("en-IN")}`,icon:Clock3,tone:"bg-rose-50 text-rose-700"},
               ].map((item:any) => { const Icon=item.icon; return <Card key={item.label}><CardContent className="flex items-center gap-3 p-3"><span className={`rounded-xl p-2.5 ${item.tone}`}><Icon className="h-5 w-5"/></span><div className="min-w-0"><p className="text-xs text-muted-foreground">{item.label}</p><p className="text-xl font-bold tabular-nums">{item.value}</p></div></CardContent></Card>; })}
             </div>
-            <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_390px]">
+            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(430px,0.48fr)] 2xl:grid-cols-[minmax(0,1fr)_520px]">
               <Card className="min-w-0 overflow-hidden">
                 <CardHeader className="space-y-3 border-b pb-3">
                   <div className="flex flex-wrap gap-2">
-                    {([{id:"pending",label:`Pending Settlement (${payable.length})`},{id:"paid",label:`Paid Settlements (${paid.length})`},{id:"all",label:"All Settlements"}] as const).map(tab => <Button key={tab.id} size="sm" variant={settlementTab===tab.id?"default":"outline"} className={settlementTab===tab.id?"bg-emerald-700 hover:bg-emerald-800":""} onClick={()=>setSettlementTab(tab.id)}>{tab.label}</Button>)}
+                    {([{id:"pending",label:`Pending Settlement (${payable.length})`},{id:"paid",label:`Paid Settlements (${paid.length})`},{id:"all",label:"All Settlements"},{id:"history",label:"Settlement History"}] as const).map(tab => <Button key={tab.id} size="sm" variant={settlementTab===tab.id?"default":"outline"} className={settlementTab===tab.id?"bg-emerald-700 hover:bg-emerald-800":""} onClick={()=>{setSettlementTab(tab.id);if(tab.id==="history")setSettlementHistoryOpen(true);}}>{tab.label}</Button>)}
                   </div>
                   <div className="grid gap-2 md:grid-cols-[minmax(220px,1fr)_170px_190px_auto]">
                     <Input value={settlementSearch} onChange={e=>setSettlementSearch(e.target.value)} placeholder="Search partner name, ID or phone…" className="min-w-[220px] flex-1"/>
@@ -281,7 +283,7 @@ export default function LocalHubManagementPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="p-0">
-                  <div className="overflow-x-auto">
+                  {settlementTab === "history" ? <div className="overflow-x-auto">{settlementHistoryQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading settlement history…</p> : settlementHistoryQuery.isError ? <p className="p-8 text-center text-sm text-rose-700">Could not load settlement history.</p> : <table className="w-full min-w-[820px] text-sm"><thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Paid Date</th><th className="p-3">Partner ID</th><th className="p-3">Delivery Partner</th><th className="p-3">Work Date</th><th className="p-3 text-right">Amount</th><th className="p-3">Method</th><th className="p-3">Reference</th></tr></thead><tbody>{(settlementHistoryQuery.data?.history || []).map((row:any)=><tr key={row.settlementId} className="border-t"><td className="p-3 whitespace-nowrap">{row.paidAt?new Date(row.paidAt).toLocaleString("en-IN"):"—"}</td><td className="p-3 font-semibold text-emerald-700">{row.partnerCode || row.deliveryPartnerId}</td><td className="p-3">{row.partnerName}</td><td className="p-3">{row.workDate || "—"}</td><td className="p-3 text-right font-bold">₹{Number(row.amount || 0).toLocaleString("en-IN")}</td><td className="p-3">{readableStatus(row.paymentMethod || "—")}</td><td className="p-3">{row.reference || "—"}</td></tr>)}</tbody></table>}{!settlementHistoryQuery.isLoading && !settlementHistoryQuery.isError && !(settlementHistoryQuery.data?.history || []).length && <p className="p-8 text-center text-sm text-muted-foreground">No recorded daily settlements yet.</p>}</div> : <div className="overflow-x-auto">
                     <table className="w-full min-w-[850px] text-sm">
                       <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Partner ID</th><th className="p-3">Delivery Partner</th><th className="p-3 text-right">Assigned</th><th className="p-3 text-right">Delivered</th><th className="p-3">Attendance</th><th className="p-3 text-right">Payable</th><th className="p-3">Status</th></tr></thead>
                       <tbody>{filtered.map((partner:any) => <tr key={partner.deliveryPartnerId} onClick={()=>setSelectedSettlementPartnerId(partner.deliveryPartnerId)} className={`cursor-pointer border-t transition-colors hover:bg-emerald-50/60 ${selected?.deliveryPartnerId===partner.deliveryPartnerId?"bg-emerald-50":""}`}>
@@ -295,17 +297,17 @@ export default function LocalHubManagementPage() {
                         <td className="p-3">{partner.paymentStatus==="paid"?<Badge variant="success">Paid</Badge>:partner.assignedToday?<Badge variant="warning">Pending</Badge>:<Badge variant="secondary">Not Eligible</Badge>}</td>
                       </tr>)}</tbody>
                     </table>
-                  </div>
-                  {filtered.length===0 && <p className="p-10 text-center text-sm text-muted-foreground">No partners match this settlement filter.</p>}
+                  </div>}
+                  {settlementTab !== "history" && filtered.length===0 && <p className="p-10 text-center text-sm text-muted-foreground">No partners match this settlement filter.</p>}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t p-3 text-xs text-muted-foreground"><span>{filtered.length} partner record(s) · Daily rate ₹1,000</span><span>Assigned order count is for reporting only; it does not change daily pay.</span></div>
                 </CardContent>
               </Card>
-              <Card className="overflow-hidden border-emerald-200 shadow-sm">
+              <Card className="min-h-[720px] overflow-hidden border-emerald-200 shadow-sm xl:sticky xl:top-20">
                 <CardHeader className="border-b bg-emerald-50/70 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Wallet className="h-5 w-5 text-emerald-700"/>Settlement Operation</CardTitle><CardDescription>Review the selected partner and record their daily payment.</CardDescription></CardHeader>
-                <CardContent className="space-y-4 p-4">
+                <CardContent className="space-y-5 p-5">
                   {!selected ? <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">Select a partner from the settlement table to view payment details.</div> : <>
                     <div className="flex items-center justify-between gap-2"><div><p className="font-bold">{selected.name}</p><p className="text-xs text-muted-foreground">{selected.partnerCode || selected.deliveryPartnerId}</p></div>{selected.paymentStatus==="paid"?<Badge variant="success">Paid</Badge>:selected.assignedToday?<Badge variant="warning">Pending Payment</Badge>:<Badge variant="secondary">Not Eligible</Badge>}</div>
-                    <div className="space-y-2 rounded-lg bg-muted/40 p-3 text-sm">
+                    <div className="space-y-3 rounded-lg bg-muted/40 p-4 text-sm">
                       <div className="flex justify-between gap-3"><span className="text-muted-foreground">Working Date</span><strong>{new Date(settlementDate+"T00:00:00").toLocaleDateString("en-IN")}</strong></div>
                       <div className="flex justify-between gap-3"><span className="text-muted-foreground">Assigned Orders</span><strong>{selected.assignedOrderCount ?? 0}</strong></div>
                       <div className="flex justify-between gap-3"><span className="text-muted-foreground">Delivered Orders</span><strong>{selected.deliveredCount ?? 0}</strong></div>
@@ -316,7 +318,7 @@ export default function LocalHubManagementPage() {
                       <div className="space-y-1.5"><label className="text-sm font-medium">Payment Method <span className="text-rose-600">*</span></label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={settlementPaymentMethod[selected.deliveryPartnerId] || "upi"} onChange={event=>setSettlementPaymentMethod(current=>({...current,[selected.deliveryPartnerId]:event.target.value}))}><option value="upi">UPI</option><option value="cash">Cash</option><option value="bank_transfer">Bank Transfer</option></select></div>
                       <div className="space-y-1.5"><label className="text-sm font-medium">Transaction Reference {((settlementPaymentMethod[selected.deliveryPartnerId] || "upi")!=="cash")&&<span className="text-rose-600">*</span>}</label><Input value={settlementReferences[selected.deliveryPartnerId] || ""} onChange={event=>setSettlementReferences(current=>({...current,[selected.deliveryPartnerId]:event.target.value}))} placeholder="Enter UPI / bank transaction reference"/></div>
                       <div className="space-y-1.5"><label className="text-sm font-medium">Remarks (Optional)</label><textarea className="min-h-[76px] w-full rounded-md border bg-background px-3 py-2 text-sm" placeholder="Add payment notes…" value={settlementRemarks[selected.deliveryPartnerId] || ""} onChange={event=>setSettlementRemarks(current=>({...current,[selected.deliveryPartnerId]:event.target.value}))}/></div>
-                      <Button className="w-full bg-emerald-700 hover:bg-emerald-800" disabled={selected.eligibleAmount!==1000 || payDailySettlement.isPending || ((settlementPaymentMethod[selected.deliveryPartnerId] || "upi")!=="cash" && (settlementReferences[selected.deliveryPartnerId] || "").trim().length<3)} onClick={()=>payDailySettlement.mutate({partnerId:selected.deliveryPartnerId,method:settlementPaymentMethod[selected.deliveryPartnerId] || "upi",reference:settlementReferences[selected.deliveryPartnerId] || ""})}><CheckCircle2 className="mr-2 h-4 w-4"/>{payDailySettlement.isPending?"Recording…":"Settle Payment (₹1,000)"}</Button>
+                      <Button className="h-12 w-full bg-emerald-700 text-base hover:bg-emerald-800" disabled={selected.eligibleAmount!==1000 || payDailySettlement.isPending || ((settlementPaymentMethod[selected.deliveryPartnerId] || "upi")!=="cash" && (settlementReferences[selected.deliveryPartnerId] || "").trim().length<3)} onClick={()=>payDailySettlement.mutate({partnerId:selected.deliveryPartnerId,method:settlementPaymentMethod[selected.deliveryPartnerId] || "upi",reference:settlementReferences[selected.deliveryPartnerId] || ""})}><CheckCircle2 className="mr-2 h-4 w-4"/>{payDailySettlement.isPending?"Recording…":"Settle Payment (₹1,000)"}</Button>
                     </>}
                   </>}
                 </CardContent>
