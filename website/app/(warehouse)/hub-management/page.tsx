@@ -286,10 +286,14 @@ export default function LocalHubManagementPage() {
                   <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Available Local Hub allocation</p><p className="mt-1 text-xl font-semibold">₹{Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}</p></div>
                   <div className="rounded-lg border border-violet-300 bg-violet-50 p-3 dark:bg-violet-950/20"><p className="text-xs text-muted-foreground">Funding required for unallocated settlements</p><p className="mt-1 text-2xl font-bold text-violet-800 dark:text-violet-300">₹{fundingRequestAmount.toLocaleString("en-IN")}</p><p className="text-xs text-muted-foreground">{fundingPartners.length} partner(s) × ₹1,000 fixed daily rate</p></div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto] sm:items-end">
-                  <label className="flex min-w-0 flex-col gap-1 text-sm font-medium"><span>Funding request amount (₹)</span><Input className="w-full" value={String(fundingRequestAmount)} readOnly/><span className="min-h-4 text-xs font-normal text-muted-foreground">Automatically calculated from eligible unpaid partners without an allocation.</span></label>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto] sm:items-start">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label className="text-sm font-medium" htmlFor="hub-funding-request-amount">Funding request amount (₹)</label>
+                    <Input id="hub-funding-request-amount" className="w-full" value={String(fundingRequestAmount)} readOnly/>
+                    <p className="min-h-4 text-xs font-normal text-muted-foreground">Automatically calculated from eligible unpaid partners without an allocation.</p>
+                  </div>
                   <label className="flex min-w-0 flex-col gap-1 text-sm font-medium"><span>Request notes (optional)</span><Input className="w-full" value={fundRequestDescription} onChange={event=>setFundRequestDescription(event.target.value)} placeholder="Settlement date or supporting note"/></label>
-                  <Button className="w-full sm:w-auto" disabled={!fundingPartners.length || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:fundingPartners.map((partner:any)=>partner.deliveryPartnerId),notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Sending request…":"Request ₹"+fundingRequestAmount.toLocaleString("en-IN")+" from Warehouse"}</Button>
+                  <Button className="w-full self-end sm:w-auto" disabled={!fundingPartners.length || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:fundingPartners.map((partner:any)=>partner.deliveryPartnerId),notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Sending request…":"Request ₹"+fundingRequestAmount.toLocaleString("en-IN")+" from Warehouse"}</Button>
                 </div>
                 {fundingPartners.length===0 && <p className="text-sm text-emerald-700">All eligible partner settlements for this date are already allocated, or no partner payment is currently due.</p>}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
