@@ -63,7 +63,7 @@ export default function LocalHubManagementPage() {
     setReceiptItems((order.items || []).map((item: any) => ({
       itemId: item.itemId,
       productId: item.productId,
-      receivedQuantity: String(item.expectedQuantity ?? 0),
+      receivedQuantity: "",
       damagedQuantity: "0",
       rejectedQuantity: "0",
       notes: "",
@@ -350,12 +350,12 @@ export default function LocalHubManagementPage() {
               <div className="space-y-1"><label className="text-sm font-medium">Receipt / discrepancy notes</label><Input value={receiptNotes} onChange={(event) => setReceiptNotes(event.target.value)} placeholder="Record shortages, damage, packaging or quality notes"/></div>
               <label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm">
                 <input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={receiptQualityApproved} onChange={(event) => setReceiptQualityApproved(event.target.checked)}/>
-                <span><strong>Quality inspection passed</strong><span className="mt-0.5 block text-xs text-muted-foreground">I physically inspected the shipment and approve its condition for final delivery.</span></span>
+                <span><strong>Quality inspection passed</strong><span className="mt-0.5 block text-xs text-muted-foreground">Tick only when every item passes inspection. Leave unchecked to record discrepancies and keep the shipment blocked for review.</span></span>
               </label>
               <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="outline" onClick={() => setSelectedReceipt(null)}>Cancel</Button>
-                <Button disabled={receive.isPending || !receiptItems.length || !receiptQualityApproved || receiptItems.some((item) => [item.receivedQuantity, item.damagedQuantity, item.rejectedQuantity].some((value) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0))} onClick={() => receive.mutate()}>
-                  {receive.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Saving verification…</> : <><ClipboardCheck className="mr-2 h-4 w-4"/>Submit receipt verification</>}
+                <Button disabled={receive.isPending || !receiptItems.length || receiptItems.some((item) => [item.receivedQuantity, item.damagedQuantity, item.rejectedQuantity].some((value) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0))} onClick={() => receive.mutate()}>
+                  {receive.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Saving receipt…</> : <><ClipboardCheck className="mr-2 h-4 w-4"/>Save receipt and quality result</>}
                 </Button>
               </div>
             </CardContent>
