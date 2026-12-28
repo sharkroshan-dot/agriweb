@@ -202,6 +202,32 @@ class ProductService:
             product_id, farmer_id, data.quantity, data.unit
         )
 
+        # Create the product's dedicated discussion thread. Messaging failure
+        # must never roll back an otherwise successful product listing.
+        try:
+            from app.repositories.chat_repository import chat_repository
+            from app.repositories.user_repository import user_repository
+            farmer = await user_repository.get_by_id(str(farmer_id))
+            farmer_name = (
+                f"{(farmer or {}).get('firstName', '')} {(farmer or {}).get('lastName', '')}".strip()
+                or "Farmer"
+            )
+            now = datetime.utcnow()
+            await chat_repository.upsert_conversation({
+                "id": f"product-chat-{product_id}",
+                "conversation_type": "product",
+                "participants": [{"id": str(farmer_id), "name": farmer_name, "role": "farmer"}],
+                "subject": data.name,
+                "product_id": str(product_id),
+                "status": "active",
+                "last_message": None,
+                "unread_count": 0,
+                "created_at": now,
+                "updated_at": now,
+            })
+        except Exception as e:
+            logger.warning(f"Product {product_id} created but its chat could not be initialized: {e}")
+
         # Create initial price history
         await price_history_repository.create_price_history({
             "productId": ObjectId(product_id),
