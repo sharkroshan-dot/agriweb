@@ -1169,7 +1169,7 @@ async def get_hub_daily_settlements(date: str = Query(default=None, pattern=r"^\
         })
         settlement = await settlement_collection.find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
         assigned_today = bool(attendance and attendance.get("source") == "confirmed_delivery_assignment")
-        eligible = assigned_today and completed >= target
+        eligible = assigned_today
         rows.append({
             **member,
             "attendanceStatus": "full_day" if assigned_today else "not_assigned",
@@ -1182,6 +1182,30 @@ async def get_hub_daily_settlements(date: str = Query(default=None, pattern=r"^\
         })
     return {"success": True, "data": {"date": work_date, "dailyDeliveryTarget": target, "dailyRate": 1000, "partners": rows}}
 
+
+@router.get("/delivery/me/daily-earnings")
+async def get_delivery_daily_earnings(date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can view daily earnings")
+    profile = await delivery_repository.get_by_user_id(str(current_user["_id"]))
+    if not profile:
+        raise HTTPException(status_code=404, detail="Delivery partner profile not found")
+    partner_id = str(profile["_id"])
+    work_date = date or datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+    jobs = MongoDB.get_collection("delivery_jobs")
+    assignments = await jobs.find({"assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]}, "assignmentWorkDate": work_date, "assignmentConfirmedAt": {"$ne": None}, "deletedAt": None}).to_list(length=1000)
+    memberships = MongoDB.get_collection("facility_delivery_partners")
+    settlements = MongoDB.get_collection("local_hub_daily_settlements")
+    output = []
+    for membership in await memberships.find({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "facilityType": "local_hub", "deletedAt": None}).to_list(length=100):
+        hub_id = membership.get("facilityId")
+        hub = await MongoDB.get_collection("warehouses").find_one({"_id": hub_id}) if isinstance(hub_id, ObjectId) else None
+        hub_jobs = [job for job in assignments if str(job.get("localHubId") or "") == str(hub_id)]
+        if not hub_jobs:
+            continue
+        settlement = await settlements.find_one({"hubId": hub_id, "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
+        output.append({"facilityName": (hub or {}).get("name") or "Local Hub", "assignedOrders": len(hub_jobs), "deliveredOrders": sum(1 for job in hub_jobs if str(job.get("status") or "").lower() in ("delivered", "completed")), "amount": 1000, "status": "paid" if settlement and settlement.get("status") == "paid" else "pending", "paymentMethod": (settlement or {}).get("paymentMethod"), "reference": (settlement or {}).get("reference"), "paidAt": (settlement or {}).get("paidAt").isoformat() if isinstance((settlement or {}).get("paidAt"), datetime) else (settlement or {}).get("paidAt")})
+    return {"success": True, "data": {"date": work_date, "dailyRate": 1000, "assigned": bool(assignments), "assignedOrders": len(assignments), "deliveredOrders": sum(1 for job in assignments if str(job.get("status") or "").lower() in ("delivered", "completed")), "earnedAmount": 1000 if assignments else 0, "paymentStatus": "paid" if output and all(row["status"] == "paid" for row in output) else ("pending" if assignments else "not_assigned"), "settlements": output}}
 
 @router.patch("/hub/me/daily-delivery-target")
 async def update_hub_daily_target(payload: HubDailyTargetRequest, current_user: dict = Depends(get_current_user)):
@@ -1215,7 +1239,7 @@ async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequ
     if not partner or partner["paymentStatus"] == "paid":
         raise HTTPException(status_code=409, detail="Daily settlement is already paid or the partner is not eligible")
     if partner["eligibleAmount"] != 1000:
-        raise HTTPException(status_code=409, detail="₹1,000 is payable only after a confirmed assignment and the daily delivery target are both met")
+        raise HTTPException(status_code=409, detail="₹1,000 is payable only after a confirmed customer delivery assignment")
     now = datetime.utcnow()
     settlement_id = f"{hub_id}:{partner_id}:{work_date}"
     collection = MongoDB.get_collection("local_hub_daily_settlements")
