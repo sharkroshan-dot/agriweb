@@ -165,6 +165,8 @@ QUICK_ACTIONS = {
 
 
 def _conv_type(conv_id: str) -> str:
+    if conv_id.startswith("product-chat-"):
+        return "product"
     if conv_id.startswith("cooperative-chat-"):
         return "cooperative"
     if conv_id.startswith("delivery-chat-"):
@@ -223,6 +225,11 @@ class QuickActionSend(BaseModel):
     sender_id: str = "user-1"
     sender_name: str = "You"
     sender_role: str = "farmer"
+
+
+class ProductThreadCreate(BaseModel):
+    product_id: str
+    product_name: Optional[str] = None
 
 
 class CooperativeThreadCreate(BaseModel):
@@ -474,6 +481,21 @@ async def _allowed_user_ids(conversation_id: str) -> set:
         except Exception as e:
             logger.error(f"Order participant lookup failed for {conversation_id}: {e}")
 
+    elif conversation_id.startswith("product-chat-"):
+        try:
+            from app.repositories.base_repository import BaseRepository
+            from bson import ObjectId
+            product_id = conversation_id[len("product-chat-"):]
+            product_repo = BaseRepository("products")
+            try:
+                product = await product_repo.find_one({"_id": ObjectId(product_id), "deletedAt": None})
+            except Exception:
+                product = await product_repo.find_one({"id": product_id, "deletedAt": None})
+            if product and product.get("farmerId"):
+                allowed.add(str(product["farmerId"]))
+        except Exception as e:
+            logger.error(f"Product participant lookup failed for {conversation_id}: {e}")
+
     elif conversation_id.startswith("rfq-chat-"):
         try:
             from app.repositories.base_repository import BaseRepository
@@ -530,11 +552,27 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
     """
     linked_prefixes = (
         "delivery-chat-", "order-chat-", "rfq-chat-",
-        "cooperative-chat-", "support-",
+        "cooperative-chat-", "support-", "product-chat-",
     )
     if conversation_id.startswith(linked_prefixes):
         allowed = await _allowed_user_ids(conversation_id)
-        return bool(allowed) and str(user_id) in {str(value) for value in allowed}
+        if str(user_id) in {str(value) for value in allowed}:
+            return True
+        if conversation_id.startswith("product-chat-"):
+            try:
+                from app.repositories.user_repository import user_repository
+                user = await user_repository.get_by_id(str(user_id))
+                return str((user or {}).get("role") or "").lower() in {"admin", "super_admin", "operations", "support"}
+            except Exception:
+                return False
+        if conversation_id.startswith("support-"):
+            try:
+                from app.repositories.user_repository import user_repository
+                user = await user_repository.get_by_id(str(user_id))
+                return str((user or {}).get("role") or "").lower() in {"admin", "super_admin", "operations", "support"}
+            except Exception:
+                return False
+        return False
 
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
@@ -1419,6 +1457,48 @@ async def create_rfq_thread(
     }
     await chat_repository.upsert_conversation(conv)
     conv["participant"] = await _derive_participant(conv, body.farmer_id)
+    return {"status": "success", "data": conv}
+
+
+@router.post("/threads/product")
+async def create_product_thread(
+    body: ProductThreadCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Create or open a private product discussion for its owning farmer and authorized operations staff."""
+    from app.repositories.base_repository import BaseRepository
+    from bson import ObjectId
+    product_repo = BaseRepository("products")
+    try:
+        product = await product_repo.find_one({"_id": ObjectId(body.product_id), "deletedAt": None})
+    except Exception:
+        product = await product_repo.find_one({"id": body.product_id, "deletedAt": None})
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    farmer_id = str(product.get("farmerId") or "")
+    user_id = str(current_user["_id"])
+    role = str(current_user.get("role") or "").lower()
+    if user_id != farmer_id and role not in {"admin", "super_admin", "operations", "support"}:
+        raise HTTPException(status_code=403, detail="Only the product owner or authorized operations staff can access this product chat")
+    conv_id = f"product-chat-{body.product_id}"
+    now = datetime.utcnow()
+    existing = await chat_repository.get_conversation(conv_id)
+    if existing:
+        existing["subject"] = body.product_name or product.get("name") or "Product discussion"
+        existing["product_id"] = body.product_id
+        existing["conversation_type"] = "product"
+        await chat_repository.upsert_conversation(existing)
+        return {"status": "success", "data": existing}
+    farmer = await __import__("app.repositories.user_repository", fromlist=["user_repository"]).user_repository.get_by_id(farmer_id) if farmer_id else None
+    farmer_name = _display_name(farmer) if farmer else "Farmer"
+    conv = {
+        "id": conv_id, "conversation_type": "product",
+        "participants": [{"id": farmer_id, "name": farmer_name, "role": "farmer"}],
+        "subject": body.product_name or product.get("name") or "Product discussion",
+        "product_id": body.product_id, "status": "active",
+        "last_message": None, "unread_count": 0, "created_at": now, "updated_at": now,
+    }
+    await chat_repository.upsert_conversation(conv)
     return {"status": "success", "data": conv}
 
 
