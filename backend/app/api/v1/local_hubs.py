@@ -1233,6 +1233,36 @@ class HubDailyPaymentRequest(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=500)
 
 
+@router.get("/hub/me/daily-settlements/history")
+async def get_hub_daily_settlement_history(limit: int = Query(default=100, ge=1, le=500), current_user: dict = Depends(get_current_user)):
+    """Return paid daily customer-delivery settlements for the authenticated Local Hub only."""
+    hub_id = _hub_id(current_user)
+    rows = await MongoDB.get_collection("local_hub_daily_settlements").find({
+        "hubId": ObjectId(hub_id), "status": "paid"
+    }).sort([("paidAt", -1), ("workDate", -1)]).to_list(length=limit)
+    members = await _facility_delivery_partner_rows(hub_id, "local_hub", "approved")
+    member_by_id = {str(row.get("deliveryPartnerId")): row for row in members}
+    history = []
+    for row in rows:
+        partner_id = str(row.get("deliveryPartnerId") or "")
+        member = member_by_id.get(partner_id, {})
+        paid_at = row.get("paidAt")
+        history.append({
+            "settlementId": str(row.get("_id") or ""),
+            "deliveryPartnerId": partner_id,
+            "partnerCode": member.get("partnerCode") or member.get("partnerId") or "",
+            "partnerName": member.get("name") or member.get("fullName") or "Delivery Partner",
+            "phone": member.get("phone") or "",
+            "workDate": row.get("workDate"),
+            "amount": float(row.get("amount") or 0),
+            "paymentMethod": row.get("paymentMethod") or "",
+            "reference": row.get("reference") or "",
+            "notes": row.get("notes") or "",
+            "paidAt": paid_at.isoformat() if isinstance(paid_at, datetime) else paid_at,
+        })
+    return {"success": True, "data": {"history": history, "count": len(history)}}
+
+
 @router.post("/hub/me/daily-settlements/{partner_id}/pay")
 async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"), current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
