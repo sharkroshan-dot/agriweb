@@ -319,7 +319,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "userId": prior.get("_id"), "deletedAt": None,
             "status": "approved",
         })
-        if prior.get("deletedAt") is not None and prior_role == "delivery" and prior_facility in ("", facility_id) and not prior_membership:
+        if prior.get("deletedAt") is not None and prior_role == "delivery" and prior_facility in ("", facility_id) and str(prior.get("email") or "").strip().lower() == email and normalize_phone_number(str(prior.get("phone") or "")) == phone and not prior_membership:
             # A previous failed registration may have soft-deleted the user
             # before facility metadata was written. The email AND phone both
             # match this submitted payload, and no active membership exists.
