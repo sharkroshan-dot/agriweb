@@ -1117,7 +1117,114 @@ async def assign_hub_delivery_partner(
     await order_repository.update_order_field(order_id, "assignedFacilityType", "local_hub")
     await order_repository.update_order_field(order_id, "assignedFacilityName", (await _facility_record(hub_id, "local_hub") or {}).get("name") or "Local Hub")
     await order_repository.update_order_field(order_id, "deliveryPartnerId", ObjectId(partner_id))
-    return {"success": True, "data": {"orderId": order_id, "deliveryPartnerId": partner_id, "deliveryPartnerJobId": str(job["_id"]), "status": "assigned"}, "message": "Order assigned to an approved Local Hub delivery partner"}
+    # A confirmed, facility-directed assignment is the attendance check-in event.
+    # Reassignments retain the original check-in timestamp for this partner only;
+    # the new partner receives their own attendance record.
+    attendance = MongoDB.get_collection("local_hub_daily_attendance")
+    work_date = now.strftime("%Y-%m-%d")
+    await attendance.update_one(
+        {"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date},
+        {"$set": {"attendanceStatus": "full_day", "source": "confirmed_delivery_assignment", "lastAssignedAt": now, "updatedAt": now},
+         "$setOnInsert": {"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date, "createdAt": now}},
+        upsert=True,
+    )
+    await MongoDB.get_collection("delivery_jobs").update_one(
+        {"_id": job["_id"]},
+        {"$set": {"assignmentConfirmedAt": now, "assignmentWorkDate": work_date}},
+    )
+    return {"success": True, "data": {"orderId": order_id, "deliveryPartnerId": partner_id, "deliveryPartnerJobId": str(job["_id"]), "status": "assigned", "attendanceStatus": "full_day", "workDate": work_date}, "message": "Order assigned to an approved Local Hub delivery partner. Full-day attendance recorded."}
+
+
+
+class HubDailyTargetRequest(BaseModel):
+    dailyDeliveryTarget: int = Field(..., ge=1, le=100)
+
+
+@router.get("/hub/me/daily-settlements")
+async def get_hub_daily_settlements(date: str = Query(default=None, regex=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    work_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(work_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Date must use YYYY-MM-DD format")
+    hub = await _facility_record(hub_id, "local_hub")
+    target = int((hub or {}).get("dailyDeliveryTarget") or 10)
+    members = await _facility_delivery_partner_rows(hub_id, "local_hub", "approved")
+    attendance_collection = MongoDB.get_collection("local_hub_daily_attendance")
+    settlement_collection = MongoDB.get_collection("local_hub_daily_settlements")
+    jobs_collection = MongoDB.get_collection("delivery_jobs")
+    rows = []
+    for member in members:
+        partner_id = member["deliveryPartnerId"]
+        attendance = await attendance_collection.find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
+        completed = await jobs_collection.count_documents({
+            "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+            "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
+            "status": {"$in": ["delivered", "completed"]},
+            "deletedAt": None,
+            "$or": [{"deliveredAt": {"$gte": datetime.strptime(work_date, "%Y-%m-%d"), "$lt": datetime.strptime(work_date, "%Y-%m-%d") + timedelta(days=1)}},
+                    {"completedAt": {"$gte": datetime.strptime(work_date, "%Y-%m-%d"), "$lt": datetime.strptime(work_date, "%Y-%m-%d") + timedelta(days=1)}}],
+        })
+        settlement = await settlement_collection.find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
+        assigned_today = bool(attendance and attendance.get("source") == "confirmed_delivery_assignment")
+        eligible = assigned_today and completed >= target
+        rows.append({
+            **member,
+            "attendanceStatus": "full_day" if assigned_today else "not_assigned",
+            "assignedToday": assigned_today,
+            "deliveredCount": completed,
+            "dailyDeliveryTarget": target,
+            "eligibleAmount": 1000 if eligible else 0,
+            "paymentStatus": "paid" if settlement and settlement.get("status") == "paid" else ("eligible" if eligible else "not_eligible"),
+            "settlement": {"id": str(settlement.get("_id")), "amount": settlement.get("amount"), "paidAt": settlement.get("paidAt").isoformat() if isinstance(settlement.get("paidAt"), datetime) else settlement.get("paidAt"), "paymentMethod": settlement.get("paymentMethod"), "reference": settlement.get("reference")} if settlement else None,
+        })
+    return {"success": True, "data": {"date": work_date, "dailyDeliveryTarget": target, "dailyRate": 1000, "partners": rows}}
+
+
+@router.patch("/hub/me/daily-delivery-target")
+async def update_hub_daily_target(payload: HubDailyTargetRequest, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    result = await MongoDB.get_collection("warehouses").update_one(
+        {"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None},
+        {"$set": {"dailyDeliveryTarget": payload.dailyDeliveryTarget, "updatedAt": datetime.utcnow()}},
+    )
+    if not result.matched_count:
+        raise HTTPException(status_code=404, detail="Local Hub not found")
+    return {"success": True, "data": {"dailyDeliveryTarget": payload.dailyDeliveryTarget}, "message": "Daily delivery target updated"}
+
+
+class HubDailyPaymentRequest(BaseModel):
+    paymentMethod: str = Field(..., regex=r"^(cash|bank_transfer|upi)$")
+    reference: Optional[str] = Field(default=None, max_length=120)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.post("/hub/me/daily-settlements/{partner_id}/pay")
+async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequest, date: str = Query(default=None, regex=r"^\\d{4}-\\d{2}-\\d{2}$"), current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    work_date = date or datetime.utcnow().strftime("%Y-%m-%d")
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner")
+    membership = await MongoDB.get_collection("facility_delivery_partners").find_one({"facilityId": ObjectId(hub_id), "facilityType": "local_hub", "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
+    if not membership:
+        raise HTTPException(status_code=403, detail="Partner is not an approved member of this Local Hub")
+    snapshot = await get_hub_daily_settlements(work_date, current_user)
+    partner = next((row for row in snapshot["data"]["partners"] if row["deliveryPartnerId"] == partner_id), None)
+    if not partner or partner["paymentStatus"] == "paid":
+        raise HTTPException(status_code=409, detail="Daily settlement is already paid or the partner is not eligible")
+    if partner["eligibleAmount"] != 1000:
+        raise HTTPException(status_code=409, detail="₹1,000 is payable only after a confirmed assignment and the daily delivery target are both met")
+    now = datetime.utcnow()
+    settlement_id = f"{hub_id}:{partner_id}:{work_date}"
+    collection = MongoDB.get_collection("local_hub_daily_settlements")
+    try:
+        await collection.insert_one({"_id": settlement_id, "hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date, "amount": 1000, "status": "paid", "paymentMethod": payload.paymentMethod, "reference": payload.reference, "notes": payload.notes, "paidAt": now, "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now})
+    except Exception:
+        raise HTTPException(status_code=409, detail="A settlement already exists for this partner and date")
+    return {"success": True, "data": {"settlementId": settlement_id, "amount": 1000, "status": "paid", "paidAt": now.isoformat()}, "message": "Daily delivery payment recorded"}
+
+
 
 
 class HubReceiptLine(BaseModel):
