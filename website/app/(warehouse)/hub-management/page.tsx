@@ -269,14 +269,13 @@ export default function LocalHubManagementPage() {
             .filter((p: any) => settlementTab === "all" || (settlementTab === "pending" ? p.assignedToday && p.paymentStatus !== "paid" : settlementTab === "paid" ? p.paymentStatus === "paid" : true));
           const selected = filtered.find((p: any) => p.deliveryPartnerId === selectedSettlementPartnerId) || filtered[0] || null;
           return <>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
               {[
-                {label:"Total Partners",value:partners.length,icon:Users,tone:"bg-emerald-50 text-emerald-700"},
-                {label:"Assigned Partners",value:assigned.length,icon:Truck,tone:"bg-blue-50 text-blue-700"},
-                {label:"Payable Partners",value:payable.length,icon:ClipboardCheck,tone:"bg-violet-50 text-violet-700"},
-                {label:"Total Payable",value:`₹${totalPayable.toLocaleString("en-IN")}`,icon:Wallet,tone:"bg-amber-50 text-amber-700"},
-                {label:"Paid Today",value:`₹${paidTotal.toLocaleString("en-IN")}`,icon:CheckCircle2,tone:"bg-emerald-50 text-emerald-700"},
-                {label:"Pending Payment",value:`₹${totalPayable.toLocaleString("en-IN")}`,icon:Clock3,tone:"bg-rose-50 text-rose-700"},
+                {label:"Delivery Partners",value:partners.length,icon:Users,tone:"bg-emerald-50 text-emerald-700"},
+                {label:"Assigned Today",value:assigned.length,icon:Truck,tone:"bg-blue-50 text-blue-700"},
+                {label:"Total to Pay",value:`₹${totalPayable.toLocaleString("en-IN")}`,icon:Wallet,tone:"bg-amber-50 text-amber-700"},
+                {label:"Paid to Partners",value:`₹${paidTotal.toLocaleString("en-IN")}`,icon:CheckCircle2,tone:"bg-emerald-50 text-emerald-700"},
+                {label:"Available Hub Funding",value:`₹${Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}`,icon:Building2,tone:"bg-sky-50 text-sky-700"},
               ].map((item:any) => { const Icon=item.icon; return <Card key={item.label}><CardContent className="flex items-center gap-3 p-3"><span className={`rounded-xl p-2.5 ${item.tone}`}><Icon className="h-5 w-5"/></span><div className="min-w-0"><p className="text-xs text-muted-foreground">{item.label}</p><p className="text-xl font-bold tabular-nums">{item.value}</p></div></CardContent></Card>; })}
             </div>
             <Card className="border-violet-200 shadow-sm">
