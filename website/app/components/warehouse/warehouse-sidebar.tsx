@@ -7,7 +7,7 @@ import { PrefetchLink as Link } from "../shared/prefetch-link";
 import {
   LayoutDashboard, Package, PackageCheck, ArrowDown, ArrowUp, Truck, Warehouse,
   Snowflake, ArrowLeftRight, BarChart, CreditCard, AlertTriangle, Gauge,
-  ClipboardCheck, MessageSquare, Boxes, Route, Users, ChevronDown, ChevronRight,
+  ClipboardCheck, MessageSquare, Boxes, Route, Users, Wallet, ChevronDown, ChevronRight,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
