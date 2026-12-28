@@ -110,7 +110,7 @@ export default function WarehouseDeliveryPartnersPage() {
   const targetOptions = directory.filter((facility: any) => facility.facilityType === targetType);
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-4">
+    <div className="w-full min-w-0 max-w-none space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className="mt-1 rounded-xl bg-emerald-100 p-2.5 text-emerald-700"><Users className="h-7 w-7"/></div>
