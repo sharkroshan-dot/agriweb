@@ -262,3 +262,93 @@ async def test_withdraw_wallet_records_ledger_entry(monkeypatch):
     assert captured["direction"] == "debit"
     assert captured["amount"] == 200.0
     assert "bankAccountHash" in captured["metadata"]
+
+
+
+# ---------------- Withdrawal transition integrity ----------------
+
+@pytest.mark.asyncio
+async def test_approve_withdrawal_claims_only_pending_request(monkeypatch):
+    from app.repositories.withdrawal_repository import withdrawal_repository
+    withdrawal = {
+        "_id": "507f1f77bcf86cd799439012",
+        "status": "pending_admin_review",
+        "walletId": "507f1f77bcf86cd799439013",
+        "amount": 250.0,
+        "bankAccount": BANK_A,
+        "userId": "507f1f77bcf86cd799439011",
+    }
+    calls = []
+
+    async def get_withdrawal(_):
+        return dict(withdrawal)
+
+    async def get_wallet(_):
+        return {"_id": withdrawal["walletId"]}
+
+    async def update_status(*args, **kwargs):
+        calls.append((args, kwargs))
+        return kwargs.get("expected_status") == "pending_admin_review"
+
+    async def payouts_disabled():
+        return False
+
+    monkeypatch.setattr(withdrawal_repository, "get_by_id", get_withdrawal)
+    monkeypatch.setattr(withdrawal_repository, "update_status", update_status)
+    monkeypatch.setattr("app.repositories.wallet_repository.wallet_repository.get_by_id", get_wallet)
+    monkeypatch.setattr(PaymentService, "_payouts_enabled", payouts_disabled)
+
+    result = await PaymentService.approve_withdrawal(
+        withdrawal["_id"], "507f1f77bcf86cd799439014"
+    )
+    assert result["status"] == "approved"
+    assert calls[0][0][1] == "approved"
+    assert calls[0][1]["expected_status"] == "pending_admin_review"
+
+
+@pytest.mark.asyncio
+async def test_reject_withdrawal_refuses_non_pending_request(monkeypatch):
+    from app.repositories.withdrawal_repository import withdrawal_repository
+
+    async def get_withdrawal(_):
+        return {"_id": "507f1f77bcf86cd799439012", "status": "approved"}
+
+    monkeypatch.setattr(withdrawal_repository, "get_by_id", get_withdrawal)
+    result = await PaymentService.reject_withdrawal(
+        "507f1f77bcf86cd799439012", "507f1f77bcf86cd799439014", "Incorrect bank details"
+    )
+    assert result.get("error")
+    assert "pending review" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_mark_withdrawal_paid_requires_approved_and_claims_atomically(monkeypatch):
+    from app.repositories.withdrawal_repository import withdrawal_repository
+    withdrawal = {"_id": "507f1f77bcf86cd799439012", "status": "approved"}
+    captured = {}
+
+    async def get_withdrawal(_):
+        return dict(withdrawal)
+
+    async def update_status(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return True
+
+    monkeypatch.setattr(withdrawal_repository, "get_by_id", get_withdrawal)
+    monkeypatch.setattr(withdrawal_repository, "update_status", update_status)
+    result = await PaymentService.mark_withdrawal_paid(
+        withdrawal["_id"], "507f1f77bcf86cd799439014", "UTR-TEST-12345"
+    )
+    assert result["status"] == "completed"
+    assert captured["kwargs"]["expected_status"] == "approved"
+    assert captured["args"][2]["manualBankReferenceNormalized"] == "utr-test-12345"
+
+
+@pytest.mark.asyncio
+async def test_mark_withdrawal_paid_rejects_blank_reference(monkeypatch):
+    result = await PaymentService.mark_withdrawal_paid(
+        "507f1f77bcf86cd799439012", "507f1f77bcf86cd799439014", " "
+    )
+    assert result.get("error")
+    assert "UTR" in result["error"]
