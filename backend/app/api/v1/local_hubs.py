@@ -335,7 +335,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
         profile = await delivery_repository.get_by_user_id(user_id)
         if not profile:
             raise RuntimeError("Delivery profile creation failed")
-        await delivery_repository.update({"_id": profile["_id"]}, {"$set": {
+        await delivery_repository.update({"_id": profile["_id"]}, {
             "address": payload.address.strip(), "emergencyContact": payload.emergencyContact,
             "dateOfBirth": payload.dateOfBirth, "identityType": payload.identityType,
             "identityNumber": payload.identityNumber, "drivingLicenseNumber": payload.drivingLicenseNumber,
@@ -344,7 +344,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "vehicleType": payload.vehicleType, "vehicleModel": payload.vehicleModel,
             "vehicleYear": payload.vehicleYear, "fuelType": payload.fuelType,
             "capacity": float(payload.capacity), "isVerified": False, "updatedAt": now,
-        }})
+        })
         partner_id = str(profile["_id"])
         display_id = await delivery_repository.ensure_display_id(partner_id)
         membership = await MongoDB.get_collection("facility_delivery_partners").insert_one({
@@ -360,7 +360,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             await user_repository.delete_user(str(user["_id"]))
             profile = await delivery_repository.get_by_user_id(str(user["_id"]))
             if profile:
-                await delivery_repository.update({"_id": profile["_id"]}, {"$set": {"deletedAt": now, "updatedAt": now}})
+                await delivery_repository.update({"_id": profile["_id"]}, {"deletedAt": now, "updatedAt": now})
         if isinstance(exc, HTTPException):
             raise
         raise HTTPException(status_code=500, detail="Could not complete delivery partner onboarding. No active membership was created.") from exc
