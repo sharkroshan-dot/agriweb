@@ -1235,6 +1235,17 @@ class HubDailyPaymentRequest(BaseModel):
     reference: Optional[str] = Field(default=None, max_length=120)
     notes: Optional[str] = Field(default=None, max_length=500)
 
+class HubBankAccountUpdate(BaseModel):
+    accountHolderName: str = Field(..., min_length=2, max_length=120)
+    bankName: str = Field(..., min_length=2, max_length=120)
+    accountNumber: str = Field(..., min_length=6, max_length=34, pattern=r"^[0-9]+$")
+    ifscCode: str = Field(..., min_length=11, max_length=11, pattern=r"^[A-Za-z]{4}0[A-Za-z0-9]{6}$")
+
+
+class HubBankAccountConfirmation(BaseModel):
+    accountNumber: str = Field(..., min_length=6, max_length=34, pattern=r"^[0-9]+$")
+
+
 class HubFundRequestCreate(BaseModel):
     workDate: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     partnerIds: List[str] = Field(..., min_length=1, max_length=300)
@@ -1249,6 +1260,65 @@ class WarehouseFundRequestDecision(BaseModel):
 
 
 
+@router.get("/hub/me/bank-account")
+async def get_hub_bank_account(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    hub = await _facility_record(hub_id, "local_hub")
+    account = (hub or {}).get("payoutBankAccount") or {}
+    if not account:
+        return {"success": True, "data": {"bankAccount": None}}
+    number = str(account.get("accountNumber") or "")
+    return {"success": True, "data": {"bankAccount": {
+        "accountHolderName": account.get("accountHolderName") or "",
+        "bankName": account.get("bankName") or "",
+        "maskedAccountNumber": ("•••• " + number[-4:]) if len(number) >= 4 else "",
+        "ifscCode": account.get("ifscCode") or "",
+        "verificationStatus": "confirmed" if account.get("confirmedAt") else "pending_confirmation",
+        "confirmedAt": account.get("confirmedAt").isoformat() if isinstance(account.get("confirmedAt"), datetime) else account.get("confirmedAt"),
+        "updatedAt": account.get("updatedAt").isoformat() if isinstance(account.get("updatedAt"), datetime) else account.get("updatedAt"),
+    }}}
+
+
+@router.put("/hub/me/bank-account")
+async def save_hub_bank_account(payload: HubBankAccountUpdate, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    now = datetime.utcnow()
+    account = {
+        "accountHolderName": payload.accountHolderName.strip(),
+        "bankName": payload.bankName.strip(),
+        "accountNumber": payload.accountNumber.strip(),
+        "ifscCode": payload.ifscCode.strip().upper(),
+        "confirmedAt": None,
+        "updatedAt": now,
+        "updatedBy": ObjectId(str(current_user["_id"])),
+    }
+    result = await MongoDB.get_collection("warehouses").update_one(
+        {"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None},
+        {"$set": {"payoutBankAccount": account, "updatedAt": now}},
+    )
+    if not result.matched_count:
+        raise HTTPException(status_code=404, detail="Local Hub not found")
+    return {"success": True, "data": {"verificationStatus": "pending_confirmation", "maskedAccountNumber": "•••• " + payload.accountNumber[-4:]}, "message": "Local Hub bank account saved. Re-enter the account number to confirm it."}
+
+
+@router.post("/hub/me/bank-account/confirm")
+async def confirm_hub_bank_account(payload: HubBankAccountConfirmation, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    collection = MongoDB.get_collection("warehouses")
+    hub = await collection.find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
+    account = (hub or {}).get("payoutBankAccount") or {}
+    if not account or not account.get("accountNumber"):
+        raise HTTPException(status_code=409, detail="Save the Local Hub bank account before confirming it")
+    if not secrets.compare_digest(str(account.get("accountNumber")), payload.accountNumber.strip()):
+        raise HTTPException(status_code=422, detail="The account number does not match the saved Local Hub bank account")
+    now = datetime.utcnow()
+    await collection.update_one(
+        {"_id": ObjectId(hub_id), "facilityType": "local_hub", "payoutBankAccount.accountNumber": payload.accountNumber.strip()},
+        {"$set": {"payoutBankAccount.confirmedAt": now, "payoutBankAccount.confirmedBy": ObjectId(str(current_user["_id"])), "payoutBankAccount.updatedAt": now}},
+    )
+    return {"success": True, "data": {"verificationStatus": "confirmed"}, "message": "Local Hub bank account confirmed"}
+
+
 @router.post("/hub/me/fund-requests")
 async def create_hub_fund_request(payload: HubFundRequestCreate, current_user: dict = Depends(get_current_user)):
     hub_id = _hub_id(current_user)
@@ -1256,6 +1326,9 @@ async def create_hub_fund_request(payload: HubFundRequestCreate, current_user: d
     parent_id = str((hub or {}).get("parentWarehouseId") or "")
     if not ObjectId.is_valid(parent_id):
         raise HTTPException(status_code=409, detail="This Local Hub has no valid parent warehouse")
+    bank_account = (hub or {}).get("payoutBankAccount") or {}
+    if not bank_account.get("accountNumber") or not bank_account.get("confirmedAt"):
+        raise HTTPException(status_code=409, detail="Save and confirm this Local Hub's bank account before requesting funds")
     try:
         datetime.strptime(payload.workDate, "%Y-%m-%d")
     except ValueError:
@@ -1278,6 +1351,13 @@ async def create_hub_fund_request(payload: HubFundRequestCreate, current_user: d
         "hubId": ObjectId(hub_id), "parentWarehouseId": ObjectId(parent_id),
         "workDate": payload.workDate, "partnerIds": [ObjectId(value) for value in partner_ids],
         "requestedAmount": amount, "approvedPartnerIds": [], "approvedAmount": 0,
+        "bankAccount": {
+            "accountHolderName": bank_account.get("accountHolderName") or "",
+            "bankName": bank_account.get("bankName") or "",
+            "accountNumber": bank_account.get("accountNumber") or "",
+            "ifscCode": bank_account.get("ifscCode") or "",
+            "confirmedAt": bank_account.get("confirmedAt"),
+        },
         "partnerDetails": [{"deliveryPartnerId": ObjectId(value), "partnerCode": eligible[value].get("partnerCode") or "", "name": eligible[value].get("name") or "Delivery Partner"} for value in partner_ids],
         "status": "submitted", "notes": payload.notes, "decisionNotes": None,
         "requestedBy": ObjectId(str(current_user["_id"])), "requestedAt": now, "createdAt": now, "updatedAt": now,
@@ -1332,6 +1412,14 @@ async def get_warehouse_local_hub_finance(current_user: dict = Depends(get_curre
             "approvedPartnerIds": [str(value) for value in row.get("approvedPartnerIds", [])],
             "requestedAmount": float(row.get("requestedAmount") or 0), "approvedAmount": float(row.get("approvedAmount") or 0),
             "status": row.get("status") or "submitted", "notes": row.get("notes") or "",
+            "bankAccount": {
+                "accountHolderName": (row.get("bankAccount") or {}).get("accountHolderName") or "",
+                "bankName": (row.get("bankAccount") or {}).get("bankName") or "",
+                "accountNumber": (row.get("bankAccount") or {}).get("accountNumber") or "",
+                "maskedAccountNumber": ("•••• " + str((row.get("bankAccount") or {}).get("accountNumber") or "")[-4:]) if (row.get("bankAccount") or {}).get("accountNumber") else "",
+                "ifscCode": (row.get("bankAccount") or {}).get("ifscCode") or "",
+                "verificationStatus": "confirmed" if (row.get("bankAccount") or {}).get("confirmedAt") else "pending_confirmation",
+            },
             "decisionNotes": row.get("decisionNotes") or "",
             "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
         })
