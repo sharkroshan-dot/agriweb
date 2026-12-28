@@ -1,5 +1,6 @@
 from typing import Optional, Dict, Any
 from datetime import datetime
+from bson import ObjectId
 from app.core.security import Security, SELF_REGISTRATION_ROLES
 from app.repositories.user_repository import user_repository
 from app.database.redis import RedisClient
@@ -61,7 +62,7 @@ class AuthService:
             elif role == "delivery":
                 from app.repositories.delivery_repository import delivery_repository
                 await delivery_repository.create({
-                    "userId": user_id,
+                    "userId": ObjectId(user_id),
                     "vehicleType": normalized_data.get("vehicleType", "bike"),
                     "vehicleNumber": normalized_data.get("vehicleNumber", "TEMP"),
                     "vehicleModel": normalized_data.get("vehicleModel"),
