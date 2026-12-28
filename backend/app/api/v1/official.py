@@ -53,7 +53,7 @@ def _role(user: dict) -> str:
     return str(user.get("role") or "").lower()
 
 
-def _order_role_access(order: dict, user: dict) -> bool:
+async def _order_role_access(order: dict, user: dict) -> bool:
     role, uid = _role(user), _uid(user)
     if role in {"admin", "super_admin", "operations", "support"}:
         return True
@@ -96,7 +96,7 @@ async def _issue_access(issue: dict, user: dict) -> bool:
     # partner or reassigned warehouse must not retain access through an old
     # participant snapshot stored on the issue.
     order = await order_repository.get_by_id(str(issue.get("order_id") or ""))
-    return bool(order and _order_role_access(order, user))
+    return bool(order and await _order_role_access(order, user))
 
 
 async def _notify(user_id: Optional[str], title: str, message: str, data: dict,
@@ -190,7 +190,7 @@ async def create_official_issue(body: IssueCreate, current_user: dict = Depends(
     lookup_number = body.order_number or body.order_id
     if not order and lookup_number:
         order = await order_repository.get_by_order_number(lookup_number)
-    if not order or not _order_role_access(order, current_user):
+    if not order or not await _order_role_access(order, current_user):
         raise HTTPException(status_code=404, detail="Order not found or not accessible")
     uid, role = _uid(current_user), _role(current_user)
     participants = {
@@ -244,7 +244,7 @@ async def propose_issue_resolution(
     order = await order_repository.get_by_id(str(issue.get("order_id")))
     if not order:
         raise HTTPException(status_code=404, detail="Related order not found")
-    if role not in {"admin", "super_admin", "operations"} and not _order_role_access(order, current_user):
+    if role not in {"admin", "super_admin", "operations"} and not await _order_role_access(order, current_user):
         raise HTTPException(status_code=403, detail="You are not assigned to this order")
     deadline = order.get("deliveryDeadline")
     if deadline:
