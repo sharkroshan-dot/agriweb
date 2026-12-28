@@ -170,8 +170,11 @@ class DeliveryRepository(BaseRepository):
     async def get_by_user_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Get delivery partner by user ID."""
         try:
+            user_object_id = ObjectId(user_id)
+            # Support both canonical ObjectId references and legacy profiles
+            # created when registration stored userId as a string.
             return await self.find_one({
-                "userId": ObjectId(user_id),
+                "userId": {"$in": [user_object_id, str(user_object_id)]},
                 "deletedAt": None
             })
         except Exception as e:
