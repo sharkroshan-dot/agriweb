@@ -15,7 +15,7 @@ const unwrap = (response: any) => response?.data?.data ?? response?.data ?? resp
 const inr = (value: any) => "₹" + Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const readable = (value: any) => String(value || "requested").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
-export default function WarehouseCodCollectionPage() {
+export function FacilityCodCollectionPage() {
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken;
   const queryClient = useQueryClient();
@@ -99,10 +99,10 @@ export default function WarehouseCodCollectionPage() {
     <div className="mx-auto max-w-7xl space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-emerald-700">Warehouse Finance</p>
+          <p className="text-sm font-semibold text-emerald-700">Facility Finance</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight">COD Cash Collection</h1>
-          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Receive cash only from delivery partners whose final-mile orders were assigned by this warehouse. Verify the physical amount, confirm the handover and issue a receipt.</p>
-          <p className="mt-1 text-xs text-muted-foreground">{facility.name || "Assigned warehouse"} · {facility.type === "warehouse" ? "Main Warehouse" : "Facility-scoped cash ledger"}</p>
+          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Receive COD cash only from delivery partners assigned by this facility. Nearby direct-delivery cash is routed to the Main Warehouse; long-distance final-mile cash is routed to the destination Local Hub. Verify the physical amount, confirm the handover and issue a receipt.</p>
+          <p className="mt-1 text-xs text-muted-foreground">{facility.name || "Assigned facility"} · {facility.type === "warehouse" ? "Main Warehouse" : facility.type === "local_hub" ? "Local Hub" : "Facility cash ledger"}</p>
         </div>
         <Button variant="outline" onClick={() => requestsQuery.refetch()} disabled={requestsQuery.isFetching}>
           <RefreshCw className={`mr-2 h-4 w-4 ${requestsQuery.isFetching ? "animate-spin" : ""}`}/>Refresh
@@ -142,7 +142,7 @@ export default function WarehouseCodCollectionPage() {
       <Card>
         <CardHeader className="border-b">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><CardTitle className="flex items-center gap-2"><Banknote className="h-5 w-5"/>Facility cash handover ledger</CardTitle><CardDescription>Pending requests, receipts and rejected handovers for this warehouse.</CardDescription></div>
+            <div><CardTitle className="flex items-center gap-2"><Banknote className="h-5 w-5"/>Facility cash handover ledger</CardTitle><CardDescription>Pending requests, receipts and rejected handovers for this facility.</CardDescription></div>
             <div className="flex flex-wrap gap-2">
               <div className="relative w-full sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search request, partner or order"/></div>
               <select className="h-10 rounded-md border bg-background px-3 text-sm" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="requested">Pending</option><option value="received">Received</option><option value="rejected">Rejected</option></select>
@@ -151,8 +151,8 @@ export default function WarehouseCodCollectionPage() {
         </CardHeader>
         <CardContent className="p-0">
           {requestsQuery.isLoading ? <p className="py-12 text-center text-sm text-muted-foreground">Loading COD handover requests…</p>
-            : requestsQuery.isError ? <div className="p-6 text-sm text-rose-700">Could not load warehouse COD handovers. Confirm this account is assigned to a main warehouse and refresh.</div>
-            : filtered.length === 0 ? <div className="p-10 text-center"><History className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No COD handover requests</p><p className="mt-1 text-sm text-muted-foreground">Requests submitted by partners assigned to this warehouse will appear here.</p></div>
+            : requestsQuery.isError ? <div className="p-6 text-sm text-rose-700">Could not load COD handovers. Confirm this account is assigned to a Main Warehouse or Local Hub and refresh.</div>
+            : filtered.length === 0 ? <div className="p-10 text-center"><History className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No COD handover requests</p><p className="mt-1 text-sm text-muted-foreground">Requests submitted by delivery partners assigned to this facility will appear here.</p></div>
             : <div className="overflow-x-auto"><table className="w-full min-w-[920px] text-sm">
               <thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Request / date</th><th className="p-3">Delivery partner</th><th className="p-3">Orders</th><th className="p-3 text-right">Requested</th><th className="p-3">Status / receipt</th><th className="p-3">Action / reason</th></tr></thead>
               <tbody>{filtered.map((request: any) => <tr key={request.id} className="border-t align-top">
