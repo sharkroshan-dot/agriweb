@@ -2086,48 +2086,36 @@ class PaymentService:
         user_id: str,
         data: WalletWithdraw
     ) -> Dict[str, Any]:
-        """Withdraw funds from wallet via a RazorpayX payout."""
+        """Reserve wallet funds before exposing a withdrawal for Admin review."""
         amount = round(float(data.amount), 2)
-        # Get wallet
         wallet = await wallet_repository.get_by_user_id(user_id)
         if not wallet:
             return {"error": "Wallet not found"}
 
-        # Validate bank / UPI details up front. In development/simulation mode
-        # (payouts not enabled) only require the fields to be present so the
-        # flow can be exercised with test data; real payouts validate strictly.
         try:
             await PaymentService._build_fund_account_payload(
-                data.bankAccount,
-                strict=await PaymentService._payouts_enabled(),
+                data.bankAccount, strict=await PaymentService._payouts_enabled()
             )
         except ValueError as e:
             return {"error": str(e)}
 
-        # Validate amount before reserving wallet funds.
-        if amount <= 0:
-            return {"error": "Withdrawal amount must be greater than zero"}
-
-        # Check minimum withdrawal
         if amount < 100:
             return {"error": "Minimum withdrawal amount is ₹100"}
-
-        # Anti-fraud: block withdrawal to a new bank account if a different
-        # account was used recently (bank-change cooldown).
         blocked = await PaymentService._bank_change_cooldown_blocked(user_id, data.bankAccount)
         if blocked:
             return {"error": blocked}
 
-        # Create a withdrawal request for Admin review. Reserve the amount now so
-        # the farmer cannot spend funds while the request is being checked.
+        # Create a non-actionable reservation record first. Admin review cannot
+        # approve it until the wallet debit and immutable accounting records exist.
+        now = datetime.utcnow()
         withdrawal_data = {
             "walletId": wallet["_id"],
             "userId": ObjectId(user_id),
             "amount": amount,
             "bankAccount": data.bankAccount,
-            "status": "pending_admin_review",
-            "createdAt": datetime.utcnow(),
-            "reservedAt": datetime.utcnow(),
+            "status": "reservation_processing",
+            "createdAt": now,
+            "reservedAt": now,
         }
         withdrawal_id = await withdrawal_repository.create(withdrawal_data)
         if not withdrawal_id:
@@ -2135,22 +2123,25 @@ class PaymentService:
 
         reserved = await wallet_repository.update_balance(str(wallet["_id"]), amount, "debit")
         if not reserved:
-            await withdrawal_repository.update_status(withdrawal_id, "failed", {
-                "reason": "Insufficient wallet balance at reservation time",
-            })
+            await withdrawal_repository.update_status(
+                withdrawal_id, "failed",
+                {"reason": "Insufficient wallet balance at reservation time"},
+                expected_status="reservation_processing",
+            )
             return {"error": "Insufficient balance"}
 
         from app.services.ledger_service import ledger_service
-        await ledger_service.record(
+        ledger_id = await ledger_service.record(
             amount=amount,
             direction="debit",
             entry_type="withdrawal_reservation",
             user_id=user_id,
-            reference=withdrawal_id,
-            metadata={"bankAccountHash": PaymentService._bank_account_hash(data.bankAccount)},
+            reference=f"withdrawal_reservation:{withdrawal_id}",
+            metadata={"withdrawalId": withdrawal_id,
+                      "bankAccountHash": PaymentService._bank_account_hash(data.bankAccount)},
         )
         wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
-        await wallet_transaction_repository.create_transaction({
+        transaction_id = await wallet_transaction_repository.create_transaction({
             "walletId": wallet["_id"],
             "userId": wallet["userId"],
             "amount": amount,
@@ -2160,12 +2151,30 @@ class PaymentService:
             "referenceType": "withdrawal",
             "balanceAfter": float(wallet_after.get("balance", 0)) if wallet_after else 0,
         })
+        if not ledger_id or not transaction_id:
+            # Keep the record out of Admin's actionable queue. A reconciler can
+            # complete the missing journal entry without risking a second debit.
+            await withdrawal_repository.update_status(
+                withdrawal_id, "reservation_reconciliation",
+                {"reservationAccountingErrorAt": datetime.utcnow()},
+                expected_status="reservation_processing",
+            )
+            return {"error": "Funds were reserved, but accounting records need reconciliation. Do not submit another withdrawal request."}
+
+        activated = await withdrawal_repository.update_status(
+            withdrawal_id, "pending_admin_review",
+            {"reservationCompletedAt": datetime.utcnow()},
+            expected_status="reservation_processing",
+        )
+        if not activated:
+            return {"error": "Funds were reserved and journaled, but the request needs reconciliation before Admin review."}
+
         return {
             "success": True,
             "withdrawalId": withdrawal_id,
             "amount": amount,
             "status": "pending_admin_review",
-            "message": "Withdrawal request submitted. Admin will verify and approve it before payout.",
+            "message": "Withdrawal request submitted. Funds are reserved and Admin will review it before payout.",
         }
 
     @staticmethod
