@@ -4,7 +4,7 @@ import secrets
 import os
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, validator
 from app.api.v1.auth import get_current_user
 from app.database.mongodb import MongoDB
 from app.repositories.warehouse_repository import warehouse_repository
@@ -392,6 +392,15 @@ async def search_existing_warehouse_delivery_partner(q: str = Query(..., min_len
         candidates = await users.find({"email": term.lower(), "role": "delivery", "deletedAt": None}, {"passwordHash": 0}).limit(10).to_list(length=10)
     else:
         candidates = await users.find({"$or": [{"phone": term}, {"username": term.lower()}], "role": "delivery", "deletedAt": None}, {"passwordHash": 0}).limit(10).to_list(length=10)
+    profiles = await MongoDB.get_collection("delivery_profiles").find({"displayId": term, "deletedAt": None}).limit(10).to_list(length=10)
+    known_user_ids = {str(user.get("_id")) for user in candidates}
+    for profile_match in profiles:
+        profile_user_id = str(profile_match.get("userId") or "")
+        if ObjectId.is_valid(profile_user_id) and profile_user_id not in known_user_ids:
+            matched_user = await users.find_one({"_id": ObjectId(profile_user_id), "role": "delivery", "deletedAt": None}, {"passwordHash": 0})
+            if matched_user:
+                candidates.append(matched_user)
+                known_user_ids.add(profile_user_id)
     output = []
     for user in candidates:
         uid = str(user["_id"])
