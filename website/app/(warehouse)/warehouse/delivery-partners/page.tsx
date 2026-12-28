@@ -60,12 +60,6 @@ export default function WarehouseDeliveryPartnersPage() {
   }), [applications, search, statusFilter]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["warehouseDeliveryPartners"] });
-  const reviewMutation = useMutation({
-    mutationFn: ({ applicationId, decision }: { applicationId: string; decision: "approve" | "reject" }) =>
-      api.put("/warehouse/me/delivery-partners/applications/" + applicationId, undefined, { params: { decision } }),
-    onSuccess: (response: any) => { toast.success(unwrap(response).message || "Application updated"); refresh(); },
-    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not update application"),
-  });
   const removeMutation = useMutation({
     mutationFn: (partnerId: string) => api.delete("/warehouse/me/delivery-partners/" + partnerId),
     onSuccess: (response: any) => { toast.success(unwrap(response).message || "Partner removed"); refresh(); },
@@ -121,7 +115,7 @@ export default function WarehouseDeliveryPartnersPage() {
         <div>
           <p className="text-sm font-semibold text-emerald-700">Warehouse Delivery Network</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight">Delivery Partner Management</h1>
-          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Approve and manage final-mile delivery partners owned by this warehouse. Farm pickup team membership is managed separately.</p>
+          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Create delivery partner accounts, assign them directly to this Main Warehouse, and manage their verification, availability and ownership. Farm pickup team membership is managed separately.</p>
         </div>
         <Button variant="outline" onClick={() => { partnersQuery.refetch(); directoryQuery.refetch(); }} disabled={partnersQuery.isFetching}>
           <RefreshCw className={"mr-2 h-4 w-4 " + (partnersQuery.isFetching ? "animate-spin" : "")}/>Refresh
@@ -131,8 +125,8 @@ export default function WarehouseDeliveryPartnersPage() {
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Register or add a delivery partner</CardTitle>
-          <CardDescription>Create a new Delivery Partner login or connect an existing AgriConnect Delivery Partner account to this warehouse.</CardDescription>
+          <CardTitle>Create or assign a delivery partner</CardTitle>
+          <CardDescription>Enter the partner details to create a new AgriConnect login, or add an already verified partner. New accounts are assigned to this warehouse immediately; delivery work remains locked until verification and KYC are complete.</CardDescription>
           <div className="flex flex-wrap gap-2 pt-2">
             <Button type="button" variant={onboardingMode === "new" ? "default" : "outline"} onClick={() => setOnboardingMode("new")}> <Users className="mr-2 h-4 w-4"/>Create New Partner</Button>
             <Button type="button" variant={onboardingMode === "existing" ? "default" : "outline"} onClick={() => setOnboardingMode("existing")}><Search className="mr-2 h-4 w-4"/>Add Existing Partner</Button>
@@ -140,10 +134,10 @@ export default function WarehouseDeliveryPartnersPage() {
         </CardHeader>
         <CardContent className="space-y-4 p-4 sm:p-6">
           {createdAccount && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
-            <p className="font-semibold">Delivery Partner account created</p>
+            <p className="font-semibold">Delivery Partner account created and assigned</p>
             <p className="mt-1">Partner ID: <strong>{createdAccount.partnerCode || "Assigned"}</strong> · Login ID: <strong>{createdAccount.username}</strong></p>
-            <p className="mt-1">Membership: Pending · Mobile verification: {createdAccount.otpSent ? "OTP sent" : "OTP delivery could not be confirmed"} · KYC: Pending</p>
-            <p className="mt-2 text-xs">The password you entered is stored securely as a hash and is not displayed again. The partner must verify their mobile and complete KYC before approval and delivery assignment.</p>
+            <p className="mt-1">Warehouse membership: Assigned · Mobile verification: {createdAccount.otpSent ? "OTP sent" : "OTP delivery could not be confirmed"} · KYC: Pending</p>
+            <p className="mt-2 text-xs">The password you entered is stored securely as a hash and is not displayed again. The partner must verify their mobile and complete KYC before becoming eligible for delivery assignments.</p>
             <Button type="button" size="sm" variant="outline" className="mt-3" onClick={() => setCreatedAccount(null)}>Dismiss</Button>
           </div>}
           {onboardingMode === "new" ? <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); if (newPartner.password !== newPartner.confirmPassword) { toast.error("Password and confirm password do not match"); return; } createPartnerMutation.mutate(); }}>
@@ -200,9 +194,9 @@ export default function WarehouseDeliveryPartnersPage() {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           ["All partners", counts.all ?? applications.length],
-          ["Pending review", counts.pending ?? applications.filter((x: any) => x.status === "pending").length],
-          ["Approved", counts.approved ?? applications.filter((x: any) => x.status === "approved").length],
-          ["Rejected", counts.rejected ?? applications.filter((x: any) => x.status === "rejected").length],
+          ["Assigned", counts.approved ?? applications.filter((x: any) => x.status === "approved").length],
+          ["Verification pending", applications.filter((x: any) => !x.isVerified && x.status === "approved").length],
+          ["Available", applications.filter((x: any) => x.status === "approved" && x.isVerified && x.isAvailable).length],
           ["Removed", counts.revoked ?? applications.filter((x: any) => x.status === "revoked").length],
         ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold tabular-nums">{partnersQuery.isError ? "—" : value}</p></CardContent></Card>)}
       </div>
@@ -214,7 +208,7 @@ export default function WarehouseDeliveryPartnersPage() {
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
               <div className="relative w-full sm:w-64"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" placeholder="Search name, Partner ID, phone…" value={search} onChange={(event) => setSearch(event.target.value)}/></div>
               <select aria-label="Filter partners by membership status" className="h-10 rounded-md border bg-background px-3 text-sm" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                <option value="all">All statuses</option><option value="pending">Pending review</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Removed</option>
+                <option value="all">All partners</option><option value="approved">Assigned to warehouse</option><option value="revoked">Removed</option><option value="pending">Legacy pending</option>
               </select>
             </div>
           </div>
@@ -261,10 +255,7 @@ export default function WarehouseDeliveryPartnersPage() {
                 <td className="p-3"><Badge variant={partner.status === "approved" ? "success" : partner.status === "pending" ? "warning" : "secondary"}>{String(partner.status || "pending").replace(/_/g, " ")}</Badge></td>
                 <td className="p-3 text-xs text-muted-foreground">{partner.createdAt ? new Date(partner.createdAt).toLocaleDateString("en-IN") : "—"}</td>
                 <td className="p-3"><div className="flex flex-wrap gap-2">
-                  {partner.status === "pending" && <>
-                    <Button size="sm" disabled={reviewMutation.isPending || !partner.isVerified} onClick={() => reviewMutation.mutate({ applicationId: partner.id, decision: "approve" })}><UserCheck className="mr-1 h-4 w-4"/>Approve</Button>
-                    <Button size="sm" variant="outline" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({ applicationId: partner.id, decision: "reject" })}>Reject</Button>
-                  </>}
+                  {partner.status === "pending" && <span className="text-xs text-amber-700">Legacy application — create/assign through the form</span>}
                   {partner.status === "approved" && <Button size="sm" variant="outline" onClick={() => { setTransferPartner(partner); setTargetFacility(""); setTargetType("local_hub"); }}><ArrowRightLeft className="mr-1 h-4 w-4"/>Transfer</Button>}
                   {["pending", "approved", "rejected"].includes(partner.status) && <Button size="sm" variant="outline" className="text-rose-700" disabled={removeMutation.isPending} onClick={() => { const warning = partner.status === "approved" ? "Remove this partner from your warehouse? Active deliveries must be completed or reassigned first. Their AgriConnect account will not be deleted." : "Remove this pending/rejected membership from your warehouse? Their AgriConnect account will not be deleted."; if (window.confirm(warning)) removeMutation.mutate(partner.deliveryPartnerId); }}><UserX className="mr-1 h-4 w-4"/>Remove</Button>}
                   {partner.status === "revoked" && <span className="text-xs text-muted-foreground">No longer assigned to this warehouse</span>}
