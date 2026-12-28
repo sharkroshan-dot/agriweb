@@ -296,41 +296,72 @@ async def facility_delivery_partner_directory(current_user: dict = Depends(get_c
 @router.post("/warehouse/me/delivery-partners/create")
 async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCreate, current_user: dict = Depends(get_current_user)):
     """Create a delivery login/profile and assign it directly to this warehouse."""
+    import logging
+    logger = logging.getLogger(__name__)
     facility_id, facility_type, facility = await _facility_manager_context(current_user)
     if facility_type != "warehouse":
         raise HTTPException(status_code=403, detail="Only a main warehouse can create its delivery partners")
 
     users = MongoDB.get_collection("users")
+    memberships = MongoDB.get_collection("facility_delivery_partners")
     email = str(payload.email).strip().lower()
     phone = normalize_phone_number(payload.phone)
-    if await users.find_one({"$or": [{"email": email}, {"phone": phone}], "deletedAt": None}):
-        raise HTTPException(status_code=409, detail="Email address or mobile number already belongs to an account. Use Add Existing Partner instead.")
+
+    # Unique indexes also include soft-deleted documents. Detect an abandoned
+    # account from a previous failed attempt by this same warehouse and clean
+    # only that orphan before retrying; never delete an unrelated account.
+    prior = await users.find_one({"$or": [{"email": email}, {"phone": phone}]})
+    if prior:
+        prior_id = str(prior.get("_id") or "")
+        prior_facility = str(prior.get("createdByFacilityId") or "")
+        prior_role = prior.get("role")
+        prior_membership = await memberships.find_one({
+            "userId": prior.get("_id"), "deletedAt": None,
+            "status": "approved",
+        })
+        if prior.get("deletedAt") is not None and prior_role == "delivery" and prior_facility == facility_id and not prior_membership:
+            prior_profile = await delivery_repository.get_by_user_id(prior_id)
+            if prior_profile and prior_profile.get("deletedAt") is not None:
+                await MongoDB.get_collection("delivery_profiles").delete_one({"_id": prior_profile["_id"], "deletedAt": {"$ne": None}})
+            await users.delete_one({"_id": prior["_id"], "deletedAt": {"$ne": None}})
+        else:
+            raise HTTPException(status_code=409, detail="This email address or mobile number already belongs to an account. Use Add Existing Partner to assign an existing Delivery Partner, or enter unused contact details.")
 
     valid_password, password_message = validate_password_strength(payload.password)
     if not valid_password:
         raise HTTPException(status_code=422, detail=password_message)
 
     now = datetime.utcnow()
-    user_data = {
-        "email": email, "phone": phone, "password": payload.password,
-        "first_name": payload.firstName.strip(), "last_name": payload.lastName.strip(),
-        "role": "delivery", "vehicleType": payload.vehicleType,
-        "vehicleNumber": payload.vehicleNumber.strip().upper(),
-        "vehicleModel": payload.vehicleModel, "vehicleYear": payload.vehicleYear,
-        "capacity": float(payload.capacity), "fuelType": payload.fuelType,
-    }
     user = None
+    profile = None
+    stage = "account registration"
     try:
+        user_data = {
+            "email": email, "phone": phone, "password": payload.password,
+            "first_name": payload.firstName.strip(), "last_name": payload.lastName.strip(),
+            "role": "delivery", "vehicleType": payload.vehicleType,
+            "vehicleNumber": payload.vehicleNumber.strip().upper(),
+            "vehicleModel": payload.vehicleModel, "vehicleYear": payload.vehicleYear,
+            "capacity": float(payload.capacity), "fuelType": payload.fuelType,
+        }
         user = await AuthService.register_user(user_data)
+        if not user or not user.get("_id"):
+            raise RuntimeError("User account could not be saved")
         user_id = str(user["_id"])
+
+        stage = "warehouse ownership setup"
         await users.update_one({"_id": ObjectId(user_id)}, {"$set": {
             "mustChangePassword": True, "createdByFacilityId": ObjectId(facility_id),
             "createdByFacilityType": "warehouse", "updatedAt": now,
         }})
+
+        stage = "delivery profile lookup"
         profile = await delivery_repository.get_by_user_id(user_id)
         if not profile:
-            raise RuntimeError("Delivery profile creation failed")
-        await delivery_repository.update({"_id": profile["_id"]}, {
+            raise RuntimeError("Delivery profile was not found after account registration")
+
+        stage = "delivery profile details"
+        profile_updated = await delivery_repository.update({"_id": profile["_id"]}, {
             "address": payload.address.strip(), "emergencyContact": payload.emergencyContact,
             "dateOfBirth": payload.dateOfBirth, "identityType": payload.identityType,
             "identityNumber": payload.identityNumber, "drivingLicenseNumber": payload.drivingLicenseNumber,
@@ -340,9 +371,17 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "vehicleYear": payload.vehicleYear, "fuelType": payload.fuelType,
             "capacity": float(payload.capacity), "isVerified": False, "updatedAt": now,
         })
+        if not profile_updated:
+            raise RuntimeError("Delivery profile details could not be saved")
+
+        stage = "Partner ID generation"
         partner_id = str(profile["_id"])
         display_id = await delivery_repository.ensure_display_id(partner_id)
-        membership = await MongoDB.get_collection("facility_delivery_partners").insert_one({
+        if not display_id:
+            raise RuntimeError("Partner ID could not be generated")
+
+        stage = "warehouse membership creation"
+        membership_result = await memberships.insert_one({
             "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
             "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(user_id),
             "vehicleType": payload.vehicleType, "vehicleNumber": payload.vehicleNumber.strip().upper(),
@@ -350,26 +389,38 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "fuelType": payload.fuelType, "status": "approved", "createdAt": now,
             "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
         })
+        membership_id = str(membership_result.inserted_id)
     except Exception as exc:
+        logger.exception("Delivery partner onboarding failed during %s for warehouse %s", stage, facility_id)
+        # Roll back only records created by this request. Hard deletion is
+        # required here because users.email and users.phone have global unique
+        # indexes; soft-deleting would still block a retry with the same values.
         if user and user.get("_id"):
-            await user_repository.delete_user(str(user["_id"]))
-            profile = await delivery_repository.get_by_user_id(str(user["_id"]))
-            if profile:
-                await delivery_repository.update({"_id": profile["_id"]}, {"deletedAt": now, "updatedAt": now})
+            user_id_for_cleanup = str(user["_id"])
+            await memberships.delete_many({
+                "facilityId": ObjectId(facility_id),
+                "userId": ObjectId(user_id_for_cleanup),
+                "createdBy": ObjectId(str(current_user["_id"])),
+            })
+            profile_for_cleanup = await delivery_repository.get_by_user_id(user_id_for_cleanup)
+            if profile_for_cleanup:
+                await MongoDB.get_collection("delivery_profiles").delete_one({"_id": profile_for_cleanup["_id"]})
+            await users.delete_one({"_id": ObjectId(user_id_for_cleanup)})
         if isinstance(exc, HTTPException):
             raise
-        raise HTTPException(status_code=500, detail="Could not complete delivery partner onboarding. No active membership was created.") from exc
+        safe_detail = str(exc).strip() or "Unknown database or validation error"
+        raise HTTPException(status_code=500, detail=f"Delivery partner creation failed during {stage}: {safe_detail}") from exc
 
+    otp_sent = False
     try:
         from app.api.v1.auth import _send_registration_otp
         otp_result = await _send_registration_otp(user, phone)
         otp_sent = bool(otp_result.get("sent"))
     except Exception:
-        otp_sent = False
-
+        logger.exception("Delivery partner created but registration OTP could not be sent")
     return {"success": True, "data": {
         "userId": user_id, "deliveryPartnerId": partner_id, "partnerCode": display_id,
-        "membershipId": str(membership.inserted_id), "loginMethods": ["email", "phone"],
+        "membershipId": membership_id, "loginMethods": ["email", "phone"],
         "verificationRequired": True, "otpSent": otp_sent, "membershipStatus": "approved",
         "facilityName": facility.get("name") or facility.get("warehouseName") or "Main Warehouse",
     }, "message": "Delivery partner account created and assigned to this warehouse. Mobile verification and KYC are still required before delivery assignment."}
