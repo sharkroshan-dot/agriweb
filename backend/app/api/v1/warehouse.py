@@ -7202,6 +7202,13 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
     if not await order_repository.assign_delivery_partner(order_id, profile_id):
         # The marketplace job is idempotent by order; retrying can safely reuse it.
         raise HTTPException(status_code=409, detail="The delivery partner could not be assigned; refresh and retry")
+
+    # Persist the job and assigning facility on the order so partner acceptance,
+    # tracking, OTP completion and COD settlement all resolve the same owner.
+    await order_repository.update_order_field(order_id, "deliveryPartnerJobId", ObjectId(job_id))
+    await order_repository.update_order_field(order_id, "assignedFacilityId", ObjectId(warehouse_id))
+    await order_repository.update_order_field(order_id, "assignedFacilityType", "warehouse")
+    await order_repository.update_order_field(order_id, "assignedFacilityName", warehouse.get("name") or "Warehouse")
     try:
         existing_assignment = await delivery_assignment_repository.get_by_order_id(order_id)
         if existing_assignment:
