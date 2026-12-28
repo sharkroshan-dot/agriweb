@@ -985,6 +985,209 @@ async def reject_hub_cod_handover(request_id: str, payload: CODHandoverReject, c
     await MongoDB.get_collection("cash_settlements").update_many({"_id": {"$in": request.get("settlementIds") or []}, "handoverRequestId": request.get("requestId"), "handoverStatus": "requested"}, {"$set": {"handoverStatus": "rejected", "handoverRejectedAt": now, "handoverRejectionReason": payload.reason.strip(), "updatedAt": now}})
     return {"success": True, "data": {"requestId": request.get("requestId"), "status": "rejected", "reason": payload.reason.strip()}, "message": "Handover request rejected with reason recorded."}
 
+@router.get("/facility/me/cod-handover-requests")
+async def list_facility_cod_handovers(current_user: dict = Depends(get_current_user)):
+    """List COD cash requests addressed to the facility that owns this account."""
+    facility_id, facility_type, facility = await _facility_manager_context(current_user)
+    collection = MongoDB.get_collection("facility_cod_handovers")
+    rows = await collection.find({
+        "assignedFacilityId": ObjectId(facility_id),
+        "assignedFacilityType": facility_type,
+    }).sort("requestedAt", -1).to_list(length=500)
+    users = MongoDB.get_collection("users")
+    settlements = MongoDB.get_collection("cash_settlements")
+    output = []
+    for row in rows:
+        partner_id = str(row.get("deliveryPartnerId") or "")
+        partner = await users.find_one({"_id": ObjectId(partner_id)}) if ObjectId.is_valid(partner_id) else None
+        partner_name = " ".join(part for part in (
+            str((partner or {}).get("firstName") or "").strip(),
+            str((partner or {}).get("lastName") or "").strip(),
+        ) if part).strip() or (partner or {}).get("name") or "Delivery Partner"
+        order_ids = row.get("orderIds") or []
+        settlement_ids = row.get("settlementIds") or []
+        order_rows = []
+        for index, order_ref in enumerate(order_ids):
+            order_id = str(order_ref)
+            order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
+            settlement_ref = settlement_ids[index] if index < len(settlement_ids) else None
+            settlement = await settlements.find_one({"_id": settlement_ref}) if settlement_ref else None
+            if order:
+                order_rows.append({
+                    "orderId": order_id,
+                    "orderNumber": order.get("orderNumber") or order.get("orderNo") or order_id,
+                    "customerName": order.get("customerName") or order.get("buyerName") or "Customer",
+                    "amount": round(float((settlement or {}).get("amount") or 0), 2),
+                })
+        requested_at = row.get("requestedAt")
+        confirmed_at = row.get("confirmedAt")
+        rejected_at = row.get("rejectedAt")
+        output.append({
+            "id": str(row.get("_id") or ""),
+            "requestId": row.get("requestId"),
+            "facilityId": facility_id,
+            "facilityType": facility_type,
+            "facilityName": facility.get("name") or facility.get("warehouseName") or "Facility",
+            "status": row.get("status") or "requested",
+            "amount": round(float(row.get("amount") or 0), 2),
+            "receivedAmount": round(float(row.get("receivedAmount") or 0), 2),
+            "requestedAt": requested_at.isoformat() if isinstance(requested_at, datetime) else requested_at,
+            "confirmedAt": confirmed_at.isoformat() if isinstance(confirmed_at, datetime) else confirmed_at,
+            "rejectedAt": rejected_at.isoformat() if isinstance(rejected_at, datetime) else rejected_at,
+            "receiptNumber": row.get("receiptNumber"),
+            "rejectionReason": row.get("rejectionReason"),
+            "notes": row.get("notes"),
+            "deliveryPartner": {
+                "id": partner_id,
+                "name": partner_name,
+                "phone": (partner or {}).get("phone"),
+            },
+            "orders": order_rows,
+        })
+    return {
+        "success": True,
+        "data": {
+            "facility": {
+                "id": facility_id,
+                "type": facility_type,
+                "name": facility.get("name") or facility.get("warehouseName") or "Facility",
+            },
+            "requests": output,
+            "counts": {
+                "pending": sum(1 for row in output if row["status"] in ("requested", "under_review")),
+                "received": sum(1 for row in output if row["status"] == "received"),
+                "rejected": sum(1 for row in output if row["status"] == "rejected"),
+            },
+        },
+    }
+
+
+@router.post("/facility/me/cod-handover-requests/{request_id}/confirm")
+async def confirm_facility_cod_handover(
+    request_id: str,
+    payload: CODHandoverConfirm,
+    current_user: dict = Depends(get_current_user),
+):
+    """Confirm physical COD cash at the facility that assigned final delivery."""
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if not ObjectId.is_valid(request_id):
+        raise HTTPException(status_code=400, detail="Invalid handover request ID")
+    collection = MongoDB.get_collection("facility_cod_handovers")
+    request = await collection.find_one({
+        "_id": ObjectId(request_id),
+        "assignedFacilityId": ObjectId(facility_id),
+        "assignedFacilityType": facility_type,
+        "status": "requested",
+    })
+    if not request:
+        raise HTTPException(status_code=404, detail="Pending COD handover request was not found for this facility")
+    expected_amount = round(float(request.get("amount") or 0), 2)
+    if abs(float(payload.receivedAmount) - expected_amount) > 0.009:
+        raise HTTPException(status_code=422, detail="Received cash must match the request total. Reject the request and ask the partner to correct the amount.")
+    now = datetime.utcnow()
+    receipt_number = "COD-" + now.strftime("%Y%m%d") + "-" + secrets.token_hex(4).upper()
+    result = await collection.update_one(
+        {
+            "_id": request["_id"],
+            "assignedFacilityId": ObjectId(facility_id),
+            "assignedFacilityType": facility_type,
+            "status": "requested",
+        },
+        {"$set": {
+            "status": "received",
+            "receivedAmount": expected_amount,
+            "confirmedAt": now,
+            "confirmedBy": ObjectId(str(current_user["_id"])),
+            "receiptNumber": receipt_number,
+            "notes": payload.notes,
+            "updatedAt": now,
+        }},
+    )
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="This handover request has already been processed")
+    await MongoDB.get_collection("cash_settlements").update_many(
+        {
+            "_id": {"$in": request.get("settlementIds") or []},
+            "handoverRequestId": request.get("requestId"),
+            "handoverStatus": "requested",
+        },
+        {"$set": {
+            "handoverStatus": "received",
+            "handedOverAt": now,
+            "handoverConfirmedAt": now,
+            "handoverConfirmedBy": ObjectId(str(current_user["_id"])),
+            "handoverReceiptNumber": receipt_number,
+            "handoverReceivedAmount": expected_amount,
+            "updatedAt": now,
+        }},
+    )
+    return {
+        "success": True,
+        "data": {
+            "requestId": request.get("requestId"),
+            "receiptNumber": receipt_number,
+            "receivedAmount": expected_amount,
+            "facilityId": facility_id,
+            "facilityType": facility_type,
+            "status": "received",
+        },
+        "message": "COD cash handover confirmed. Receipt generated and settlement history updated.",
+    }
+
+
+@router.post("/facility/me/cod-handover-requests/{request_id}/reject")
+async def reject_facility_cod_handover(
+    request_id: str,
+    payload: CODHandoverReject,
+    current_user: dict = Depends(get_current_user),
+):
+    """Reject a cash request with a reason, retaining its audit trail."""
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if not ObjectId.is_valid(request_id):
+        raise HTTPException(status_code=400, detail="Invalid handover request ID")
+    collection = MongoDB.get_collection("facility_cod_handovers")
+    request = await collection.find_one({
+        "_id": ObjectId(request_id),
+        "assignedFacilityId": ObjectId(facility_id),
+        "assignedFacilityType": facility_type,
+        "status": "requested",
+    })
+    if not request:
+        raise HTTPException(status_code=404, detail="Pending COD handover request was not found for this facility")
+    now = datetime.utcnow()
+    reason = payload.reason.strip()
+    result = await collection.update_one(
+        {"_id": request["_id"], "status": "requested"},
+        {"$set": {
+            "status": "rejected",
+            "rejectionReason": reason,
+            "rejectedAt": now,
+            "rejectedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }},
+    )
+    if not result.modified_count:
+        raise HTTPException(status_code=409, detail="This handover request has already been processed")
+    await MongoDB.get_collection("cash_settlements").update_many(
+        {
+            "_id": {"$in": request.get("settlementIds") or []},
+            "handoverRequestId": request.get("requestId"),
+            "handoverStatus": "requested",
+        },
+        {"$set": {
+            "handoverStatus": "rejected",
+            "handoverRejectedAt": now,
+            "handoverRejectionReason": reason,
+            "updatedAt": now,
+        }},
+    )
+    return {
+        "success": True,
+        "data": {"requestId": request.get("requestId"), "status": "rejected", "reason": reason},
+        "message": "COD handover rejected. Reason recorded in settlement history.",
+    }
+
+
 @router.post("/hub/me/transfers/{transfer_id}/receive")
 async def receive_hub_transfer(
     transfer_id: str,
