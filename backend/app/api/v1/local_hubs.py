@@ -505,13 +505,12 @@ async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPart
     })
     return {"success": True, "data": {"deliveryPartnerId": partner_id, "membershipId": str(result.inserted_id), "status": "approved"}, "message": "Verified delivery partner assigned to this facility."}
 
+@router.get("/facility/me/delivery-partners")
 @router.get("/warehouse/me/delivery-partners")
 async def list_warehouse_delivery_partners(current_user: dict = Depends(get_current_user)):
     facility_id, facility_type, facility = await _facility_manager_context(current_user)
-    if facility_type != "warehouse":
-        raise HTTPException(status_code=403, detail="This account manages a Local Hub, not a main warehouse")
     rows = await _facility_delivery_partner_rows(facility_id, facility_type, "all")
-    return {"success": True, "data": {"facility": {"id": facility_id, "name": facility.get("name") or "Warehouse"}, "applications": rows,
+    return {"success": True, "data": {"facility": {"id": facility_id, "facilityType": facility_type, "name": facility.get("name") or facility.get("warehouseName") or ("Local Hub" if facility_type == "local_hub" else "Warehouse")}, "applications": rows,
         "members": [row for row in rows if row["status"] == "approved"],
         "counts": {"all": len(rows), "pending": sum(1 for row in rows if row["status"] == "pending"), "approved": sum(1 for row in rows if row["status"] == "approved"), "rejected": sum(1 for row in rows if row["status"] == "rejected"), "revoked": sum(1 for row in rows if row["status"] == "revoked")}}}
 
