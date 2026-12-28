@@ -70,6 +70,15 @@ def _make_json_safe(value: Any) -> Any:
     return value
 
 
+def _dispatch_row_identifier(row: Dict[str, Any]) -> str:
+    """Return a stable identifier for persisted and synthetic dispatch rows."""
+    for field in ("_id", "id", "orderId", "order_id"):
+        value = row.get(field)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
 def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], warehouse_id: str) -> bool:
     fulfillment_method = str(
         order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
