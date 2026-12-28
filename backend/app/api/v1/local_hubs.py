@@ -1169,11 +1169,19 @@ async def get_hub_daily_settlements(date: str = Query(default=None, pattern=r"^\
         })
         settlement = await settlement_collection.find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date})
         assigned_today = bool(attendance and attendance.get("source") == "confirmed_delivery_assignment")
+        assigned_count = await jobs_collection.count_documents({
+            "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+            "assignedPartnerId": {"$in": [ObjectId(partner_id), partner_id]},
+            "assignmentWorkDate": work_date,
+            "assignmentConfirmedAt": {"$ne": None},
+            "deletedAt": None,
+        })
         eligible = assigned_today
         rows.append({
             **member,
             "attendanceStatus": "full_day" if assigned_today else "not_assigned",
             "assignedToday": assigned_today,
+            "assignedOrderCount": assigned_count,
             "deliveredCount": completed,
             "dailyDeliveryTarget": target,
             "eligibleAmount": 1000 if eligible else 0,
