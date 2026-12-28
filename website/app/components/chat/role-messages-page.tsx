@@ -49,6 +49,9 @@ interface Conversation {
   lastMessage?: string;
   unread_count?: number;
   updated_at?: string;
+  status?: string;
+  order_id?: string;
+  product_id?: string;
 }
 
 interface ChatAttachment {
