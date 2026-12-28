@@ -135,9 +135,31 @@ class WalletTransactionRepository(BaseRepository):
         super().__init__("wallet_transactions")
     
     async def create_transaction(self, transaction_data: Dict[str, Any]) -> Optional[str]:
-        """Create a wallet transaction."""
+        """Create a wallet transaction idempotently for business references."""
         transaction_data["createdAt"] = datetime.utcnow()
         transaction_data["status"] = WalletTransactionStatus.COMPLETED
+        reference_id = transaction_data.get("referenceId")
+        reference_type = transaction_data.get("referenceType")
+        transaction_type = transaction_data.get("type")
+        if reference_id is not None and reference_type and transaction_type:
+            query = {
+                "referenceId": reference_id,
+                "referenceType": reference_type,
+                "type": transaction_type,
+                "deletedAt": None,
+            }
+            existing = await self.find_one(query)
+            if existing:
+                return str(existing["_id"])
+            try:
+                return await self.create(transaction_data)
+            except Exception as e:
+                # A concurrent request may have won the unique-index race.
+                existing = await self.find_one(query)
+                if existing:
+                    return str(existing["_id"])
+                logger.error("Unable to persist wallet transaction: %s", e)
+                return None
         return await self.create(transaction_data)
     
     async def get_by_wallet_id(
