@@ -293,15 +293,13 @@ async def facility_delivery_partner_directory(current_user: dict = Depends(get_c
 
 
 
+@router.post("/facility/me/delivery-partners/create")
 @router.post("/warehouse/me/delivery-partners/create")
 async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCreate, current_user: dict = Depends(get_current_user)):
     """Create a delivery login/profile and assign it directly to this warehouse."""
     import logging
     logger = logging.getLogger(__name__)
     facility_id, facility_type, facility = await _facility_manager_context(current_user)
-    if facility_type != "warehouse":
-        raise HTTPException(status_code=403, detail="Only a main warehouse can create its delivery partners")
-
     users = MongoDB.get_collection("users")
     memberships = MongoDB.get_collection("facility_delivery_partners")
     email = str(payload.email).strip().lower()
@@ -351,10 +349,10 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             raise RuntimeError("User account could not be saved")
         user_id = str(user["_id"])
 
-        stage = "warehouse ownership setup"
+        stage = "facility ownership setup"
         await users.update_one({"_id": ObjectId(user_id)}, {"$set": {
             "mustChangePassword": True, "createdByFacilityId": ObjectId(facility_id),
-            "createdByFacilityType": "warehouse", "updatedAt": now,
+            "createdByFacilityType": facility_type, "updatedAt": now,
         }})
 
         stage = "delivery profile lookup"
@@ -382,9 +380,9 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
         if not display_id:
             raise RuntimeError("Partner ID could not be generated")
 
-        stage = "warehouse membership creation"
+        stage = "facility membership creation"
         membership_result = await memberships.insert_one({
-            "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
+            "facilityId": ObjectId(facility_id), "facilityType": facility_type,
             "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(user_id),
             "vehicleType": payload.vehicleType, "vehicleNumber": payload.vehicleNumber.strip().upper(),
             "vehicleModel": payload.vehicleModel, "capacity": float(payload.capacity),
@@ -424,15 +422,14 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
         "userId": user_id, "deliveryPartnerId": partner_id, "partnerCode": display_id,
         "membershipId": membership_id, "loginMethods": ["email", "phone"],
         "verificationRequired": True, "otpSent": otp_sent, "membershipStatus": "approved",
-        "facilityName": facility.get("name") or facility.get("warehouseName") or "Main Warehouse",
-    }, "message": "Delivery partner account created and assigned to this warehouse. Mobile verification and KYC are still required before delivery assignment."}
+        "facilityName": facility.get("name") or facility.get("warehouseName") or ("Local Hub" if facility_type == "local_hub" else "Main Warehouse"),
+    }, "message": "Delivery partner account created and assigned to this facility. Mobile verification and KYC are still required before delivery assignment."}
 
 
+@router.get("/facility/me/delivery-partners/search-existing")
 @router.get("/warehouse/me/delivery-partners/search-existing")
 async def search_existing_warehouse_delivery_partner(q: str = Query(..., min_length=3, max_length=160), current_user: dict = Depends(get_current_user)):
     facility_id, facility_type, _ = await _facility_manager_context(current_user)
-    if facility_type != "warehouse":
-        raise HTTPException(status_code=403, detail="Only a main warehouse can add delivery partners")
     term = q.strip()
     users = MongoDB.get_collection("users")
     candidates = []
@@ -457,7 +454,7 @@ async def search_existing_warehouse_delivery_partner(q: str = Query(..., min_len
             continue
         partner_id = str(profile["_id"])
         membership = await MongoDB.get_collection("facility_delivery_partners").find_one({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
-        same_facility = bool(membership and str(membership.get("facilityId")) == facility_id and membership.get("facilityType") == "warehouse")
+        same_facility = bool(membership and str(membership.get("facilityId")) == facility_id and membership.get("facilityType") == facility_type)
         output.append({
             "userId": uid, "deliveryPartnerId": partner_id,
             "partnerCode": await delivery_repository.ensure_display_id(partner_id),
@@ -467,17 +464,16 @@ async def search_existing_warehouse_delivery_partner(q: str = Query(..., min_len
             "vehicleType": profile.get("vehicleType") or "", "vehicleNumber": profile.get("vehicleNumber") or "",
             "capacity": profile.get("capacity") or profile.get("maxCapacityKg") or 0,
             "currentFacility": membership.get("facilityId") if membership else None,
-            "alreadyInThisWarehouse": same_facility,
+            "alreadyInThisFacility": same_facility, "alreadyInThisWarehouse": same_facility,
             "ownedByAnotherFacility": bool(membership and not same_facility),
         })
     return {"success": True, "data": {"partners": output}}
 
 
+@router.post("/facility/me/delivery-partners/add-existing")
 @router.post("/warehouse/me/delivery-partners/add-existing")
 async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPartnerAdd, current_user: dict = Depends(get_current_user)):
     facility_id, facility_type, _ = await _facility_manager_context(current_user)
-    if facility_type != "warehouse":
-        raise HTTPException(status_code=403, detail="Only a main warehouse can add delivery partners")
     term = payload.identifier.strip()
     users = MongoDB.get_collection("users")
     user = await users.find_one({"$or": [{"email": term.lower()}, {"phone": term}, {"username": term.lower()}], "role": "delivery", "deletedAt": None})
@@ -492,7 +488,7 @@ async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPart
     memberships = MongoDB.get_collection("facility_delivery_partners")
     owner = await memberships.find_one({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
     if owner:
-        if str(owner.get("facilityId")) == facility_id and owner.get("facilityType") == "warehouse":
+        if str(owner.get("facilityId")) == facility_id and owner.get("facilityType") == facility_type:
             raise HTTPException(status_code=409, detail="This partner is already assigned to your warehouse.")
         raise HTTPException(status_code=409, detail="This partner already belongs to another facility. Use the formal ownership-transfer workflow.")
     pending = await memberships.find_one({"facilityId": ObjectId(facility_id), "facilityType": "warehouse", "deliveryPartnerId": ObjectId(partner_id), "status": "pending", "deletedAt": None})
@@ -500,14 +496,14 @@ async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPart
         raise HTTPException(status_code=409, detail="An application for this partner is already pending.")
     now = datetime.utcnow()
     result = await memberships.insert_one({
-        "facilityId": ObjectId(facility_id), "facilityType": "warehouse",
+        "facilityId": ObjectId(facility_id), "facilityType": facility_type,
         "deliveryPartnerId": ObjectId(partner_id), "userId": user["_id"],
         "vehicleType": profile.get("vehicleType"), "vehicleNumber": profile.get("vehicleNumber"),
         "vehicleModel": profile.get("vehicleModel"), "capacity": profile.get("capacity") or profile.get("maxCapacityKg"),
-        "fuelType": profile.get("fuelType"), "status": "pending", "createdAt": now,
+        "fuelType": profile.get("fuelType"), "status": "approved", "approvedAt": now, "createdAt": now,
         "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
     })
-    return {"success": True, "data": {"deliveryPartnerId": partner_id, "membershipId": str(result.inserted_id), "status": "pending"}, "message": "Verified delivery partner assigned to this warehouse."}
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "membershipId": str(result.inserted_id), "status": "approved"}, "message": "Verified delivery partner assigned to this facility."}
 
 @router.get("/warehouse/me/delivery-partners")
 async def list_warehouse_delivery_partners(current_user: dict = Depends(get_current_user)):
