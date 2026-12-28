@@ -57,14 +57,18 @@ export default function LocalHubFinancePage() {
   const requestedTotal = requests.reduce((sum, row) => sum + Number(row.requestedAmount || 0), 0);
   const approvedTotal = requests.reduce((sum, row) => sum + Number(row.approvedAmount || 0), 0);
   const hubTotals = useMemo(() => hubs.map((hub) => {
-    const rows = requests.filter((row) => row.hubId === hub.id);
+    const finance = (data.hubFinance || []).find((row: any) => row.id === hub.id) || {};
     return {
       ...hub,
-      requested: rows.reduce((sum, row) => sum + Number(row.requestedAmount || 0), 0),
-      approved: rows.reduce((sum, row) => sum + Number(row.approvedAmount || 0), 0),
-      pending: rows.filter((row) => ["submitted", "under_review"].includes(row.status)).reduce((sum, row) => sum + Number(row.requestedAmount || 0), 0),
+      requested: Number(finance.requestedAmount || 0),
+      approved: Number(finance.approvedAmount || 0),
+      allocated: Number(finance.allocatedAmount || 0),
+      paid: Number(finance.paidAmount || 0),
+      available: Number(finance.availableAmount || 0),
+      pending: Number(finance.pendingAmount || 0),
+      managerName: finance.managerName || "",
     };
-  }), [hubs, requests]);
+  }), [hubs, data.hubFinance]);
   const runDecision = (action: "approve" | "partial" | "reject") => {
     if (!selected) return;
     const ids = partialPartnerIds.split(/[,;\s]+/).map((value) => value.trim()).filter(Boolean);
@@ -101,14 +105,15 @@ export default function LocalHubFinancePage() {
       <CardHeader><CardTitle className="text-base">Local Hub Financial Overview</CardTitle></CardHeader>
       <CardContent className="overflow-x-auto p-0">
         <table className="w-full min-w-[700px] text-sm">
-          <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Local Hub</th><th className="p-3">District</th><th className="p-3 text-right">Requested</th><th className="p-3 text-right">Approved</th><th className="p-3 text-right">Awaiting Review</th><th className="p-3">Action</th></tr></thead>
+          <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Local Hub</th><th className="p-3">District</th><th className="p-3 text-right">Requested</th><th className="p-3 text-right">Approved</th><th className="p-3 text-right">Paid to Partners</th><th className="p-3 text-right">Available</th><th className="p-3 text-right">Awaiting Review</th><th className="p-3">Action</th></tr></thead>
           <tbody>{hubTotals.map((hub: any) => <tr key={hub.id} className={"border-t " + (selectedHubId === hub.id ? "bg-emerald-50" : "")}>
-            <td className="p-3 font-semibold">{hub.name}</td><td className="p-3">{hub.district || "—"}</td><td className="p-3 text-right">{money(hub.requested)}</td><td className="p-3 text-right">{money(hub.approved)}</td><td className="p-3 text-right">{money(hub.pending)}</td><td className="p-3"><Button size="sm" variant="outline" onClick={() => setSelectedHubId(selectedHubId === hub.id ? "all" : hub.id)}>{selectedHubId === hub.id ? "Show All" : "View Requests"}</Button></td>
+            <td className="p-3 font-semibold">{hub.name}</td><td className="p-3">{hub.district || "—"}</td><td className="p-3 text-right">{money(hub.requested)}</td><td className="p-3 text-right">{money(hub.approved)}</td><td className="p-3 text-right">{money(hub.paid)}</td><td className="p-3 text-right">{money(hub.available)}</td><td className="p-3 text-right">{money(hub.pending)}</td><td className="p-3"><Button size="sm" variant="outline" onClick={() => setSelectedHubId(selectedHubId === hub.id ? "all" : hub.id)}>{selectedHubId === hub.id ? "Show All" : "View Requests"}</Button></td>
           </tr>)}</tbody>
         </table>
         {!hubs.length && <p className="p-8 text-center text-sm text-muted-foreground">No Local Hubs are currently registered under this warehouse.</p>}
       </CardContent>
     </Card>
+    {selectedHub && <Card className="border-emerald-200"><CardContent className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-6"><div className="xl:col-span-2"><p className="text-xs text-muted-foreground">Selected Local Hub</p><p className="font-semibold">{selectedHub.name}</p><p className="text-xs text-muted-foreground">{selectedHub.district || "District unavailable"}{selectedHub.managerName ? " · "+selectedHub.managerName : ""}</p></div><div><p className="text-xs text-muted-foreground">Requested</p><p className="font-semibold">{money(selectedHub.requested)}</p></div><div><p className="text-xs text-muted-foreground">Allocated</p><p className="font-semibold">{money(selectedHub.allocated)}</p></div><div><p className="text-xs text-muted-foreground">Paid to Partners</p><p className="font-semibold">{money(selectedHub.paid)}</p></div><div><p className="text-xs text-muted-foreground">Available Balance</p><p className="font-semibold text-emerald-700">{money(selectedHub.available)}</p></div></CardContent></Card>}
     <div className="flex flex-wrap gap-2">
       <Button size="sm" variant={financeTab === "requests" ? "default" : "outline"} onClick={() => setFinanceTab("requests")}>Funding Requests ({requests.length})</Button>
       <Button size="sm" variant={financeTab === "payments" ? "default" : "outline"} onClick={() => setFinanceTab("payments")}>Partner Payment History ({payments.length})</Button>
