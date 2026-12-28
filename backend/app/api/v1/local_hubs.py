@@ -1232,6 +1232,154 @@ class HubDailyPaymentRequest(BaseModel):
     reference: Optional[str] = Field(default=None, max_length=120)
     notes: Optional[str] = Field(default=None, max_length=500)
 
+class HubFundRequestCreate(BaseModel):
+    workDate: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    partnerIds: List[str] = Field(..., min_length=1, max_length=300)
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class WarehouseFundRequestDecision(BaseModel):
+    action: str = Field(..., pattern=r"^(approve|partial|reject)$")
+    approvedPartnerIds: List[str] = Field(default_factory=list, max_length=300)
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+
+
+@router.post("/hub/me/fund-requests")
+async def create_hub_fund_request(payload: HubFundRequestCreate, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    hub = await _facility_record(hub_id, "local_hub")
+    parent_id = str((hub or {}).get("parentWarehouseId") or "")
+    if not ObjectId.is_valid(parent_id):
+        raise HTTPException(status_code=409, detail="This Local Hub has no valid parent warehouse")
+    try:
+        datetime.strptime(payload.workDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Work date must use YYYY-MM-DD")
+    snapshot = await get_hub_daily_settlements(payload.workDate, current_user)
+    eligible = {row["deliveryPartnerId"]: row for row in snapshot["data"]["partners"] if row.get("eligibleAmount") == 1000 and row.get("paymentStatus") != "paid"}
+    partner_ids = list(dict.fromkeys(str(value) for value in payload.partnerIds))
+    if any(not ObjectId.is_valid(value) for value in partner_ids) or any(value not in eligible for value in partner_ids):
+        raise HTTPException(status_code=409, detail="Only unpaid, eligible partner settlements can be requested")
+    requests = MongoDB.get_collection("local_hub_fund_requests")
+    existing = await requests.find_one({"hubId": ObjectId(hub_id), "workDate": payload.workDate, "partnerIds": {"$in": [ObjectId(value) for value in partner_ids]}, "status": {"$in": ["submitted", "under_review", "approved", "partially_approved"]}})
+    if existing:
+        raise HTTPException(status_code=409, detail="One or more settlements are already included in an active funding request")
+    now = datetime.utcnow()
+    amount = len(partner_ids) * 1000
+    result = await requests.insert_one({
+        "hubId": ObjectId(hub_id), "parentWarehouseId": ObjectId(parent_id),
+        "workDate": payload.workDate, "partnerIds": [ObjectId(value) for value in partner_ids],
+        "requestedAmount": amount, "approvedPartnerIds": [], "approvedAmount": 0,
+        "status": "submitted", "notes": payload.notes, "decisionNotes": None,
+        "requestedBy": ObjectId(str(current_user["_id"])), "requestedAt": now, "createdAt": now, "updatedAt": now,
+    })
+    return {"success": True, "data": {"requestId": str(result.inserted_id), "requestedAmount": amount, "status": "submitted"}, "message": "Funding request submitted to the parent warehouse"}
+
+
+@router.get("/hub/me/fund-requests")
+async def get_hub_fund_requests(current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    rows = await MongoDB.get_collection("local_hub_fund_requests").find({"hubId": ObjectId(hub_id)}).sort("requestedAt", -1).to_list(length=500)
+    allocations = await MongoDB.get_collection("local_hub_fund_allocations").find({"hubId": ObjectId(hub_id)}).to_list(length=5000)
+    return {"success": True, "data": {
+        "requests": [{
+            "id": str(row.get("_id")), "workDate": row.get("workDate"),
+            "requestedAmount": float(row.get("requestedAmount") or 0), "approvedAmount": float(row.get("approvedAmount") or 0),
+            "status": row.get("status"), "notes": row.get("notes") or "", "decisionNotes": row.get("decisionNotes") or "",
+            "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
+        } for row in rows],
+        "allocatedAmount": sum(float(row.get("amount") or 0) for row in allocations),
+        "usedAmount": sum(float(row.get("usedAmount") or 0) for row in allocations),
+        "availableAmount": sum(max(0, float(row.get("amount") or 0)-float(row.get("usedAmount") or 0)) for row in allocations),
+    }}
+
+
+@router.get("/warehouse/me/local-hub-finance")
+async def get_warehouse_local_hub_finance(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a Main Warehouse manager can manage Local Hub finance")
+    parent = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not parent:
+        raise HTTPException(status_code=404, detail="Parent warehouse not found")
+    parent_id = parent["_id"]
+    hubs = await MongoDB.get_collection("warehouses").find({"parentWarehouseId": parent_id, "facilityType": "local_hub", "deletedAt": None}).sort("name", 1).to_list(length=500)
+    requests = await MongoDB.get_collection("local_hub_fund_requests").find({"parentWarehouseId": parent_id}).sort("requestedAt", -1).to_list(length=1000)
+    allocations = await MongoDB.get_collection("local_hub_fund_allocations").find({"parentWarehouseId": parent_id}).to_list(length=5000)
+    hub_map = {str(row["_id"]): row for row in hubs}
+    request_rows = []
+    for row in requests:
+        hub = hub_map.get(str(row.get("hubId")), {})
+        request_rows.append({
+            "id": str(row.get("_id")), "hubId": str(row.get("hubId")), "hubName": hub.get("name") or "Local Hub",
+            "district": hub.get("district") or "", "workDate": row.get("workDate"),
+            "partnerIds": [str(value) for value in row.get("partnerIds", [])],
+            "approvedPartnerIds": [str(value) for value in row.get("approvedPartnerIds", [])],
+            "requestedAmount": float(row.get("requestedAmount") or 0), "approvedAmount": float(row.get("approvedAmount") or 0),
+            "status": row.get("status") or "submitted", "notes": row.get("notes") or "",
+            "decisionNotes": row.get("decisionNotes") or "",
+            "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
+        })
+    allocated = sum(float(row.get("amount") or 0) for row in allocations)
+    used = sum(float(row.get("usedAmount") or 0) for row in allocations)
+    return {"success": True, "data": {
+        "warehouse": {"id": str(parent_id), "name": parent.get("name") or parent.get("warehouseName") or "Main Warehouse"},
+        "hubs": [{"id": str(row["_id"]), "name": row.get("name") or "Local Hub", "district": row.get("district") or ""} for row in hubs],
+        "requests": request_rows, "allocatedAmount": allocated, "paidAmount": used, "availableAllocatedAmount": max(0, allocated-used),
+    }}
+
+
+@router.post("/warehouse/me/local-hub-finance/requests/{request_id}/decision")
+async def decide_warehouse_local_hub_fund_request(request_id: str, payload: WarehouseFundRequestDecision, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
+        raise HTTPException(status_code=403, detail="Only a Main Warehouse manager can decide Local Hub funding requests")
+    if not ObjectId.is_valid(request_id):
+        raise HTTPException(status_code=400, detail="Invalid funding request")
+    parent = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+    if not parent:
+        raise HTTPException(status_code=404, detail="Parent warehouse not found")
+    requests = MongoDB.get_collection("local_hub_fund_requests")
+    request = await requests.find_one({"_id": ObjectId(request_id), "parentWarehouseId": parent["_id"]})
+    if not request:
+        raise HTTPException(status_code=404, detail="Funding request not found under this warehouse")
+    if request.get("status") not in ("submitted", "under_review"):
+        raise HTTPException(status_code=409, detail="This funding request has already been decided")
+    now = datetime.utcnow()
+    if payload.action == "reject":
+        await requests.update_one({"_id": request["_id"], "status": request["status"]}, {"$set": {
+            "status": "rejected", "decisionNotes": payload.notes, "decidedBy": ObjectId(str(current_user["_id"])), "decidedAt": now, "updatedAt": now,
+        }})
+        return {"success": True, "data": {"status": "rejected"}, "message": "Funding request rejected"}
+    requested_ids = [str(value) for value in request.get("partnerIds", [])]
+    approved_ids = list(dict.fromkeys(payload.approvedPartnerIds if payload.action == "partial" else requested_ids))
+    if not approved_ids or any(value not in requested_ids for value in approved_ids):
+        raise HTTPException(status_code=422, detail="Choose valid partner settlements from this request")
+    allocations = MongoDB.get_collection("local_hub_fund_allocations")
+    for partner_id in approved_ids:
+        duplicate = await allocations.find_one({"hubId": request["hubId"], "deliveryPartnerId": ObjectId(partner_id), "workDate": request["workDate"]})
+        if duplicate:
+            raise HTTPException(status_code=409, detail="An allocation already exists for one of these settlements")
+    amount = len(approved_ids) * 1000
+    await allocations.insert_many([{
+        "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "requestId": request["_id"],
+        "deliveryPartnerId": ObjectId(partner_id), "workDate": request["workDate"],
+        "amount": 1000, "usedAmount": 0, "status": "available",
+        "allocatedBy": ObjectId(str(current_user["_id"])), "allocatedAt": now, "createdAt": now,
+    } for partner_id in approved_ids])
+    new_status = "approved" if len(approved_ids) == len(requested_ids) else "partially_approved"
+    await requests.update_one({"_id": request["_id"], "status": request["status"]}, {"$set": {
+        "status": new_status, "approvedPartnerIds": [ObjectId(value) for value in approved_ids],
+        "approvedAmount": amount, "decisionNotes": payload.notes, "decidedBy": ObjectId(str(current_user["_id"])),
+        "decidedAt": now, "updatedAt": now,
+    }})
+    await MongoDB.get_collection("local_hub_financial_ledger").insert_one({
+        "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "requestId": request["_id"],
+        "type": "fund_allocation", "amount": amount, "workDate": request["workDate"],
+        "partnerIds": [ObjectId(value) for value in approved_ids], "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now,
+    })
+    return {"success": True, "data": {"status": new_status, "approvedAmount": amount, "approvedPartnerCount": len(approved_ids)}, "message": "Funds allocated to the Local Hub"}
+
 
 @router.get("/hub/me/daily-settlements/history")
 async def get_hub_daily_settlement_history(limit: int = Query(default=100, ge=1, le=500), current_user: dict = Depends(get_current_user)):
@@ -1278,6 +1426,9 @@ async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequ
         raise HTTPException(status_code=409, detail="Daily settlement is already paid or the partner is not eligible")
     if partner["eligibleAmount"] != 1000:
         raise HTTPException(status_code=409, detail="₹1,000 is payable only after a confirmed customer delivery assignment")
+    allocation = await MongoDB.get_collection("local_hub_fund_allocations").find_one({"hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date, "status": "available", "usedAmount": {"$lt": 1000}})
+    if not allocation:
+        raise HTTPException(status_code=409, detail="The parent warehouse must allocate funds for this partner and work date before payment")
     now = datetime.utcnow()
     settlement_id = f"{hub_id}:{partner_id}:{work_date}"
     collection = MongoDB.get_collection("local_hub_daily_settlements")
@@ -1285,6 +1436,9 @@ async def pay_hub_daily_settlement(partner_id: str, payload: HubDailyPaymentRequ
         await collection.insert_one({"_id": settlement_id, "hubId": ObjectId(hub_id), "deliveryPartnerId": ObjectId(partner_id), "workDate": work_date, "amount": 1000, "status": "paid", "paymentMethod": payload.paymentMethod, "reference": payload.reference, "notes": payload.notes, "paidAt": now, "paidBy": ObjectId(str(current_user["_id"])), "createdAt": now})
     except Exception:
         raise HTTPException(status_code=409, detail="A settlement already exists for this partner and date")
+    await MongoDB.get_collection("local_hub_daily_settlements").update_one({"_id": settlement_id}, {"$set": {"fundAllocationId": allocation["_id"], "parentWarehouseId": allocation["parentWarehouseId"]}})
+    await MongoDB.get_collection("local_hub_fund_allocations").update_one({"_id": allocation["_id"], "usedAmount": {"$lt": 1000}}, {"$set": {"usedAmount": 1000, "status": "consumed", "paidAt": now, "settlementId": settlement_id}})
+    await MongoDB.get_collection("local_hub_financial_ledger").insert_one({"parentWarehouseId": allocation["parentWarehouseId"], "hubId": ObjectId(hub_id), "type": "partner_payment", "amount": -1000, "workDate": work_date, "deliveryPartnerId": ObjectId(partner_id), "allocationId": allocation["_id"], "settlementId": settlement_id, "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now})
     return {"success": True, "data": {"settlementId": settlement_id, "amount": 1000, "status": "paid", "paidAt": now.isoformat()}, "message": "Daily delivery payment recorded"}
 
 
