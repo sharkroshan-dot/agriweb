@@ -1391,49 +1391,100 @@ async def decide_warehouse_local_hub_fund_request(request_id: str, payload: Ware
     parent = await warehouse_repository.get_by_manager(str(current_user["_id"]))
     if not parent:
         raise HTTPException(status_code=404, detail="Parent warehouse not found")
+
     requests = MongoDB.get_collection("local_hub_fund_requests")
-    request = await requests.find_one({"_id": ObjectId(request_id), "parentWarehouseId": parent["_id"]})
+    request_oid = ObjectId(request_id)
+    request = await requests.find_one({"_id": request_oid, "parentWarehouseId": parent["_id"]})
     if not request:
         raise HTTPException(status_code=404, detail="Funding request not found under this warehouse")
-    if request.get("status") not in ("submitted", "under_review"):
-        raise HTTPException(status_code=409, detail="This funding request has already been decided")
-    now = datetime.utcnow()
-    if payload.action == "reject":
-        await requests.update_one({"_id": request["_id"], "status": request["status"]}, {"$set": {
-            "status": "rejected", "decisionNotes": payload.notes, "decidedBy": ObjectId(str(current_user["_id"])), "decidedAt": now, "updatedAt": now,
-        }})
-        await MongoDB.get_collection("local_hub_settlement_audit_logs").insert_one({"event": "fund_request_rejected", "requestId": request["_id"], "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "amount": float(request.get("requestedAmount") or 0), "reason": payload.notes, "actorId": ObjectId(str(current_user["_id"])), "createdAt": now})
-        return {"success": True, "data": {"status": "rejected"}, "message": "Funding request rejected"}
+    prior_status = request.get("status")
+    if prior_status not in ("submitted", "under_review"):
+        raise HTTPException(status_code=409, detail="This funding request has already been decided or is being processed")
+
     requested_ids = [str(value) for value in request.get("partnerIds", [])]
     approved_ids = list(dict.fromkeys(payload.approvedPartnerIds if payload.action == "partial" else requested_ids))
-    if not approved_ids or any(value not in requested_ids for value in approved_ids):
+    if payload.action != "reject" and (not approved_ids or any(value not in requested_ids or not ObjectId.is_valid(value) for value in approved_ids)):
         raise HTTPException(status_code=422, detail="Choose valid partner settlements from this request")
+    if payload.action == "reject" and not (payload.notes or "").strip():
+        raise HTTPException(status_code=422, detail="A rejection reason is required")
+
+    now = datetime.utcnow()
+    actor_id = ObjectId(str(current_user["_id"]))
+    # Claim the request before creating allocations. Only one concurrent warehouse
+    # decision can move a submitted request into processing.
+    claim = await requests.update_one(
+        {"_id": request_oid, "parentWarehouseId": parent["_id"], "status": prior_status},
+        {"$set": {"status": "processing", "processingBy": actor_id, "processingAt": now, "updatedAt": now}},
+    )
+    if not claim.modified_count:
+        raise HTTPException(status_code=409, detail="Another warehouse action is already processing this request")
+
     allocations = MongoDB.get_collection("local_hub_fund_allocations")
-    for partner_id in approved_ids:
-        duplicate = await allocations.find_one({"hubId": request["hubId"], "deliveryPartnerId": ObjectId(partner_id), "workDate": request["workDate"]})
-        if duplicate:
-            raise HTTPException(status_code=409, detail="An allocation already exists for one of these settlements")
+    ledger = MongoDB.get_collection("local_hub_financial_ledger")
+    audit = MongoDB.get_collection("local_hub_settlement_audit_logs")
+
+    if payload.action == "reject":
+        result = await requests.update_one(
+            {"_id": request_oid, "parentWarehouseId": parent["_id"], "status": "processing", "processingBy": actor_id},
+            {"$set": {"status": "rejected", "decisionNotes": payload.notes.strip(), "decidedBy": actor_id, "decidedAt": now, "updatedAt": now},
+             "$unset": {"processingBy": "", "processingAt": ""}},
+        )
+        if not result.modified_count:
+            raise HTTPException(status_code=409, detail="The request could not be finalized; refresh and retry")
+        await audit.insert_one({"event": "fund_request_rejected", "requestId": request_oid, "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "amount": float(request.get("requestedAmount") or 0), "reason": payload.notes.strip(), "actorId": actor_id, "createdAt": now})
+        return {"success": True, "data": {"status": "rejected"}, "message": "Funding request rejected"}
+
     amount = len(approved_ids) * 1000
-    await allocations.insert_many([{
-        "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "requestId": request["_id"],
+    allocation_docs = [{
+        "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "requestId": request_oid,
         "deliveryPartnerId": ObjectId(partner_id), "workDate": request["workDate"],
         "amount": 1000, "usedAmount": 0, "status": "available",
-        "allocatedBy": ObjectId(str(current_user["_id"])), "allocatedAt": now, "createdAt": now,
-    } for partner_id in approved_ids])
-    new_status = "approved" if len(approved_ids) == len(requested_ids) else "partially_approved"
-    await requests.update_one({"_id": request["_id"], "status": request["status"]}, {"$set": {
-        "status": new_status, "approvedPartnerIds": [ObjectId(value) for value in approved_ids],
-        "approvedAmount": amount, "decisionNotes": payload.notes, "decidedBy": ObjectId(str(current_user["_id"])),
-        "decidedAt": now, "updatedAt": now,
-    }})
-    await MongoDB.get_collection("local_hub_financial_ledger").insert_one({
-        "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "requestId": request["_id"],
-        "type": "fund_allocation", "amount": amount, "workDate": request["workDate"],
-        "partnerIds": [ObjectId(value) for value in approved_ids], "createdBy": ObjectId(str(current_user["_id"])), "createdAt": now,
-    })
-    await MongoDB.get_collection("local_hub_settlement_audit_logs").insert_one({"event": "fund_request_"+new_status, "requestId": request["_id"], "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "partnerIds": [ObjectId(value) for value in approved_ids], "amount": amount, "notes": payload.notes, "actorId": ObjectId(str(current_user["_id"])), "createdAt": now})
-    return {"success": True, "data": {"status": new_status, "approvedAmount": amount, "approvedPartnerCount": len(approved_ids)}, "message": "Funds allocated to the Local Hub"}
+        "allocatedBy": actor_id, "allocatedAt": now, "createdAt": now,
+    } for partner_id in approved_ids]
+    try:
+        for partner_id in approved_ids:
+            duplicate = await allocations.find_one({
+                "hubId": request["hubId"], "deliveryPartnerId": ObjectId(partner_id),
+                "workDate": request["workDate"],
+            })
+            if duplicate:
+                raise HTTPException(status_code=409, detail="An allocation already exists for one of these settlements")
+        await allocations.insert_many(allocation_docs)
+        new_status = "approved" if len(approved_ids) == len(requested_ids) else "partially_approved"
+        finalized = await requests.update_one(
+            {"_id": request_oid, "parentWarehouseId": parent["_id"], "status": "processing", "processingBy": actor_id},
+            {"$set": {
+                "status": new_status, "approvedPartnerIds": [ObjectId(value) for value in approved_ids],
+                "approvedAmount": amount, "decisionNotes": payload.notes, "decidedBy": actor_id,
+                "decidedAt": now, "updatedAt": now,
+            }, "$unset": {"processingBy": "", "processingAt": ""}},
+        )
+        if not finalized.modified_count:
+            raise HTTPException(status_code=409, detail="The request could not be finalized; refresh and retry")
+        await ledger.insert_one({
+            "parentWarehouseId": parent["_id"], "hubId": request["hubId"], "requestId": request_oid,
+            "type": "fund_allocation", "amount": amount, "workDate": request["workDate"],
+            "partnerIds": [ObjectId(value) for value in approved_ids], "createdBy": actor_id, "createdAt": now,
+        })
+        await audit.insert_one({
+            "event": "fund_request_" + new_status, "requestId": request_oid,
+            "parentWarehouseId": parent["_id"], "hubId": request["hubId"],
+            "partnerIds": [ObjectId(value) for value in approved_ids], "amount": amount,
+            "notes": payload.notes, "actorId": actor_id, "createdAt": now,
+        })
+    except Exception:
+        # Compensate partial writes if the approval flow fails. Keep the request
+        # retryable rather than leaving a processing request or orphan allocation.
+        await allocations.delete_many({"requestId": request_oid})
+        await ledger.delete_many({"requestId": request_oid, "type": "fund_allocation"})
+        await requests.update_one(
+            {"_id": request_oid, "parentWarehouseId": parent["_id"], "status": "processing", "processingBy": actor_id},
+            {"$set": {"status": prior_status, "updatedAt": datetime.utcnow()},
+             "$unset": {"processingBy": "", "processingAt": ""}},
+        )
+        raise
 
+    return {"success": True, "data": {"status": new_status, "approvedAmount": amount, "approvedPartnerCount": len(approved_ids)}, "message": "Funds allocated to the Local Hub"}
 
 @router.get("/hub/me/daily-settlements/history")
 async def get_hub_daily_settlement_history(limit: int = Query(default=100, ge=1, le=500), current_user: dict = Depends(get_current_user)):
