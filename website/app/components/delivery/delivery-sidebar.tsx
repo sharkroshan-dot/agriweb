@@ -76,11 +76,10 @@ export function DeliverySidebar() {
     {
       label: "Customer Delivery",
       items: [
-        { name: "Order Map & My Deliveries", href: "/delivery/orders", icon: Truck, badge: todayCount > 0 ? todayCount : undefined },
-        { name: "Order Map", href: "/delivery/order-map", icon: MapPinned },
-        { name: "My Deliveries", href: "/delivery/deliveries", icon: PackageCheck },
-        { name: "Delivery Routes", href: "/delivery/route", icon: Route },
-        { name: "Delivery History", href: "/delivery/history", icon: History },
+        { name: "Assigned Orders", href: "/delivery/deliveries", icon: PackageCheck, badge: todayCount > 0 ? todayCount : undefined },
+        { name: "Order Map & Available Orders", href: "/delivery/orders", icon: Truck },
+        { name: "My Routes", href: "/delivery/route", icon: Route },
+        { name: "My Deliveries", href: "/delivery/history", icon: History },
       ],
     },
     {
@@ -93,14 +92,14 @@ export function DeliverySidebar() {
       label: "Performance & Finance",
       items: [
         { name: "My Ratings", href: "/delivery/ratings", icon: Star },
-        { name: "Earnings", href: "/delivery/earnings", icon: Wallet },
+        { name: "Earnings & Settlements", href: "/delivery/earnings", icon: Wallet },
         { name: "COD Collection", href: "/delivery/settlements", icon: Banknote },
       ],
     },
     {
-      label: "Account & Support",
+      label: "Account",
       items: [
-        { name: "Support", href: "/delivery/support", icon: LifeBuoy },
+        { name: "Profile", href: "/delivery/profile", icon: LifeBuoy },
       ],
     },
   ];
