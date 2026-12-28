@@ -59,7 +59,7 @@ export default function LocalHubManagementPage() {
   const [receiptNotes, setReceiptNotes] = useState("");
   const [incomingSearch, setIncomingSearch] = useState("");
   const [incomingTab, setIncomingTab] = useState("pending");
-  const [incomingDate, setIncomingDate] = useState("");
+  const [incomingDateRange, setIncomingDateRange] = useState("today");
   const [selectedIncomingTransferId, setSelectedIncomingTransferId] = useState<string | null>(null);
   const [settlementDate, setSettlementDate] = useState(new Date().toISOString().slice(0, 10));
   const [dailyTargetDraft, setDailyTargetDraft] = useState("10");
@@ -304,7 +304,27 @@ export default function LocalHubManagementPage() {
       {!result.mustChangePassword && isIncomingView && <section className="space-y-4">
         {(() => {
           const allRows = orders.filter((order: any) => Boolean(order.transferId));
-          const rows = incomingDate ? allRows.filter((order: any) => String(order.dispatchedAt || order.transferDate || order.createdAt || order.updatedAt || "").slice(0, 10) === incomingDate) : allRows;
+          const localDateKey = (date: Date) => {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, "0");
+            const day = String(date.getDate()).padStart(2, "0");
+            return year + "-" + month + "-" + day;
+          };
+          const today = new Date();
+          const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+          const yesterday = new Date(startOfToday);
+          yesterday.setDate(yesterday.getDate() - 1);
+          const startOfWeek = new Date(startOfToday);
+          startOfWeek.setDate(startOfWeek.getDate() - ((startOfWeek.getDay() + 6) % 7));
+          const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+          const rangeStart = incomingDateRange === "today" ? localDateKey(startOfToday)
+            : incomingDateRange === "yesterday" ? localDateKey(yesterday)
+            : incomingDateRange === "week" ? localDateKey(startOfWeek)
+            : incomingDateRange === "month" ? localDateKey(startOfMonth) : "";
+          const rows = incomingDateRange === "all" ? allRows : allRows.filter((order: any) => {
+            const transferDate = String(order.dispatchedAt || order.transferDate || order.createdAt || order.updatedAt || "").slice(0, 10);
+            return transferDate && transferDate >= rangeStart && ((incomingDateRange !== "today" && incomingDateRange !== "yesterday") || transferDate === rangeStart);
+          });
           const received = rows.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && order.receiptStatus === "approved");
           const discrepancies = rows.filter((order: any) => order.receiptStatus === "review_required" || order.status === "receipt_review_required");
           const pending = rows.filter((order: any) => !received.includes(order) && !discrepancies.includes(order));
@@ -322,7 +342,7 @@ export default function LocalHubManagementPage() {
                 ["Discrepancy", discrepancies.length, XCircle, "bg-rose-50 text-rose-700"],
               ].map(([label, value, Icon, tone]: any) => <Card key={label}><CardContent className="flex items-center gap-3 p-4"><div className={"rounded-xl p-3 " + tone}><Icon className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{value}</p></div></CardContent></Card>)}
             </div>
-            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_440px] 2xl:grid-cols-[minmax(0,1fr)_480px]">
+            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_540px] 2xl:grid-cols-[minmax(0,1fr)_620px]">
               <Card className="min-w-0 overflow-hidden">
                 <CardContent className="space-y-3 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -332,13 +352,13 @@ export default function LocalHubManagementPage() {
                       <Button size="sm" variant={incomingTab === "all" ? "default" : "outline"} onClick={() => setIncomingTab("all")}>All Receipts</Button>
                       <Button size="sm" variant={incomingTab === "discrepancies" ? "default" : "outline"} onClick={() => setIncomingTab("discrepancies")}>Discrepancies ({discrepancies.length})</Button>
                     </div>
-                    <Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button>
+                    <div className="flex flex-wrap items-center gap-2"><select aria-label="Transfer date range" value={incomingDateRange} onChange={(event) => setIncomingDateRange(event.target.value)} className="h-9 rounded-md border bg-background px-3 text-sm"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month">This month</option><option value="all">All dates</option></select><Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button></div>
                   </div>
                   <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px]"><Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/><div className="flex items-center gap-2"><label htmlFor="incoming-transfer-date" className="shrink-0 text-xs font-medium text-muted-foreground">Transfer date</label><Input id="incoming-transfer-date" type="date" value={incomingDate} onChange={(event) => { setIncomingDate(event.target.value); setSelectedIncomingTransferId(null); }} className="min-w-0"/>{incomingDate && <Button size="sm" variant="ghost" onClick={() => { setIncomingDate(""); setSelectedIncomingTransferId(null); }}>All</Button>}</div></div>
                   {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
                 </CardContent>
               </Card>
-              <Card className="overflow-hidden">
+              <Card className="min-h-[520px] overflow-hidden xl:min-h-[640px]">
                 {selected ? <><CardHeader className="border-b bg-emerald-50/70 p-4"><div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">{selected.transferNumber || selected.transferCode || "Incoming transfer"}</CardTitle><Badge variant={received.includes(selected) ? "success" : discrepancies.includes(selected) ? "destructive" : "outline"}>{received.includes(selected) ? "Received" : discrepancies.includes(selected) ? "Discrepancy" : readableStatus(selected.status || "Arrived")}</Badge></div><CardDescription>Packed Farmer Fulfillment transfer</CardDescription></CardHeader><CardContent className="space-y-4 p-4">
                   <div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-xs text-muted-foreground">From</p><p className="font-semibold">{selected.sourceWarehouseName || selected.warehouseName || "Main Warehouse"}</p></div><div><p className="text-xs text-muted-foreground">Packed orders</p><p className="font-semibold">{countOrders(selected)}</p></div><div><p className="text-xs text-muted-foreground">Total weight</p><p className="font-semibold">{weight(selected).toLocaleString("en-IN")} kg</p></div><div><p className="text-xs text-muted-foreground">Dispatched</p><p className="font-semibold">{selected.dispatchedAt ? new Date(selected.dispatchedAt).toLocaleString("en-IN") : "—"}</p></div></div>
                   <div className="border-t pt-3"><h3 className="mb-2 font-semibold">Packed order summary</h3><div className="overflow-hidden rounded-lg border"><table className="w-full text-xs"><thead className="bg-muted/50"><tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Packed Qty</th></tr></thead><tbody>{(selected.items || []).map((item: any,index: number) => <tr key={item.itemId || item._id || index} className="border-t"><td className="p-2">{item.productName || item.name || item.product?.name || "Produce"}</td><td className="p-2 text-right">{Number(item.quantity || item.packedQuantity || item.allocatedQuantity || 0).toLocaleString("en-IN")} {item.unit || "kg"}</td></tr>)}</tbody></table></div></div>
