@@ -803,6 +803,7 @@ async def assign_hub_delivery_partner(
         "orderId": {"$in": [ObjectId(order_id), order_id]},
         "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
         "status": {"$in": ["received", "ready_for_delivery"]},
+        "receiptStatus": "approved",
         "deletedAt": None,
     })
     if not transfer:
@@ -832,7 +833,16 @@ async def assign_hub_delivery_partner(
         latest = await delivery_job_repository.get_by_order_id(order_id)
         if not latest or str(latest.get("assignedPartnerId") or "") != partner_id:
             raise HTTPException(status_code=409, detail="Delivery job changed while assigning the partner. Refresh and retry.")
-    return {"success": True, "data": {"orderId": order_id, "deliveryPartnerId": partner_id, "status": "assigned"}, "message": "Order assigned to an approved Local Hub delivery partner"}
+
+    order = await order_repository.get_by_id(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order linked to the Local Hub delivery job was not found")
+    await order_repository.update_order_field(order_id, "deliveryPartnerJobId", ObjectId(str(job["_id"])))
+    await order_repository.update_order_field(order_id, "assignedFacilityId", ObjectId(hub_id))
+    await order_repository.update_order_field(order_id, "assignedFacilityType", "local_hub")
+    await order_repository.update_order_field(order_id, "assignedFacilityName", (await _facility_record(hub_id, "local_hub") or {}).get("name") or "Local Hub")
+    await order_repository.update_order_field(order_id, "deliveryPartnerId", ObjectId(partner_id))
+    return {"success": True, "data": {"orderId": order_id, "deliveryPartnerId": partner_id, "deliveryPartnerJobId": str(job["_id"]), "status": "assigned"}, "message": "Order assigned to an approved Local Hub delivery partner"}
 
 
 class HubReceiptLine(BaseModel):
