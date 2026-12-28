@@ -73,6 +73,261 @@ def _hub_id(user):
     return facility_id
 
 
+
+async def _facility_record(facility_id: str, facility_type: str):
+    query = {"_id": ObjectId(facility_id), "deletedAt": None}
+    if facility_type == "local_hub":
+        query["facilityType"] = "local_hub"
+    else:
+        query["$or"] = [{"facilityType": {"$ne": "local_hub"}}, {"facilityType": {"$exists": False}}]
+    facility = await MongoDB.get_collection("warehouses").find_one(query)
+    if not facility or facility.get("isActive") is False:
+        return None
+    if str(facility.get("status") or "active").lower() not in ("active", "approved"):
+        return None
+    return facility
+
+
+async def _facility_manager_context(current_user: dict):
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only facility managers can manage delivery partners")
+    if current_user.get("facilityType") == "local_hub":
+        facility_id = _hub_id(current_user)
+        facility_type = "local_hub"
+        facility = await _facility_record(facility_id, facility_type)
+    else:
+        facility = await warehouse_repository.get_by_manager(str(current_user["_id"]))
+        facility_id = str((facility or {}).get("_id") or "")
+        facility_type = "warehouse"
+    if not facility or not ObjectId.is_valid(facility_id):
+        raise HTTPException(status_code=404, detail="The facility assigned to this manager was not found")
+    return facility_id, facility_type, facility
+
+
+async def _facility_delivery_partner_rows(facility_id: str, facility_type: str, status_filter: Optional[str] = None):
+    query = {"facilityId": ObjectId(facility_id), "facilityType": facility_type, "deletedAt": None}
+    if status_filter and status_filter != "all":
+        query["status"] = status_filter
+    rows = await MongoDB.get_collection("facility_delivery_partners").find(query).sort("createdAt", -1).to_list(length=500)
+    users = MongoDB.get_collection("users")
+    output = []
+    for row in rows:
+        partner_id = str(row.get("deliveryPartnerId") or "")
+        profile = await delivery_repository.get_by_id(partner_id) if ObjectId.is_valid(partner_id) else None
+        user_id = str(row.get("userId") or (profile or {}).get("userId") or "")
+        user = await users.find_one({"_id": ObjectId(user_id)}) if ObjectId.is_valid(user_id) else None
+        full_name = " ".join(part for part in (str((user or {}).get("firstName") or "").strip(), str((user or {}).get("lastName") or "").strip()) if part).strip()
+        created_at = row.get("createdAt")
+        approved_at = row.get("approvedAt")
+        output.append({
+            "id": str(row.get("_id") or ""),
+            "deliveryPartnerId": partner_id,
+            "name": full_name or (profile or {}).get("name") or "Delivery Partner",
+            "phone": (user or {}).get("phone") or (profile or {}).get("phone") or "",
+            "email": (user or {}).get("email") or "",
+            "vehicleType": row.get("vehicleType") or (profile or {}).get("vehicleType") or "",
+            "vehicleNumber": row.get("vehicleNumber") or (profile or {}).get("vehicleNumber") or "",
+            "vehicleModel": row.get("vehicleModel") or (profile or {}).get("vehicleModel") or "",
+            "capacity": row.get("capacity") or (profile or {}).get("capacity") or (profile or {}).get("maxCapacityKg") or 0,
+            "fuelType": row.get("fuelType") or (profile or {}).get("fuelType") or "",
+            "status": row.get("status") or "pending",
+            "isVerified": bool((profile or {}).get("isVerified")),
+            "isAvailable": bool((profile or {}).get("isAvailable", True)) and (profile or {}).get("status") in ("available", None),
+            "createdAt": created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+            "approvedAt": approved_at.isoformat() if isinstance(approved_at, datetime) else approved_at,
+            "ownershipTransferredFrom": str(row.get("transferredFromFacilityId") or "") or None,
+        })
+    return output
+
+
+@router.get("/delivery/me/facility-directory")
+async def delivery_facility_directory(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can view facilities")
+    facilities = await MongoDB.get_collection("warehouses").find({"deletedAt": None}).sort("name", 1).to_list(length=1000)
+    output = []
+    for facility in facilities:
+        facility_type = "local_hub" if facility.get("facilityType") == "local_hub" else "warehouse"
+        if facility.get("isActive") is False or str(facility.get("status") or "active").lower() not in ("active", "approved"):
+            continue
+        output.append({
+            "id": str(facility["_id"]),
+            "facilityType": facility_type,
+            "name": facility.get("name") or facility.get("warehouseName") or ("Local Hub" if facility_type == "local_hub" else "Warehouse"),
+            "district": facility.get("district") or (facility.get("address") or {}).get("district") or "",
+            "address": facility.get("address") or {},
+        })
+    return {"success": True, "data": {"facilities": output}}
+
+
+@router.get("/delivery/me/facility-partners")
+async def delivery_my_facility_memberships(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can view facility memberships")
+    profile = await delivery_repository.get_by_user_id(str(current_user["_id"]))
+    if not profile:
+        raise HTTPException(status_code=409, detail="Complete your delivery partner profile before applying to a facility")
+    rows = await MongoDB.get_collection("facility_delivery_partners").find({
+        "deliveryPartnerId": ObjectId(str(profile["_id"])), "deletedAt": None,
+    }).sort("createdAt", -1).to_list(length=100)
+    facilities = MongoDB.get_collection("warehouses")
+    output = []
+    for row in rows:
+        facility_id = str(row.get("facilityId") or "")
+        facility = await facilities.find_one({"_id": ObjectId(facility_id)}) if ObjectId.is_valid(facility_id) else None
+        created_at = row.get("createdAt")
+        approved_at = row.get("approvedAt")
+        transferred_at = row.get("transferredAt")
+        output.append({
+            "id": str(row["_id"]),
+            "facilityId": facility_id,
+            "facilityType": row.get("facilityType"),
+            "facilityName": (facility or {}).get("name") or (facility or {}).get("warehouseName") or "Facility",
+            "status": row.get("status"),
+            "createdAt": created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+            "approvedAt": approved_at.isoformat() if isinstance(approved_at, datetime) else approved_at,
+            "transferredAt": transferred_at.isoformat() if isinstance(transferred_at, datetime) else transferred_at,
+        })
+    return {"success": True, "data": {"memberships": output, "activeOwner": next((row for row in output if row["status"] == "approved"), None)}}
+
+
+@router.post("/delivery/me/facility-partners/apply")
+async def delivery_apply_for_facility(payload: dict, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "delivery":
+        raise HTTPException(status_code=403, detail="Only delivery partners can apply to a facility")
+    facility_id = str(payload.get("facilityId") or "").strip()
+    facility_type = str(payload.get("facilityType") or "").strip().lower()
+    if not ObjectId.is_valid(facility_id) or facility_type not in ("warehouse", "local_hub"):
+        raise HTTPException(status_code=422, detail="Select a valid warehouse or Local Hub")
+    facility = await _facility_record(facility_id, facility_type)
+    if not facility:
+        raise HTTPException(status_code=404, detail="The selected facility is not active")
+    profile = await delivery_repository.get_by_user_id(str(current_user["_id"]))
+    if not profile:
+        raise HTTPException(status_code=409, detail="Complete your delivery partner profile before applying")
+    partner_id = str(profile["_id"])
+    collection = MongoDB.get_collection("facility_delivery_partners")
+    existing_owner = await collection.find_one({
+        "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None,
+        "$or": [{"facilityId": {"$ne": ObjectId(facility_id)}}, {"facilityType": {"$ne": facility_type}}],
+    })
+    if existing_owner:
+        raise HTTPException(status_code=409, detail="You already belong to another facility. Ask that facility manager to complete an explicit ownership transfer before applying here.")
+    existing = await collection.find_one({
+        "facilityId": ObjectId(facility_id), "facilityType": facility_type,
+        "deliveryPartnerId": ObjectId(partner_id), "deletedAt": None, "status": {"$in": ["pending", "approved"]},
+    })
+    if existing:
+        raise HTTPException(status_code=409, detail=f"You already have a {existing.get('status')} application for this facility")
+    now = datetime.utcnow()
+    result = await collection.insert_one({
+        "facilityId": ObjectId(facility_id), "facilityType": facility_type,
+        "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(str(current_user["_id"])),
+        "vehicleType": profile.get("vehicleType"), "vehicleNumber": profile.get("vehicleNumber"),
+        "vehicleModel": profile.get("vehicleModel"), "capacity": profile.get("capacity") or profile.get("maxCapacityKg") or profile.get("vehicleCapacity"),
+        "fuelType": profile.get("fuelType"), "status": "pending", "createdAt": now, "updatedAt": now, "deletedAt": None,
+    })
+    return {"success": True, "data": {"applicationId": str(result.inserted_id), "status": "pending"}, "message": "Facility delivery partner application submitted"}
+
+
+@router.get("/warehouse/me/delivery-partners")
+async def list_warehouse_delivery_partners(current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, facility = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="This account manages a Local Hub, not a main warehouse")
+    rows = await _facility_delivery_partner_rows(facility_id, facility_type, "all")
+    return {"success": True, "data": {"facility": {"id": facility_id, "name": facility.get("name") or "Warehouse"}, "applications": rows,
+        "members": [row for row in rows if row["status"] == "approved"],
+        "counts": {"all": len(rows), "pending": sum(1 for row in rows if row["status"] == "pending"), "approved": sum(1 for row in rows if row["status"] == "approved"), "rejected": sum(1 for row in rows if row["status"] == "rejected")}}}
+
+
+@router.put("/warehouse/me/delivery-partners/applications/{application_id}")
+async def review_warehouse_delivery_partner_application(application_id: str, decision: str = Query(..., pattern="^(approve|reject)$"), current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only main warehouse managers can review warehouse delivery partner applications")
+    if not ObjectId.is_valid(application_id):
+        raise HTTPException(status_code=400, detail="Invalid partner application ID")
+    collection = MongoDB.get_collection("facility_delivery_partners")
+    application = await collection.find_one({"_id": ObjectId(application_id), "facilityId": ObjectId(facility_id), "facilityType": "warehouse", "status": "pending", "deletedAt": None})
+    if not application:
+        raise HTTPException(status_code=404, detail="Pending application not found for this warehouse")
+    partner_id = str(application.get("deliveryPartnerId") or "")
+    profile = await delivery_repository.get_by_id(partner_id) if ObjectId.is_valid(partner_id) else None
+    if decision == "approve":
+        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+            raise HTTPException(status_code=409, detail="Only an active, verified delivery partner can be approved")
+        other_owner = await collection.find_one({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None, "facilityId": {"$ne": ObjectId(facility_id)}})
+        if other_owner:
+            raise HTTPException(status_code=409, detail="This delivery partner is owned by another facility. Complete an explicit ownership transfer first.")
+    now = datetime.utcnow()
+    update = {"status": "approved" if decision == "approve" else "rejected", "reviewedAt": now, "reviewedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}
+    if decision == "approve":
+        update["approvedAt"] = now
+    await collection.update_one({"_id": application["_id"], "status": "pending"}, {"$set": update})
+    return {"success": True, "data": {"applicationId": application_id, "deliveryPartnerId": partner_id, "status": update["status"]}, "message": "Delivery partner " + update["status"]}
+
+
+@router.delete("/warehouse/me/delivery-partners/{partner_id}")
+async def remove_warehouse_delivery_partner(partner_id: str, current_user: dict = Depends(get_current_user)):
+    facility_id, facility_type, _ = await _facility_manager_context(current_user)
+    if facility_type != "warehouse":
+        raise HTTPException(status_code=403, detail="Only main warehouse managers can remove warehouse delivery partners")
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner ID")
+    collection = MongoDB.get_collection("facility_delivery_partners")
+    member = await collection.find_one({"facilityId": ObjectId(facility_id), "facilityType": "warehouse", "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
+    if not member:
+        raise HTTPException(status_code=404, detail="Approved delivery partner not found for this warehouse")
+    active_job = await MongoDB.get_collection("delivery_jobs").find_one({"assignedByFacilityId": ObjectId(facility_id), "assignedPartnerId": ObjectId(partner_id), "status": {"$in": [JOB_OPEN, "accepted", "picked_up", "in_transit"]}, "deletedAt": None})
+    if active_job:
+        raise HTTPException(status_code=409, detail="Reassign or complete this partner's active delivery before removing them")
+    now = datetime.utcnow()
+    await collection.update_one({"_id": member["_id"], "status": "approved"}, {"$set": {"status": "revoked", "revokedAt": now, "revokedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    await MongoDB.get_collection("delivery_jobs").update_many({"assignedByFacilityId": ObjectId(facility_id), "status": JOB_OPEN, "assignedPartnerId": {"$exists": False}}, {"$pull": {"eligiblePartnerIds": ObjectId(partner_id)}})
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "status": "revoked"}, "message": "Delivery partner removed from this warehouse"}
+
+
+@router.post("/facility/me/delivery-partners/{partner_id}/transfer-ownership")
+async def transfer_facility_delivery_partner_ownership(partner_id: str, payload: dict, current_user: dict = Depends(get_current_user)):
+    source_id, source_type, _ = await _facility_manager_context(current_user)
+    if not ObjectId.is_valid(partner_id):
+        raise HTTPException(status_code=400, detail="Invalid delivery partner ID")
+    target_id = str(payload.get("targetFacilityId") or "").strip()
+    target_type = str(payload.get("targetFacilityType") or "").strip().lower()
+    if not ObjectId.is_valid(target_id) or target_type not in ("warehouse", "local_hub"):
+        raise HTTPException(status_code=422, detail="Select a valid destination facility")
+    if target_id == source_id and target_type == source_type:
+        raise HTTPException(status_code=422, detail="The partner is already assigned to this facility")
+    target = await _facility_record(target_id, target_type)
+    if not target:
+        raise HTTPException(status_code=404, detail="Destination facility is not active")
+    collection = MongoDB.get_collection("facility_delivery_partners")
+    current = await collection.find_one({"facilityId": ObjectId(source_id), "facilityType": source_type, "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
+    if not current:
+        raise HTTPException(status_code=404, detail="This facility does not own the selected delivery partner")
+    if await collection.find_one({"facilityId": ObjectId(target_id), "facilityType": target_type, "deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None}):
+        raise HTTPException(status_code=409, detail="The destination facility already owns this delivery partner")
+    active_job = await MongoDB.get_collection("delivery_jobs").find_one({"assignedPartnerId": ObjectId(partner_id), "status": {"$in": [JOB_OPEN, "accepted", "picked_up", "in_transit"]}, "deletedAt": None})
+    if active_job:
+        raise HTTPException(status_code=409, detail="Complete or reassign all active delivery jobs before transferring partner ownership")
+    now = datetime.utcnow()
+    await collection.update_one({"_id": current["_id"], "status": "approved"}, {"$set": {"status": "transferred", "transferredAt": now, "transferredToFacilityId": ObjectId(target_id), "transferredToFacilityType": target_type, "transferredBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+    new_row = {key: current.get(key) for key in ("deliveryPartnerId", "userId", "vehicleType", "vehicleNumber", "vehicleModel", "capacity", "fuelType")}
+    new_row.update({"facilityId": ObjectId(target_id), "facilityType": target_type, "status": "approved", "createdAt": now, "updatedAt": now, "approvedAt": now, "transferredFromFacilityId": ObjectId(source_id), "transferredFromFacilityType": source_type, "transferredAt": now, "transferredBy": ObjectId(str(current_user["_id"])), "deletedAt": None})
+    result = await collection.insert_one(new_row)
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "fromFacilityId": source_id, "toFacilityId": target_id, "newMembershipId": str(result.inserted_id), "status": "approved"}, "message": "Delivery partner ownership transferred successfully"}
+
+
+@router.post("/hub/me/delivery-partners/{partner_id}/transfer-ownership")
+async def transfer_hub_delivery_partner_ownership(partner_id: str, payload: dict, current_user: dict = Depends(get_current_user)):
+    hub_id = _hub_id(current_user)
+    current_user["role"] = "warehouse"
+    current_user["facilityId"] = hub_id
+    current_user["facilityType"] = "local_hub"
+    return await transfer_facility_delivery_partner_ownership(partner_id, payload, current_user)
+
+
 @router.post("/warehouse/me/local-hubs")
 async def create_local_hub(payload: LocalHubCreate, current_user: dict = Depends(get_current_user)):
     if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
