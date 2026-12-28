@@ -24,55 +24,46 @@ const navSections = [
     ],
   },
   {
+    title: "Local Hub Management",
+    items: [
+      { name: "Manage Local Hubs", href: "/hub-management", icon: Warehouse },
+    ],
+  },
+  {
+    title: "Delivery Network",
+    items: [
+      { name: "Delivery Partner Management", href: "/warehouse/delivery-partners", icon: Users },
+    ],
+  },
+  {
     title: "Shared Pickup & Receiving",
     items: [
       { name: "Pickup Partners", href: "/pickup-team", icon: Users },
       { name: "Farm Collection", href: "/collections", icon: Truck },
       { name: "Pickup Routes", href: "/pickup-routes", icon: Route },
       { name: "Incoming Stock", href: "/incoming", icon: ArrowDown },
-      { name: "B2B Pickup & Fulfillment", href: "/warehouse/b2b-fulfillment", icon: Truck },
-      { name: "B2B Fulfillment Workspace", href: "/warehouse/b2b-fulfillment-workspace", icon: PackageCheck },
     ],
   },
   {
     title: "Unified Fulfillment Operations",
     items: [
-      { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
       { name: "Fulfillment & Dispatch", href: "/warehouse/fulfillment-dispatch", icon: Truck },
+      { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
+      { name: "Packing & Quality Check", href: "/packing", icon: ClipboardCheck },
     ],
   },
   {
-    title: "Farmer Fulfillment Orders",
+    title: "Hub Transfers",
     items: [
-      { name: "Farmer Fulfillment (Existing)", href: "/warehouse/farmer-fulfillment", icon: Route },
-      { name: "Multi-Warehouse Consolidation", href: "/warehouse/consolidation", icon: Boxes },
+      { name: "Hub Transfers", href: "/transfers", icon: ArrowLeftRight },
     ],
   },
   {
-    title: "Warehouse Fulfillment Orders",
+    title: "Finance & Reporting",
     items: [
-      { name: "Quality Inspection", href: "/warehouse/quality-inspection", icon: ClipboardCheck },
-
-      { name: "Customer Orders", href: "/warehouse/orders", icon: PackageCheck },
-      { name: "Order Packing", href: "/packing", icon: PackageCheck },
-      { name: "Outgoing / Dispatch (Existing)", href: "/outgoing", icon: ArrowUp },
-    ],
-  },
-  {
-    title: "Local Hub Operations",
-    items: [
-      { name: "Local Hub Orders & Receiving", href: "/fulfillment", icon: PackageCheck },
-      { name: "Consolidation & Hub Handoff", href: "/warehouse/consolidation", icon: Boxes },
-    ],
-  },
-  {
-    title: "Warehouse Management",
-    items: [
-      { name: "Cold Storage", href: "/cold-storage", icon: Snowflake },
-      { name: "Transfers", href: "/transfers", icon: ArrowLeftRight },
-      { name: "Analytics", href: "/warehouse/analytics", icon: BarChart },
-      { name: "Payments", href: "/warehouse/payments", icon: CreditCard },
-      { name: "Delivery Partner Payments", href: "/warehouse/delivery-partner-payments", icon: CreditCard },
+      { name: "COD Cash Collection", href: "/warehouse/payments", icon: CreditCard },
+      { name: "Partner Settlements", href: "/warehouse/delivery-partner-payments", icon: CreditCard },
+      { name: "Reports", href: "/warehouse/analytics", icon: BarChart },
     ],
   },
 ];
@@ -84,15 +75,22 @@ export function WarehouseSidebar() {
   const { data: session } = useSession();
   const isLocalHubManager = (session?.user as any)?.facilityType === "local_hub";
   const visibleSections = isLocalHubManager ? [
-    { title: "Local Hub", items: [
+    { title: "Overview", items: [
       { name: "Dashboard", href: "/hub-management", icon: LayoutDashboard },
-      { name: "Incoming Orders", href: "/hub-management?view=incoming", icon: PackageCheck },
-      { name: "Delivery Status", href: "/hub-management?view=delivery", icon: Truck },
-      { name: "COD Cash Handover", href: "/hub-management?view=cod-handover", icon: CreditCard },
     ] },
-  ] : [{ title: "Local Hub Management", items: [
-    { name: "Manage Local Hubs", href: "/hub-management", icon: Warehouse },
-  ] }, ...navSections.filter((section) => section.title !== "Local Hub Operations")];
+    { title: "Hub Operations", items: [
+      { name: "Incoming Orders & Receiving", href: "/hub-management?view=incoming", icon: PackageCheck },
+      { name: "Delivery Operations", href: "/hub-management?view=delivery", icon: Truck },
+      { name: "Delivery Status", href: "/hub-management?view=delivery-status", icon: Route },
+    ] },
+    { title: "Delivery Network", items: [
+      { name: "Delivery Partner Management", href: "/hub-management?view=delivery-partners", icon: Users },
+    ] },
+    { title: "Finance & Reporting", items: [
+      { name: "COD Cash Handover", href: "/hub-management?view=cod-handover", icon: CreditCard },
+      { name: "Reports", href: "/hub-management?view=reports", icon: BarChart },
+    ] },
+  ] : navSections;
   const dashboardQuery = useQuery({
     queryKey: ["warehouseSidebarDashboard"],
     queryFn: () => api.get("/warehouse/me/dashboard"),
@@ -145,7 +143,7 @@ export function WarehouseSidebar() {
             const hasActiveItem = section.items.some((item) => {
               const view = searchParams.get("view");
               const expectedView = item.href.includes("?view=") ? item.href.split("?view=")[1] : null;
-              return pathname === item.href.split("?")[0] && (expectedView ? view === expectedView : view !== "incoming" && view !== "delivery");
+              return pathname === item.href.split("?")[0] && (expectedView ? view === expectedView : !view);
             });
             const isCollapsed = collapsedSections.includes(section.title) && !hasActiveItem;
             return (
@@ -164,7 +162,7 @@ export function WarehouseSidebar() {
                     {section.items.map((item) => {
                       const view = searchParams.get("view");
                       const expectedView = item.href.includes("?view=") ? item.href.split("?view=")[1] : null;
-                      const isActive = pathname === item.href.split("?")[0] && (expectedView ? view === expectedView : view !== "incoming" && view !== "delivery");
+                      const isActive = pathname === item.href.split("?")[0] && (expectedView ? view === expectedView : !item.href.includes("?view=") || !view);
                       return (
                         <Link
                           key={item.name}
