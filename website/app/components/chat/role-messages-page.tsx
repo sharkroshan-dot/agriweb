@@ -22,6 +22,9 @@ import {
   MoreVertical,
   ShieldAlert,
   Ban,
+  Info,
+  ShieldCheck,
+  ClipboardList,
 } from "lucide-react";
 import { api } from "../../lib/api/client";
 import { cn, formatTime } from "../../lib/utils";
@@ -696,31 +699,31 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Messages</h1>
-          <p className="text-gray-500">Chat with the people connected to your orders, deliveries, RFQs, cooperative work, and support.</p>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl bg-emerald-900 px-4 py-3 text-white">
+        <div className="flex items-center gap-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15"><ShieldCheck className="h-6 w-6" /></span>
+          <div><h1 className="text-lg font-bold">AgriConnect Official</h1><p className="text-xs text-emerald-100">Private order and support messaging</p></div>
         </div>
-        {roleFilters}
+        <div className="flex items-center gap-2 [&_button]:border-white/25 [&_button]:bg-white/10 [&_button]:text-white [&_button]:hover:bg-white/20">{roleFilters}</div>
       </div>
 
-      <Card className="overflow-hidden">
-        <CardContent className="flex h-[70vh] p-0">
+      <Card className="overflow-hidden rounded-b-2xl rounded-t-none border-0 shadow-sm">
+        <CardContent className="flex h-[calc(100vh-190px)] min-h-[560px] max-h-[900px] p-0">
           {/* Conversation list */}
           <div
             className={cn(
-              "w-full shrink-0 flex-col border-r sm:flex sm:w-80",
+              "w-full shrink-0 flex-col border-r bg-white sm:flex sm:w-[300px] lg:w-[330px]",
               mobileView === "list" ? "flex" : "hidden"
             )}
           >
-            <div className="border-b p-3">
+            <div className="border-b bg-white p-3">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search conversations…"
+                  placeholder="Search or start a new chat…"
                   className="pl-9"
                 />
               </div>
@@ -797,7 +800,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           {/* Chat pane */}
           <div
             className={cn(
-              "flex min-w-0 flex-1 flex-col",
+              "flex min-w-0 flex-1 flex-col bg-[#efeae2]",
               mobileView === "chat" ? "flex" : "hidden sm:flex"
             )}
           >
@@ -810,7 +813,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between border-b px-4 py-3">
+                <div className="flex items-center justify-between border-b bg-white px-4 py-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <Button
                       variant="ghost"
@@ -935,7 +938,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <div
                   ref={listRef}
                   onScroll={handleScroll}
-                  className="relative flex-1 space-y-2 overflow-y-auto bg-slate-50/50 p-4"
+                  className="relative flex-1 space-y-2 overflow-y-auto bg-[#efeae2] [background-image:radial-gradient(#d8d2c8_0.65px,transparent_0.65px)] [background-size:18px_18px] p-4"
                 >
                   {msgsLoading && (
                     <div className="flex items-center justify-center py-8 text-slate-400">
@@ -1045,7 +1048,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 border-t bg-white p-3">
+                <div className="flex items-center gap-2 border-t bg-[#f7f7f7] p-3">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1103,6 +1106,51 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
               </>
             )}
           </div>
+
+          {/* WhatsApp-style conversation details panel */}
+          <aside className="hidden w-[290px] shrink-0 flex-col border-l bg-white xl:flex">
+            <div className="border-b px-4 py-4">
+              <div className="flex items-center gap-2 font-semibold text-slate-800"><Info className="h-4 w-4 text-emerald-700" /> Conversation info</div>
+              <p className="mt-1 text-xs text-slate-500">Details available to your signed-in account.</p>
+            </div>
+            {!active ? (
+              <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-slate-400">Select a conversation to view its details.</div>
+            ) : (
+              <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                <div className="flex flex-col items-center border-b pb-4 text-center">
+                  <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-xl font-semibold text-emerald-800">{initials(activeName)}</div>
+                  <h2 className="mt-3 font-semibold text-slate-900">{activeName}</h2>
+                  <p className="mt-1 text-xs capitalize text-slate-500">{activeRole.replaceAll("_", " ") || "AgriConnect participant"}</p>
+                  <p className="mt-2 inline-flex items-center gap-1 text-xs text-slate-500">{presence.online ? <span className="h-2 w-2 rounded-full bg-emerald-500" /> : <span className="h-2 w-2 rounded-full bg-slate-300" />}{presence.online ? "Online" : "Offline"}</p>
+                </div>
+                <section>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Conversation</h3>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-sm font-medium text-slate-800">{active.subject || "AgriConnect conversation"}</p>
+                    <p className="mt-1 text-xs capitalize text-slate-500">{(active.conversation_type || "general").replaceAll("_", " ")}</p>
+                    <p className="mt-2 text-xs text-slate-500">{messages.length} messages in this view</p>
+                  </div>
+                </section>
+                <section>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Participants</h3>
+                  <div className="space-y-3">
+                    {(active.participants || (active.participant ? [active.participant] : [])).map((person) => (
+                      <div key={person.id} className="flex items-center gap-2">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-xs font-semibold text-emerald-700">{initials(person.name)}</div>
+                        <div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800">{person.name}</p><p className="text-[11px] capitalize text-slate-500">{(person.role || "participant").replaceAll("_", " ")}</p></div>
+                      </div>
+                    ))}
+                    {!active.participants?.length && !active.participant && <p className="text-xs text-slate-500">Participant details are not available.</p>}
+                  </div>
+                </section>
+                <section className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900"><ShieldCheck className="h-4 w-4" /> Account privacy</div>
+                  <p className="mt-1 text-xs leading-relaxed text-emerald-800">This conversation is available only when your account is authorized for the underlying AgriConnect transaction.</p>
+                </section>
+                <a href="/messages?tab=issues" className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 px-3 py-2.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-50"><ClipboardList className="h-4 w-4" /> Report an order issue</a>
+              </div>
+            )}
+          </aside>
         </CardContent>
       </Card>
     </div>
