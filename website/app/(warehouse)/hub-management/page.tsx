@@ -258,7 +258,9 @@ export default function LocalHubManagementPage() {
           const totalPayable = payable.reduce((sum: number, p: any) => sum + Number(p.eligibleAmount || 0), 0);
           const paidTotal = paid.reduce((sum: number, p: any) => sum + Number(p.settlement?.amount || 1000), 0);
           const filtered = partners.filter((p: any) => [p.name, p.partnerCode, p.phone, p.deliveryPartnerId].join(" ").toLowerCase().includes(settlementSearch.toLowerCase()))
-            .filter((p: any) => settlementTab === "all" || (settlementTab === "pending" ? p.assignedToday && p.paymentStatus !== "paid" : p.paymentStatus === "paid"));
+            .filter((p: any) => settlementPartnerFilter === "all" || (settlementPartnerFilter === "assigned" ? p.assignedToday : !p.assignedToday))
+            .filter((p: any) => settlementStatusFilter === "all" || (settlementStatusFilter === "pending" ? p.assignedToday && p.paymentStatus !== "paid" : settlementStatusFilter === "paid" ? p.paymentStatus === "paid" : !p.assignedToday))
+            .filter((p: any) => settlementTab === "all" || (settlementTab === "pending" ? p.assignedToday && p.paymentStatus !== "paid" : settlementTab === "paid" ? p.paymentStatus === "paid" : true));
           const selected = filtered.find((p: any) => p.deliveryPartnerId === selectedSettlementPartnerId) || filtered[0] || null;
           return <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
@@ -279,7 +281,7 @@ export default function LocalHubManagementPage() {
                   </div>
                   <div className="grid gap-2 md:grid-cols-[minmax(220px,1fr)_170px_190px_auto]">
                     <Input value={settlementSearch} onChange={e=>setSettlementSearch(e.target.value)} placeholder="Search partner name, ID or phone…" className="min-w-[220px] flex-1"/>
-                    <span className="flex items-center rounded-md border px-3 text-xs text-muted-foreground">{filtered.length} partners</span>
+                    <select aria-label="Partner filter" className="h-10 rounded-md border bg-background px-3 text-sm" value={settlementPartnerFilter} onChange={e=>setSettlementPartnerFilter(e.target.value)}><option value="all">All Partners</option><option value="assigned">Assigned Partners</option><option value="not_assigned">Not Assigned</option></select><select aria-label="Payment status filter" className="h-10 rounded-md border bg-background px-3 text-sm" value={settlementStatusFilter} onChange={e=>setSettlementStatusFilter(e.target.value)}><option value="all">All Payment Status</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="not_eligible">Not Eligible</option></select><Button size="sm" variant="outline" onClick={()=>dailySettlementsQuery.refetch()} disabled={dailySettlementsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
                   </div>
                 </CardHeader>
                 <CardContent className="p-0">
