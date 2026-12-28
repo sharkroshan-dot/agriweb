@@ -4962,6 +4962,12 @@ async def get_my_assigned_delivery_orders(
             or assignment.get("deliveryPartnerJobId")
             or ""
         )
+        if not linked_job_id:
+            linked_job = await delivery_job_repository.get_by_order_id(order_id)
+            if linked_job:
+                linked_job_partner = str(linked_job.get("assignedPartnerId") or linked_job.get("acceptedBy") or "")
+                if linked_job_partner in {partner_id, user_id}:
+                    linked_job_id = str(linked_job.get("_id") or "")
         row["jobId"] = str(linked_job_id or "")
         row["isMarketplaceJob"] = False
         row_status = str(row.get("status") or "").lower()
