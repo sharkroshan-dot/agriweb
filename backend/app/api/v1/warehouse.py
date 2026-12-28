@@ -143,6 +143,16 @@ def _normalized_transfer_statuses(*records: Dict[str, Any]) -> set:
     }
 
 
+def _is_explicit_warehouse_fulfillment(value: Any) -> bool:
+    """Recognize explicit warehouse fulfilment aliases without misclassifying farmer fulfilment."""
+    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return normalized in {
+        "warehouse",
+        "warehouse_fulfillment",
+        "warehouse_fulfillment_bulk",
+    }
+
+
 def _is_farmer_fulfillment_transfer_order(order: Dict[str, Any]) -> bool:
     """Recognize Farmer Fulfillment across current and legacy field variants."""
     fulfillment_method = str(
