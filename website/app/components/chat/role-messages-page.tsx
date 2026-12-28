@@ -45,7 +45,7 @@ interface Conversation {
   participants?: Participant[];
   participant?: Participant;
   subject?: string;
-  last_message?: { content: string; sender_name: string; created_at: string } | null;
+  last_message?: { content: string; sender_name: string; sender_role?: string; created_at: string } | null;
   lastMessage?: string;
   unread_count?: number;
   updated_at?: string;
@@ -175,7 +175,12 @@ const ROLE_FILTERS: { key: RoleFilter; label: string }[] = [
 ];
 
 function lastMessageText(conv: Conversation): string {
-  return conv.last_message?.content || conv.lastMessage || "No messages yet";
+  const content = conv.last_message?.content || conv.lastMessage || "No messages yet";
+  if (!conv.last_message?.content) return content;
+  const senderRole = conv.last_message.sender_role;
+  const senderName = conv.last_message.sender_name;
+  const prefix = senderRole ? roleDisplayName(senderRole) : senderName;
+  return prefix ? `${prefix}: ${content}` : content;
 }
 
 function lastMessageTime(conv: Conversation): string {
