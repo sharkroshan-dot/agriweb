@@ -73,6 +73,8 @@ export default function LocalHubManagementPage() {
   const [settlementStatusFilter, setSettlementStatusFilter] = useState("all");
   const [selectedSettlementIds, setSelectedSettlementIds] = useState<string[]>([]);
   const [fundRequestDescription, setFundRequestDescription] = useState("");
+  const [hubBankDraft, setHubBankDraft] = useState({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" });
+  const [confirmHubBankNumber, setConfirmHubBankNumber] = useState("");
 
   const openReceiptForm = (order: any) => {
     setSelectedReceipt(order);
@@ -102,6 +104,10 @@ export default function LocalHubManagementPage() {
   });
   const dailySettlementsQuery = useQuery({ queryKey: ["hubDailySettlements", settlementDate], queryFn: async () => unwrap(await api.get("/hub/me/daily-settlements", { params: { date: settlementDate } })), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), refetchInterval: 15000, retry: 1 });
   const hubFundRequestsQuery = useQuery({ queryKey: ["hubFundRequests"], queryFn: async () => unwrap(await api.get("/hub/me/fund-requests")), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), refetchInterval: 20000, retry: 1 });
+  const hubBankAccountQuery = useQuery({ queryKey: ["hubPayoutBankAccount"], queryFn: async () => unwrap(await api.get("/hub/me/bank-account")), enabled: Boolean(session?.user && isHubManager && isDailySettlementView), retry: 1 });
+  const savedHubBank = hubBankAccountQuery.data?.bankAccount || null;
+  const saveHubBankAccount = useMutation({ mutationFn: () => api.put("/hub/me/bank-account", { ...hubBankDraft, accountHolderName: hubBankDraft.accountHolderName.trim(), bankName: hubBankDraft.bankName.trim(), accountNumber: hubBankDraft.accountNumber.trim(), ifscCode: hubBankDraft.ifscCode.trim().toUpperCase() }), onSuccess: () => { toast.success("Local Hub bank account saved. Confirm the account number to continue."); setHubBankDraft({ accountHolderName: "", bankName: "", accountNumber: "", ifscCode: "" }); setConfirmHubBankNumber(""); qc.invalidateQueries({ queryKey: ["hubPayoutBankAccount"] }); }, onError: (error:any) => toast.error(error?.response?.data?.detail || "Could not save Local Hub bank account") });
+  const confirmHubBankAccount = useMutation({ mutationFn: () => api.post("/hub/me/bank-account/confirm", { accountNumber: confirmHubBankNumber.trim() }), onSuccess: () => { toast.success("Local Hub bank account confirmed"); setConfirmHubBankNumber(""); qc.invalidateQueries({ queryKey: ["hubPayoutBankAccount"] }); }, onError: (error:any) => toast.error(error?.response?.data?.detail || "Could not confirm Local Hub bank account") });
   const createHubFundRequest = useMutation({ mutationFn: (payload: { workDate: string; partnerIds: string[]; notes?: string }) => api.post("/hub/me/fund-requests", payload), onSuccess: () => { toast.success("Funding request submitted to your parent warehouse"); setSelectedSettlementIds([]); qc.invalidateQueries({ queryKey: ["hubFundRequests"] }); qc.invalidateQueries({ queryKey: ["hubDailySettlements"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not submit funding request") });
   const [settlementHistoryOpen, setSettlementHistoryOpen] = useState(false);
   const settlementHistoryQuery = useQuery({ queryKey: ["hubDailySettlementHistory"], queryFn: async () => unwrap(await api.get("/hub/me/daily-settlements/history", { params: { limit: 200 } })), enabled: Boolean(session?.user && isHubManager && isDailySettlementView && settlementHistoryOpen), staleTime: 15000, retry: 1 });
@@ -281,6 +287,29 @@ export default function LocalHubManagementPage() {
             <Card className="border-violet-200 shadow-sm">
               <CardHeader className="pb-3"><CardTitle className="flex flex-wrap items-center justify-between gap-2">Request Local Hub Partner Payment Funding from Main Warehouse <Badge variant="secondary">Before partner payment</Badge></CardTitle><CardDescription>Request internal funding for eligible unpaid delivery partners. Each assigned partner is payable ₹1,000 for the working day, regardless of the number of orders delivered.</CardDescription></CardHeader>
               <CardContent className="space-y-4">
+                <div className="rounded-lg border p-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div><p className="text-sm font-semibold">Local Hub bank account for Main Warehouse funding</p><p className="text-xs text-muted-foreground">This is the Local Hub's own beneficiary account, separate from the Main Warehouse bank account.</p></div>
+                    <Badge variant={savedHubBank?.verificationStatus === "confirmed" ? "success" : savedHubBank ? "warning" : "secondary"}>{savedHubBank?.verificationStatus === "confirmed" ? "Confirmed" : savedHubBank ? "Pending confirmation" : "Not added"}</Badge>
+                  </div>
+                  {hubBankAccountQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading Local Hub bank details…</p> : savedHubBank?.maskedAccountNumber ? <>
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 dark:bg-emerald-950/10">
+                      <p className="text-sm font-semibold">{savedHubBank.accountHolderName}</p><p className="text-sm text-muted-foreground">{savedHubBank.bankName} · Account {savedHubBank.maskedAccountNumber}</p><p className="text-xs text-muted-foreground">IFSC: {savedHubBank.ifscCode}</p>
+                      {savedHubBank.verificationStatus !== "confirmed" ? <div className="mt-3 flex flex-wrap items-end gap-2"><label className="min-w-[220px] flex-1 text-xs font-medium">Re-enter saved account number<Input type="password" inputMode="numeric" autoComplete="off" value={confirmHubBankNumber} onChange={event=>setConfirmHubBankNumber(event.target.value)} placeholder="Enter account number"/></label><Button size="sm" disabled={confirmHubBankAccount.isPending || confirmHubBankNumber.trim().length<6} onClick={()=>confirmHubBankAccount.mutate()}>{confirmHubBankAccount.isPending ? "Confirming…" : "Confirm account"}</Button></div> : <p className="mt-2 text-xs font-medium text-emerald-700">Bank account confirmed. You can submit funding requests.</p>}
+                    </div>
+                    <Button type="button" size="sm" variant="outline" onClick={()=>{setHubBankDraft({accountHolderName:"",bankName:"",accountNumber:"",ifscCode:""});setConfirmHubBankNumber("");}}>Update bank account</Button>
+                  </> : null}
+                  {(!savedHubBank?.maskedAccountNumber || hubBankDraft.accountNumber) && <div className="space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="text-xs font-medium">Account holder name<Input value={hubBankDraft.accountHolderName} onChange={event=>setHubBankDraft(current=>({...current,accountHolderName:event.target.value}))} placeholder="Name as per bank account"/></label>
+                      <label className="text-xs font-medium">Bank name<Input value={hubBankDraft.bankName} onChange={event=>setHubBankDraft(current=>({...current,bankName:event.target.value}))} placeholder="Bank name"/></label>
+                      <label className="text-xs font-medium">Account number<Input type="password" inputMode="numeric" autoComplete="off" value={hubBankDraft.accountNumber} onChange={event=>setHubBankDraft(current=>({...current,accountNumber:event.target.value.replace(/\\D/g,"")}))} placeholder="Bank account number"/></label>
+                      <label className="text-xs font-medium">IFSC code<Input value={hubBankDraft.ifscCode} onChange={event=>setHubBankDraft(current=>({...current,ifscCode:event.target.value.toUpperCase()}))} maxLength={11} placeholder="11-character IFSC"/></label>
+                    </div>
+                    <Button size="sm" variant="outline" disabled={saveHubBankAccount.isPending || hubBankDraft.accountHolderName.trim().length<2 || hubBankDraft.bankName.trim().length<2 || hubBankDraft.accountNumber.trim().length<6 || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(hubBankDraft.ifscCode.trim().toUpperCase())} onClick={()=>saveHubBankAccount.mutate()}>{saveHubBankAccount.isPending ? "Saving…" : "Save Local Hub bank details"}</Button>
+                    <p className="text-xs text-muted-foreground">Saving or changing account details resets confirmation. Confirm the newly saved account before submitting a request.</p>
+                  </div>}
+                </div>
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Eligible partner balances to pay</p><p className="mt-1 text-xl font-semibold">{payable.length} partner(s) · ₹{totalPayable.toLocaleString("en-IN")}</p></div>
                   <div className="rounded-lg bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Available Local Hub allocation</p><p className="mt-1 text-xl font-semibold">₹{Number(hubFundRequestsQuery.data?.availableAmount || 0).toLocaleString("en-IN")}</p></div>
@@ -293,8 +322,9 @@ export default function LocalHubManagementPage() {
                     <p className="min-h-4 text-xs font-normal text-muted-foreground">Automatically calculated from eligible unpaid partners without an allocation.</p>
                   </div>
                   <label className="flex min-w-0 flex-col gap-1 text-sm font-medium"><span>Request notes (optional)</span><Input className="w-full" value={fundRequestDescription} onChange={event=>setFundRequestDescription(event.target.value)} placeholder="Settlement date or supporting note"/></label>
-                  <Button className="w-full self-end sm:w-auto" disabled={!fundingPartners.length || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:fundingPartners.map((partner:any)=>partner.deliveryPartnerId),notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Sending request…":"Request ₹"+fundingRequestAmount.toLocaleString("en-IN")+" from Warehouse"}</Button>
+                  <Button className="w-full self-end sm:w-auto" disabled={!fundingPartners.length || savedHubBank?.verificationStatus !== "confirmed" || createHubFundRequest.isPending} onClick={()=>createHubFundRequest.mutate({workDate:settlementDate,partnerIds:fundingPartners.map((partner:any)=>partner.deliveryPartnerId),notes:fundRequestDescription.trim() || "Daily delivery partner payment funding request"})}>{createHubFundRequest.isPending?"Sending request…":"Request ₹"+fundingRequestAmount.toLocaleString("en-IN")+" from Warehouse"}</Button>
                 </div>
+                {savedHubBank?.verificationStatus !== "confirmed" && <p className="text-sm text-amber-700">Save and confirm the Local Hub bank account above before submitting a funding request. The request button remains disabled until confirmation.</p>}
                 {fundingPartners.length===0 && <p className="text-sm text-emerald-700">All eligible partner settlements for this date are already allocated, or no partner payment is currently due.</p>}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
                   <div><p className="font-medium">Latest Main Warehouse request</p><p className="text-muted-foreground">{(hubFundRequestsQuery.data?.requests || []).length ? (()=>{const latest=(hubFundRequestsQuery.data.requests as any[])[0];return "₹"+Number(latest.requestedAmount||0).toLocaleString("en-IN")+" · "+new Date(latest.requestedAt||latest.createdAt).toLocaleString("en-IN")})() : "No funding request recorded yet"}</p></div>
