@@ -258,7 +258,7 @@ async def test_withdraw_wallet_records_ledger_entry(monkeypatch):
 
     result = await PaymentService.withdraw_wallet_funds(USER_ID, WalletWithdraw(amount=200.0, bankAccount=BANK_A))
     assert result.get("success") is True
-    assert captured["type"] == "withdrawal"
+    assert captured["type"] == "withdrawal_reservation"
     assert captured["direction"] == "debit"
     assert captured["amount"] == 200.0
     assert "bankAccountHash" in captured["metadata"]
