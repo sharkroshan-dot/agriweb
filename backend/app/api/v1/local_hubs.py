@@ -721,17 +721,43 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     transfer = await transfers.find_one({"orderId": {"$in": [ObjectId(order_id), order_id]}, "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "status": "received", "deletedAt": None})
     if not transfer:
         raise HTTPException(status_code=409, detail="Confirm physical receipt at this hub before publishing the order")
+    # Every customer-delivery job published by a Local Hub is restricted to
+    # that hub's own verified partner pool. It must never become a global job
+    # visible to delivery partners belonging to other facilities.
+    memberships = await warehouse_pickup_team_repository.get_approved_members(hub_id)
+    eligible_partner_ids = []
+    for membership in memberships:
+        partner_id = str(membership.get("deliveryPartnerId") or "")
+        if not ObjectId.is_valid(partner_id):
+            continue
+        profile = await delivery_repository.get_by_id(partner_id)
+        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+            continue
+        eligible_partner_ids.append(ObjectId(partner_id))
+    eligible_partner_ids = list({str(value): value for value in eligible_partner_ids}.values())
+    if not eligible_partner_ids:
+        raise HTTPException(
+            status_code=409,
+            detail="Approve at least one active, verified delivery partner for this Local Hub before publishing final delivery.",
+        )
+
     existing = await delivery_job_repository.get_by_order_id(order_id)
     if existing and str(existing.get("localHubId") or "") == hub_id and existing.get("status") in (JOB_OPEN, "accepted", "delivered"):
-        # Repair older published jobs whose address was saved as only the
-        # street line or area. Do not overwrite an address with an empty value.
+        # Repair older published jobs so their eligibility is narrowed to
+        # this facility's approved partner pool as well as refreshing address.
         complete_address = format_customer_delivery_address(order.get("deliveryAddress"), order)
-        if complete_address and complete_address != existing.get("deliveryAddress"):
-            await MongoDB.get_collection("delivery_jobs").update_one(
-                {"_id": existing["_id"]},
-                {"$set": {"deliveryAddress": complete_address, "updatedAt": datetime.utcnow()}},
-            )
-        return {"success": True, "data": {"jobId": str(existing["_id"]), "status": existing.get("status")}, "message": "Delivery job is already published from this hub; customer address was refreshed"}
+        await MongoDB.get_collection("delivery_jobs").update_one(
+            {"_id": existing["_id"], "localHubId": {"$in": [ObjectId(hub_id), hub_id]}},
+            {"$set": {
+                "deliveryAddress": complete_address or existing.get("deliveryAddress"),
+                "eligiblePartnerIds": eligible_partner_ids,
+                "assignedByFacilityId": ObjectId(hub_id),
+                "assignedByFacilityType": "local_hub",
+                "publishedByHubManagerId": ObjectId(str(current_user["_id"])),
+                "updatedAt": datetime.utcnow(),
+            }},
+        )
+        return {"success": True, "data": {"jobId": str(existing["_id"]), "status": existing.get("status")}, "message": "Delivery job is available only to this Local Hub's approved delivery partners"}
     if existing and existing.get("status") in ("accepted", "delivered") and str(existing.get("localHubId") or "") != hub_id:
         raise HTTPException(status_code=409, detail="This order already has a delivery partner or completed delivery from another source")
     hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub"})
@@ -757,6 +783,10 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     )
     job["jobType"] = "customer_delivery"
     job["localHubId"] = ObjectId(hub_id)
+    job["eligiblePartnerIds"] = eligible_partner_ids
+    job["assignedByFacilityId"] = ObjectId(hub_id)
+    job["assignedByFacilityType"] = "local_hub"
+    job["assignmentMode"] = "facility_marketplace"
     job["publishedByHubManagerId"] = ObjectId(str(current_user["_id"]))
     job["pickupName"] = hub.get("name") or "Local Hub"
     job["pickupAddress"] = (hub.get("address") or {}).get("address") if isinstance(hub.get("address"), dict) else str(hub.get("address") or "")
