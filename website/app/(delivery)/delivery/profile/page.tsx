@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   User,
   Camera,
@@ -23,6 +23,11 @@ import {
   RefreshCw,
   AlertCircle,
   ArrowUpRight,
+  Building2,
+  Landmark,
+  UserPlus,
+  Clock,
+  Check,
 } from "lucide-react";
 import { api } from "../../../lib/api/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -98,6 +103,8 @@ export default function DeliveryProfilePage() {
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [form, setForm] = useState<PersonalForm>({ firstName: "", lastName: "", phone: "" });
+  const [selectedFacilityId, setSelectedFacilityId] = useState("");
+  const [selectedFacilityType, setSelectedFacilityType] = useState("warehouse");
 
   const partnerQuery = useQuery({
     queryKey: ["deliveryProfile"],
@@ -129,12 +136,44 @@ export default function DeliveryProfilePage() {
     enabled: Boolean(accessToken),
     retry: 1,
   });
+  const facilityDirectoryQuery = useQuery({
+    queryKey: ["deliveryFacilityDirectory"],
+    queryFn: () => api.get("/delivery/me/facility-directory"),
+    enabled: Boolean(accessToken),
+    retry: 1,
+  });
+  const facilityMembershipsQuery = useQuery({
+    queryKey: ["deliveryFacilityMemberships"],
+    queryFn: () => api.get("/delivery/me/facility-partners"),
+    enabled: Boolean(accessToken),
+    retry: 1,
+  });
+  const applyFacilityMutation = useMutation({
+    mutationFn: () => api.post("/delivery/me/facility-partners/apply", {
+      facilityId: selectedFacilityId,
+      facilityType: selectedFacilityType,
+    }),
+    onSuccess: (response: any) => {
+      const data = getResponseData(response);
+      toast.success(data.message || "Facility application submitted");
+      setSelectedFacilityId("");
+      queryClient.invalidateQueries({ queryKey: ["deliveryFacilityMemberships"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not apply to facility"),
+  });
 
   const partner = getResponseData(partnerQuery.data);
   const profile = getResponseData(profileQuery.data);
   const account = accountQuery.data?.user || accountQuery.data?.data?.user || {};
   const stats = getResponseData(statsQuery.data);
   const earnings = getResponseData(earningsQuery.data);
+  const facilityDirectory = getResponseData(facilityDirectoryQuery.data).facilities || [];
+  const facilityMembershipData = getResponseData(facilityMembershipsQuery.data);
+  const facilityMemberships = facilityMembershipData.memberships || [];
+  const activeFacilityOwner = facilityMembershipData.activeOwner || facilityMemberships.find((row: any) => row.status === "approved");
+  const facilityOptions = facilityDirectory.filter((facility: any) => facility.facilityType === selectedFacilityType);
+  const alreadyAppliedFacilityIds = new Set(facilityMemberships.filter((row: any) => ["pending", "approved"].includes(String(row.status))).map((row: any) => row.facilityId));
+  const availableFacilities = facilityOptions.filter((facility: any) => !alreadyAppliedFacilityIds.has(facility.id));
 
   const displayName = useMemo(() => {
     const fromAccount = [account.first_name || account.firstName, account.last_name || account.lastName].filter(Boolean).join(" ").trim();
@@ -474,6 +513,40 @@ export default function DeliveryProfilePage() {
           </CardContent>
         </Card>
       </div>
+
+      <Card className="delivery-profile-card overflow-hidden rounded-2xl border-slate-200 shadow-sm">
+        <CardHeader className="delivery-profile-card-header border-b border-slate-100 bg-slate-50/70 px-5 py-4">
+          <CardTitle className="flex items-center gap-2"><Building2 className="h-5 w-5 text-emerald-700"/>Facility Membership</CardTitle>
+          <CardDescription>Apply to work with one warehouse or Local Hub. A facility manager must approve your application before you receive facility-assigned final-mile deliveries.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 p-5">
+          {activeFacilityOwner ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div><p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Current facility owner</p><p className="mt-1 font-semibold text-slate-900">{activeFacilityOwner.facilityName}</p><p className="text-xs text-muted-foreground">{activeFacilityOwner.facilityType === "local_hub" ? "Local Hub" : "Main Warehouse"}</p></div>
+                <Badge variant="success"><Check className="mr-1 h-3.5 w-3.5"/>Approved member</Badge>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">Only this facility can directly assign final-mile customer deliveries to your partner account. To join another facility, ask the current owner to transfer your membership.</p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-sm text-amber-900">You do not currently have an approved facility membership. Apply to an active warehouse or Local Hub below.</div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-3 sm:items-end">
+            <div><label className="mb-1 block text-sm font-medium">Facility type</label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={selectedFacilityType} onChange={(event) => { setSelectedFacilityType(event.target.value); setSelectedFacilityId(""); }} disabled={Boolean(activeFacilityOwner)}><option value="warehouse">Main Warehouse</option><option value="local_hub">Local Hub</option></select></div>
+            <div><label className="mb-1 block text-sm font-medium">Facility</label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={selectedFacilityId} onChange={(event) => setSelectedFacilityId(event.target.value)} disabled={Boolean(activeFacilityOwner) || facilityDirectoryQuery.isLoading}><option value="">Select a facility</option>{availableFacilities.map((facility: any) => <option key={facility.id} value={facility.id}>{facility.name}{facility.district ? " · " + facility.district : ""}</option>)}</select></div>
+            <Button disabled={Boolean(activeFacilityOwner) || !selectedFacilityId || applyFacilityMutation.isPending || !profile.isVerified && !partner.isVerified} onClick={() => applyFacilityMutation.mutate()}><UserPlus className="mr-2 h-4 w-4"/>{applyFacilityMutation.isPending ? "Submitting…" : "Apply to facility"}</Button>
+          </div>
+          {(!profile.isVerified && !partner.isVerified) && <p className="text-xs text-amber-700">Complete identity verification before applying. Facilities can approve only verified delivery partners.</p>}
+          {facilityDirectoryQuery.isError && <p className="text-xs text-rose-700">Could not load active facilities. Refresh your profile and try again.</p>}
+          {!activeFacilityOwner && availableFacilities.length === 0 && !facilityDirectoryQuery.isLoading && <p className="text-xs text-muted-foreground">No additional active {selectedFacilityType === "local_hub" ? "Local Hubs" : "warehouses"} are available to apply to.</p>}
+
+          <div className="space-y-2 border-t border-slate-100 pt-4">
+            <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">Applications and membership history</p><Button size="sm" variant="outline" onClick={() => { facilityDirectoryQuery.refetch(); facilityMembershipsQuery.refetch(); }} disabled={facilityMembershipsQuery.isFetching}><RefreshCw className="mr-1.5 h-3.5 w-3.5"/>Refresh</Button></div>
+            {facilityMembershipsQuery.isLoading ? <p className="py-4 text-sm text-muted-foreground">Loading facility membership…</p> : facilityMembershipsQuery.isError ? <p className="py-4 text-sm text-rose-700">Could not load your facility application history.</p> : facilityMemberships.length === 0 ? <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">No facility applications yet.</p> : <div className="divide-y rounded-lg border">{facilityMemberships.map((membership: any) => <div key={membership.id} className="flex flex-wrap items-center justify-between gap-3 p-3"><div><p className="text-sm font-semibold">{membership.facilityName}</p><p className="text-xs text-muted-foreground">{membership.facilityType === "local_hub" ? "Local Hub" : "Main Warehouse"} · Applied {membership.createdAt ? new Date(membership.createdAt).toLocaleDateString("en-IN") : "date unavailable"}</p>{membership.transferredAt && <p className="text-xs text-muted-foreground">Ownership transferred {new Date(membership.transferredAt).toLocaleDateString("en-IN")}</p>}</div><Badge variant={membership.status === "approved" ? "success" : membership.status === "pending" ? "warning" : membership.status === "rejected" ? "destructive" : "secondary"}>{String(membership.status || "unknown").replace(/_/g, " ")}</Badge></div>)}</div>}
+          </div>
+        </CardContent>
+      </Card>
 
       <Card className="delivery-profile-quick-actions rounded-2xl border-slate-200 shadow-sm">
         <CardHeader className="delivery-profile-card-header border-b border-slate-100 bg-slate-50/70 px-5 py-4">
