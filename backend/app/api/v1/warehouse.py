@@ -70,6 +70,31 @@ def _make_json_safe(value: Any) -> Any:
     return value
 
 
+def _address_fields(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a row with commonly used address fields promoted to its top level.
+
+    Keep the original nested address and all existing row fields intact. Explicit
+    top-level values take precedence over values copied from the nested address.
+    """
+    result = dict(row or {})
+    address = result.get("address")
+    if not isinstance(address, dict):
+        return result
+    for field in ("district", "city", "location", "locality", "state", "postalCode", "pincode"):
+        if result.get(field) in (None, "") and address.get(field) not in (None, ""):
+            result[field] = address[field]
+    return result
+
+
+def _dispatch_row_identifier(row: Dict[str, Any]) -> str:
+    """Return a stable identifier for persisted and synthetic dispatch rows."""
+    for field in ("_id", "id", "orderId", "order_id"):
+        value = row.get(field)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
 def _is_warehouse_dispatch_task(order: Dict[str, Any], task: Dict[str, Any], warehouse_id: str) -> bool:
     fulfillment_method = str(
         order.get("fulfillmentMethod") or order.get("fulfillment_method") or ""
@@ -151,6 +176,55 @@ def _is_explicit_warehouse_fulfillment(value: Any) -> bool:
         "warehouse_fulfillment",
         "warehouse_fulfillment_bulk",
     }
+
+
+def _incoming_indicates_warehouse_fulfillment(
+    order: Optional[Dict[str, Any]],
+    collection_job: Optional[Dict[str, Any]],
+) -> bool:
+    """Identify incoming rows that belong to warehouse-owned fulfilment.
+
+    Prefer explicit fulfilment metadata from either linked record. Farmer and
+    event transfer markers are deliberately excluded because those shipments
+    are already packed upstream and follow a different receiving workflow.
+    """
+    records = [record for record in (order, collection_job) if isinstance(record, dict)]
+    if not records:
+        return False
+
+    farmer_markers = {
+        "farmer", "farm_direct", "farmer_fulfillment",
+        "farmer_fulfillment_transfer", "farmer_to_warehouse",
+        "event_fulfillment_transfer",
+    }
+    marker_fields = (
+        "fulfillmentMethod", "fulfillment_method",
+        "fulfillmentType", "fulfillment_type",
+        "fulfillmentMode", "fulfillment_mode",
+        "shipmentType", "shipment_type",
+        "sourceMode", "source_mode",
+    )
+    normalized_values = {
+        str(record.get(field) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for record in records
+        for field in marker_fields
+        if record.get(field) is not None
+    }
+    if normalized_values.intersection(farmer_markers):
+        return False
+
+    if any(
+        _is_explicit_warehouse_fulfillment(record.get(field))
+        for record in records
+        for field in marker_fields
+    ):
+        return True
+
+    return any(
+        record.get("packingRequired") is True
+        or record.get("packing_required") is True
+        for record in records
+    )
 
 
 def _is_farmer_fulfillment_transfer_order(order: Dict[str, Any]) -> bool:
@@ -8403,9 +8477,18 @@ async def _sync_b2b_orders_after_destination_transfer_receipt(
         explicit_quality = [value for value in quality_values if value]
         quality_failed = any(value in {"failed", "fail", "rejected"} for value in explicit_quality)
         quality_passed = bool(linked_rows) and all(
-            value in {"passed", "pass", "approved", "accepted", "good", "ok"}
+            (
+                str(
+                    row.get("qualityCheck") or row.get("warehouseQualityCheck")
+                    or row.get("qualityStatus") or row.get("inspectionStatus") or ""
+                ).strip().lower()
+                in {"passed", "pass", "approved", "accepted", "good", "ok"}
+            )
             or (
-                not value
+                not str(
+                    row.get("qualityCheck") or row.get("warehouseQualityCheck")
+                    or row.get("qualityStatus") or row.get("inspectionStatus") or ""
+                ).strip()
                 and (
                     row.get("qualityCheckRequired") is False
                     or str(row.get("sourceMode") or "").strip().lower() == "warehouse_to_warehouse_transfer"

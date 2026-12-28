@@ -162,8 +162,41 @@ class MongoDB:
             )
         except Exception as exc:
             logger.warning("Ledger idempotency index could not be created: %s", exc)
-        # Wallet transaction recovery/idempotency lookups
-        await cls.db.wallet_transactions.create_index([("referenceId", 1), ("referenceType", 1), ("type", 1)])
+        # Manual bank UTRs must not be reused for two withdrawal records.
+        # The partial index preserves compatibility with older records that
+        # predate normalized manual references.
+        await cls.db.withdrawals.create_index(
+            "manualBankReferenceNormalized",
+            unique=True,
+            partialFilterExpression={"manualBankReferenceNormalized": {"$type": "string"}},
+            name="withdrawal_manual_utr_unique",
+        )
+        # Withdrawal status and provider reconciliation lookups.
+        await cls.db.withdrawals.create_index([("status", 1), ("createdAt", -1)])
+        await cls.db.withdrawals.create_index("razorpayPayoutId", sparse=True)
+
+        # Replace the legacy non-unique lookup index with the unique
+        # idempotency index. The key pattern is unchanged, so query support is
+        # preserved; MongoDB requires dropping the old index before changing
+        # its uniqueness option. Duplicate historical rows must be reconciled
+        # before this migration can complete.
+        try:
+            await cls.db.wallet_transactions.drop_index(
+                "referenceId_1_referenceType_1_type_1"
+            )
+        except Exception:
+            pass
+        await cls.db.wallet_transactions.create_index(
+            [("referenceId", 1), ("referenceType", 1), ("type", 1)],
+            unique=True,
+            partialFilterExpression={
+                "referenceId": {"$exists": True},
+                "referenceType": {"$type": "string"},
+                "type": {"$type": "string"},
+            },
+            name="wallet_transaction_reference_unique",
+        )
+        await cls.db.wallet_transactions.create_index([("walletId", 1), ("createdAt", -1)])
         await cls.db.wallet_transactions.create_index([("walletId", 1), ("createdAt", -1)])
         # Warehouse lifecycle lookups
         await cls.db.warehouse_stock.create_index([("warehouseId", 1), ("productId", 1), ("variantId", 1)])
