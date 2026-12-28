@@ -2473,7 +2473,8 @@ class PaymentService:
                     return False
                 return await withdrawal_repository.update_status(
                     withdrawal_id, "completed",
-                    {"razorpayStatus": entity.get("status") or "processed",
+                    {"razorpayPayoutId": payout_id,
+                     "razorpayStatus": entity.get("status") or "processed",
                      "processedAt": now, "razorpayWebhookAt": now},
                     expected_status=current_status,
                 )
