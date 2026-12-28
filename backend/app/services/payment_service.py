@@ -2430,7 +2430,8 @@ class PaymentService:
                     return True
 
         # ----- RazorpayX payout events -----
-        # {"event": "payout.processed", "payload": {"payout": {"entity": {...}}}}
+        # Process only signed, known payout IDs. Status changes use compare-and-set
+        # and wallet reversal credits carry a per-withdrawal idempotency marker.
         if event in ("payout.processed", "payout.failed", "payout.reversed", "payout.cancelled"):
             entity = None
             if isinstance(data, dict):
@@ -2438,65 +2439,90 @@ class PaymentService:
             if not entity:
                 return False
             payout_id = entity.get("id")
+            if not payout_id:
+                return False
             withdrawal = await withdrawal_repository.get_by_razorpay_payout_id(payout_id)
             if not withdrawal:
-                logger.warning(f"Payout webhook {event} for unknown payout {payout_id}")
+                logger.warning("Payout webhook %s for unknown payout %s", event, payout_id)
                 return False
 
             withdrawal_id = str(withdrawal["_id"])
             current_status = str(withdrawal.get("status") or "").lower()
+            now = datetime.utcnow()
 
-            # Razorpay may retry the same webhook. Never transition a terminal
-            # withdrawal again, and never release funds twice.
             if event == "payout.processed":
-                if current_status in ("completed", "failed", "cancelled"):
+                if current_status == "completed":
                     return True
-                await withdrawal_repository.update_status(withdrawal_id, "completed", {
-                    "razorpayStatus": entity.get("status"),
-                    "processedAt": datetime.utcnow(),
-                    "razorpayWebhookAt": datetime.utcnow(),
-                })
-            else:
-                # Payout failed/reversed/cancelled: release reserved funds back to
-                # the wallet exactly once.
-                if current_status in ("failed", "cancelled", "completed"):
-                    return True
-                amount = float(withdrawal.get("amount", 0))
-                await withdrawal_repository.update_status(withdrawal_id, "failed", {
-                    "razorpayStatus": entity.get("status"),
-                    "error": f"Razorpay payout {event}",
-                    "failedAt": datetime.utcnow(),
-                })
-                user_id = str(withdrawal.get("userId"))
-                wallet = await wallet_repository.get_by_user_id(user_id)
-                if wallet and amount > 0:
-                    await wallet_repository.update_balance(str(wallet["_id"]), amount, "credit")
-                    wallet_after = await wallet_repository.get_by_id(str(wallet["_id"]))
-                    await wallet_transaction_repository.create_transaction({
-                        "walletId": wallet["_id"],
-                        "userId": wallet["userId"],
-                        "amount": amount,
-                        "type": "credit",
-                        "description": f"Withdrawal {event.replace('.', ' ')} - funds returned",
-                        "referenceId": withdrawal["_id"],
-                        "referenceType": "withdrawal",
-                        "balanceAfter": float(wallet_after.get("balance", 0)) if wallet_after else 0,
-                    })
-                    from app.services.ledger_service import ledger_service
-                    await ledger_service.record(
-                        amount=amount,
-                        direction="credit",
-                        entry_type="withdrawal_reversal",
-                        user_id=user_id,
-                        reference=f"withdrawal_reversal:{withdrawal_id}",
-                        metadata={"payoutEvent": event},
-                    )
-                    await NotificationService.send_wallet_credit(
-                        user_id, amount,
-                        float(wallet_after.get("balance", 0)) if wallet_after else 0
-                    )
-            return True
+                if current_status not in ("processing", "payout_initiating", "payout_unknown"):
+                    logger.warning("Ignoring payout.processed for withdrawal %s in state %s", withdrawal_id, current_status)
+                    return False
+                return await withdrawal_repository.update_status(
+                    withdrawal_id, "completed",
+                    {"razorpayStatus": entity.get("status") or "processed",
+                     "processedAt": now, "razorpayWebhookAt": now},
+                    expected_status=current_status,
+                )
 
+            # Failure/cancellation/reversal restores reserved money once. Claim
+            # the transition first; a duplicate webhook cannot claim it again.
+            if current_status in ("failed", "cancelled"):
+                return True
+            if current_status == "completed":
+                # A reversal after a completed payout is an exceptional provider
+                # reconciliation case. Do not credit automatically without review.
+                logger.error("Payout reversal received after completion for withdrawal %s; manual reconciliation required", withdrawal_id)
+                await withdrawal_repository.update_status(
+                    withdrawal_id, "payout_reversal_review",
+                    {"razorpayStatus": entity.get("status"), "reconciliationRequiredAt": now},
+                    expected_status="completed",
+                )
+                return True
+            if current_status not in ("processing", "payout_initiating", "payout_unknown"):
+                return False
+
+            claimed = await withdrawal_repository.update_status(
+                withdrawal_id, "payout_failure_processing",
+                {"razorpayStatus": entity.get("status") or event,
+                 "payoutFailureEvent": event, "payoutFailureReceivedAt": now},
+                expected_status=current_status,
+            )
+            if not claimed:
+                latest = await withdrawal_repository.get_by_id(withdrawal_id)
+                return bool(latest and latest.get("status") in ("failed", "payout_failure_processing"))
+
+            amount = round(float(withdrawal.get("amount") or 0), 2)
+            user_id = str(withdrawal.get("userId"))
+            wallet_id = str(withdrawal.get("walletId"))
+            if amount <= 0 or not await wallet_repository.credit_withdrawal_reversal_once(
+                wallet_id, amount, withdrawal_id
+            ):
+                logger.error("Unable to restore failed payout %s; left for reconciliation", withdrawal_id)
+                return False
+
+            wallet = await wallet_repository.get_by_id(wallet_id)
+            await wallet_transaction_repository.create_transaction({
+                "walletId": withdrawal["walletId"], "userId": withdrawal["userId"],
+                "amount": amount, "type": "credit",
+                "description": f"Withdrawal {event.replace('.', ' ')} - funds returned",
+                "referenceId": withdrawal["_id"], "referenceType": "withdrawal",
+                "balanceAfter": float(wallet.get("balance", 0)) if wallet else 0,
+            })
+            from app.services.ledger_service import ledger_service
+            await ledger_service.record(
+                amount=amount, direction="credit", entry_type="withdrawal_reversal",
+                user_id=user_id, reference=f"withdrawal_reversal:{withdrawal_id}",
+                metadata={"payoutEvent": event, "payoutId": payout_id},
+            )
+            finished = await withdrawal_repository.update_status(
+                withdrawal_id, "failed",
+                {"failedAt": datetime.utcnow(), "fundsRestoredAt": datetime.utcnow()},
+                expected_status="payout_failure_processing",
+            )
+            if finished:
+                await NotificationService.send_wallet_credit(
+                    user_id, amount, float(wallet.get("balance", 0)) if wallet else 0
+                )
+            return bool(finished)
         return False
 
 # Singleton instance
