@@ -7164,10 +7164,14 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
                 "eligiblePartnerIds": [ObjectId(profile_id)],
                 "assignedPartnerId": ObjectId(profile_id),
                 "assignedPartnerUserId": ObjectId(user_id),
-                "status": JOB_ACCEPTED,
-                "acceptedBy": ObjectId(profile_id),
-                "acceptedAt": datetime.utcnow(),
+                "assignedByFacilityId": ObjectId(warehouse_id),
+                "assignedByFacilityType": "warehouse",
+                "assignedByFacilityManagerId": ObjectId(str(current_user["_id"])),
+                "assignmentMode": "facility_directed",
+                "sourceWarehouseId": ObjectId(warehouse_id),
+                "status": JOB_OPEN,
                 "updatedAt": datetime.utcnow(),
+            }, "$unset": {"acceptedBy": "", "acceptedAt": ""}},
             }},
         )
     else:
@@ -7183,9 +7187,12 @@ async def assign_nearby_farmer_fulfillment_delivery_partner(
             "assignedPartnerId": ObjectId(profile_id),
             "assignedPartnerUserId": ObjectId(user_id),
             "sourceWarehouseId": ObjectId(warehouse_id),
-            "status": JOB_ACCEPTED,
-            "acceptedBy": ObjectId(profile_id),
-            "acceptedAt": datetime.utcnow(),
+            "assignedByFacilityId": ObjectId(warehouse_id),
+            "assignedByFacilityType": "warehouse",
+            "assignedByFacilityManagerId": ObjectId(str(current_user["_id"])),
+            "assignmentMode": "facility_directed",
+            "status": JOB_OPEN,
+            "expiresAt": datetime.utcnow() + timedelta(days=7),
             "singleFinalDelivery": True,
         })
         job_id = await delivery_job_repository.create_job(job_doc)
