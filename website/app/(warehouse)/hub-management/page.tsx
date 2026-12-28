@@ -54,6 +54,23 @@ export default function LocalHubManagementPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [hubPartnerSearch, setHubPartnerSearch] = useState("");
   const [partnerByOrderId, setPartnerByOrderId] = useState<Record<string, string>>({});
+  const [selectedReceipt, setSelectedReceipt] = useState<any>(null);
+  const [receiptItems, setReceiptItems] = useState<any[]>([]);
+  const [receiptQualityApproved, setReceiptQualityApproved] = useState(false);
+  const [receiptNotes, setReceiptNotes] = useState("");
+  const openReceiptForm = (order: any) => {
+    setSelectedReceipt(order);
+    setReceiptItems((order.items || []).map((item: any) => ({
+      itemId: item.itemId,
+      productId: item.productId,
+      receivedQuantity: String(item.expectedQuantity ?? 0),
+      damagedQuantity: "0",
+      rejectedQuantity: "0",
+      notes: "",
+    })));
+    setReceiptQualityApproved(false);
+    setReceiptNotes("");
+  };
   const codHandoverQuery = useQuery({ queryKey: ["hubCodHandoverRequests"], queryFn: async () => unwrap(await api.get("/hub/me/cod-handover-requests")), enabled: Boolean(session?.user && isHubManager), refetchInterval: 10000, retry: 1 });
   const confirmCodHandover = useMutation({ mutationFn: () => api.post("/hub/me/cod-handover-requests/" + selectedHandover.id + "/confirm", { receivedAmount: Number(receivedAmount), notes: handoverNotes || null }), onSuccess: (response: any) => { toast.success(unwrap(response).message || "Cash handover confirmed"); setSelectedHandover(null); qc.invalidateQueries({ queryKey: ["hubCodHandoverRequests"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not confirm cash receipt") });
   const rejectCodHandover = useMutation({ mutationFn: () => api.post("/hub/me/cod-handover-requests/" + selectedHandover.id + "/reject", { reason: rejectReason }), onSuccess: (response: any) => { toast.success(unwrap(response).message || "Request rejected"); setSelectedHandover(null); qc.invalidateQueries({ queryKey: ["hubCodHandoverRequests"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not reject handover request") });
@@ -129,31 +146,41 @@ export default function LocalHubManagementPage() {
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not email login details. Check backend SMTP settings."),
   });
   const receive = useMutation({
-    mutationFn: (id: string) => api.post(`/hub/me/transfers/${id}/receive`, {}),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] }); toast.success("Physical receipt confirmed"); },
-    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not confirm receipt"),
+    mutationFn: () => api.post(`/hub/me/transfers/${selectedReceipt.transferId}/receive`, {
+      items: receiptItems.map((item) => ({
+        itemId: item.itemId,
+        productId: item.productId || undefined,
+        receivedQuantity: Number(item.receivedQuantity),
+        damagedQuantity: Number(item.damagedQuantity),
+        rejectedQuantity: Number(item.rejectedQuantity),
+        notes: item.notes || undefined,
+      })),
+      qualityApproved: receiptQualityApproved,
+      notes: receiptNotes || undefined,
+    }),
+    onSuccess: (response: any) => {
+      const data = unwrap(response);
+      setSelectedReceipt(null);
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+      if (data.receiptStatus === "approved") toast.success(data.message || "Receipt quantities and quality verified");
+      else toast.error(data.message || "Receipt discrepancy recorded. Resolve it before publishing.");
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not save receipt verification"),
   });
   const changePassword = useMutation({ mutationFn: () => api.post("/hub/me/change-password", { currentPassword, newPassword }), onSuccess: () => { setCurrentPassword(""); setNewPassword(""); qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] }); toast.success("Password changed successfully"); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not change password") });
   const bulkProcess = useMutation({
     mutationFn: async () => {
-      const pendingReceipt = orders.filter((order: any) => !["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()));
-      const pendingPublish = orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && !order.published);
-      const failed: string[] = [];
-      let receivedCount = 0;
-      let publishedCount = 0;
-      // Receive first; publish only after the API confirms receipt.
-      for (const order of pendingReceipt) {
-        try {
-          await api.post(`/hub/me/transfers/${order.transferId}/receive`, {});
-          receivedCount += 1;
-        } catch (error: any) {
-          failed.push(`${order.orderNumber || order.transferId}: ${error?.response?.data?.detail || error?.message || "receipt failed"}`);
-        }
-      }
-      // Refresh server state before publishing so only confirmed receipts are published.
+      // Bulk action is deliberately limited to already verified receipts.
+      // Physical quantity and quality confirmation must be completed per shipment.
       const refreshed: any = unwrap(await api.get("/hub/me/dashboard"));
       const refreshedOrders = refreshed.orders || refreshed.data?.orders || [];
-      const publishable = refreshedOrders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && !order.published);
+      const publishable = refreshedOrders.filter((order: any) =>
+        ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) &&
+        order.receiptStatus === "approved" &&
+        !order.published
+      );
+      const failed: string[] = [];
+      let publishedCount = 0;
       for (const order of publishable) {
         try {
           await api.post(`/hub/me/orders/${order.orderId}/publish`, {});
@@ -162,14 +189,14 @@ export default function LocalHubManagementPage() {
           failed.push(`${order.orderNumber || order.orderId}: ${error?.response?.data?.detail || error?.message || "publish failed"}`);
         }
       }
-      return { receivedCount, publishedCount, failed };
+      return { publishedCount, failed };
     },
     onSuccess: (result: any) => {
       qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
-      if (result.failed.length) toast.error(`Processed with ${result.failed.length} issue(s). Check the order cards and retry.`);
-      else toast.success(`Completed: ${result.receivedCount} shipment(s) received and ${result.publishedCount} order(s) published for delivery.`);
+      if (result.failed.length) toast.error(`Published with ${result.failed.length} issue(s). Check the affected orders and retry.`);
+      else toast.success(`Published ${result.publishedCount} verified order(s) for final delivery.`);
     },
-    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not process incoming orders"),
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not publish verified orders"),
   });
   const publish = useMutation({
     mutationFn: (id: string) => api.post(`/hub/me/orders/${id}/publish`, {}),
@@ -300,15 +327,48 @@ export default function LocalHubManagementPage() {
         </div>}
       </section>}
       {!result.mustChangePassword && isIncomingView && <Card className="rounded-xl shadow-sm"><CardHeader className="border-b bg-muted/20 pb-4"><CardTitle>Shipment processing</CardTitle><CardDescription>Follow these steps for every order arriving from the warehouse.</CardDescription><div className="grid gap-2 pt-2 sm:grid-cols-3"><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-amber-100 p-1.5 text-amber-800"><PackageCheck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">1. Receive shipment</p><p className="text-xs text-muted-foreground">Confirm physical arrival</p></div></div><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-blue-100 p-1.5 text-blue-800"><ClipboardCheck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">2. Check receipt status</p><p className="text-xs text-muted-foreground">Only after goods arrive</p></div></div><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-emerald-100 p-1.5 text-emerald-800"><Truck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">3. Publish for delivery</p><p className="text-xs text-muted-foreground">After receipt is confirmed</p></div></div></div></CardHeader><CardContent className="p-4 sm:p-5">
-          {orders.length > 0 && <div className="mb-4 flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Bulk order processing</p><p className="text-xs leading-5 text-muted-foreground">Confirm receipt for pending shipments, then publish every successfully received, unpublished order for delivery.</p></div><Button onClick={() => bulkProcess.mutate()} disabled={bulkProcess.isPending || hubsQuery.isLoading} className="shrink-0">{bulkProcess.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Processing all orders…</> : <><Truck className="mr-2 h-4 w-4"/>Process all orders</>}</Button></div>}
+          {orders.length > 0 && <div className="mb-4 flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Publish verified receipts</p><p className="text-xs leading-5 text-muted-foreground">This action publishes only shipments whose item quantities and quality have already been verified. It never auto-confirms physical receipt.</p></div><Button onClick={() => bulkProcess.mutate()} disabled={bulkProcess.isPending || hubsQuery.isLoading} className="shrink-0">{bulkProcess.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Publishing…</> : <><Truck className="mr-2 h-4 w-4"/>Publish verified orders</>}</Button></div>}
+          {selectedReceipt && <Card className="mb-5 border-emerald-300">
+            <CardHeader className="border-b bg-emerald-50/60">
+              <CardTitle>Verify physical receipt — {selectedReceipt.orderNumber}</CardTitle>
+              <CardDescription>Enter the actual quantities counted for every item. Damaged or rejected quantities must be recorded separately. The order cannot proceed to delivery until all quantities match and quality is approved.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 p-4">
+              <div className="overflow-x-auto rounded-lg border">
+                <table className="w-full min-w-[760px] text-sm">
+                  <thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Product</th><th className="p-3 text-right">Expected</th><th className="p-3">Received</th><th className="p-3">Damaged</th><th className="p-3">Rejected</th></tr></thead>
+                  <tbody>{receiptItems.map((item, index) => {
+                    const expected = Number(selectedReceipt.items?.[index]?.expectedQuantity || 0);
+                    return <tr key={item.itemId || index} className="border-t">
+                      <td className="p-3"><p className="font-semibold">{selectedReceipt.items?.[index]?.productName || "Produce"}</p><p className="text-xs text-muted-foreground">{selectedReceipt.items?.[index]?.unit || "kg"}</p></td>
+                      <td className="p-3 text-right font-semibold">{expected}</td>
+                      {(["receivedQuantity", "damagedQuantity", "rejectedQuantity"] as const).map((field) => <td key={field} className="p-3"><Input type="number" min="0" step="0.001" value={item[field]} onChange={(event) => setReceiptItems((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, [field]: event.target.value } : row))} className="w-28"/></td>)}
+                    </tr>;
+                  })}</tbody>
+                </table>
+              </div>
+              <div className="space-y-1"><label className="text-sm font-medium">Receipt / discrepancy notes</label><Input value={receiptNotes} onChange={(event) => setReceiptNotes(event.target.value)} placeholder="Record shortages, damage, packaging or quality notes"/></div>
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm">
+                <input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-700" checked={receiptQualityApproved} onChange={(event) => setReceiptQualityApproved(event.target.checked)}/>
+                <span><strong>Quality inspection passed</strong><span className="mt-0.5 block text-xs text-muted-foreground">I physically inspected the shipment and approve its condition for final delivery.</span></span>
+              </label>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="outline" onClick={() => setSelectedReceipt(null)}>Cancel</Button>
+                <Button disabled={receive.isPending || !receiptItems.length || !receiptQualityApproved || receiptItems.some((item) => [item.receivedQuantity, item.damagedQuantity, item.rejectedQuantity].some((value) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0))} onClick={() => receive.mutate()}>
+                  {receive.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Saving verification…</> : <><ClipboardCheck className="mr-2 h-4 w-4"/>Submit receipt verification</>}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>}
           {hubsQuery.isLoading ? <div className="space-y-3">{[1,2].map((n) => <div key={n} className="h-36 animate-pulse rounded-xl bg-muted"/>)}</div> : orders.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-muted"><PackageCheck className="h-6 w-6 text-muted-foreground"/></div><p className="mt-3 font-semibold">No incoming shipments</p><p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">When the warehouse dispatches an order to this hub, it will appear here. Refresh to check for new transfers.</p><Button className="mt-4" variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh shipments</Button></div> : <div className="space-y-4">{orders.map((order: any) => {
             const transferStatus = String(order.status || "").toLowerCase();
-            const receivedStatus = ["received", "ready_for_delivery"].includes(transferStatus);
+            const receivedStatus = ["received", "ready_for_delivery"].includes(transferStatus) && order.receiptStatus === "approved";
+            const reviewRequired = order.receiptStatus === "review_required" || transferStatus === "receipt_review_required";
             const isPublished = Boolean(order.published);
             return <div key={order.transferId} className="overflow-hidden rounded-xl border shadow-sm">
-              <div className="flex flex-col gap-3 border-b bg-muted/20 p-4 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Incoming shipment</p><h3 className="mt-1 break-words text-base font-bold">{order.orderNumber || "Order reference unavailable"}</h3><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} <span className="px-1">·</span> Quantity: <span className="font-semibold text-foreground">{order.quantity ?? "—"}</span></p></div><Badge className={"w-fit " + (isPublished ? "bg-emerald-100 text-emerald-800" : receivedStatus ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-800")}>{isPublished ? "Published to delivery" : receivedStatus ? "Received at hub" : readableStatus(order.status || "dispatched")}</Badge></div>
+              <div className="flex flex-col gap-3 border-b bg-muted/20 p-4 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Incoming shipment</p><h3 className="mt-1 break-words text-base font-bold">{order.orderNumber || "Order reference unavailable"}</h3><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} <span className="px-1">·</span> Quantity: <span className="font-semibold text-foreground">{order.quantity ?? "—"}</span></p></div><Badge className={"w-fit " + (isPublished ? "bg-emerald-100 text-emerald-800" : receivedStatus ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-800")}>{isPublished ? "Published to delivery" : receivedStatus ? "Receipt verified" : reviewRequired ? "Receipt discrepancy — review required" : readableStatus(order.status || "dispatched")}</Badge></div>
               <div className="grid gap-3 p-4 sm:grid-cols-2"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Order status</p><p className="mt-1 text-sm font-semibold">{readableStatus(order.orderStatus)}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Transfer status</p><p className="mt-1 text-sm font-semibold">{readableStatus(order.status)}</p></div></div>
-              <div className="flex flex-col gap-3 border-t p-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 h-4 w-4 shrink-0"/>{isPublished ? "This order has been published to delivery partners." : receivedStatus ? "Receipt is confirmed. You can publish this order for final-mile delivery." : "Confirm only after the shipment has physically arrived and been checked."}</div><div className="flex flex-col gap-2 sm:min-w-[220px]">{!receivedStatus && <Button onClick={() => receive.mutate(order.transferId)} disabled={receive.isPending} className="w-full"><PackageCheck className="mr-2 h-4 w-4"/>{receive.isPending ? "Confirming receipt…" : "Confirm physical receipt"}</Button>}<Button variant={receivedStatus && !isPublished ? "default" : "outline"} onClick={() => publish.mutate(order.orderId)} disabled={publish.isPending || isPublished || transferStatus !== "received"} className="w-full"><Truck className="mr-2 h-4 w-4"/>{isPublished ? "Published to delivery partners" : "Publish for delivery"}</Button></div></div>
+              <div className="flex flex-col gap-3 border-t p-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 h-4 w-4 shrink-0"/>{isPublished ? "This order has been published to this Local Hub’s approved delivery partners." : receivedStatus ? "Quantity and quality checks passed. You can publish this order for final-mile delivery." : reviewRequired ? (order.receiptNotes || "Correct the receipt quantities or quality findings before publishing.") : "Enter actual received, damaged and rejected quantities, then approve the quality inspection."}</div><div className="flex flex-col gap-2 sm:min-w-[220px]">{!receivedStatus && !isPublished && <Button onClick={() => openReceiptForm(order)} disabled={!order.items?.length} className="w-full"><ClipboardCheck className="mr-2 h-4 w-4"/>{reviewRequired ? "Review receipt verification" : "Verify physical receipt"}</Button>}<Button variant={receivedStatus && !isPublished ? "default" : "outline"} onClick={() => publish.mutate(order.orderId)} disabled={publish.isPending || isPublished || transferStatus !== "received"} className="w-full"><Truck className="mr-2 h-4 w-4"/>{isPublished ? "Published to delivery partners" : "Publish for delivery"}</Button></div></div>
             </div>;
           })}</div>}
         </CardContent></Card>}
