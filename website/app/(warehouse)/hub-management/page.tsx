@@ -208,14 +208,14 @@ export default function LocalHubManagementPage() {
   const orders = result.orders || result.data?.orders || [];
   const hub = result.hub || result.data?.hub || {};
   const credentialData = createdCredentials?.data || createdCredentials;
-  const hubPartnerData = hubPartnersQuery.data?.data || {};
+  const hubPartnerData = hubPartnersQuery.data || {};
   const hubApplications: any[] = hubPartnerData.applications || [];
   const hubMembers: any[] = hubPartnerData.members || hubApplications.filter((partner: any) => partner.status === "approved");
   const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isVerified && partner.isAvailable);
   const filteredHubApplications = hubApplications.filter((partner: any) =>
     [partner.name, partner.phone, partner.email, partner.vehicleNumber, partner.status].join(" ").toLowerCase().includes(hubPartnerSearch.toLowerCase())
   );
-  const reportSummary = hubReportsQuery.data?.data?.summary || {};
+  const reportSummary = hubReportsQuery.data?.summary || {};
   const canCreate = Boolean(form.name.trim() && form.district.trim() && form.state.trim() && form.address.trim() && Number(form.capacity) > 0 && form.managerName.trim() && form.username.trim() && form.email.trim());
 
   return <div className="warehouse-hub-management-page mx-auto max-w-6xl space-y-6">
