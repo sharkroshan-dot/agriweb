@@ -1266,18 +1266,23 @@ async def create_hub_fund_request(payload: HubFundRequestCreate, current_user: d
     if any(not ObjectId.is_valid(value) for value in partner_ids) or any(value not in eligible for value in partner_ids):
         raise HTTPException(status_code=409, detail="Only unpaid, eligible partner settlements can be requested")
     requests = MongoDB.get_collection("local_hub_fund_requests")
-    existing = await requests.find_one({"hubId": ObjectId(hub_id), "workDate": payload.workDate, "partnerIds": {"$in": [ObjectId(value) for value in partner_ids]}, "status": {"$in": ["submitted", "under_review", "approved", "partially_approved"]}})
+    existing = await requests.find_one({"hubId": ObjectId(hub_id), "workDate": payload.workDate, "partnerIds": {"$in": [ObjectId(value) for value in partner_ids]}, "status": {"$in": ["submitted", "under_review"]}})
     if existing:
-        raise HTTPException(status_code=409, detail="One or more settlements are already included in an active funding request")
+        raise HTTPException(status_code=409, detail="One or more settlements are already awaiting a warehouse decision")
+    already_allocated = await MongoDB.get_collection("local_hub_fund_allocations").find_one({"hubId": ObjectId(hub_id), "workDate": payload.workDate, "deliveryPartnerId": {"$in": [ObjectId(value) for value in partner_ids]}})
+    if already_allocated:
+        raise HTTPException(status_code=409, detail="One or more selected settlements already have a warehouse allocation")
     now = datetime.utcnow()
     amount = len(partner_ids) * 1000
     result = await requests.insert_one({
         "hubId": ObjectId(hub_id), "parentWarehouseId": ObjectId(parent_id),
         "workDate": payload.workDate, "partnerIds": [ObjectId(value) for value in partner_ids],
         "requestedAmount": amount, "approvedPartnerIds": [], "approvedAmount": 0,
+        "partnerDetails": [{"deliveryPartnerId": ObjectId(value), "partnerCode": eligible[value].get("partnerCode") or "", "name": eligible[value].get("name") or "Delivery Partner"} for value in partner_ids],
         "status": "submitted", "notes": payload.notes, "decisionNotes": None,
         "requestedBy": ObjectId(str(current_user["_id"])), "requestedAt": now, "createdAt": now, "updatedAt": now,
     })
+    await MongoDB.get_collection("local_hub_settlement_audit_logs").insert_one({"event": "fund_request_submitted", "requestId": result.inserted_id, "parentWarehouseId": ObjectId(parent_id), "hubId": ObjectId(hub_id), "partnerIds": [ObjectId(value) for value in partner_ids], "amount": amount, "actorId": ObjectId(str(current_user["_id"])), "createdAt": now})
     return {"success": True, "data": {"requestId": str(result.inserted_id), "requestedAmount": amount, "status": "submitted"}, "message": "Funding request submitted to the parent warehouse"}
 
 
@@ -1289,9 +1294,12 @@ async def get_hub_fund_requests(current_user: dict = Depends(get_current_user)):
     return {"success": True, "data": {
         "requests": [{
             "id": str(row.get("_id")), "workDate": row.get("workDate"),
+            "partnerIds": [str(value) for value in row.get("partnerIds", [])],
+            "approvedPartnerIds": [str(value) for value in row.get("approvedPartnerIds", [])],
             "requestedAmount": float(row.get("requestedAmount") or 0), "approvedAmount": float(row.get("approvedAmount") or 0),
             "status": row.get("status"), "notes": row.get("notes") or "", "decisionNotes": row.get("decisionNotes") or "",
             "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
+            "decidedAt": row.get("decidedAt").isoformat() if isinstance(row.get("decidedAt"), datetime) else row.get("decidedAt"),
         } for row in rows],
         "allocatedAmount": sum(float(row.get("amount") or 0) for row in allocations),
         "usedAmount": sum(float(row.get("usedAmount") or 0) for row in allocations),
