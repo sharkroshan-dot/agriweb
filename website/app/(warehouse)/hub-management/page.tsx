@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../..
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
-import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle } from "lucide-react";
+import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck } from "lucide-react";
 import toast from "react-hot-toast";
 
 const unwrap = (value: any) => value?.data?.data ?? value?.data ?? value ?? {};
@@ -33,8 +33,13 @@ const displayLocation = (value: any): string => {
 export default function LocalHubManagementPage() {
   const { data: session } = useSession();
   const searchParams = useSearchParams();
-  const isIncomingView = searchParams.get("view") === "incoming";
-  const isCodHandoverView = searchParams.get("view") === "cod-handover";
+  const activeView = searchParams.get("view") || "dashboard";
+  const isIncomingView = activeView === "incoming";
+  const isCodHandoverView = activeView === "cod-handover";
+  const isDeliveryOperationsView = activeView === "delivery";
+  const isDeliveryStatusView = activeView === "delivery-status";
+  const isDeliveryPartnersView = activeView === "delivery-partners";
+  const isReportsView = activeView === "reports";
   const isHubManager = (session?.user as any)?.facilityType === "local_hub";
   const qc = useQueryClient();
   const [form, setForm] = useState({ name: "", district: "", state: "Tamil Nadu", address: "", capacity: "5000", managerName: "", username: "", email: "", serviceAreas: "", pickupRadiusKm: "15" });
@@ -47,9 +52,51 @@ export default function LocalHubManagementPage() {
   const [receivedAmount, setReceivedAmount] = useState("");
   const [handoverNotes, setHandoverNotes] = useState("");
   const [rejectReason, setRejectReason] = useState("");
+  const [hubPartnerSearch, setHubPartnerSearch] = useState("");
+  const [partnerByOrderId, setPartnerByOrderId] = useState<Record<string, string>>({});
   const codHandoverQuery = useQuery({ queryKey: ["hubCodHandoverRequests"], queryFn: async () => unwrap(await api.get("/hub/me/cod-handover-requests")), enabled: Boolean(session?.user && isHubManager), refetchInterval: 10000, retry: 1 });
   const confirmCodHandover = useMutation({ mutationFn: () => api.post("/hub/me/cod-handover-requests/" + selectedHandover.id + "/confirm", { receivedAmount: Number(receivedAmount), notes: handoverNotes || null }), onSuccess: (response: any) => { toast.success(unwrap(response).message || "Cash handover confirmed"); setSelectedHandover(null); qc.invalidateQueries({ queryKey: ["hubCodHandoverRequests"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not confirm cash receipt") });
   const rejectCodHandover = useMutation({ mutationFn: () => api.post("/hub/me/cod-handover-requests/" + selectedHandover.id + "/reject", { reason: rejectReason }), onSuccess: (response: any) => { toast.success(unwrap(response).message || "Request rejected"); setSelectedHandover(null); qc.invalidateQueries({ queryKey: ["hubCodHandoverRequests"] }); }, onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not reject handover request") });
+  const hubPartnersQuery = useQuery({
+    queryKey: ["hubDeliveryPartners"],
+    queryFn: async () => unwrap(await api.get("/hub/me/delivery-partners")),
+    enabled: Boolean(session?.user && isHubManager && (isDeliveryOperationsView || isDeliveryPartnersView)),
+    refetchInterval: 15000,
+    retry: 1,
+  });
+  const hubReportsQuery = useQuery({
+    queryKey: ["hubOperationalReports"],
+    queryFn: async () => unwrap(await api.get("/hub/me/reports")),
+    enabled: Boolean(session?.user && isHubManager && isReportsView),
+    refetchInterval: 30000,
+    retry: 1,
+  });
+  const reviewHubPartner = useMutation({
+    mutationFn: ({ applicationId, decision }: { applicationId: string; decision: "approve" | "reject" }) =>
+      api.put("/hub/me/delivery-partners/applications/" + applicationId, undefined, { params: { decision } }),
+    onSuccess: (response: any) => {
+      toast.success(unwrap(response).message || "Partner application updated");
+      qc.invalidateQueries({ queryKey: ["hubDeliveryPartners"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not review partner application"),
+  });
+  const removeHubPartner = useMutation({
+    mutationFn: (partnerId: string) => api.delete("/hub/me/delivery-partners/" + partnerId),
+    onSuccess: (response: any) => {
+      toast.success(unwrap(response).message || "Delivery partner removed");
+      qc.invalidateQueries({ queryKey: ["hubDeliveryPartners"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not remove delivery partner"),
+  });
+  const assignHubPartner = useMutation({
+    mutationFn: ({ orderId, partnerId }: { orderId: string; partnerId: string }) =>
+      api.post("/hub/me/orders/" + orderId + "/assign-partner", { deliveryPartnerId: partnerId }),
+    onSuccess: (response: any) => {
+      toast.success(unwrap(response).message || "Order assigned to delivery partner");
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not assign delivery partner"),
+  });
   const hubsQuery = useQuery({
     queryKey: ["warehouse-local-hubs"],
     queryFn: async () => unwrap(await api.get(isHubManager ? "/hub/me/dashboard" : "/warehouse/me/local-hubs")),
@@ -134,11 +181,19 @@ export default function LocalHubManagementPage() {
   const orders = result.orders || result.data?.orders || [];
   const hub = result.hub || result.data?.hub || {};
   const credentialData = createdCredentials?.data || createdCredentials;
+  const hubPartnerData = hubPartnersQuery.data?.data || {};
+  const hubApplications: any[] = hubPartnerData.applications || [];
+  const hubMembers: any[] = hubPartnerData.members || hubApplications.filter((partner: any) => partner.status === "approved");
+  const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isVerified && partner.isAvailable);
+  const filteredHubApplications = hubApplications.filter((partner: any) =>
+    [partner.name, partner.phone, partner.email, partner.vehicleNumber, partner.status].join(" ").toLowerCase().includes(hubPartnerSearch.toLowerCase())
+  );
+  const reportSummary = hubReportsQuery.data?.data?.summary || {};
   const canCreate = Boolean(form.name.trim() && form.district.trim() && form.state.trim() && form.address.trim() && Number(form.capacity) > 0 && form.managerName.trim() && form.username.trim() && form.email.trim());
 
   return <div className="warehouse-hub-management-page mx-auto max-w-6xl space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><p className="text-sm font-medium text-emerald-700">Local Hub Operations</p><h1 className="mt-1 text-2xl font-bold tracking-tight">{isHubManager ? (isCodHandoverView ? "COD Cash Handover" : isIncomingView ? "Incoming Orders" : (hub.name || "Local Hub Dashboard")) : "Local Hub Management"}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{isHubManager ? (isCodHandoverView ? "Review COD cash handovers, verify physical cash and issue receipts." : isIncomingView ? "Process shipments sent to your hub: confirm physical receipt, then publish eligible orders for final-mile delivery." : "Monitor your hub activity and incoming shipment totals.") : "Create a local hub and provision its manager account. Hub managers use the same warehouse role but are restricted to their assigned hub."}</p></div>
+      <div><p className="text-sm font-medium text-emerald-700">Local Hub Operations</p><h1 className="mt-1 text-2xl font-bold tracking-tight">{isHubManager ? (isCodHandoverView ? "COD Cash Handover" : isIncomingView ? "Incoming Orders & Receiving" : isDeliveryOperationsView ? "Delivery Operations" : isDeliveryStatusView ? "Delivery Status" : isDeliveryPartnersView ? "Delivery Partner Management" : isReportsView ? "Local Hub Reports" : (hub.name || "Local Hub Dashboard")) : "Local Hub Management"}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{isHubManager ? (isCodHandoverView ? "Review COD cash handovers, verify physical cash and issue receipts." : isIncomingView ? "Verify the received quantity and quality before confirming a shipment. Only verified receipts can move to final delivery." : isDeliveryOperationsView ? "Publish physically received orders and assign final deliveries to partners approved by this Local Hub." : isDeliveryStatusView ? "Track assigned partners, delivery progress and completed customer handovers." : isDeliveryPartnersView ? "Review applications and manage delivery partners owned by this Local Hub." : isReportsView ? "Review this Local Hub’s receiving, delivery and COD handover performance." : "Monitor your hub activity and incoming shipment totals.") : "Create a local hub and provision its manager account. Hub managers use the same warehouse role but are restricted to their assigned hub."}</p></div>
       <Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>
     </div>
 
@@ -163,13 +218,13 @@ export default function LocalHubManagementPage() {
           {selectedHandover.status === "rejected" && <div className="rounded-lg bg-red-50 p-4 text-sm text-red-800"><strong>Request rejected.</strong><p>{selectedHandover.rejectionReason}</p></div>}
         </CardContent></Card>}
       </div>}
-      {!result.mustChangePassword && !isIncomingView && <>
+      {!result.mustChangePassword && activeView === "dashboard" && <>
         <Card className="overflow-hidden rounded-xl border-primary/15 bg-gradient-to-r from-primary/[0.06] to-transparent shadow-sm"><CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-3"><div className="rounded-xl bg-primary/10 p-3 text-primary"><Warehouse className="h-6 w-6"/></div><div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Your assigned facility</p><h2 className="mt-1 text-xl font-bold">{hub.name || "Local hub"}</h2><p className="mt-1 flex items-start gap-1.5 text-sm text-muted-foreground"><MapPin className="mt-0.5 h-4 w-4 shrink-0"/>{[displayLocation(hub.address), displayLocation(hub.taluk), displayLocation(hub.district), displayLocation(hub.state)].filter(Boolean).join(", ") || "Hub location details are not available. Ask the warehouse manager to update the hub address."}</p></div></div><Badge variant="outline" className="w-fit">Local Hub Manager</Badge></CardContent></Card>
         <div className="grid gap-3 sm:grid-cols-3">
           {[["Incoming", (result.counts || {}).incoming ?? 0, "Awaiting physical receipt", PackageCheck], ["Received", (result.counts || {}).received ?? 0, "Receipt confirmed", ClipboardCheck], ["Published", (result.counts || {}).published ?? 0, "Available to delivery partners", Truck]].map(([label, value, hint, Icon]: any) => <Card key={String(label)} className="rounded-xl shadow-sm"><CardContent className="flex items-center gap-3 p-4"><div className="rounded-lg bg-muted p-2.5"><Icon className="h-5 w-5 text-primary"/></div><div className="min-w-0"><p className="text-sm text-muted-foreground">{label}</p><p className="text-2xl font-bold tabular-nums">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></div></CardContent></Card>)}
         </div>
       </>}
-      {!result.mustChangePassword && searchParams.get("view") === "delivery" && <Card className="rounded-xl shadow-sm"><CardHeader className="border-b bg-muted/20"><CardTitle>Delivery Status</CardTitle><CardDescription>Track the orders sent to delivery partners, see the assigned partner when available, and check whether each order is delivered.</CardDescription></CardHeader><CardContent className="space-y-3 p-4">
+      {!result.mustChangePassword && isDeliveryStatusView && <Card className="rounded-xl shadow-sm"><CardHeader className="border-b bg-muted/20"><CardTitle>Delivery Status</CardTitle><CardDescription>Track the orders sent to delivery partners, see the assigned partner when available, and check whether each order is delivered.</CardDescription></CardHeader><CardContent className="space-y-3 p-4">
         <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-sm text-muted-foreground">Orders in hub workflow</p><p className="mt-1 text-2xl font-bold">{orders.length}</p></div><div className="rounded-lg border p-3"><p className="text-sm text-muted-foreground">Published / in progress</p><p className="mt-1 text-2xl font-bold">{orders.filter((order: any) => Boolean(order.published) && !["delivered","completed","proof_of_delivery","pod_submitted"].includes(String(order.deliveryStatus || order.jobStatus || order.orderStatus || order.status || "").toLowerCase())).length}</p></div><div className="rounded-lg border p-3"><p className="text-sm text-muted-foreground">Delivered</p><p className="mt-1 text-2xl font-bold">{orders.filter((order: any) => ["delivered","completed","proof_of_delivery","pod_submitted"].includes(String(order.deliveryStatus || order.jobStatus || order.orderStatus || order.status || "").toLowerCase())).length}</p></div></div>
         {hubsQuery.isLoading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading delivery status…</p> : orders.length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><PackageCheck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No orders to track yet</p><p className="mt-1 text-sm text-muted-foreground">Orders routed through this hub will appear here.</p></div> : orders.map((order: any) => {
           const status = String(order.deliveryStatus || order.jobStatus || order.orderStatus || order.status || "pending").toLowerCase();
@@ -180,6 +235,70 @@ export default function LocalHubManagementPage() {
           return <div key={order.transferId || order.orderId || order.orderNumber} className="overflow-hidden rounded-xl border"><div className="flex flex-wrap items-start justify-between gap-3 border-b bg-muted/20 p-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Customer order</p><p className="mt-1 break-all font-semibold">{order.orderNumber || order.orderId || "Order reference unavailable"}</p><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} · Quantity: {order.quantity ?? "—"}</p></div><Badge className={delivered ? "bg-emerald-100 text-emerald-800" : published ? "bg-blue-100 text-blue-800" : ""}>{delivered ? "Delivered" : published ? "Published / in progress" : readableStatus(status)}</Badge></div><div className="grid gap-3 p-4 md:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery status</p><p className="mt-1 font-semibold">{delivered ? "Delivered" : readableStatus(order.deliveryStatus || order.jobStatus || order.status)}</p><p className="mt-1 text-xs text-muted-foreground">{delivered ? "Delivery marked complete." : "Not confirmed delivered yet."}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery partner</p><p className="mt-1 break-words font-semibold">{partner || (published ? "Assignment details unavailable" : "Not assigned yet")}</p><p className="mt-1 text-xs text-muted-foreground">{order.deliveryPartnerPhone || order.partnerPhone || order.deliveryPartner?.phone || ""}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Customer destination</p><p className="mt-1 break-words text-sm font-medium">{displayLocation(address) || "Customer delivery address is not available"}</p></div></div></div>;
         })}
       </CardContent></Card>}
+      {!result.mustChangePassword && isDeliveryOperationsView && <section className="space-y-4">
+        <Card className="border-emerald-200 shadow-sm">
+          <CardHeader className="border-b bg-emerald-50/60">
+            <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5 text-emerald-700"/>Final-mile delivery workflow</CardTitle>
+            <CardDescription>Only orders with confirmed physical receipt can be published. Published orders can be assigned only to verified, available partners approved by this Local Hub.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 p-4">
+            {hubPartnersQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading hub-owned delivery partners…</p> : approvedHubMembers.length === 0 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No verified and available Local Hub partners are approved. Open Delivery Partner Management and approve an eligible partner before publishing final-mile jobs.</div> : <p className="text-xs text-emerald-800">{approvedHubMembers.length} verified, available partner(s) are available for this Local Hub.</p>}
+            {orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><PackageCheck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders ready for final delivery</p><p className="mt-1 text-sm text-muted-foreground">Confirm the physical receipt in Incoming Orders first.</p></div> : orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).map((order: any) => {
+              const published = Boolean(order.published);
+              const currentPartner = order.deliveryPartnerName || order.assignedPartnerName || "";
+              const selectedPartner = partnerByOrderId[order.orderId] || order.deliveryPartnerId || "";
+              return <div key={order.orderId} className="rounded-xl border p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div><p className="text-xs font-semibold uppercase text-muted-foreground">Customer order</p><p className="mt-1 font-semibold">{order.orderNumber || order.orderId}</p><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} · Qty {order.quantity ?? "—"}</p></div>
+                  <Badge variant={published ? "success" : "warning"}>{published ? "Published for final delivery" : "Received · Not published"}</Badge>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                  <div className="space-y-2">
+                    {published ? <>
+                      <label className="block text-xs font-semibold">Approved Local Hub delivery partner</label>
+                      <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={selectedPartner} onChange={(event) => setPartnerByOrderId((current) => ({ ...current, [order.orderId]: event.target.value }))}>
+                        <option value="">Select approved partner</option>
+                        {approvedHubMembers.map((partner: any) => <option key={partner.deliveryPartnerId} value={partner.deliveryPartnerId}>{partner.name} · {partner.vehicleType || "Vehicle not specified"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}
+                      </select>
+                      <p className="text-xs text-muted-foreground">{currentPartner ? "Currently assigned: " + currentPartner : "No partner assigned yet. Only partners approved by this hub are selectable."}</p>
+                    </> : <p className="text-xs text-muted-foreground">Publish this received order to create a customer-delivery job restricted to this Local Hub’s approved partner pool.</p>}
+                  </div>
+                  {published ? <Button disabled={!selectedPartner || assignHubPartner.isPending || !approvedHubMembers.some((partner: any) => partner.deliveryPartnerId === selectedPartner)} onClick={() => assignHubPartner.mutate({ orderId: String(order.orderId), partnerId: selectedPartner })}> <UserCheck className="mr-2 h-4 w-4"/>Assign partner</Button> : <Button disabled={publish.isPending || !approvedHubMembers.length} onClick={() => publish.mutate(String(order.orderId))}><Truck className="mr-2 h-4 w-4"/>Publish for delivery</Button>}
+                </div>
+              </div>;
+            })}
+          </CardContent>
+        </Card>
+      </section>}
+      {!result.mustChangePassword && isDeliveryPartnersView && <section className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-4">
+          {[
+            ["All applications", hubPartnerData.counts?.all ?? hubApplications.length],
+            ["Pending", hubPartnerData.counts?.pending ?? hubApplications.filter((x: any) => x.status === "pending").length],
+            ["Approved", hubPartnerData.counts?.approved ?? hubApplications.filter((x: any) => x.status === "approved").length],
+            ["Rejected", hubPartnerData.counts?.rejected ?? hubApplications.filter((x: any) => x.status === "rejected").length],
+          ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{hubPartnersQuery.isError ? "—" : value}</p></CardContent></Card>)}
+        </div>
+        <Card>
+          <CardHeader className="border-b"><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>Delivery partner applications</CardTitle><CardDescription>Partners approved here belong to this Local Hub only. A partner already owned by another facility must be transferred before approval.</CardDescription></div><div className="flex gap-2"><Input value={hubPartnerSearch} onChange={(event) => setHubPartnerSearch(event.target.value)} placeholder="Search name, phone or vehicle"/><Button size="sm" variant="outline" onClick={() => hubPartnersQuery.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div></div></CardHeader>
+          <CardContent className="p-0">
+            {hubPartnersQuery.isLoading ? <p className="py-10 text-center text-sm text-muted-foreground">Loading partner applications…</p> : hubPartnersQuery.isError ? <div className="p-6 text-sm text-rose-700">Could not load Local Hub partner applications. Check the backend API and refresh.</div> : filteredHubApplications.length === 0 ? <div className="p-8 text-center text-sm text-muted-foreground">No matching partner applications.</div> : <div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Delivery Partner</th><th className="p-3">Vehicle</th><th className="p-3">Capacity</th><th className="p-3">Verification</th><th className="p-3">Availability</th><th className="p-3">Status</th><th className="p-3">Action</th></tr></thead><tbody>{filteredHubApplications.map((partner: any) => <tr key={partner.id} className="border-t"><td className="p-3"><p className="font-semibold">{partner.name}</p><p className="text-xs text-muted-foreground">{partner.phone || partner.email || "Contact not available"}</p></td><td className="p-3">{partner.vehicleType || "—"}<p className="text-xs text-muted-foreground">{partner.vehicleNumber || "—"}</p></td><td className="p-3">{partner.capacity ? partner.capacity + " kg" : "—"}</td><td className="p-3"><Badge variant={partner.isVerified ? "success" : "warning"}>{partner.isVerified ? "Verified" : "Not verified"}</Badge></td><td className="p-3"><Badge variant={partner.isAvailable ? "success" : "secondary"}>{partner.isAvailable ? "Available" : "Unavailable"}</Badge></td><td className="p-3"><Badge variant={partner.status === "approved" ? "success" : partner.status === "pending" ? "warning" : "secondary"}>{readableStatus(partner.status)}</Badge></td><td className="p-3"><div className="flex gap-2">{partner.status === "pending" && <><Button size="sm" disabled={reviewHubPartner.isPending || !partner.isVerified} onClick={() => reviewHubPartner.mutate({ applicationId: partner.id, decision: "approve" })}><UserCheck className="mr-1 h-4 w-4"/>Approve</Button><Button size="sm" variant="outline" disabled={reviewHubPartner.isPending} onClick={() => reviewHubPartner.mutate({ applicationId: partner.id, decision: "reject" })}>Reject</Button></>}{partner.status === "approved" && <Button size="sm" variant="outline" className="text-rose-700" disabled={removeHubPartner.isPending} onClick={() => { if (window.confirm("Remove this partner from this Local Hub? Active jobs must be completed or reassigned first.")) removeHubPartner.mutate(partner.deliveryPartnerId); }}><UserX className="mr-1 h-4 w-4"/>Remove</Button>}</div></td></tr>)}</tbody></table></div>}
+          </CardContent>
+        </Card>
+      </section>}
+      {!result.mustChangePassword && isReportsView && <section className="space-y-4">
+        {hubReportsQuery.isLoading ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">Loading Local Hub reports…</p> : hubReportsQuery.isError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">Could not load reports. Refresh and check the API connection.</p> : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {[
+            ["Incoming transfers", reportSummary.incomingTransfers ?? 0],
+            ["Physically received orders", reportSummary.receivedOrders ?? 0],
+            ["Published delivery jobs", reportSummary.publishedDeliveries ?? 0],
+            ["Completed deliveries", reportSummary.deliveredOrders ?? 0],
+            ["COD handover pending", "₹" + Number(reportSummary.pendingCodHandovers || 0).toLocaleString("en-IN")],
+            ["COD handover confirmed", "₹" + Number(reportSummary.confirmedCodHandovers || 0).toLocaleString("en-IN")],
+            ["Rejected COD handovers", reportSummary.rejectedCodHandovers ?? 0],
+          ].map(([label, value]: any) => <Card key={label}><CardContent className="p-4"><div className="flex items-center gap-2 text-muted-foreground"><BarChart3 className="h-4 w-4"/><p className="text-xs">{label}</p></div><p className="mt-2 text-2xl font-bold tabular-nums">{value}</p></CardContent></Card>)}
+        </div>}
+      </section>}
       {!result.mustChangePassword && isIncomingView && <Card className="rounded-xl shadow-sm"><CardHeader className="border-b bg-muted/20 pb-4"><CardTitle>Shipment processing</CardTitle><CardDescription>Follow these steps for every order arriving from the warehouse.</CardDescription><div className="grid gap-2 pt-2 sm:grid-cols-3"><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-amber-100 p-1.5 text-amber-800"><PackageCheck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">1. Receive shipment</p><p className="text-xs text-muted-foreground">Confirm physical arrival</p></div></div><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-blue-100 p-1.5 text-blue-800"><ClipboardCheck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">2. Check receipt status</p><p className="text-xs text-muted-foreground">Only after goods arrive</p></div></div><div className="flex items-center gap-2 rounded-lg border bg-background p-3"><div className="rounded-full bg-emerald-100 p-1.5 text-emerald-800"><Truck className="h-4 w-4"/></div><div><p className="text-xs font-semibold">3. Publish for delivery</p><p className="text-xs text-muted-foreground">After receipt is confirmed</p></div></div></div></CardHeader><CardContent className="p-4 sm:p-5">
           {orders.length > 0 && <div className="mb-4 flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Bulk order processing</p><p className="text-xs leading-5 text-muted-foreground">Confirm receipt for pending shipments, then publish every successfully received, unpublished order for delivery.</p></div><Button onClick={() => bulkProcess.mutate()} disabled={bulkProcess.isPending || hubsQuery.isLoading} className="shrink-0">{bulkProcess.isPending ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin"/>Processing all orders…</> : <><Truck className="mr-2 h-4 w-4"/>Process all orders</>}</Button></div>}
           {hubsQuery.isLoading ? <div className="space-y-3">{[1,2].map((n) => <div key={n} className="h-36 animate-pulse rounded-xl bg-muted"/>)}</div> : orders.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-muted"><PackageCheck className="h-6 w-6 text-muted-foreground"/></div><p className="mt-3 font-semibold">No incoming shipments</p><p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">When the warehouse dispatches an order to this hub, it will appear here. Refresh to check for new transfers.</p><Button className="mt-4" variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh shipments</Button></div> : <div className="space-y-4">{orders.map((order: any) => {
