@@ -230,7 +230,7 @@ export default function LocalHubManagementPage() {
   const reportSummary = hubReportsQuery.data?.summary || {};
   const canCreate = Boolean(form.name.trim() && form.district.trim() && form.state.trim() && form.address.trim() && Number(form.capacity) > 0 && form.managerName.trim() && form.username.trim() && form.email.trim());
 
-  return <div className="warehouse-hub-management-page mx-auto max-w-6xl space-y-6">
+  return <div className="warehouse-hub-management-page w-full max-w-none space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><p className="text-sm font-medium text-emerald-700">Local Hub Operations</p><h1 className="mt-1 text-2xl font-bold tracking-tight">{isHubManager ? (isCashCollectionView ? "Cash Collection" : isDailySettlementView ? "Delivery Partner Settlements" : isIncomingView ? "Incoming Orders & Receiving" : isDeliveryOperationsView ? "Delivery Operations" : isDeliveryPartnersView ? "Delivery Partner Management" : isReportsView ? "Local Hub Reports" : (hub.name || "Local Hub Dashboard")) : "Local Hub Management"}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{isHubManager ? (isCashCollectionView ? "Receive and reconcile cash collected by delivery partners assigned to this Local Hub." : isDailySettlementView ? "Review daily attendance, delivery targets and ₹1,000 partner payments." : isIncomingView ? "Verify the received quantity and quality before confirming a shipment. Only verified receipts can move to final delivery." : isDeliveryOperationsView ? "Classify physically received orders, assign local delivery partners and monitor every delivery status." : isDeliveryPartnersView ? "Review applications and manage delivery partners owned by this Local Hub." : isReportsView ? "Review this Local Hub’s receiving, delivery and cash collection performance." : "Monitor your hub activity and incoming shipment totals.") : "Create a local hub and provision its manager account. Hub managers use the same warehouse role but are restricted to their assigned hub."}</p></div>
       {!isCashCollectionView && <Button variant="outline" onClick={() => { hubsQuery.refetch(); if (isDailySettlementView) dailySettlementsQuery.refetch(); }} disabled={hubsQuery.isFetching || dailySettlementsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>}
@@ -306,7 +306,7 @@ export default function LocalHubManagementPage() {
           const discrepancies = rows.filter((order: any) => order.receiptStatus === "review_required" || order.status === "receipt_review_required");
           const pending = rows.filter((order: any) => !received.includes(order) && !discrepancies.includes(order));
           const filtered = (incomingTab === "pending" ? pending : incomingTab === "received" ? received : incomingTab === "discrepancies" ? discrepancies : rows).filter((order: any) => [order.transferId, order.orderNumber, order.sourceWarehouseName, order.productSummary].join(" ").toLowerCase().includes(incomingSearch.toLowerCase()));
-          const selected = filtered[0] || rows[0];
+          const selected = filtered[0] || null;
           const countOrders = (order: any) => Number(order.packedOrderCount || order.orderCount || 1);
           const weight = (order: any) => Number(order.totalWeight || order.quantity || (order.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || item.packedQuantity || 0), 0));
           return <>
@@ -322,13 +322,16 @@ export default function LocalHubManagementPage() {
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
               <Card className="min-w-0 overflow-hidden">
                 <CardContent className="space-y-3 p-4">
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" variant={incomingTab === "pending" ? "default" : "outline"} onClick={() => setIncomingTab("pending")}>Pending Receipts ({pending.length})</Button>
-                    <Button size="sm" variant={incomingTab === "received" ? "default" : "outline"} onClick={() => setIncomingTab("received")}>Received ({received.length})</Button>
-                    <Button size="sm" variant={incomingTab === "all" ? "default" : "outline"} onClick={() => setIncomingTab("all")}>All Receipts</Button>
-                    <Button size="sm" variant={incomingTab === "discrepancies" ? "default" : "outline"} onClick={() => setIncomingTab("discrepancies")}>Discrepancies ({discrepancies.length})</Button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant={incomingTab === "pending" ? "default" : "outline"} onClick={() => setIncomingTab("pending")}>Pending Receipts ({pending.length})</Button>
+                      <Button size="sm" variant={incomingTab === "received" ? "default" : "outline"} onClick={() => setIncomingTab("received")}>Received ({received.length})</Button>
+                      <Button size="sm" variant={incomingTab === "all" ? "default" : "outline"} onClick={() => setIncomingTab("all")}>All Receipts</Button>
+                      <Button size="sm" variant={incomingTab === "discrepancies" ? "default" : "outline"} onClick={() => setIncomingTab("discrepancies")}>Discrepancies ({discrepancies.length})</Button>
+                    </div>
+                    <Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button>
                   </div>
-                  <div className="flex gap-2"><Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="flex-1"/><Button variant="outline" onClick={() => hubsQuery.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>
+                  <Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/>
                   {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} className={"border-t " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
                 </CardContent>
               </Card>
