@@ -97,17 +97,7 @@ export function FacilityCodCollectionPage() {
 
   return (
     <div className="w-full max-w-none space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-semibold text-emerald-700">Facility Finance</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight">COD Cash Collection</h1>
-          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">Receive COD cash only from delivery partners assigned by this facility. Nearby direct-delivery cash is routed to the Main Warehouse; long-distance final-mile cash is routed to the destination Local Hub. Verify the physical amount, confirm the handover and issue a receipt.</p>
-          <p className="mt-1 text-xs text-muted-foreground">{facility.name || "Assigned facility"} · {facility.type === "warehouse" ? "Main Warehouse" : facility.type === "local_hub" ? "Local Hub" : "Facility cash ledger"}</p>
-        </div>
-        <Button variant="outline" onClick={() => requestsQuery.refetch()} disabled={requestsQuery.isFetching}>
-          <RefreshCw className={`mr-2 h-4 w-4 ${requestsQuery.isFetching ? "animate-spin" : ""}`}/>Refresh
-        </Button>
-      </header>
+
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-xl bg-amber-100 p-3 text-amber-800"><Clock3 className="h-5 w-5"/></div><div><p className="text-xs text-muted-foreground">Pending Requests</p><p className="text-2xl font-bold tabular-nums">{requestsQuery.isError ? "—" : pending.length}</p><p className="text-xs text-muted-foreground">{inr(pendingValue)}</p></div></CardContent></Card>
