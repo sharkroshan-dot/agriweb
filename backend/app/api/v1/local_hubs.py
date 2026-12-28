@@ -595,7 +595,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     if not hub:
         raise HTTPException(status_code=404, detail="Assigned local hub was not found")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    incoming = await transfers.find({"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "received", "ready_for_delivery"]}}).sort("updatedAt", -1).to_list(length=300)
+    incoming = await transfers.find({"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "receipt_review_required", "received", "ready_for_delivery"]}}).sort("updatedAt", -1).to_list(length=300)
 
     # A legacy/generic dispatch path may have created a second transfer
     # document for the same customer order. The hub must process an order
@@ -605,6 +605,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
         "dispatched": 1,
         "in_transit": 2,
         "arrived_at_destination": 3,
+        "receipt_review_required": 3.5,
         "received": 4,
         "ready_for_delivery": 5,
     }
@@ -643,6 +644,15 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
             "orderStatus": (order or {}).get("orderStatus"),
             "productSummary": ", ".join(str((item.get("productName") or item.get("name") or "Produce")) for item in ((order or {}).get("items") or [])[:3]) or "Order items",
             "quantity": sum(float(item.get("quantity") or 0) for item in ((order or {}).get("items") or [])),
+            "items": [{
+                "itemId": str(item.get("_id") or item.get("id") or index),
+                "productId": str(item.get("productId") or item.get("product_id") or ""),
+                "productName": item.get("productName") or item.get("name") or "Produce",
+                "expectedQuantity": float(item.get("quantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
+                "unit": item.get("unit") or item.get("measurementUnit") or "kg",
+            } for index, item in enumerate((order or {}).get("items") or [])],
+            "receiptStatus": transfer.get("receiptStatus") or ("approved" if transfer.get("status") in ("received", "ready_for_delivery") else "pending"),
+            "receiptNotes": transfer.get("receiptNotes") or "",
             "deliveryAddress": (order or {}).get("deliveryAddress"),
             "published": bool(job and job.get("status") in (JOB_OPEN, "accepted", "delivered")),
             "jobStatus": (job or {}).get("status"),
@@ -825,6 +835,72 @@ async def assign_hub_delivery_partner(
     return {"success": True, "data": {"orderId": order_id, "deliveryPartnerId": partner_id, "status": "assigned"}, "message": "Order assigned to an approved Local Hub delivery partner"}
 
 
+class HubReceiptLine(BaseModel):
+    itemId: Optional[str] = None
+    productId: Optional[str] = None
+    receivedQuantity: float = Field(..., ge=0)
+    damagedQuantity: float = Field(default=0, ge=0)
+    rejectedQuantity: float = Field(default=0, ge=0)
+    notes: Optional[str] = Field(default=None, max_length=300)
+
+
+class HubReceiptRequest(BaseModel):
+    items: List[HubReceiptLine] = Field(..., min_items=1, max_items=200)
+    qualityApproved: bool = False
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+@router.get("/hub/me/reports")
+async def get_hub_reports(current_user: dict = Depends(get_current_user)):
+    """Facility-scoped operations and COD handover ledger for the current hub."""
+    hub_id = _hub_id(current_user)
+    transfer_rows = await MongoDB.get_collection("warehouse_order_transfers").find({
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": None,
+    }).sort("updatedAt", -1).to_list(length=5000)
+    jobs = await MongoDB.get_collection("delivery_jobs").find({
+        "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": None,
+    }).sort("updatedAt", -1).to_list(length=5000)
+    handovers = await MongoDB.get_collection("local_hub_cod_handovers").find({
+        "assignedLocalHubId": {"$in": [ObjectId(hub_id), hub_id]},
+    }).sort("requestedAt", -1).to_list(length=5000)
+    pending = [row for row in handovers if str(row.get("status") or "").lower() in ("requested", "under_review")]
+    received = [row for row in handovers if str(row.get("status") or "").lower() == "received"]
+    rejected = [row for row in handovers if str(row.get("status") or "").lower() == "rejected"]
+    def serial(row):
+        return {
+            "id": str(row.get("_id") or ""),
+            "requestId": row.get("requestId"),
+            "deliveryPartnerId": str(row.get("deliveryPartnerId") or ""),
+            "amount": round(float(row.get("amount") or 0), 2),
+            "receivedAmount": round(float(row.get("receivedAmount") or 0), 2),
+            "status": row.get("status"),
+            "receiptNumber": row.get("receiptNumber"),
+            "requestedAt": row.get("requestedAt").isoformat() if isinstance(row.get("requestedAt"), datetime) else row.get("requestedAt"),
+            "confirmedAt": row.get("confirmedAt").isoformat() if isinstance(row.get("confirmedAt"), datetime) else row.get("confirmedAt"),
+            "rejectionReason": row.get("rejectionReason"),
+            "notes": row.get("notes"),
+        }
+    return {
+        "success": True,
+        "data": {
+            "summary": {
+                "incomingTransfers": len(transfer_rows),
+                "receivedOrders": sum(1 for row in transfer_rows if str(row.get("status") or "").lower() in ("received", "ready_for_delivery")),
+                "receiptReviewRequired": sum(1 for row in transfer_rows if str(row.get("status") or "").lower() == "receipt_review_required"),
+                "publishedDeliveries": len(jobs),
+                "deliveredOrders": sum(1 for row in jobs if str(row.get("status") or "").lower() in ("delivered", "completed")),
+                "pendingCodHandovers": round(sum(float(row.get("amount") or 0) for row in pending), 2),
+                "confirmedCodHandovers": round(sum(float(row.get("receivedAmount") or row.get("amount") or 0) for row in received), 2),
+                "rejectedCodHandovers": len(rejected),
+            },
+            "cashLedger": [serial(row) for row in handovers],
+            "updatedAt": datetime.utcnow().isoformat(),
+        },
+    }
+
+
 class CODHandoverConfirm(BaseModel):
     receivedAmount: float = Field(..., gt=0)
     notes: Optional[str] = Field(default=None, max_length=500)
@@ -910,26 +986,134 @@ async def reject_hub_cod_handover(request_id: str, payload: CODHandoverReject, c
     return {"success": True, "data": {"requestId": request.get("requestId"), "status": "rejected", "reason": payload.reason.strip()}, "message": "Handover request rejected with reason recorded."}
 
 @router.post("/hub/me/transfers/{transfer_id}/receive")
-async def receive_hub_transfer(transfer_id: str, current_user: dict = Depends(get_current_user)):
+async def receive_hub_transfer(
+    transfer_id: str,
+    payload: HubReceiptRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record actual item quantities and quality before releasing a hub order."""
     hub_id = _hub_id(current_user)
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer id")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    transfer = await transfers.find_one({"_id": ObjectId(transfer_id), "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None})
+    transfer = await transfers.find_one({
+        "_id": ObjectId(transfer_id),
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": None,
+    })
     if not transfer:
         raise HTTPException(status_code=404, detail="Transfer not addressed to this hub")
-    if transfer.get("status") not in ("dispatched", "in_transit", "arrived_at_destination", "received"):
+    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "receipt_review_required")
+    if transfer.get("status") == "received":
+        raise HTTPException(status_code=409, detail="This shipment has already passed receipt verification")
+    if transfer.get("status") not in allowed_statuses:
         raise HTTPException(status_code=409, detail=f"Cannot receive transfer from status {transfer.get('status')}")
-    now = datetime.utcnow()
-    await transfers.update_one({"_id": transfer["_id"]}, {"$set": {"status": "received", "receivedAt": now, "receivedBy": ObjectId(str(current_user["_id"])), "updatedAt": now}})
+
     order_id = str(transfer.get("orderId") or "")
     order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
-    if order:
-        hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id)})
-        location = (hub or {}).get("location") or {}
-        coords = location.get("coordinates") or []
-        await order_repository.update({"_id": ObjectId(order_id)}, {"transferStatus": "hub_received", "nearbyFulfillmentLocationId": ObjectId(hub_id), "nearbyFulfillmentLocation": {"name": (hub or {}).get("name"), "address": (hub or {}).get("address"), "coordinates": coords}, "deliveryPickupLocation": {"name": (hub or {}).get("name"), "address": (hub or {}).get("address"), "coordinates": coords}, "updatedAt": now})
-    return {"success": True, "data": {"transferId": transfer_id, "status": "received"}, "message": "Physical receipt recorded. The order can now be published for delivery."}
+    if not order:
+        raise HTTPException(status_code=404, detail="The customer order linked to this transfer could not be found")
+    expected_items = order.get("items") or transfer.get("items") or []
+    if not expected_items:
+        raise HTTPException(status_code=409, detail="This shipment has no item-level expected quantities. Correct the source transfer before receiving it.")
+
+    submitted = payload.items
+    receipt_rows = []
+    all_quantities_match = True
+    submitted_by_product = {}
+    submitted_by_item = {}
+    for line in submitted:
+        if line.productId:
+            submitted_by_product[line.productId] = line
+        if line.itemId:
+            submitted_by_item[line.itemId] = line
+
+    for index, expected in enumerate(expected_items):
+        item_id = str(expected.get("_id") or expected.get("id") or index)
+        product_id = str(expected.get("productId") or expected.get("product_id") or "")
+        line = submitted_by_item.get(item_id) or (submitted_by_product.get(product_id) if product_id else None)
+        if not line and len(expected_items) == len(submitted):
+            line = submitted[index]
+        if not line:
+            raise HTTPException(status_code=422, detail=f"Enter actual received quantity and quality for {expected.get('productName') or expected.get('name') or 'every item'}")
+        expected_quantity = float(expected.get("quantity") or expected.get("allocatedQuantity") or expected.get("packedQuantity") or 0)
+        accepted_quantity = float(line.receivedQuantity or 0)
+        damaged_quantity = float(line.damagedQuantity or 0)
+        rejected_quantity = float(line.rejectedQuantity or 0)
+        total_counted = accepted_quantity + damaged_quantity + rejected_quantity
+        line_matches = (
+            accepted_quantity + 1e-9 >= expected_quantity
+            and damaged_quantity <= 1e-9
+            and rejected_quantity <= 1e-9
+        )
+        if abs(total_counted - expected_quantity) > 0.0001:
+            line_matches = False
+        all_quantities_match = all_quantities_match and line_matches
+        receipt_rows.append({
+            "itemId": item_id,
+            "productId": product_id or None,
+            "productName": expected.get("productName") or expected.get("name") or "Produce",
+            "expectedQuantity": expected_quantity,
+            "receivedQuantity": accepted_quantity,
+            "damagedQuantity": damaged_quantity,
+            "rejectedQuantity": rejected_quantity,
+            "unit": expected.get("unit") or expected.get("measurementUnit") or "kg",
+            "notes": line.notes,
+            "quantityMatched": line_matches,
+        })
+
+    quality_passed = bool(payload.qualityApproved) and all_quantities_match
+    receipt_status = "approved" if quality_passed else "review_required"
+    next_transfer_status = "received" if quality_passed else "receipt_review_required"
+    now = datetime.utcnow()
+    await transfers.update_one(
+        {"_id": transfer["_id"], "status": {"$in": list(allowed_statuses)}},
+        {"$set": {
+            "status": next_transfer_status,
+            "receiptStatus": receipt_status,
+            "receiptVerification": {
+                "items": receipt_rows,
+                "qualityApproved": bool(payload.qualityApproved),
+                "quantityMatched": all_quantities_match,
+                "submittedAt": now,
+                "submittedBy": ObjectId(str(current_user["_id"])),
+                "notes": payload.notes,
+            },
+            "receiptNotes": payload.notes or "",
+            "receivedAt": now if quality_passed else None,
+            "receivedBy": ObjectId(str(current_user["_id"])),
+            "updatedAt": now,
+        }},
+    )
+    hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id)})
+    location = (hub or {}).get("location") or {}
+    coords = location.get("coordinates") or []
+    if quality_passed:
+        await order_repository.update({"_id": ObjectId(order_id)}, {
+            "transferStatus": "hub_received",
+            "nearbyFulfillmentLocationId": ObjectId(hub_id),
+            "nearbyFulfillmentLocation": {"name": (hub or {}).get("name"), "address": (hub or {}).get("address"), "coordinates": coords},
+            "deliveryPickupLocation": {"name": (hub or {}).get("name"), "address": (hub or {}).get("address"), "coordinates": coords},
+            "updatedAt": now,
+        })
+    else:
+        await order_repository.update({"_id": ObjectId(order_id)}, {
+            "transferStatus": "hub_receipt_review_required",
+            "hubReceiptStatus": receipt_status,
+            "updatedAt": now,
+        })
+    return {
+        "success": True,
+        "data": {
+            "transferId": transfer_id,
+            "status": next_transfer_status,
+            "receiptStatus": receipt_status,
+            "qualityApproved": bool(payload.qualityApproved),
+            "quantityMatched": all_quantities_match,
+            "items": receipt_rows,
+        },
+        "message": "Physical quantities and quality verified. The order can now be released for delivery." if quality_passed else "Receipt discrepancy recorded. Correct the quantities or quality findings and submit verification again before publishing.",
+    }
 
 
 @router.post("/hub/me/orders/{order_id}/publish")
