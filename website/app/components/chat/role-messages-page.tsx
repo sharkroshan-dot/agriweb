@@ -375,8 +375,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         : window.location.origin;
     const wsBase = host.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
     const accessToken = (session?.user as any)?.accessToken || (session as any)?.accessToken || "";
-    const tokenParam = accessToken ? `&token=${encodeURIComponent(accessToken)}` : "";
-    const wsUrl = `${wsBase}/api/v1/chat/ws/`${activeId}?token=`${encodeURIComponent(accessToken)}`;
+    if (!accessToken) {
+      setConnected(false);
+      return;
+    }
+    const wsUrl = `${wsBase}/api/v1/chat/ws/${activeId}?token=${encodeURIComponent(accessToken)}`;
 
     let socket: WebSocket | null = null;
     let closedByUs = false;
@@ -761,6 +764,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   placeholder="Search or start a new chat…"
                   className="pl-9"
                 />
+              </div>
               </div>
             </div>
             <div className="flex-1 divide-y overflow-y-auto">
