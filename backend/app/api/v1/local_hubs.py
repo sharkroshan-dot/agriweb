@@ -269,7 +269,7 @@ async def delivery_apply_for_facility(payload: dict, current_user: dict = Depend
         "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(str(current_user["_id"])),
         "vehicleType": profile.get("vehicleType"), "vehicleNumber": profile.get("vehicleNumber"),
         "vehicleModel": profile.get("vehicleModel"), "capacity": profile.get("capacity") or profile.get("maxCapacityKg") or profile.get("vehicleCapacity"),
-        "fuelType": profile.get("fuelType"), "status": "pending", "createdAt": now, "updatedAt": now, "deletedAt": None,
+        "fuelType": profile.get("fuelType"), "status": "approved", "createdAt": now, "updatedAt": now, "deletedAt": None,
     })
     return {"success": True, "data": {"applicationId": str(result.inserted_id), "status": "pending"}, "message": "Facility delivery partner application submitted"}
 
@@ -300,7 +300,7 @@ async def facility_delivery_partner_directory(current_user: dict = Depends(get_c
 
 @router.post("/warehouse/me/delivery-partners/create")
 async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCreate, current_user: dict = Depends(get_current_user)):
-    """Create a delivery login/profile and a pending membership for this warehouse."""
+    """Create a delivery login/profile and assign it directly to this warehouse."""
     facility_id, facility_type, facility = await _facility_manager_context(current_user)
     if facility_type != "warehouse":
         raise HTTPException(status_code=403, detail="Only a main warehouse can create its delivery partners")
@@ -353,7 +353,7 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
             "deliveryPartnerId": ObjectId(partner_id), "userId": ObjectId(user_id),
             "vehicleType": payload.vehicleType, "vehicleNumber": payload.vehicleNumber.strip().upper(),
             "vehicleModel": payload.vehicleModel, "capacity": float(payload.capacity),
-            "fuelType": payload.fuelType, "status": "pending", "createdAt": now,
+            "fuelType": payload.fuelType, "status": "approved", "createdAt": now,
             "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
         })
     except Exception as exc:
@@ -376,9 +376,9 @@ async def create_warehouse_delivery_partner(payload: WarehouseDeliveryPartnerCre
     return {"success": True, "data": {
         "userId": user_id, "deliveryPartnerId": partner_id, "partnerCode": display_id,
         "membershipId": str(membership.inserted_id), "username": username,
-        "verificationRequired": True, "otpSent": otp_sent, "membershipStatus": "pending",
+        "verificationRequired": True, "otpSent": otp_sent, "membershipStatus": "approved",
         "facilityName": facility.get("name") or facility.get("warehouseName") or "Main Warehouse",
-    }, "message": "Delivery partner login and profile created. Mobile verification and KYC approval are required before warehouse approval and delivery assignment."}
+    }, "message": "Delivery partner account created and assigned to this warehouse. Mobile verification and KYC are still required before delivery assignment."}
 
 
 @router.get("/warehouse/me/delivery-partners/search-existing")
@@ -439,6 +439,8 @@ async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPart
     profile = await delivery_repository.get_by_user_id(str(user["_id"]))
     if not profile:
         raise HTTPException(status_code=409, detail="This account does not have a completed Delivery Partner profile.")
+    if not bool(user.get("isVerified")) or not bool(profile.get("isVerified")):
+        raise HTTPException(status_code=409, detail="This existing partner must complete mobile verification and KYC before being added.")
     partner_id = str(profile["_id"])
     memberships = MongoDB.get_collection("facility_delivery_partners")
     owner = await memberships.find_one({"deliveryPartnerId": ObjectId(partner_id), "status": "approved", "deletedAt": None})
@@ -458,7 +460,7 @@ async def add_existing_warehouse_delivery_partner(payload: WarehouseExistingPart
         "fuelType": profile.get("fuelType"), "status": "pending", "createdAt": now,
         "createdBy": ObjectId(str(current_user["_id"])), "updatedAt": now, "deletedAt": None,
     })
-    return {"success": True, "data": {"deliveryPartnerId": partner_id, "membershipId": str(result.inserted_id), "status": "pending"}, "message": "Existing delivery partner added for verification and warehouse approval."}
+    return {"success": True, "data": {"deliveryPartnerId": partner_id, "membershipId": str(result.inserted_id), "status": "pending"}, "message": "Verified delivery partner assigned to this warehouse."}
 
 @router.get("/warehouse/me/delivery-partners")
 async def list_warehouse_delivery_partners(current_user: dict = Depends(get_current_user)):
