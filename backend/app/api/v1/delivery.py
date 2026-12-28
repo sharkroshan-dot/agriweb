@@ -2062,7 +2062,7 @@ async def get_my_cod_orders(
     limit: int = Query(200, ge=1, le=500),
     current_user: dict = Depends(get_current_user),
 ):
-    """Return assigned COD orders split by verified delivery state."""
+    """Return this partner's COD orders, but count cash only after verified delivery."""
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can access COD orders")
     user_id = str(current_user["_id"])
@@ -2081,23 +2081,33 @@ async def get_my_cod_orders(
         settlement = await cash_settlement_repository.get_by_order_id(str(order["_id"]))
         if not settlement:
             continue
-        status = str(order.get("orderStatus") or order.get("status") or "").lower()
-        is_delivered = status == OrderStatus.DELIVERED.value and str(settlement.get("deliveryStatus") or "") == "delivered"
+        order_status = str(order.get("orderStatus") or order.get("status") or "").lower()
+        is_delivered = order_status == OrderStatus.DELIVERED.value and str(settlement.get("deliveryStatus") or "") == "delivered"
+        facility_id = str(settlement.get("assignedFacilityId") or order.get("assignedFacilityId") or "")
+        facility_type = str(settlement.get("assignedFacilityType") or order.get("assignedFacilityType") or "").lower()
+        facility_name = str(settlement.get("assignedFacilityName") or order.get("assignedFacilityName") or "")
+        # Backward compatibility for COD records made before facility ownership
+        # was captured on settlement: only infer a Local Hub from the old hub fields.
+        legacy_hub_id = str(order.get("nearbyFulfillmentLocationId") or order.get("localHubId") or order.get("hubId") or "")
+        if not facility_id and legacy_hub_id:
+            facility_id = legacy_hub_id
+            facility_type = "local_hub"
+            facility_name = str(order.get("nearbyFulfillmentLocationName") or order.get("localHubName") or order.get("hubName") or "")
         row = {
             "id": str(order["_id"]),
             "orderId": str(order["_id"]),
             "settlementId": str(settlement["_id"]),
             "orderNumber": order.get("orderNumber") or str(order["_id"]),
             "routeId": (
-                order.get("routeId")
-                or order.get("deliveryRouteId")
-                or order.get("assignedRouteId")
-                or (order.get("delivery") or {}).get("routeId")
-                or settlement.get("routeId")
+                order.get("routeId") or order.get("deliveryRouteId") or order.get("assignedRouteId")
+                or (order.get("delivery") or {}).get("routeId") or settlement.get("routeId")
             ),
             "orderDate": order.get("createdAt") or order.get("orderDate"),
-            "assignedLocalHubId": order.get("nearbyFulfillmentLocationId") or order.get("localHubId") or order.get("hubId"),
-            "assignedLocalHubName": order.get("nearbyFulfillmentLocationName") or order.get("localHubName") or order.get("hubName"),
+            "assignedFacilityId": facility_id or None,
+            "assignedFacilityType": facility_type or None,
+            "assignedFacilityName": facility_name or ("Local Hub" if facility_type == "local_hub" else "Warehouse" if facility_type == "warehouse" else "Facility"),
+            "assignedLocalHubId": facility_id if facility_type == "local_hub" else None,
+            "assignedLocalHubName": facility_name if facility_type == "local_hub" else None,
             "amount": float(settlement.get("amount") or order.get("totalAmount") or 0),
             "deliveryFee": float(settlement.get("deliveryFee") or 0),
             "amountToRemit": float(settlement.get("amountToRemit") or 0),
@@ -2107,40 +2117,42 @@ async def get_my_cod_orders(
             "settlementStatus": settlement.get("status"),
             "customerName": order.get("customerName") or order.get("buyerName") or "Customer",
             "customerAddress": (
-                order.get("deliveryAddress")
-                or order.get("shippingAddress")
-                or order.get("address")
-                or (order.get("delivery") or {}).get("address")
-                or ""
+                order.get("deliveryAddress") or order.get("shippingAddress") or order.get("address")
+                or (order.get("delivery") or {}).get("address") or ""
             ),
             "handoverStatus": settlement.get("handoverStatus"),
             "handoverAmount": settlement.get("handoverAmount"),
             "handoverRequestedAt": settlement.get("handoverRequestedAt"),
             "handoverReceivedAt": settlement.get("handedOverAt") or settlement.get("handoverConfirmedAt") or settlement.get("handoverReceivedAt"),
             "handoverVerifiedAt": settlement.get("handoverConfirmedAt") or settlement.get("handoverVerifiedAt"),
-            "handoverReference": settlement.get("handoverReference"),
+            "handoverReference": settlement.get("handoverReference") or settlement.get("handoverReceiptNumber"),
             "handoverRejectionReason": settlement.get("handoverRejectionReason"),
         }
         (delivered if is_delivered else pending).append(row)
     pending.sort(key=lambda row: row.get("orderNumber") or "")
     delivered.sort(key=lambda row: row.get("deliveredAt") or datetime.min, reverse=True)
     cash_total = round(sum(row["amount"] for row in delivered), 2)
+    facilities = {
+        (row.get("assignedFacilityId"), row.get("assignedFacilityType"), row.get("assignedFacilityName"))
+        for row in delivered if row.get("assignedFacilityId")
+    }
+    assigned_facility = None
+    if len(facilities) == 1:
+        facility_id, facility_type, facility_name = next(iter(facilities))
+        assigned_facility = {"id": facility_id, "type": facility_type, "name": facility_name}
     return {"success": True, "data": {
         "pendingDelivery": pending,
         "delivered": delivered,
         "cashCollected": cash_total,
         "pendingCount": len(pending),
         "deliveredCount": len(delivered),
+        "assignedFacility": assigned_facility,
     }}
 
 
-class CODHandoverRequest(BaseModel):
-    settlementIds: List[str]
-    amount: float
-
 @router.post("/me/cod-handover-requests")
 async def create_cod_handover_request(data: CODHandoverRequest, current_user: dict = Depends(get_current_user)):
-    """Create an auditable handover request; does not confirm physical receipt."""
+    """Create a facility-scoped COD handover request after verified customer delivery."""
     if current_user.get("role") != "delivery":
         raise HTTPException(status_code=403, detail="Only delivery partners can submit COD handovers")
     if not data.settlementIds or data.amount <= 0:
@@ -2149,40 +2161,91 @@ async def create_cod_handover_request(data: CODHandoverRequest, current_user: di
     profile = await _get_or_create_partner(user_id)
     partner_id = str(profile.get("_id") or "")
     settlements = []
-    for sid in dict.fromkeys(data.settlementIds):
-        if not ObjectId.is_valid(sid):
+    for settlement_id in dict.fromkeys(data.settlementIds):
+        if not ObjectId.is_valid(settlement_id):
             raise HTTPException(status_code=422, detail="Invalid COD settlement selection")
-        s = await cash_settlement_repository.get_by_id(sid)
-        if not s or str(s.get("deliveryPartnerId")) not in {user_id, partner_id}:
+        settlement = await cash_settlement_repository.get_by_id(settlement_id)
+        if not settlement or str(settlement.get("deliveryPartnerId")) not in {user_id, partner_id}:
             raise HTTPException(status_code=404, detail="Selected COD settlement was not found")
-        if s.get("deliveryStatus") != "delivered":
+        if str(settlement.get("deliveryStatus") or "").lower() != "delivered":
             raise HTTPException(status_code=409, detail="Only delivered COD orders can be handed over")
-        if str(s.get("handoverStatus") or "").lower() in {"requested", "received", "verified"}:
+        if str(settlement.get("handoverStatus") or "").lower() in {"requested", "received", "verified"}:
             raise HTTPException(status_code=409, detail="A handover request already exists for a selected order")
-        settlements.append(s)
-    orders = [await order_repository.get_by_id(str(s.get("orderId"))) for s in settlements]
-    if any(not o for o in orders):
+        settlements.append(settlement)
+    orders = [await order_repository.get_by_id(str(settlement.get("orderId"))) for settlement in settlements]
+    if any(not order for order in orders):
         raise HTTPException(status_code=404, detail="A selected COD order could not be found")
-    hub_ids = {str(o.get("nearbyFulfillmentLocationId") or o.get("localHubId") or o.get("hubId") or "") for o in orders}
-    hub_ids.discard("")
-    if len(hub_ids) != 1:
-        raise HTTPException(status_code=409, detail="Selected orders must belong to the same assigned Local Hub")
-    available = round(sum(float(s.get("amount") or 0) for s in settlements), 2)
+
+    assigned_facilities = set()
+    facility_details = {}
+    for order, settlement in zip(orders, settlements):
+        facility_id = str(settlement.get("assignedFacilityId") or order.get("assignedFacilityId") or "")
+        facility_type = str(settlement.get("assignedFacilityType") or order.get("assignedFacilityType") or "").lower()
+        facility_name = str(settlement.get("assignedFacilityName") or order.get("assignedFacilityName") or "")
+        if not facility_id:
+            # Legacy Local Hub orders used these fields before facility-aware COD.
+            facility_id = str(order.get("nearbyFulfillmentLocationId") or order.get("localHubId") or order.get("hubId") or "")
+            facility_type = "local_hub" if facility_id else ""
+            facility_name = str(order.get("nearbyFulfillmentLocationName") or order.get("localHubName") or order.get("hubName") or "")
+        if not ObjectId.is_valid(facility_id) or facility_type not in {"warehouse", "local_hub"}:
+            raise HTTPException(status_code=409, detail="The final-delivery facility is not recorded for one or more selected COD orders. Refresh the COD list or contact the assigning facility.")
+        facility = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(facility_id), "deletedAt": None})
+        if not facility:
+            raise HTTPException(status_code=404, detail="The facility that assigned final delivery could not be found")
+        if not facility_name:
+            facility_name = str(facility.get("name") or facility.get("warehouseName") or ("Local Hub" if facility_type == "local_hub" else "Warehouse"))
+        key = (facility_id, facility_type)
+        assigned_facilities.add(key)
+        facility_details[key] = facility_name
+    if len(assigned_facilities) != 1:
+        raise HTTPException(status_code=409, detail="Select delivered COD orders assigned by the same facility")
+    facility_id, facility_type = next(iter(assigned_facilities))
+    facility_name = facility_details[(facility_id, facility_type)]
+
+    available = round(sum(float(settlement.get("amount") or 0) for settlement in settlements), 2)
     if abs(data.amount - available) > 0.009:
         raise HTTPException(status_code=422, detail="Handover amount must equal the total cash of the selected orders. Select a different set of orders to hand over a different amount.")
     now = datetime.utcnow()
     request_id = "COD-HO-" + now.strftime("%Y%m%d%H%M%S") + "-" + uuid4().hex[:6].upper()
-    doc = {"requestId": request_id, "deliveryPartnerId": ObjectId(user_id), "assignedLocalHubId": next(iter(hub_ids)),
-           "settlementIds": [s["_id"] for s in settlements], "orderIds": [s["orderId"] for s in settlements],
-           "amount": round(data.amount, 2), "availableSelectedCash": available, "status": "requested",
-           "requestedAt": now, "createdAt": now, "updatedAt": now}
-    await MongoDB.get_collection("local_hub_cod_handovers").insert_one(doc)
-    for s in settlements:
-        await cash_settlement_repository.update({"_id": s["_id"]}, {"handoverStatus": "requested", "handoverRequestId": request_id,
-            "handoverRequestedAt": now, "handoverRequestedBy": user_id, "handoverAmount": round(float(s.get("amount") or 0), 2), "updatedAt": now})
-    return {"success": True, "data": {"requestId": request_id, "assignedLocalHubId": next(iter(hub_ids), None),
-            "amount": round(data.amount, 2), "status": "requested"},
-            "message": "COD cash handover request submitted to the assigned Local Hub for verification."}
+    document = {
+        "requestId": request_id,
+        "deliveryPartnerId": ObjectId(user_id),
+        "assignedFacilityId": ObjectId(facility_id),
+        "assignedFacilityType": facility_type,
+        "assignedFacilityName": facility_name,
+        "assignedLocalHubId": ObjectId(facility_id) if facility_type == "local_hub" else None,
+        "settlementIds": [settlement["_id"] for settlement in settlements],
+        "orderIds": [settlement["orderId"] for settlement in settlements],
+        "amount": round(data.amount, 2),
+        "availableSelectedCash": available,
+        "status": "requested",
+        "requestedAt": now,
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    await MongoDB.get_collection("facility_cod_handovers").insert_one(document)
+    for settlement in settlements:
+        await cash_settlement_repository.update({"_id": settlement["_id"]}, {
+            "handoverStatus": "requested",
+            "handoverRequestId": request_id,
+            "handoverRequestedAt": now,
+            "handoverRequestedBy": user_id,
+            "handoverAmount": round(float(settlement.get("amount") or 0), 2),
+            "updatedAt": now,
+        })
+    return {
+        "success": True,
+        "data": {
+            "requestId": request_id,
+            "assignedFacilityId": facility_id,
+            "assignedFacilityType": facility_type,
+            "assignedFacilityName": facility_name,
+            "amount": round(data.amount, 2),
+            "status": "requested",
+        },
+        "message": "COD cash handover request submitted to the assigning facility for physical verification.",
+    }
+
 
 @router.get("/me/cash-wallet")
 async def get_my_cash_wallet(current_user: dict = Depends(get_current_user)):
