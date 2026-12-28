@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../..
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
-import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck } from "lucide-react";
+import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck, CalendarDays } from "lucide-react";
 import toast from "react-hot-toast";
 import { DeliveryPartnerManagementPage } from "../warehouse/delivery-partners/page";
 import { FacilityCodCollectionPage } from "../warehouse/cod-collection/page";
@@ -68,6 +68,9 @@ export default function LocalHubManagementPage() {
   const [settlementSearch, setSettlementSearch] = useState("");
   const [selectedSettlementPartnerId, setSelectedSettlementPartnerId] = useState("");
   const [settlementRemarks, setSettlementRemarks] = useState<Record<string, string>>({});
+  const [settlementPartnerFilter, setSettlementPartnerFilter] = useState("all");
+  const [settlementStatusFilter, setSettlementStatusFilter] = useState("all");
+  const [selectedSettlementIds, setSelectedSettlementIds] = useState<string[]>([]);
 
   const openReceiptForm = (order: any) => {
     setSelectedReceipt(order);
@@ -237,7 +240,7 @@ export default function LocalHubManagementPage() {
   return <div className="warehouse-hub-management-page w-full max-w-none space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><p className="text-sm font-medium text-emerald-700">Local Hub Operations</p><h1 className="mt-1 text-2xl font-bold tracking-tight">{isHubManager ? (isCashCollectionView ? "Cash Collection" : isDailySettlementView ? "Partner Settlements" : isIncomingView ? "Incoming Orders & Receiving" : isDeliveryOperationsView ? "Delivery Operations" : isDeliveryPartnersView ? "Delivery Partner Management" : isReportsView ? "Local Hub Reports" : (hub.name || "Local Hub Dashboard")) : "Local Hub Management"}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{isHubManager ? (isCashCollectionView ? "Receive and reconcile cash collected by delivery partners assigned to this Local Hub." : isDailySettlementView ? "Settle daily payments for delivery partners. Any partner with at least one delivery assignment for the day is eligible for ₹1,000 (delivery count does not affect payment)." : isIncomingView ? "Verify the received quantity and quality before confirming a shipment. Only verified receipts can move to final delivery." : isDeliveryOperationsView ? "Classify physically received orders, assign local delivery partners and monitor every delivery status." : isDeliveryPartnersView ? "Review applications and manage delivery partners owned by this Local Hub." : isReportsView ? "Review this Local Hub’s receiving, delivery and cash collection performance." : "Monitor your hub activity and incoming shipment totals.") : "Create a local hub and provision its manager account. Hub managers use the same warehouse role but are restricted to their assigned hub."}</p></div>
-      {isDailySettlementView ? <div className="flex items-center gap-2 rounded-xl border bg-card px-3 py-2"><icon className="h-4 w-4 text-muted-foreground" /><span className="text-xs text-muted-foreground">Work date</span><Input aria-label="Settlement work date" type="date" value={settlementDate} onChange={(event) => setSettlementDate(event.target.value)} className="w-[155px] border-0 shadow-none" /></div> : !isCashCollectionView && <Button variant="outline" onClick={() => { hubsQuery.refetch(); }} disabled={hubsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>}
+      {isDailySettlementView ? <div className="flex items-center gap-2 rounded-xl border bg-card px-3 py-2"><CalendarDays className="h-4 w-4 text-muted-foreground" /><span className="text-xs text-muted-foreground">Work date</span><Input aria-label="Settlement work date" type="date" value={settlementDate} onChange={(event) => setSettlementDate(event.target.value)} className="w-[155px] border-0 shadow-none" /></div> : !isCashCollectionView && <Button variant="outline" onClick={() => { hubsQuery.refetch(); }} disabled={hubsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>}
     </div>
 
     {isHubManager ? <>
