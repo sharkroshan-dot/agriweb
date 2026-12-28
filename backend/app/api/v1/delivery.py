@@ -8,7 +8,7 @@ import os
 import re
 import httpx
 from bson import ObjectId
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.core.config import settings
 from app.core.constants import INDIAN_DISTRICTS, INDIAN_STATES
 from app.database.mongodb import MongoDB
@@ -62,6 +62,12 @@ import logging
 logger = logging.getLogger(__name__)
 
 # ---------- Feature helpers ----------
+
+class CODHandoverRequest(BaseModel):
+    """A partner requests a facility receipt for a portion of outstanding COD cash."""
+    settlementIds: List[str] = Field(..., min_length=1, max_length=200)
+    amount: float = Field(..., gt=0)
+
 
 class PODSubmit(BaseModel):
     recipientName: Optional[str] = None
