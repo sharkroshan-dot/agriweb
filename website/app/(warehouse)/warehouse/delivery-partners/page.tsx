@@ -22,6 +22,18 @@ export default function WarehouseDeliveryPartnersPage() {
   const [transferPartner, setTransferPartner] = useState<any>(null);
   const [targetFacility, setTargetFacility] = useState("");
   const [targetType, setTargetType] = useState("local_hub");
+  const [onboardingMode, setOnboardingMode] = useState<"new" | "existing">("new");
+  const [existingQuery, setExistingQuery] = useState("");
+  const [existingResults, setExistingResults] = useState<any[]>([]);
+  const [createdAccount, setCreatedAccount] = useState<any>(null);
+  const [newPartner, setNewPartner] = useState<any>({
+    firstName: "", lastName: "", phone: "", email: "", username: "", password: "",
+    address: "", emergencyContact: "", dateOfBirth: "", identityType: "", identityNumber: "",
+    drivingLicenseNumber: "", drivingLicenseExpiry: "", vehicleType: "two_wheeler",
+    vehicleNumber: "", vehicleModel: "", vehicleYear: "", fuelType: "petrol",
+    capacity: "25", insuranceNumber: "", insuranceExpiry: "",
+  });
+  const setPartnerField = (key: string, value: string) => setNewPartner((current: any) => ({ ...current, [key]: value }));
 
   const partnersQuery = useQuery({
     queryKey: ["warehouseDeliveryPartners"],
@@ -70,6 +82,32 @@ export default function WarehouseDeliveryPartnersPage() {
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not transfer ownership"),
   });
 
+
+  const createPartnerMutation = useMutation({
+    mutationFn: () => api.post("/warehouse/me/delivery-partners/create", {
+      ...newPartner,
+      vehicleYear: newPartner.vehicleYear ? Number(newPartner.vehicleYear) : null,
+      capacity: Number(newPartner.capacity),
+    }),
+    onSuccess: (response: any) => {
+      const data = unwrap(response);
+      setCreatedAccount(data);
+      setNewPartner((current: any) => ({ ...current, password: "" }));
+      toast.success(data.message || "Delivery partner account created");
+      refresh();
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not create delivery partner"),
+  });
+  const searchExistingMutation = useMutation({
+    mutationFn: async () => unwrap(await api.get("/warehouse/me/delivery-partners/search-existing", { params: { q: existingQuery.trim() } })),
+    onSuccess: (data: any) => setExistingResults(data.partners || []),
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Partner search failed"),
+  });
+  const addExistingMutation = useMutation({
+    mutationFn: (identifier: string) => api.post("/warehouse/me/delivery-partners/add-existing", { identifier }),
+    onSuccess: (response: any) => { toast.success(unwrap(response).message || "Existing partner added"); setExistingResults([]); setExistingQuery(""); refresh(); },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not add existing partner"),
+  });
   const counts = partnersQuery.data?.counts || {};
   const targetOptions = directory.filter((facility: any) => facility.facilityType === targetType);
 
@@ -86,6 +124,75 @@ export default function WarehouseDeliveryPartnersPage() {
         </Button>
       </header>
 
+
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Register or add a delivery partner</CardTitle>
+          <CardDescription>Create a new Delivery Partner login or connect an existing AgriConnect Delivery Partner account to this warehouse.</CardDescription>
+          <div className="flex flex-wrap gap-2 pt-2">
+            <Button type="button" variant={onboardingMode === "new" ? "default" : "outline"} onClick={() => setOnboardingMode("new")}> <Users className="mr-2 h-4 w-4"/>Create New Partner</Button>
+            <Button type="button" variant={onboardingMode === "existing" ? "default" : "outline"} onClick={() => setOnboardingMode("existing")}><Search className="mr-2 h-4 w-4"/>Add Existing Partner</Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4 p-4 sm:p-6">
+          {createdAccount && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
+            <p className="font-semibold">Delivery Partner account created</p>
+            <p className="mt-1">Partner ID: <strong>{createdAccount.partnerCode || "Assigned"}</strong> · Login ID: <strong>{createdAccount.username}</strong></p>
+            <p className="mt-1">Membership: Pending · Mobile verification: {createdAccount.otpSent ? "OTP sent" : "OTP delivery could not be confirmed"} · KYC: Pending</p>
+            <p className="mt-2 text-xs">The password you entered is stored securely as a hash and is not displayed again. The partner must verify their mobile and complete KYC before approval and delivery assignment.</p>
+            <Button type="button" size="sm" variant="outline" className="mt-3" onClick={() => setCreatedAccount(null)}>Dismiss</Button>
+          </div>}
+          {onboardingMode === "new" ? <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); createPartnerMutation.mutate(); }}>
+            <section className="space-y-3">
+              <h3 className="font-semibold">1. Personal information</h3>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ["firstName","First name","text"],["lastName","Last name","text"],["phone","Mobile number (+91…)","tel"],
+                  ["email","Email address","email"],["dateOfBirth","Date of birth","date"],["emergencyContact","Emergency contact","tel"],
+                ].map(([key,label,type]) => <label key={key} className="space-y-1 text-sm"><span className="font-medium">{label}</span><Input type={type} required={["firstName","lastName","phone","email"].includes(key)} value={newPartner[key]} onChange={(e) => setPartnerField(key,e.target.value)} /></label>)}
+                <label className="space-y-1 text-sm sm:col-span-2 lg:col-span-3"><span className="font-medium">Residential address</span><Input required minLength={5} value={newPartner.address} onChange={(e) => setPartnerField("address",e.target.value)} placeholder="Door no., street, area, city, state, PIN code"/></label>
+              </div>
+            </section>
+            <section className="space-y-3 border-t pt-4">
+              <h3 className="font-semibold">2. Identity and driving licence details</h3>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <label className="space-y-1 text-sm"><span className="font-medium">Identity document</span><select className="h-10 w-full rounded-md border bg-background px-3" value={newPartner.identityType} onChange={(e) => setPartnerField("identityType",e.target.value)}><option value="">Select document</option><option value="aadhaar">Aadhaar</option><option value="pan">PAN</option><option value="voter_id">Voter ID</option><option value="passport">Passport</option></select></label>
+                {[["identityNumber","Identity document number"],["drivingLicenseNumber","Driving licence number"]].map(([key,label]) => <label key={key} className="space-y-1 text-sm"><span className="font-medium">{label}</span><Input value={newPartner[key]} onChange={(e) => setPartnerField(key,e.target.value)}/></label>)}
+                <label className="space-y-1 text-sm"><span className="font-medium">Driving licence expiry</span><Input type="date" value={newPartner.drivingLicenseExpiry} onChange={(e) => setPartnerField("drivingLicenseExpiry",e.target.value)}/></label>
+              </div>
+              <p className="text-xs text-muted-foreground">Entering document details does not verify identity. Upload and official KYC verification must be completed through the KYC process.</p>
+            </section>
+            <section className="space-y-3 border-t pt-4">
+              <h3 className="font-semibold">3. Vehicle information</h3>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <label className="space-y-1 text-sm"><span className="font-medium">Vehicle type</span><select className="h-10 w-full rounded-md border bg-background px-3" value={newPartner.vehicleType} onChange={(e) => setPartnerField("vehicleType",e.target.value)}><option value="two_wheeler">Two wheeler</option><option value="three_wheeler">Three wheeler</option><option value="four_wheeler">Four wheeler</option><option value="mini_truck">Mini truck</option><option value="truck">Truck</option></select></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Vehicle registration number</span><Input required value={newPartner.vehicleNumber} onChange={(e) => setPartnerField("vehicleNumber",e.target.value.toUpperCase())}/></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Vehicle model</span><Input value={newPartner.vehicleModel} onChange={(e) => setPartnerField("vehicleModel",e.target.value)}/></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Manufacturing year</span><Input type="number" min="1980" max="2100" value={newPartner.vehicleYear} onChange={(e) => setPartnerField("vehicleYear",e.target.value)}/></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Fuel type</span><select className="h-10 w-full rounded-md border bg-background px-3" value={newPartner.fuelType} onChange={(e) => setPartnerField("fuelType",e.target.value)}><option value="petrol">Petrol</option><option value="diesel">Diesel</option><option value="electric">Electric</option><option value="cng">CNG</option><option value="other">Other</option></select></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Maximum load capacity (kg)</span><Input type="number" min="1" max="5000" required value={newPartner.capacity} onChange={(e) => setPartnerField("capacity",e.target.value)}/></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Vehicle insurance number</span><Input value={newPartner.insuranceNumber} onChange={(e) => setPartnerField("insuranceNumber",e.target.value)}/></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Insurance expiry</span><Input type="date" value={newPartner.insuranceExpiry} onChange={(e) => setPartnerField("insuranceExpiry",e.target.value)}/></label>
+              </div>
+            </section>
+            <section className="space-y-3 border-t pt-4">
+              <h3 className="font-semibold">4. Login credentials</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-sm"><span className="font-medium">Login ID / username</span><Input required minLength={4} pattern="[A-Za-z0-9_.-]+" value={newPartner.username} onChange={(e) => setPartnerField("username",e.target.value.toLowerCase())} placeholder="e.g. dp_rajesh01"/></label>
+                <label className="space-y-1 text-sm"><span className="font-medium">Initial password</span><Input type="password" required minLength={8} value={newPartner.password} onChange={(e) => setPartnerField("password",e.target.value)} placeholder="Use uppercase, lowercase, number and symbol"/></label>
+              </div>
+              <p className="text-xs text-muted-foreground">The password is securely hashed. Give the initial password directly to the partner through a secure channel and ask them to change it after their first sign-in.</p>
+            </section>
+            <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
+              <Button type="button" variant="outline" onClick={() => setNewPartner({firstName:"",lastName:"",phone:"",email:"",username:"",password:"",address:"",emergencyContact:"",dateOfBirth:"",identityType:"",identityNumber:"",drivingLicenseNumber:"",drivingLicenseExpiry:"",vehicleType:"two_wheeler",vehicleNumber:"",vehicleModel:"",vehicleYear:"",fuelType:"petrol",capacity:"25",insuranceNumber:"",insuranceExpiry:""})}>Clear form</Button>
+              <Button type="submit" disabled={createPartnerMutation.isPending}>{createPartnerMutation.isPending ? "Creating account…" : "Create Delivery Partner Account"}</Button>
+            </div>
+          </form> : <div className="space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row"><Input value={existingQuery} onChange={(e) => setExistingQuery(e.target.value)} placeholder="Search by registered mobile, email or login ID" onKeyDown={(e) => { if(e.key === "Enter"){e.preventDefault(); if(existingQuery.trim().length>=3) searchExistingMutation.mutate();}}}/><Button type="button" disabled={existingQuery.trim().length<3 || searchExistingMutation.isPending} onClick={() => searchExistingMutation.mutate()}><Search className="mr-2 h-4 w-4"/>Search account</Button></div>
+            {existingResults.length === 0 ? <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Search for an existing AgriConnect Delivery Partner account. Accounts owned by another facility cannot be added directly.</p> : <div className="space-y-2">{existingResults.map((partner: any) => <div key={partner.deliveryPartnerId} className="flex flex-col justify-between gap-3 rounded-lg border p-3 sm:flex-row sm:items-center"><div><p className="font-semibold">{partner.name || "Delivery Partner"} <span className="text-xs text-muted-foreground">{partner.partnerCode}</span></p><p className="text-xs text-muted-foreground">{partner.phone} · {partner.email} · {partner.vehicleType} · {partner.vehicleNumber}</p><p className="mt-1 text-xs">{partner.isVerified ? "Identity/profile verified" : "Verification pending"}{partner.ownedByAnotherFacility ? " · Already owned by another facility" : ""}{partner.alreadyInThisWarehouse ? " · Already assigned here" : ""}</p></div><Button size="sm" disabled={partner.ownedByAnotherFacility || partner.alreadyInThisWarehouse || addExistingMutation.isPending} onClick={() => addExistingMutation.mutate(partner.phone || partner.email || partner.username)}>Add to this warehouse</Button></div>)}</div>}
+          </div>}
+        </CardContent>
+      </Card>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
           ["All applications", counts.all ?? applications.length],
