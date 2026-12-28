@@ -41,6 +41,48 @@ class WalletRepository(BaseRepository):
             logger.error(f"Error getting wallet: {str(e)}")
             return None
     
+    async def credit_withdrawal_reversal_once(
+        self,
+        wallet_id: str,
+        amount: float,
+        withdrawal_id: str,
+    ) -> bool:
+        """Credit a rejected/failed withdrawal at most once per wallet.
+
+        The marker and balance increment are committed in one MongoDB document
+        update, so a retried Admin action or payout webhook cannot refund twice.
+        """
+        try:
+            obj_id = ObjectId(wallet_id)
+            withdrawal_oid = ObjectId(withdrawal_id)
+            if amount <= 0:
+                return False
+            result = await self.collection.update_one(
+                {
+                    "_id": obj_id,
+                    "deletedAt": None,
+                    "isActive": True,
+                    "withdrawalReversals": {"$ne": withdrawal_oid},
+                },
+                {
+                    "$inc": {"balance": amount},
+                    "$addToSet": {"withdrawalReversals": withdrawal_oid},
+                    "$set": {"updatedAt": datetime.utcnow()},
+                },
+            )
+            if result.modified_count == 1:
+                return True
+            # An existing marker means this exact reversal was already applied.
+            wallet = await self.find_one({
+                "_id": obj_id,
+                "withdrawalReversals": withdrawal_oid,
+                "deletedAt": None,
+            })
+            return wallet is not None
+        except Exception as e:
+            logger.error("Error applying one-time withdrawal reversal: %s", e)
+            return False
+
     async def update_balance(
         self,
         wallet_id: str,
