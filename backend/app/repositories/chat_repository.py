@@ -137,6 +137,24 @@ class ChatRepository(BaseRepository):
             logger.error(f"Failed to resolve RFQ chats for {user_id}: {e}")
             return []
 
+    async def _product_chat_ids_for_user(self, user_id: str) -> List[str]:
+        """Conversation ids for product discussions owned by the authenticated farmer."""
+        try:
+            from app.repositories.product_repository import product_repository
+            ids = [user_id]
+            try:
+                ids.append(ObjectId(user_id))
+            except Exception:
+                pass
+            products = await product_repository.find_many(
+                {"farmerId": {"$in": ids}, "deletedAt": None},
+                limit=500,
+            )
+            return [f"product-chat-{str(p.get('_id'))}" for p in (products or []) if p.get("_id")]
+        except Exception as e:
+            logger.error(f"Failed to resolve product chats for {user_id}: {e}")
+            return []
+
     async def _cooperative_chat_ids_for_user(self, user_id: str) -> List[str]:
         """Group-chat ids for active cooperative memberships."""
         try:
@@ -179,9 +197,10 @@ class ChatRepository(BaseRepository):
             order_ids = await self._order_chat_ids_for_user(user_id)
             rfq_ids = await self._rfq_chat_ids_for_user(user_id)
             cooperative_ids = await self._cooperative_chat_ids_for_user(user_id)
+            product_ids = await self._product_chat_ids_for_user(user_id)
             warehouse_ids = await self._warehouse_chat_ids_for_user(user_id)
             support_ids = [f"support-{user_id}"]
-            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + warehouse_ids + support_ids))
+            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids + warehouse_ids + support_ids))
             pipeline = [
                 {
                     "$match": {
