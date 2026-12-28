@@ -670,6 +670,13 @@ async def approve_farmer_withdrawal(
     result = await PaymentService.approve_withdrawal(withdrawal_id, str(current_user["_id"]))
     if result.get("error"):
         raise HTTPException(status_code=400, detail=result["error"])
+    from app.services.audit_service import AuditService
+    await AuditService.log(
+        actor_id=str(current_user["_id"]), actor_role="admin",
+        action="farmer_withdrawal_approved", resource="withdrawal",
+        resource_id=withdrawal_id, outcome="success",
+        metadata={"status": result.get("status"), "amount": result.get("amount")},
+    )
     return {"success": True, "data": result}
 
 
@@ -686,6 +693,13 @@ async def reject_farmer_withdrawal(
     )
     if result.get("error"):
         raise HTTPException(status_code=400, detail=result["error"])
+    from app.services.audit_service import AuditService
+    await AuditService.log(
+        actor_id=str(current_user["_id"]), actor_role="admin",
+        action="farmer_withdrawal_rejected", resource="withdrawal",
+        resource_id=withdrawal_id, outcome="success",
+        metadata={"reason": reason[:500], "status": result.get("status")},
+    )
     return {"success": True, "data": result}
 
 
@@ -702,6 +716,13 @@ async def mark_farmer_withdrawal_paid(
     )
     if result.get("error"):
         raise HTTPException(status_code=400, detail=result["error"])
+    from app.services.audit_service import AuditService
+    await AuditService.log(
+        actor_id=str(current_user["_id"]), actor_role="admin",
+        action="farmer_withdrawal_marked_paid", resource="withdrawal",
+        resource_id=withdrawal_id, outcome="success",
+        metadata={"bankReference": reference.strip(), "status": result.get("status")},
+    )
     return {"success": True, "data": result}
 
 
