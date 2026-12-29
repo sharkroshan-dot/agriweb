@@ -1588,28 +1588,52 @@ def _notification_matches_order(
     title: str = "",
     message: str = "",
 ) -> bool:
-    """Match a notification to one exact order without guessing from unrelated text."""
-    order_refs = []
+    """Match an alert to exactly one order across current and legacy payload shapes."""
+    target_id = str(order_id)
+    order_refs: list[str] = []
     sources = [data]
-    for key in ("order", "details", "shipment", "delivery", "transfer"):
+    for key in (
+        "order", "details", "shipment", "delivery", "transfer",
+        "entity", "resource", "relatedOrder", "related_order",
+    ):
         value = data.get(key)
         if isinstance(value, dict):
             sources.append(value)
+
+    order_id_keys = (
+        "orderId", "order_id", "relatedOrderId", "related_order_id",
+        "parentOrderId", "parent_order_id",
+    )
+    order_number_keys = ("orderNumber", "order_number", "displayOrderNumber")
     for source in sources:
-        for key in ("orderId", "order_id", "relatedOrderId", "related_order_id", "_id", "id"):
-            value = source.get(key) if source is not data or key in {"orderId", "order_id", "relatedOrderId", "related_order_id"} else None
+        for key in order_id_keys:
+            value = source.get(key)
             if value is not None:
                 order_refs.append(_id(value))
-        if order_number:
-            for key in ("orderNumber", "order_number"):
+        if source is not data:
+            for key in ("_id", "id"):
                 value = source.get(key)
-                if value is not None and str(value).strip().lower() == str(order_number).strip().lower():
+                if value is not None:
+                    order_refs.append(_id(value))
+        if order_number:
+            for key in order_number_keys:
+                value = source.get(key)
+                if value is not None and str(value).strip().casefold() == str(order_number).strip().casefold():
                     return True
-    if any(value == str(order_id) for value in order_refs):
+
+    if any(value == target_id for value in order_refs):
         return True
-    # Some older order alerts retain the human order number in their text but
-    # omit the machine order id from the data payload. Match the full token so
-    # ORD-100 does not accidentally match ORD-1000.
+
+    # Some notification producers use a generic target/resource reference.
+    target_type = str(data.get("targetType") or data.get("target_type") or data.get("resourceType") or "").lower()
+    generic_ref = data.get("targetId") or data.get("target_id") or data.get("resourceId") or data.get("resource_id")
+    if generic_ref is not None and (
+        target_type in {"order", "orders", "customer_order", "delivery_order"}
+        and _id(generic_ref) == target_id
+    ):
+        return True
+
+    # Older alerts sometimes contain only the exact human order number in text.
     if order_number:
         pattern = rf"(?<![A-Za-z0-9]){re.escape(str(order_number).strip())}(?![A-Za-z0-9])"
         return bool(re.search(pattern, f"{title} {message}", re.IGNORECASE))
@@ -1655,7 +1679,11 @@ async def sync_order_notification_history(
     now = datetime.utcnow()
 
     marker = await marker_collection.find_one({"_id": marker_id}) or {}
-    last_synced_at = marker.get("lastSyncedAt")
+    # Version 2 deliberately rescans legacy history once. Earlier backfills
+    # could miss notifications whose order reference used targetId/resourceId
+    # or a nested legacy payload, and their old watermark would hide those rows.
+    scan_version = 2
+    last_synced_at = marker.get("lastSyncedAt") if marker.get("scanVersion") == scan_version else None
     last_attempt_at = marker.get("updatedAt")
     if isinstance(last_attempt_at, datetime) and now - last_attempt_at < timedelta(seconds=20):
         return {"status": "throttled", "synced": 0, "failed": 0}
@@ -1672,24 +1700,36 @@ async def sync_order_notification_history(
     order_matches: list[Dict[str, Any]] = []
     for field in (
         "orderId", "order_id", "relatedOrderId", "related_order_id",
+        "parentOrderId", "parent_order_id",
     ):
-        order_matches.append({f"data.{field}": {"$in": order_values}})
-        order_matches.append({f"data.order.{field}": {"$in": order_values}})
-        order_matches.append({f"data.details.{field}": {"$in": order_values}})
-        order_matches.append({f"data.transfer.{field}": {"$in": order_values}})
+        for prefix in ("data.", "data.order.", "data.details.", "data.transfer.", "data.delivery.", "data.shipment."):
+            order_matches.append({f"{prefix}{field}": {"$in": order_values}})
+    # Generic target/resource IDs are valid only for order-typed alerts.
+    for type_field in ("targetType", "target_type", "resourceType"):
+        for id_field in ("targetId", "target_id", "resourceId", "resource_id"):
+            order_matches.append({
+                f"data.{type_field}": {"$in": ["order", "orders", "customer_order", "delivery_order"]},
+                f"data.{id_field}": {"$in": order_values},
+            })
     if order_number:
-        for field in ("orderNumber", "order_number"):
-            order_matches.extend([
-                {f"data.{field}": order_number},
-                {f"data.order.{field}": order_number},
-                {f"data.details.{field}": order_number},
-                {f"data.transfer.{field}": order_number},
-            ])
-        # Older producers sometimes keep only the human-readable order number.
+        for field in ("orderNumber", "order_number", "displayOrderNumber"):
+            for prefix in ("data.", "data.order.", "data.details.", "data.transfer.", "data.delivery.", "data.shipment."):
+                order_matches.append({f"{prefix}{field}": order_number})
+        # Some older producers store the order number only in the notification text.
         text_pattern = rf"(?<![A-Za-z0-9]){re.escape(order_number)}(?![A-Za-z0-9])"
         order_matches.extend([
             {"title": {"$regex": text_pattern, "$options": "i"}},
             {"message": {"$regex": text_pattern, "$options": "i"}},
+        ])
+    # A few legacy producers store the order reference at notification root.
+    order_matches.extend([
+        {"orderId": {"$in": order_values}},
+        {"order_id": {"$in": order_values}},
+    ])
+    if order_number:
+        order_matches.extend([
+            {"orderNumber": order_number},
+            {"order_number": order_number},
         ])
 
     query: Dict[str, Any] = {
@@ -1776,6 +1816,7 @@ async def sync_order_notification_history(
                 "orderId": canonical_order_id,
                 "conversationId": conversation_id,
                 "lastSyncedAt": new_last_synced_at,
+                "scanVersion": scan_version,
                 "failedNotificationIds": failed_ids_out,
                 "lastSyncedCount": synced,
                 "lastFailedCount": len(failed_ids_out),
