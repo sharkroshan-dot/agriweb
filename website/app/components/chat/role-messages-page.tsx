@@ -558,7 +558,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       setConnected(false);
       return;
     }
-    const wsUrl = `${wsBase}/api/v1/chat/ws/${activeId}?token=${encodeURIComponent(accessToken)}`;
+    // Never put bearer credentials in a WebSocket URL; server access logs
+    // commonly record the full request target, including query parameters.
+    const wsUrl = `${wsBase}/api/v1/chat/ws/${activeId}`;
 
     let socket: WebSocket | null = null;
     let closedByUs = false;
@@ -590,7 +592,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const connect = () => {
       socket = new WebSocket(wsUrl);
       socketRef.current = socket;
-      socket.onopen = () => setConnected(true);
+      socket.onopen = () => {
+        setConnected(false);
+        socket?.send(JSON.stringify({ type: "authenticate", token: accessToken }));
+      };
       socket.onclose = () => {
         setConnected(false);
         socketRef.current = null;
@@ -602,6 +607,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       socket.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
+          if (payload.type === "connected") {
+            setConnected(true);
+            return;
+          }
+          if (payload.type === "error") {
+            setConnected(false);
+            return;
+          }
           if (payload.type === "typing") {
             if (payload.data?.user_id !== userId) {
               setTyping(Boolean(payload.data?.typing));
