@@ -451,13 +451,13 @@ class ChatRepository(BaseRepository):
                 from app.repositories.user_repository import user_repository
                 user = await user_repository.get_by_id(user_id)
                 role = str((user or {}).get("role") or "").lower()
-                if role in {"support", "admin", "super_admin", "operations", "finance"}:
+                if role in {"support", "admin", "super_admin", "operations", "finance", "finance_admin"}:
                     support_threads = await self.find_many(
                         {"conversation_type": "support", "status": {"$ne": "archived"}},
                         limit=500,
                     )
                     support_ids.extend(str(item.get("id")) for item in support_threads if item.get("id"))
-                if role in {"admin", "super_admin", "operations", "finance"}:
+                if role in {"admin", "super_admin", "operations", "finance", "finance_admin"}:
                     official_threads = await self.find_many(
                         {"conversation_type": "official", "status": {"$ne": "archived"}},
                         limit=1000,
