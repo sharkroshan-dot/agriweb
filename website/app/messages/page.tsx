@@ -62,6 +62,12 @@ export default function MessagesPage() {
   const [unread, setUnread] = useState(0);
   const [loadingNotices, setLoadingNotices] = useState(false);
 
+  // The conversation columns scroll internally; restore the document to the
+  // page top so the title and primary Messages controls are not hidden.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
+
   const loadNotices = useCallback(async () => {
     if (status !== "authenticated") return;
     setLoadingNotices(true);
