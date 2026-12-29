@@ -1403,6 +1403,7 @@ async def get_conversations(
     priority_ids = set(prefs["priority_conversations"])
     archived_ids = set(prefs["archived_conversations"])
     deleted_ids = set(prefs["deleted_conversations"])
+    muted_ids = set(prefs["muted_conversations"])
     visible = []
     for c in convs:
         # Only business-context conversations are valid in AgriConnect Messages.
@@ -1438,6 +1439,7 @@ async def get_conversations(
         c["is_priority"] = conversation_id in priority_ids
         c["is_archived_by_me"] = conversation_id in archived_ids
         c["is_archived"] = c.get("status") == "archived" or conversation_id in archived_ids
+        c["is_muted_by_me"] = conversation_id in muted_ids
         attention = attention_by_conversation.get(conversation_id, {})
         c["action_required_count"] = int(attention.get("action_required_count") or 0)
         c["urgent_count"] = int(attention.get("urgent_count") or 0)
