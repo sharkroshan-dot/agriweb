@@ -1185,6 +1185,15 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                       <span>Status: {m.notification.sourceStatus}</span>
                                     )}
                                   </div>
+                                  {m.notification.sourceNotificationId && (
+                                    <a
+                                      href={`/notifications?notificationId=${encodeURIComponent(m.notification.sourceNotificationId)}`}
+                                      className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-950"
+                                    >
+                                      <Bell className="h-3.5 w-3.5" />
+                                      View full notification
+                                    </a>
+                                  )}
                                   {m.notification.details && Object.keys(m.notification.details).length > 0 && (
                                     <dl className="mt-2 grid gap-1.5 border-t border-emerald-100 pt-2">
                                       {Object.entries(m.notification.details).map(([label, value]) => (
