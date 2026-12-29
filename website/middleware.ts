@@ -28,6 +28,18 @@ const WAREHOUSE_ONLY_PREFIXES = [
   "/stock", "/incoming", "/outgoing", "/cold-storage", "/transfers",
 ];
 
+function normalizePermissionRole(role: unknown): string {
+  const value = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  // Normalize historical labels for the five public account types. Keep
+  // privileged legacy staff roles (finance/support/operations) distinct so
+  // they do not inherit the full Admin route permissions.
+  if (["producer", "cooperative"].includes(value)) return "farmer";
+  if (["warehouse_manager", "warehouse_admin", "warehouse_staff", "main_warehouse", "local_hub", "localhub", "hub", "hub_manager", "local_hub_manager"].includes(value)) return "warehouse";
+  if (["delivery_partner", "delivery_agent", "delivery_manager", "driver", "partner", "pickup_team", "pickup"].includes(value)) return "delivery";
+  if (["buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
+  return value;
+}
+
 function matches(pathname: string, prefix: string) {
   return pathname === prefix || pathname.startsWith(prefix + "/");
 }
@@ -45,12 +57,9 @@ export default withAuth(
     // The session role is the six-role UI identity. Always enforce access
     // with the original backend permission role so legacy finance/support
     // accounts mapped to the Admin interface cannot open Admin-only routes.
-    const permissionRole =
-      typeof token?.permissionRole === "string"
-        ? token.permissionRole
-        : typeof token?.role === "string"
-          ? token.role
-          : "";
+    const permissionRole = normalizePermissionRole(
+      (token as any)?.permissionRole || token?.role,
+    );
 
     if (requiredRole && permissionRole !== requiredRole) {
       const destination = req.nextUrl.clone();
