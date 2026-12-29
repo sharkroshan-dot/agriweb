@@ -22,7 +22,7 @@ const roleLabels: Record<string, string> = {
   customer: "Customer",
   farmer: "Farmer",
   business: "Business",
-  warehouse: "Warehouse Manager",
+  warehouse: "Warehouse",
   delivery: "Delivery Partner",
   admin: "Admin",
 };
