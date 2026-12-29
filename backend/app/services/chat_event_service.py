@@ -129,13 +129,16 @@ async def ensure_support_conversation(user_id: str) -> Optional[str]:
 
 
 async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> Optional[str]:
+    """Create one canonical conversation for an order and all delivery activity.
+
+    The former order-chat and delivery-chat identifiers represented the same
+    order but split the customer's history into two inbox rows. Keep order-chat
+    as the single thread and migrate legacy delivery messages and participants.
+    """
     from app.repositories.order_repository import order_repository
 
     try:
         order = None
-        # Older notifications sometimes store the human-readable ORD-* value
-        # in orderId instead of the Mongo ObjectId. Resolve both formats to
-        # the same authorized order conversation.
         if ObjectId.is_valid(str(order_id)):
             order = await order_repository.get_by_id(str(order_id))
         if not order:
@@ -148,6 +151,13 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
     canonical_order_id = _id(order.get("_id") or order.get("id") or order_id)
     if not canonical_order_id:
         return None
+
+    canonical_id = f"order-chat-{canonical_order_id}"
+    legacy_delivery_id = f"delivery-chat-{canonical_order_id}"
+    now = datetime.utcnow()
+
+    existing = await chat_repository.get_conversation(canonical_id)
+    legacy_delivery = await chat_repository.get_conversation(legacy_delivery_id)
 
     participants = []
     async def add_user(user_id: Any, name: str, role: str) -> None:
@@ -176,7 +186,7 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
                 linked_user = await user_repository.get_by_id(partner_user_id)
                 partner_name = _user_name(linked_user, partner_name)
         except Exception:
-            pass
+            logger.debug("Delivery partner participant lookup skipped", exc_info=True)
         await add_user(partner_user_id, partner_name, "delivery")
 
     warehouse_id = order.get("warehouseId")
@@ -189,43 +199,98 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
         except Exception:
             logger.debug("Warehouse conversation participant lookup skipped", exc_info=True)
 
-    conv_id = f"{'delivery-chat' if delivery else 'order-chat'}-{canonical_order_id}"
-    now = datetime.utcnow()
-    existing = await chat_repository.get_conversation(conv_id)
-    current_participants = (existing or {}).get("participants") or []
+    # Preserve participants from both former threads and merge current roles.
+    merged_participants = []
+    for source in (existing or {}, legacy_delivery or {}):
+        for participant in source.get("participants") or []:
+            pid = _id(participant.get("id"))
+            if pid and not any(_id(item.get("id")) == pid for item in merged_participants):
+                merged_participants.append(dict(participant))
     for participant in participants:
-        if not any(str(p.get("id")) == participant["id"] for p in current_participants):
-            current_participants.append(participant)
+        pid = _id(participant.get("id"))
+        if pid and not any(_id(item.get("id")) == pid for item in merged_participants):
+            merged_participants.append(participant)
+
     order_number = order.get("orderNumber") or order_id
-    desired_subject = f"Delivery #{order_number}" if delivery else f"Order #{order_number}"
-    existing_subject = str((existing or {}).get("subject") or "").strip()
-    if existing_subject.lower() in {"", "chat", "delivery conversation"}:
-        existing_subject = desired_subject
-    if existing:
-        existing.update({
-            "participants": current_participants,
-            "conversation_type": "delivery" if delivery else "order",
-            "order_id": canonical_order_id,
-            "order_number": order_number,
-            "subject": existing_subject or desired_subject,
-            "status": existing.get("status") or "active",
-        })
-        await chat_repository.upsert_conversation(existing)
-    else:
-        await chat_repository.upsert_conversation({
-            "id": conv_id,
-            "conversation_type": "delivery" if delivery else "order",
-            "participants": current_participants,
-            "subject": f"Delivery #{order_number}" if delivery else f"Order #{order_number}",
-            "order_id": canonical_order_id,
-            "order_number": order_number,
-            "status": "active",
-            "last_message": None,
-            "unread_count": 0,
-            "created_at": now,
-            "updated_at": now,
-        })
-    return conv_id
+    desired_subject = f"Order #{order_number}"
+    subject = str((existing or {}).get("subject") or "").strip()
+    if not subject or subject.lower() in {"chat", "general", "delivery conversation"} or subject.lower().startswith("delivery"):
+        subject = desired_subject
+
+    def timestamp_rank(value: Any) -> float:
+        if isinstance(value, datetime):
+            try:
+                return value.timestamp()
+            except (OverflowError, OSError, ValueError):
+                return 0
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if parsed.tzinfo is not None:
+                    parsed = parsed.replace(tzinfo=None)
+                return parsed.timestamp()
+            except (TypeError, ValueError, OverflowError, OSError):
+                return 0
+        return 0
+
+    # Read markers are per user. Retain the newest marker from either thread.
+    last_read_by = {}
+    for source in (existing or {}, legacy_delivery or {}):
+        for reader_id, read_at in (source.get("last_read_by") or {}).items():
+            current = last_read_by.get(reader_id)
+            if current is None or timestamp_rank(read_at) > timestamp_rank(current):
+                last_read_by[reader_id] = read_at
+
+    # Keep the latest last-message preview from either thread.
+    last_message = None
+    for source in (existing or {}, legacy_delivery or {}):
+        candidate = source.get("last_message")
+        if not isinstance(candidate, dict):
+            continue
+        candidate_time = candidate.get("created_at")
+        current_time = (last_message or {}).get("created_at")
+        if last_message is None or timestamp_rank(candidate_time) > timestamp_rank(current_time):
+            last_message = dict(candidate)
+
+    created_at_values = [
+        value for value in (
+            (existing or {}).get("created_at"),
+            (legacy_delivery or {}).get("created_at"),
+        ) if isinstance(value, datetime)
+    ]
+    created_at = min(created_at_values) if created_at_values else now
+    legacy_ids = set((existing or {}).get("legacy_conversation_ids") or [])
+    legacy_ids.add(legacy_delivery_id)
+
+    canonical_conversation = {
+        **(existing or {}),
+        "id": canonical_id,
+        "conversation_type": "order",
+        "participants": merged_participants,
+        "subject": subject,
+        "order_id": canonical_order_id,
+        "order_number": order_number,
+        "last_message": last_message,
+        "last_read_by": last_read_by,
+        "legacy_conversation_ids": sorted(legacy_ids),
+        "status": (existing or {}).get("status") or "active",
+        "created_at": created_at,
+        "updated_at": now,
+    }
+    await chat_repository.upsert_conversation(canonical_conversation)
+
+    if legacy_delivery:
+        # Preserve all text, attachments, locations, notification cards, read
+        # receipts and action state while moving old delivery messages.
+        await chat_message_repository.collection.update_many(
+            {"conversation_id": legacy_delivery_id},
+            {"$set": {"conversation_id": canonical_id}},
+        )
+        legacy_delivery["merged_into"] = canonical_id
+        legacy_delivery["merged_at"] = now
+        await chat_repository.upsert_conversation(legacy_delivery)
+
+    return canonical_id
 
 
 def _refs(value: Any) -> list:
