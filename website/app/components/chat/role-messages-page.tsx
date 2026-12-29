@@ -65,6 +65,9 @@ interface Conversation {
     number?: string;
     category?: string;
     status?: string;
+    proposed_date?: string;
+    proposed_time_slot?: string;
+    resolution_note?: string;
     created_at?: string;
     updated_at?: string;
   }>;
@@ -605,6 +608,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [orderIssueDescription, setOrderIssueDescription] = useState("");
   const [requestedDeliveryDate, setRequestedDeliveryDate] = useState("");
   const [requestedDeliverySlot, setRequestedDeliverySlot] = useState("");
+  const [selectedIssueId, setSelectedIssueId] = useState("");
   const [orderIssueBusy, setOrderIssueBusy] = useState(false);
   const [orderIssueNotice, setOrderIssueNotice] = useState<string | null>(null);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
@@ -1218,35 +1222,51 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     setOrderIssueNotice(null);
     try {
       const isReschedule = orderIssueDialog === "reschedule";
-      const issueType = isReschedule ? "delivery_delay" : orderIssueType;
-      const created: any = await api.post("/official/issues", {
-        order_id: activeOrderId,
-        issue_type: issueType,
-        description,
-        proposed_date: isReschedule ? requestedDeliveryDate : null,
-        proposed_time_slot: isReschedule ? (requestedDeliverySlot || null) : null,
-      });
-      const issue = created?.data?.data || created?.data || created;
-      const issueId = String(issue?.id || issue?._id || "");
-      const issueNumber = String(issue?.issue_number || issue?.number || "");
-      if (!issueId) {
-        throw new Error("The issue was saved, but its reference number was not returned.");
-      }
+      let issueId = "";
+      let issueNumber = "";
 
-      // Staff proposals use the existing official workflow. Customer requests
-      // stay in the reported state until the order team proposes a new date.
-      if (isReschedule && canProposeSchedule) {
+      // Staff can propose a new date on an existing open customer request,
+      // keeping one issue record and one audit history for the full workflow.
+      if (isReschedule && canProposeSchedule && selectedIssueId) {
+        issueId = selectedIssueId;
+        issueNumber = activeLinkedIssues.find((item) => item.id === selectedIssueId)?.number || "";
         await api.post("/official/issues/" + encodeURIComponent(issueId) + "/proposal", {
           proposed_date: requestedDeliveryDate,
           proposed_time_slot: requestedDeliverySlot || null,
           resolution_note: description,
         });
+      } else {
+        const issueType = isReschedule ? "delivery_delay" : orderIssueType;
+        const created: any = await api.post("/official/issues", {
+          order_id: activeOrderId,
+          issue_type: issueType,
+          description,
+          proposed_date: isReschedule ? requestedDeliveryDate : null,
+          proposed_time_slot: isReschedule ? (requestedDeliverySlot || null) : null,
+        });
+        const issue = created?.data?.data || created?.data || created;
+        issueId = String(issue?.id || issue?._id || "");
+        issueNumber = String(issue?.issue_number || issue?.number || "");
+        if (!issueId) {
+          throw new Error("The issue was saved, but its reference number was not returned.");
+        }
+
+        // Customer requests remain reported until an authorized member of the
+        // order team proposes a date. Staff can create and propose in one step.
+        if (isReschedule && canProposeSchedule) {
+          await api.post("/official/issues/" + encodeURIComponent(issueId) + "/proposal", {
+            proposed_date: requestedDeliveryDate,
+            proposed_time_slot: requestedDeliverySlot || null,
+            resolution_note: description,
+          });
+        }
       }
 
       setOrderIssueDialog(null);
       setOrderIssueDescription("");
       setRequestedDeliveryDate("");
       setRequestedDeliverySlot("");
+      setSelectedIssueId("");
       setOrderIssueNotice(
         (isReschedule ? "Rescheduling request " : "Issue ") +
         (issueNumber ? issueNumber + " " : "") +
@@ -1820,7 +1840,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                             </Button>
                             <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
                               disabled={Boolean(blocked) || orderIssueBusy || !canRequestReschedule}
-                              onClick={() => { setOrderIssueDialog("reschedule"); setOrderIssueType("delivery_delay"); setOrderIssueNotice(null); }}>
+                              onClick={() => {
+                                setOrderIssueDialog("reschedule");
+                                setOrderIssueType("delivery_delay");
+                                setSelectedIssueId(canProposeSchedule
+                                  ? activeLinkedIssues.find((issue) => !["resolved", "cancelled"].includes(String(issue.status || "").toLowerCase()))?.id || ""
+                                  : "");
+                                setOrderIssueNotice(null);
+                              }}>
                               <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
                               {canProposeSchedule ? "Propose new date" : "Request reschedule"}
                             </Button>
@@ -1906,7 +1933,24 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       )}
 
                       {orderIssueDialog === "reschedule" && (
-                        <div className="mb-3 grid gap-3 sm:grid-cols-2">
+                        <>
+                          {canProposeSchedule && activeLinkedIssues.some((issue) => !["resolved", "cancelled"].includes(String(issue.status || "").toLowerCase())) && (
+                            <label className="mb-3 block text-xs font-semibold text-slate-700">
+                              Update an existing issue (or create a new one)
+                              <select value={selectedIssueId} onChange={(event) => setSelectedIssueId(event.target.value)}
+                                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal">
+                                <option value="">Create a new linked issue</option>
+                                {activeLinkedIssues
+                                  .filter((issue) => !["resolved", "cancelled"].includes(String(issue.status || "").toLowerCase()))
+                                  .map((issue) => (
+                                    <option key={issue.id} value={issue.id}>
+                                      {issue.number || "Issue"} · {String(issue.status || "open").replace(/_/g, " ")}
+                                    </option>
+                                  ))}
+                              </select>
+                            </label>
+                          )}
+                          <div className="mb-3 grid gap-3 sm:grid-cols-2">
                           <label className="block text-xs font-semibold text-slate-700">
                             {canProposeSchedule ? "Proposed delivery date" : "Requested delivery date"}
                             <input type="date" min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
@@ -1919,7 +1963,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                               placeholder="e.g. 9 AM - 12 PM"
                               className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal" />
                           </label>
-                        </div>
+                          </div>
+                        </>
                       )}
 
                       <label className="block text-xs font-semibold text-slate-700">
