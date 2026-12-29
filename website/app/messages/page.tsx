@@ -17,28 +17,41 @@ type Notice = {
 };
 
 const roleMap: Record<string, string> = {
+  // Canonical AgriConnect account roles.
   customer: "customer",
   farmer: "farmer",
-  cooperative: "cooperative",
   warehouse: "warehouse",
-  warehouse_manager: "warehouse",
-  main_warehouse: "warehouse",
-  local_hub: "local_hub",
-  hub: "local_hub",
-  hub_manager: "local_hub",
-  local_hub_manager: "local_hub",
   delivery: "delivery",
+  business: "business",
+  admin: "admin",
+  // Backward-compatible account aliases. Facility types and admin functions
+  // never create additional login roles.
+  cooperative: "farmer",
+  producer: "farmer",
+  warehouse_manager: "warehouse",
+  warehouse_admin: "warehouse",
+  warehouse_staff: "warehouse",
+  main_warehouse: "warehouse",
+  local_hub: "warehouse",
+  localhub: "warehouse",
+  hub: "warehouse",
+  hub_manager: "warehouse",
+  local_hub_manager: "warehouse",
   delivery_partner: "delivery",
   delivery_agent: "delivery",
-  business: "business",
+  delivery_manager: "delivery",
+  driver: "delivery",
+  partner: "delivery",
+  pickup_team: "delivery",
   buyer: "business",
   wholesaler: "business",
-  finance: "finance",
-  finance_admin: "finance",
-  admin: "admin",
+  business_buyer: "business",
   super_admin: "admin",
+  finance: "admin",
+  finance_admin: "admin",
   operations: "admin",
-  support: "support",
+  support: "admin",
+  security: "admin",
 };
 
 export default function MessagesPage() {
