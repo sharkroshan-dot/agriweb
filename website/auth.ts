@@ -244,8 +244,10 @@ async authorize(credentials) {
         session.user.image = token.picture as string;
         (session.user as any).phone = (token as any).phone || "";
       }
+      // The access token is used by the existing API client. Never expose
+      // the long-lived refresh token to browser JavaScript; logout uses a
+      // same-origin server route that reads it from the encrypted JWT cookie.
       (session as any).accessToken = token.accessToken;
-      (session as any).refreshToken = token.refreshToken;
       return session;
     },
   },
