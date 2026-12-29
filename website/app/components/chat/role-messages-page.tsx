@@ -1188,9 +1188,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       : active?.id.startsWith("delivery-chat-")
         ? active.id.slice("delivery-chat-".length)
         : "");
+  // /orders/{id} only exposes full order snapshots to these authorized roles.
+  // Other roles still get the conversation and issue actions; show unavailable
+  // values rather than interpreting an authorization response as zero totals.
+  const canLoadOrderDetails = ["customer", "farmer", "delivery", "admin"].includes(currentRole);
 
   useEffect(() => {
-    if (!isOrderLinkedConversation || !activeOrderId) {
+    if (!isOrderLinkedConversation || !activeOrderId || !canLoadOrderDetails) {
       setActiveOrderDetails(null);
       setOrderDetailsLoading(false);
       return;
@@ -1221,7 +1225,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       cancelled = true;
       window.clearInterval(refreshId);
     };
-  }, [activeOrderId, isOrderLinkedConversation]);
+  }, [activeOrderId, isOrderLinkedConversation, canLoadOrderDetails]);
 
   const activeOrderUrl = activeOrderId && isOrderLinkedConversation
     ? currentRole === "customer"
@@ -1255,9 +1259,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const orderDisplayNumber = String(
     activeOrderDetails?.orderNumber || active?.order_number || activeOrderId || ""
   );
-  const orderDisplayStatus = String(
-    activeOrderDetails?.orderStatus || activeOrderDetails?.status || active?.status || "pending"
-  ).toLowerCase().replace(/_/g, " ");
+  const orderDisplayStatus = activeOrderDetails
+    ? String(activeOrderDetails.orderStatus || activeOrderDetails.status || "pending").toLowerCase().replace(/_/g, " ")
+    : canLoadOrderDetails ? "Loading order" : "Details unavailable";
   const orderItems = Array.isArray(activeOrderDetails?.items) ? activeOrderDetails.items : [];
   const orderItemCount = orderItems.length;
   const orderTotal = Number(activeOrderDetails?.totalAmount ?? activeOrderDetails?.total ?? 0);
@@ -1917,11 +1921,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       </div>
                       <div className="flex min-w-[72px] flex-col border-l border-slate-100 pl-3">
                         <span className="text-[10px] text-slate-500">Items</span>
-                        <span className="text-sm font-bold text-slate-900">{orderDetailsLoading && !activeOrderDetails ? "—" : orderItemCount}</span>
+                        <span className="text-sm font-bold text-slate-900">{activeOrderDetails ? orderItemCount : "—"}</span>
                       </div>
                       <div className="flex min-w-[84px] flex-col border-l border-slate-100 pl-3">
                         <span className="text-[10px] text-slate-500">Total</span>
-                        <span className="text-sm font-bold text-slate-900">{orderDetailsLoading && !activeOrderDetails ? "—" : formatPrice(orderTotal)}</span>
+                        <span className="text-sm font-bold text-slate-900">{activeOrderDetails ? formatPrice(orderTotal) : "—"}</span>
                       </div>
                       <div className="flex min-w-[105px] flex-col border-l border-slate-100 pl-3">
                         <span className="text-[10px] text-slate-500">Delivery Date</span>
@@ -2660,7 +2664,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       </div>
                       <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
                         <span className="flex items-center gap-2 text-slate-600"><Package className="h-3.5 w-3.5" />Items & total</span>
-                        <span className="font-semibold text-slate-800">{orderItemCount} items · {formatPrice(orderTotal)}</span>
+                        <span className="font-semibold text-slate-800">{activeOrderDetails ? `${orderItemCount} items · ${formatPrice(orderTotal)}` : "Details unavailable"}</span>
                       </div>
                     </div>
                   </section>
