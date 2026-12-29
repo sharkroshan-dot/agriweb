@@ -437,6 +437,9 @@ async def _derive_participant(conv: dict, user_id: Optional[str] = None) -> dict
                 return {"id": owner_id, "name": "Account", "role": "user"}
         return {"id": "support", "name": "AgriConnect Support", "role": "support"}
 
+    if conv_id.startswith("product-chat-"):
+        return {"id": "agriconnect-operations", "name": "AgriConnect Operations", "role": "operations"}
+
     if conv_id.startswith("official-"):
         owner_id = conv_id[len("official-"):]
         if user_id and str(user_id) != owner_id:
@@ -651,6 +654,7 @@ async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str
     ids.discard(str(user_id))
     ids.discard("support")
     ids.discard("agriconnect-official")
+    ids.discard("agriconnect-operations")
     ids.discard("")
     return ids
 
@@ -754,6 +758,10 @@ async def _notify_recipients(
                     recipients.update(str(staff.get("_id")) for staff in staff_users or [] if staff.get("_id"))
             elif conversation_id.startswith("support-"):
                 for staff_role in ("support", "admin", "super_admin", "operations"):
+                    staff_users = await user_repository.get_users_by_role(staff_role, limit=500, is_active=True)
+                    recipients.update(str(staff.get("_id")) for staff in staff_users or [] if staff.get("_id"))
+            elif conversation_id.startswith("product-chat-"):
+                for staff_role in ("admin", "super_admin", "operations", "support"):
                     staff_users = await user_repository.get_users_by_role(staff_role, limit=500, is_active=True)
                     recipients.update(str(staff.get("_id")) for staff in staff_users or [] if staff.get("_id"))
         except Exception:
