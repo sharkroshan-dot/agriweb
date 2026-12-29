@@ -101,7 +101,23 @@ class NotificationService:
 
         notification_id = await notification_repository.create_notification(notification_data)
         if notification_id:
-            return await notification_repository.get_by_id(notification_id)
+            notification = await notification_repository.get_by_id(notification_id)
+            # Mirror the alert into the role-appropriate business conversation.
+            # The notification remains independently stored with its existing
+            # read/delete state, filters, detail data and action links.
+            try:
+                from app.services.chat_event_service import publish_notification_event
+                await publish_notification_event(
+                    user_id=str(user_id),
+                    notification_type=type.value,
+                    title=title,
+                    message=message,
+                    data=data or {},
+                    priority=priority.value,
+                )
+            except Exception:
+                logger.exception("Notification saved, but chat event mirror failed for user %s", user_id)
+            return notification
         return None
 
     @staticmethod
