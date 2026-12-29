@@ -778,10 +778,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         const msg = res.data as ChatMsg;
         setMessages((current) => mergeMessages(current, [msg]));
       }
-    } catch {
-      // Ignore — attachment upload failure is surfaced by the backend.
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Attachment upload failed. Check the file type, size and malware scanner availability.");
     } finally {
       setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -840,7 +841,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         (c.subject || "").toLowerCase().includes(q)
       );
     });
-    return matching;
+    return matching.sort((a, b) => {
+      const pinnedDifference = Number(Boolean(b.is_pinned)) - Number(Boolean(a.is_pinned));
+      if (pinnedDifference) return pinnedDifference;
+      const priorityDifference = Number(Boolean(b.is_priority)) - Number(Boolean(a.is_priority));
+      if (priorityDifference) return priorityDifference;
+      return new Date(lastMessageTime(b)).getTime() - new Date(lastMessageTime(a)).getTime();
+    });
   }, [conversations, search, userId, categoryFilter, currentRole, inboxFilter]);
 
   useEffect(() => {
@@ -1399,7 +1406,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   {m.sender_name || activeName}
                                 </p>
                               )}
-                              {m.pinned_by && m.pinned_by.length > 0 && (
+                              {m.is_pinned_by_me && (
                                 <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold text-amber-600">
                                   <Pin className="h-3 w-3 fill-current" /> Important message
                                 </div>
