@@ -515,3 +515,78 @@ async def test_unread_count_applies_this_users_last_read_timestamp(monkeypatch):
 
     assert result == 1
     assert captured["query"]["created_at"] == {"$gt": last_read}
+
+
+
+# ============ Scheduled conversation retention ============
+
+@pytest.mark.asyncio
+async def test_scheduled_archive_sweep_checks_order_and_delivery_conversations(monkeypatch):
+    class FakeCursor:
+        def __init__(self, rows):
+            self.rows = rows
+            self.batch_size_value = None
+
+        def batch_size(self, value):
+            self.batch_size_value = value
+            return self
+
+        def __aiter__(self):
+            async def iterate():
+                for row in self.rows:
+                    yield row
+            return iterate()
+
+    rows = [
+        {"id": f"order-chat-{ORDER_OID}", "status": "active"},
+        {"id": f"delivery-chat-{ORDER_OID}", "status": "active"},
+    ]
+    captured = {}
+
+    class FakeCollection:
+        def find(self, query):
+            captured["query"] = query
+            cursor = FakeCursor(rows)
+            captured["cursor"] = cursor
+            return cursor
+
+    async def fake_sync(conversation_id, conversation):
+        conversation["status"] = "archived"
+        return conversation
+
+    monkeypatch.setattr(chat_repository, "collection", FakeCollection())
+    monkeypatch.setattr(chat_mod, "_sync_completed_conversation_archive", fake_sync)
+
+    result = await chat_mod.archive_expired_completed_conversations()
+
+    assert result == {"checked": 2, "archived": 2}
+    assert captured["query"]["id"]["$regex"] == "^(order-chat-|delivery-chat-)"
+    assert captured["cursor"].batch_size_value == 200
+
+
+@pytest.mark.asyncio
+async def test_scheduled_archive_sweep_does_not_count_already_archived_conversations(monkeypatch):
+    class FakeCursor:
+        def batch_size(self, value):
+            return self
+
+        def __aiter__(self):
+            async def iterate():
+                yield {"id": f"order-chat-{ORDER_OID}", "status": "active"}
+                yield {"id": f"delivery-chat-{ORDER_OID}", "status": "archived"}
+            return iterate()
+
+    class FakeCollection:
+        def find(self, query):
+            return FakeCursor()
+
+    async def fake_sync(conversation_id, conversation):
+        conversation["status"] = "archived"
+        return conversation
+
+    monkeypatch.setattr(chat_repository, "collection", FakeCollection())
+    monkeypatch.setattr(chat_mod, "_sync_completed_conversation_archive", fake_sync)
+
+    result = await chat_mod.archive_expired_completed_conversations()
+
+    assert result == {"checked": 2, "archived": 1}
