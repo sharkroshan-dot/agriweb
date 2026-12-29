@@ -418,5 +418,9 @@ def test_notification_details_excludes_private_wallet_balance():
     })
     assert details["Order Number"] == "ORD-100"
     assert details["Order Status"] == "confirmed"
-    assert details["Amount Paid"] == "500"
-    assert "balance" not in details
+    assert "Amount Paid" not in details
+    assert "Order Total" not in details
+    assert "Delivery Fee" not in details
+    assert "Commission" not in details
+    assert "Platform Fee" not in details
+    assert "Balance Due" not in details
