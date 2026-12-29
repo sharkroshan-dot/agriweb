@@ -9,7 +9,11 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPExce
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.repositories.chat_repository import chat_repository, chat_message_repository
+from app.repositories.chat_repository import (
+    chat_repository,
+    chat_message_repository,
+    chat_user_preferences_repository,
+)
 from app.repositories.chat_presence_repository import chat_presence_repository
 from app.services.chat_ai_service import suggest_replies, translate_text, normalize_language
 from app.api.v1.auth import get_current_user
@@ -25,6 +29,10 @@ from app.services.chat_security import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Completed transaction conversations remain available in the inbox for this
+# period. They are then archived read-only; message/audit history is retained.
+CHAT_RETENTION_DAYS = 90
 
 
 class PresenceHeartbeat(BaseModel):
@@ -139,6 +147,8 @@ QUICK_ACTIONS = {
     "delivery": [
         {"key": "arriving", "label": "I'm Arriving", "message": "I'm arriving at the location."},
         {"key": "pickup_completed", "label": "Pickup Completed", "message": "Pickup completed."},
+        {"key": "confirm_pickup", "label": "Confirm Pickup", "message": "I confirm that the assigned pickup is complete. Please update the pickup workflow."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need to report a problem with this delivery. Please review the linked workflow."},
         {"key": "running_late", "label": "Running Late", "message": "I'm running late by a few minutes."},
         {"key": "cant_deliver", "label": "Can't Deliver", "message": "I can't make this delivery."},
         {"key": "on_the_way", "label": "On The Way", "message": "I'm on the way."},
@@ -149,11 +159,45 @@ QUICK_ACTIONS = {
         {"key": "ready_for_delivery", "label": "Order Ready", "message": "Your order is ready for delivery."},
         {"key": "on_the_way", "label": "On The Way", "message": "Your order is on the way."},
         {"key": "delivered", "label": "Delivered", "message": "Your order has been delivered."},
+        {"key": "accept_order", "label": "Accept", "message": "I accept this order update. Please continue through the AgriConnect order workflow."},
+        {"key": "reject_order", "label": "Reject", "message": "I cannot accept this order update. Please review the linked AgriConnect workflow."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need help with a problem on this order."},
+    ],
+    "order": [
+        {"key": "accept_order", "label": "Accept", "message": "I accept. Please continue through the AgriConnect order workflow."},
+        {"key": "reject_order", "label": "Reject", "message": "I cannot accept this. Please review the order workflow."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need help with a problem on this order."},
+        {"key": "confirm_quantity", "label": "Confirm Quantity", "message": "I confirm the quantity shown in the linked order. Please verify it in the order workflow."},
     ],
     "b2b": [
         {"key": "offer_submitted", "label": "Offer Submitted", "message": "My quote has been submitted. Please review it."},
+        {"key": "accept_offer", "label": "Accept Offer", "message": "I accept this offer in principle. Please complete the acceptance in the Business Request workflow."},
+        {"key": "reject_offer", "label": "Reject Offer", "message": "I cannot accept this offer. Please record the decision in the Business Request workflow."},
         {"key": "confirm_quantity", "label": "Confirm Quantity", "message": "Could you confirm the required quantity?"},
         {"key": "request_advance", "label": "Request Advance", "message": "Could we confirm the advance/payment terms?"},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need help with a problem on this Business Request."},
+    ],
+    "pickup_route": [
+        {"key": "confirm_pickup", "label": "Confirm Pickup", "message": "I confirm the assigned farm pickup. Please verify and update the pickup workflow."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need to report a problem with this farm collection trip."},
+        {"key": "approve_schedule", "label": "Approve Schedule", "message": "I approve the proposed collection schedule. Please record it in the collection workflow."},
+    ],
+    "incoming_stock": [
+        {"key": "confirm_received", "label": "Confirm Received", "message": "I confirm the stock has been physically received. Please verify quantities in Incoming Stock."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need to report a quantity or quality problem with this incoming stock."},
+    ],
+    "transfer": [
+        {"key": "accept_transfer", "label": "Accept Transfer", "message": "I acknowledge this transfer. Please complete receipt verification in the transfer workflow."},
+        {"key": "reject_transfer", "label": "Reject Transfer", "message": "I cannot accept this transfer. Please review the transfer workflow."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need to report a problem with this warehouse transfer."},
+    ],
+    "facility": [
+        {"key": "approve_schedule", "label": "Approve Schedule", "message": "I approve the proposed facility schedule. Please record it in the warehouse workflow."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need to report a problem with this facility coordination."},
+    ],
+    "product": [
+        {"key": "confirm_quantity", "label": "Confirm Quantity", "message": "I confirm the quantity discussed for this product."},
+        {"key": "report_problem", "label": "Report Problem", "message": "I need to report a product quality or stock problem."},
     ],
     "support": [
         {"key": "payment_issue", "label": "Payment Issue", "message": "I'm facing an issue with a payment/settlement."},
@@ -182,6 +226,8 @@ def _conv_type(conv_id: str) -> str:
         return "cooperative"
     if conv_id.startswith("delivery-chat-"):
         return "delivery"
+    if conv_id.startswith("order-chat-"):
+        return "order"
     if conv_id.startswith("rfq-chat-"):
         return "b2b"
     if conv_id.startswith("support-"):
@@ -717,31 +763,108 @@ async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str
     return ids
 
 
-async def _assert_chat_open_for_sending(conversation_id: str) -> None:
-    """Keep completed transaction chats readable but eventually read-only."""
+async def _sync_completed_conversation_archive(
+    conversation_id: str,
+    conversation: Optional[dict] = None,
+) -> Optional[dict]:
+    """Archive completed order/delivery chats after retention without deleting history."""
     if not (conversation_id.startswith("order-chat-") or conversation_id.startswith("delivery-chat-")):
-        return
+        return conversation
+    conv = conversation or await chat_repository.get_conversation(conversation_id)
+    if not conv:
+        return None
+    if conv.get("status") == "archived":
+        return conv
+
     try:
         from app.repositories.order_repository import order_repository
         order_id = conversation_id.split("-", 2)[2]
         order = await order_repository.get_by_id(order_id)
         if not order:
-            return
+            return conv
         status = str(order.get("orderStatus") or order.get("status") or "").lower()
         if status not in {"delivered", "picked_up", "cancelled", "refunded"}:
-            return
-        completed_at = order.get("updatedAt") or order.get("updated_at") or order.get("deliveredAt") or order.get("delivered_at")
+            return conv
+
+        completed_at = (
+            order.get("deliveredAt") or order.get("delivered_at")
+            or order.get("completedAt") or order.get("completed_at")
+            or order.get("cancelledAt") or order.get("refundedAt")
+            or order.get("updatedAt") or order.get("updated_at")
+        )
         if isinstance(completed_at, str):
             try:
-                completed_at = datetime.fromisoformat(completed_at.replace("Z", "+00:00")).replace(tzinfo=None)
+                completed_at = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+                if completed_at.tzinfo is not None:
+                    completed_at = completed_at.replace(tzinfo=None)
             except ValueError:
                 completed_at = None
-        if completed_at and datetime.utcnow() - completed_at > timedelta(days=7):
-            raise HTTPException(status_code=403, detail="This transaction chat is now read-only")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.warning(f"Chat closure check skipped for {conversation_id}: {e}")
+        if not isinstance(completed_at, datetime):
+            return conv
+
+        archive_at = completed_at + timedelta(days=CHAT_RETENTION_DAYS)
+        now = datetime.utcnow()
+        if now < archive_at:
+            if conv.get("archive_at") != archive_at:
+                await chat_repository.collection.update_one(
+                    {"id": conversation_id},
+                    {"$set": {
+                        "completed_at": completed_at,
+                        "archive_at": archive_at,
+                        "retention_days": CHAT_RETENTION_DAYS,
+                    }},
+                )
+                conv["completed_at"] = completed_at
+                conv["archive_at"] = archive_at
+                conv["retention_days"] = CHAT_RETENTION_DAYS
+            return conv
+
+        result = await chat_repository.collection.update_one(
+            {"id": conversation_id, "status": {"$ne": "archived"}},
+            {"$set": {
+                "status": "archived",
+                "archived_at": now,
+                "archive_reason": "completed_order_retention",
+                "completed_at": completed_at,
+                "archive_at": archive_at,
+                "retention_days": CHAT_RETENTION_DAYS,
+                "read_only": True,
+                "updated_at": now,
+            }},
+        )
+        if getattr(result, "modified_count", 0):
+            from app.repositories.base_repository import BaseRepository
+            await BaseRepository("chat_audit_events").create({
+                "event_type": "conversation_auto_archived",
+                "conversation_id": conversation_id,
+                "order_id": order_id,
+                "completed_at": completed_at,
+                "archived_at": now,
+                "retention_days": CHAT_RETENTION_DAYS,
+                "history_retained": True,
+            })
+        conv.update({
+            "status": "archived",
+            "archived_at": now,
+            "archive_reason": "completed_order_retention",
+            "completed_at": completed_at,
+            "archive_at": archive_at,
+            "retention_days": CHAT_RETENTION_DAYS,
+            "read_only": True,
+        })
+        return conv
+    except Exception as exc:
+        logger.warning("Completed conversation archive check skipped for %s: %s", conversation_id, exc)
+        return conv
+
+
+async def _assert_chat_open_for_sending(conversation_id: str) -> None:
+    """Keep completed transaction chats writable during retention, then archive."""
+    conv = await _sync_completed_conversation_archive(conversation_id)
+    if conv and conv.get("status") == "archived":
+        raise HTTPException(status_code=403, detail="This transaction conversation is archived and read-only")
+    if conv and conv.get("read_only"):
+        raise HTTPException(status_code=403, detail="This transaction conversation is read-only")
 
 
 async def _assert_chat_safety(conversation_id: str, user_id: str, content: str) -> dict:
@@ -971,6 +1094,9 @@ async def get_conversations(
         logger.exception("Could not sync historical notifications for %s", user_id)
 
     convs = await chat_repository.get_conversations(user_id)
+    prefs = await chat_user_preferences_repository.get_for_user(user_id)
+    pinned_ids = set(prefs["pinned_conversations"])
+    priority_ids = set(prefs["priority_conversations"])
     visible = []
     for c in convs:
         # Only business-context conversations are valid in AgriConnect Messages.
@@ -986,7 +1112,16 @@ async def get_conversations(
         # live order/RFQ/cooperative/official/support ACL before exposing metadata.
         if not await _can_access_conversation(conversation_id, user_id):
             continue
+        c = await _sync_completed_conversation_archive(conversation_id, c) or c
         participant = await _derive_participant(c, user_id)
+        # Unread state and pinned/priority indicators belong to the current
+        # authenticated account, not the conversation as a whole.
+        last_read_at = (c.get("last_read_by") or {}).get(user_id)
+        c["unread_count"] = await chat_message_repository.count_unread_for_user(
+            conversation_id, user_id, last_read_at
+        )
+        c["is_pinned"] = conversation_id in pinned_ids
+        c["is_priority"] = conversation_id in priority_ids
         # Never show a self-only/stale conversation as a direct chat.
         if not participant.get("id") or str(participant.get("id")) == str(user_id):
             continue
@@ -1023,8 +1158,139 @@ async def get_messages(
     if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     msgs = await chat_message_repository.get_messages(conversation_id)
+    user_id = str(current_user["_id"])
+    for message in msgs:
+        message["is_pinned_by_me"] = user_id in (message.get("pinned_by") or [])
     return {"status": "success", "data": msgs}
 
+
+
+class ConversationPreferencesRequest(BaseModel):
+    pinned: Optional[bool] = None
+    priority: Optional[bool] = None
+
+
+class MessagePinRequest(BaseModel):
+    pinned: bool = True
+
+
+async def _write_chat_audit_event(
+    event_type: str,
+    conversation_id: str,
+    user_id: str,
+    **metadata: Any,
+) -> None:
+    try:
+        from app.repositories.base_repository import BaseRepository
+        await BaseRepository("chat_audit_events").create({
+            "event_type": event_type,
+            "conversation_id": conversation_id,
+            "actor_user_id": user_id,
+            "metadata": metadata,
+            "created_at": datetime.utcnow(),
+        })
+    except Exception:
+        logger.exception("Could not write chat audit event %s", event_type)
+
+
+@router.post("/conversations/{conversation_id}/preferences")
+async def update_conversation_preferences(
+    conversation_id: str,
+    body: ConversationPreferencesRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this conversation")
+    if body.pinned is None and body.priority is None:
+        raise HTTPException(status_code=400, detail="At least one preference is required")
+    if body.pinned is not None:
+        ok = await chat_user_preferences_repository.set_flag(
+            user_id, conversation_id, "pinned_conversations", body.pinned
+        )
+        if not ok:
+            raise HTTPException(status_code=500, detail="Could not update pinned conversation")
+    if body.priority is not None:
+        ok = await chat_user_preferences_repository.set_flag(
+            user_id, conversation_id, "priority_conversations", body.priority
+        )
+        if not ok:
+            raise HTTPException(status_code=500, detail="Could not update conversation priority")
+    await _write_chat_audit_event(
+        "conversation_preferences_updated",
+        conversation_id,
+        user_id,
+        pinned=body.pinned,
+        priority=body.priority,
+    )
+    prefs = await chat_user_preferences_repository.get_for_user(user_id)
+    return {
+        "status": "success",
+        "data": {
+            "pinned": conversation_id in prefs["pinned_conversations"],
+            "priority": conversation_id in prefs["priority_conversations"],
+        },
+    }
+
+
+@router.post("/conversations/{conversation_id}/archive")
+async def archive_conversation(
+    conversation_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this conversation")
+    conv = await chat_repository.get_conversation(conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    now = datetime.utcnow()
+    await chat_repository.collection.update_one(
+        {"id": conversation_id},
+        {"$set": {
+            "status": "archived",
+            "archived_at": now,
+            "archive_reason": "user_archived",
+            "read_only": True,
+            "archived_by": user_id,
+            "updated_at": now,
+        }},
+    )
+    await _write_chat_audit_event("conversation_archived_by_user", conversation_id, user_id)
+    return {"status": "success", "data": {"conversation_id": conversation_id, "status": "archived"}}
+
+
+@router.post("/messages/{message_id}/pin")
+async def pin_message(
+    message_id: str,
+    body: MessagePinRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    message = await chat_message_repository.find_one({"id": message_id})
+    if not message and len(message_id) == 24:
+        try:
+            from bson import ObjectId
+            message = await chat_message_repository.find_one({"_id": ObjectId(message_id)})
+        except Exception:
+            message = None
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found")
+    conversation_id = str(message.get("conversation_id") or "")
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this message")
+    operator = "$addToSet" if body.pinned else "$pull"
+    await chat_message_repository.collection.update_one(
+        {"_id": message.get("_id")},
+        {operator: {"pinned_by": user_id}},
+    )
+    await _write_chat_audit_event(
+        "message_pinned" if body.pinned else "message_unpinned",
+        conversation_id,
+        user_id,
+        message_id=message_id,
+    )
+    return {"status": "success", "data": {"message_id": message_id, "pinned": body.pinned}}
 
 
 class BlockRequest(BaseModel):
@@ -1220,7 +1486,9 @@ async def send_quick_action(
     else:
         await _ensure_participant(conv, sender_id, sender_name, sender_role)
 
-    conv_type = _conv_type(conv_id)
+    conv_type = str(conv.get("conversation_type") or _conv_type(conv_id))
+    if conv_id.startswith("order-chat-"):
+        conv_type = "order"
     registry = QUICK_ACTIONS.get(conv_type, [])
     action_def = next((a for a in registry if a["key"] == body.action), None)
     if action_def is None:
@@ -1231,6 +1499,7 @@ async def send_quick_action(
         )
     if action_def is None:
         raise HTTPException(status_code=400, detail=f"Unknown quick action: {body.action}")
+    await _assert_chat_open_for_sending(conv_id)
     if await is_restricted(sender_id):
         raise HTTPException(status_code=403, detail="Messaging access is temporarily restricted pending safety review")
     moderation = await _assert_chat_safety(conv_id, sender_id, action_def["message"])
@@ -1339,13 +1608,16 @@ async def mark_conversation_read(
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     reader_id = user_id
     await chat_repository.mark_read(conversation_id, reader_id)
+    read_at = datetime.utcnow()
     await chat_message_repository.collection.update_many(
         {
             "conversation_id": conversation_id,
             "sender_id": {"$ne": reader_id},
-            "read_at": None,
         },
-        {"$set": {"read_at": datetime.utcnow()}},
+        {
+            "$addToSet": {"read_by": reader_id},
+            "$set": {"read_at": read_at},
+        },
     )
     return {"status": "success", "data": {"conversation_id": conversation_id, "unread_count": 0}}
 
