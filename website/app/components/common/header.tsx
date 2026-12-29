@@ -16,7 +16,6 @@ import {
 import { useWishlist } from "../../lib/hooks/use-wishlist";
 import { useCartStore } from "../../lib/store/cart-store";
 import { NotificationBell } from "../customer/notification-bell";
-import { api } from "../../lib/api/client";
 import { AICopilot } from "./ai-copilot";
 import {
   DropdownMenu,
@@ -177,10 +176,11 @@ export function Header() {
 
   const handleSignOut = async () => {
     try {
-      const refreshToken = (session as any)?.refreshToken;
-      if (refreshToken) {
-        await api.post("/auth/logout", { refresh_token: refreshToken });
-      }
+      await fetch("/api/session/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
     } catch (error) {
       // Local logout must still complete if the API is unreachable.
       console.warn("AgriConnect server-side logout could not be confirmed", error);
