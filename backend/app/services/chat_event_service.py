@@ -1221,7 +1221,10 @@ async def publish_notification_event(
         # recipient-specific dashboard links or arbitrary payloads into shared chats.
         category = (
             "payment" if payment_event
-            else "delivery" if conversation_id.startswith("delivery-chat-") or event_kind == "delivery"
+            else "delivery" if (
+                conversation_id.startswith("delivery-chat-")
+                or _is_delivery_notification(kind, title, message, data)
+            )
             else "order" if conversation_id.startswith("order-chat-")
             else "incoming_stock" if conversation_id.startswith("incoming-stock-chat-")
             else "transfer" if conversation_id.startswith("transfer-chat-")
@@ -1264,6 +1267,15 @@ async def publish_notification_event(
             "conversation_id": conversation_id,
             "event_key": event_key,
         })
+        if not existing and source_notification_id:
+            # After order/delivery thread consolidation, the old notification
+            # event key may still contain the former delivery-chat ID. Match
+            # by the original persisted notification ID before inserting a new
+            # event so migration/backfill retries cannot duplicate the alert.
+            existing = await chat_message_repository.find_one({
+                "conversation_id": conversation_id,
+                "notification.sourceNotificationId": source_notification_id,
+            })
         if existing:
             existing_id = existing.get("_id")
             if existing_id is not None:
@@ -1274,6 +1286,7 @@ async def publish_notification_event(
                         "message_type": "notification_event",
                         "notification": notification_card,
                         "created_at": event_created_at,
+                        "conversation_id": conversation_id,
                     }},
                 )
             return True
