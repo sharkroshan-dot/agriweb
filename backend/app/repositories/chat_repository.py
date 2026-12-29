@@ -206,6 +206,106 @@ class ChatRepository(BaseRepository):
             logger.error(f"Failed to resolve cooperative chats for {user_id}: {e}")
             return []
 
+    async def _operational_chat_ids_for_user(self, user_id: str) -> List[str]:
+        """Discover assigned pickup-route and facility chats from live records."""
+        ids: List[str] = []
+        user_refs: List[Any] = [user_id]
+        if ObjectId.is_valid(str(user_id)):
+            user_refs.append(ObjectId(str(user_id)))
+
+        try:
+            from app.repositories.base_repository import BaseRepository
+            from app.repositories.warehouse_pickup_route_repository import warehouse_pickup_route_repository
+            from app.repositories.warehouse_collection_repository import warehouse_collection_repository
+            from app.repositories.delivery_repository import delivery_repository
+
+            route_ids = set()
+            profile = await delivery_repository.get_by_user_id(user_id)
+            if profile and profile.get("_id"):
+                partner_id = str(profile["_id"])
+                if ObjectId.is_valid(partner_id):
+                    for route in await warehouse_pickup_route_repository.get_by_partner(partner_id):
+                        if route.get("_id"):
+                            route_ids.add(str(route["_id"]))
+            if ObjectId.is_valid(str(user_id)):
+                for route in await warehouse_pickup_route_repository.get_by_partner(str(user_id)):
+                    if route.get("_id"):
+                        route_ids.add(str(route["_id"]))
+
+            # A farmer sees a route when one of its collection jobs is assigned
+            # to that route and belongs to the farmer.
+            collection_repo = warehouse_collection_repository
+            farmer_jobs = await collection_repo.find_many(
+                {
+                    "farmerId": {"$in": user_refs},
+                    "pickupRouteId": {"$nin": [None, ""]},
+                    "deletedAt": None,
+                },
+                limit=500,
+            )
+            for job in farmer_jobs or []:
+                if job.get("pickupRouteId"):
+                    route_ids.add(str(job["pickupRouteId"]))
+
+            # Warehouse managers see every farm-collection route created by
+            # their own warehouse.
+            try:
+                from app.services.warehouse_service import WarehouseService
+                warehouse = await WarehouseService.get_warehouse_by_manager(user_id)
+            except Exception:
+                warehouse = None
+            if warehouse and warehouse.get("_id"):
+                wid = str(warehouse["_id"])
+                for route in await warehouse_pickup_route_repository.get_by_warehouse(wid):
+                    if route.get("_id"):
+                        route_ids.add(str(route["_id"]))
+
+            # Materialize or refresh each contextual route chat from its actual
+            # route, stop, collection and assignment records.
+            from app.services.chat_event_service import (
+                _ensure_pickup_route_conversation,
+                _ensure_facility_conversation,
+            )
+            for route_id in route_ids:
+                try:
+                    conversation_id = await _ensure_pickup_route_conversation(route_id)
+                    if conversation_id:
+                        ids.append(conversation_id)
+                except Exception:
+                    logger.exception("Could not materialize pickup route chat %s", route_id)
+
+            # Main warehouse and local-hub managers get their own facility
+            # coordination channel. Local hubs also receive the parent
+            # warehouse coordination channel.
+            facilities = BaseRepository("warehouses")
+            facility_query = {
+                "$or": [
+                    {"managerId": {"$in": user_refs}},
+                    {"userId": {"$in": user_refs}},
+                    {"ownerId": {"$in": user_refs}},
+                ],
+                "deletedAt": None,
+            }
+            managed_facilities = await facilities.find_many(facility_query, limit=50)
+            facility_ids = set()
+            for facility in managed_facilities or []:
+                if facility.get("_id"):
+                    facility_ids.add(str(facility["_id"]))
+                parent_id = facility.get("parentWarehouseId")
+                if parent_id:
+                    facility_ids.add(str(parent_id))
+            for facility_id in facility_ids:
+                try:
+                    conversation_id = await _ensure_facility_conversation(facility_id)
+                    if conversation_id:
+                        ids.append(conversation_id)
+                except Exception:
+                    logger.exception("Could not materialize facility chat %s", facility_id)
+        except Exception:
+            logger.exception("Could not discover operational conversations for %s", user_id)
+
+        return list(dict.fromkeys(ids))
+
     async def get_conversations(
         self,
         user_id: Optional[str] = None,
@@ -227,6 +327,7 @@ class ChatRepository(BaseRepository):
             cooperative_ids = await self._cooperative_chat_ids_for_user(user_id)
             product_ids = await self._product_chat_ids_for_user(user_id)
             warehouse_ids = await self._warehouse_chat_ids_for_user(user_id)
+            operational_ids = await self._operational_chat_ids_for_user(user_id)
             support_ids = [f"support-{user_id}"]
             official_ids = [f"official-{user_id}"]
             # Staff inboxes can review all user-specific official/payment
@@ -255,7 +356,7 @@ class ChatRepository(BaseRepository):
                     product_ids.extend(str(item.get("id")) for item in product_threads if item.get("id"))
             except Exception as e:
                 logger.warning(f"Unable to expand authorized operations inbox for {user_id}: {e}")
-            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids + warehouse_ids + support_ids + official_ids))
+            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids + warehouse_ids + operational_ids + support_ids + official_ids))
             pipeline = [
                 {
                     "$match": {
