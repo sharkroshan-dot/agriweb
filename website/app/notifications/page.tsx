@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Bell, BellRing, Check, CheckCheck, Clock, ExternalLink, Gift,
+  Bell, BellRing, Check, CheckCheck, Clock, ExternalLink, Gift, MessageSquare,
   Megaphone, MoreVertical, Package, Trash2, Truck, X,
   Inbox, Sprout, Star, ArrowUpDown, Search, ChevronLeft, ChevronRight,
 } from "lucide-react";
@@ -27,12 +27,13 @@ type NotificationDetail = {
   actionLabel?: string;
 };
 
-type Category = "all" | "orders" | "delivery" | "rewards" | "system";
+type Category = "all" | "messages" | "orders" | "delivery" | "rewards" | "system";
 type StatusFilter = "all" | "unread" | "read";
 type SortOrder = "newest" | "oldest";
 
 const categoryMeta: Record<Category, { label: string; shortLabel: string; icon: any; color: string }> = {
   all: { label: "Notifications", shortLabel: "Notifications", icon: Bell, color: "emerald" },
+  messages: { label: "Messages", shortLabel: "Messages", icon: MessageSquare, color: "emerald" },
   orders: { label: "Orders", shortLabel: "Orders", icon: Package, color: "blue" },
   delivery: { label: "Delivery", shortLabel: "Delivery", icon: Truck, color: "violet" },
   rewards: { label: "Rewards", shortLabel: "Rewards", icon: Gift, color: "amber" },
@@ -41,6 +42,7 @@ const categoryMeta: Record<Category, { label: string; shortLabel: string; icon: 
 
 const categoryStyles: Record<Category, string> = {
   all: "bg-emerald-100 text-emerald-800",
+  messages: "bg-emerald-100 text-emerald-800",
   orders: "bg-blue-100 text-blue-800",
   delivery: "bg-violet-100 text-violet-800",
   rewards: "bg-amber-100 text-amber-800",
@@ -51,6 +53,7 @@ function getCategory(notification: NotificationDetail): Exclude<Category, "all">
   const type = String(notification.type || "").toLowerCase();
   const dataType = String(notification.data?.type || notification.data?.kind || "").toLowerCase();
   const text = `${notification.title || ""} ${notification.message || ""}`.toLowerCase();
+  if (type === "chat") return "messages";
   if (dataType.includes("loyalty") || dataType.includes("reward") || /agripoints|points earned|points redeemed|reward/.test(text)) return "rewards";
   if (type === "delivery") return "delivery";
   if (type === "order" || type === "payment") return "orders";
@@ -142,7 +145,7 @@ export default function NotificationsPage() {
   const readCount = Math.max(0, total - unreadCount);
 
   const counts = useMemo(() => {
-    const result: Record<Category, number> = { all: total, orders: 0, delivery: 0, rewards: 0, system: 0 };
+    const result: Record<Category, number> = { all: total, messages: 0, orders: 0, delivery: 0, rewards: 0, system: 0 };
     notifications.forEach((item) => { result[getCategory(item)] += 1; });
     return result;
   }, [notifications, total]);
@@ -307,7 +310,7 @@ export default function NotificationsPage() {
       </section>
 
       <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
-        {(["all", "orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
+        {(["all", "messages", "orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
           const Icon = categoryMeta[category].icon;
           const active = selectedCategory === category;
           return (
@@ -344,7 +347,7 @@ export default function NotificationsPage() {
           <Separator className="my-4" />
           <h3 className="mb-2.5 text-base font-bold text-slate-900">Categories</h3>
           <div className="space-y-1">
-            {(["orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
+            {(["messages", "orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
               const Icon = categoryMeta[category].icon;
               const active = selectedCategory === category;
               return <button key={category} type="button" onClick={() => { setSelectedCategory(category); setStatusFilter("all"); }}
