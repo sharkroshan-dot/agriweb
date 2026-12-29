@@ -301,7 +301,7 @@ class NotificationService:
         payload = json.dumps({
             "title": title,
             "body": body,
-            "data": data or {"url": "/messages"},
+            "data": _json_safe(data or {"url": "/messages"}),
             "icon": "/icon.svg",
             "badge": "/icon.svg",
         }, ensure_ascii=False)
