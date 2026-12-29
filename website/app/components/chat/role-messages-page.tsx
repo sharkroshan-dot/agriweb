@@ -213,7 +213,7 @@ const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   delivery: ["official", "support", "facility", "farm_collection", "delivery", "orders"],
   business: ["official", "support", "requests", "orders"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
-  support: ["support", "issues", "official"],
+  support: ["support", "issues"],
 };
 
 function normalizeRole(role?: string): string {
@@ -788,6 +788,16 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       setActiveId(filtered[0].id);
     }
   }, [filtered, activeId]);
+
+  // Open the exact contextual thread when a notification or issue action links to it.
+  useEffect(() => {
+    if (typeof window === "undefined" || filtered.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const requestedId = params.get("conversationId") || params.get("conversation_id");
+    if (!requestedId || !filtered.some((item) => item.id === requestedId)) return;
+    setActiveId(requestedId);
+    setMobileView("chat");
+  }, [filtered]);
 
   const active = filtered.find((c) => c.id === activeId);
   const activeName = active ? participantName(active, userId) : "";
