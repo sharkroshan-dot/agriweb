@@ -1704,7 +1704,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                           <div className={cn("flex", mine ? "justify-end" : "justify-start")}>
                             <div
                               className={cn(
-                                "max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed",
+                                m.message_type === "notification_event"
+                                  ? "max-w-[min(94%,760px)] rounded-2xl px-3 py-2 text-sm leading-relaxed"
+                                  : "max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed",
                                 mine
                                   ? "rounded-br-sm bg-emerald-600 text-white"
                                   : "rounded-bl-sm border bg-white text-slate-800 shadow-sm"
