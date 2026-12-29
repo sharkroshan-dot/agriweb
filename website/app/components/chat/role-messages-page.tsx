@@ -18,6 +18,9 @@ import {
   MapPin,
   X,
   MoreVertical,
+  Trash2,
+  Check,
+  BellOff,
   ShieldAlert,
   Ban,
   Info,
@@ -630,6 +633,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [orderDetailsLoading, setOrderDetailsLoading] = useState(false);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
   const [preferenceBusy, setPreferenceBusy] = useState(false);
+  const [openConversationMenuId, setOpenConversationMenuId] = useState<string | null>(null);
+  const [conversationActionBusyId, setConversationActionBusyId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [sharingLocation, setSharingLocation] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
@@ -1513,6 +1518,58 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     }
   };
 
+  const markConversationReadFromMenu = async (conversationId: string) => {
+    setConversationActionBusyId(conversationId);
+    try {
+      await api.post(`/chat/conversations/${encodeURIComponent(conversationId)}/read`);
+      setConversations((current) => current.map((item) => (
+        item.id === conversationId ? { ...item, unread_count: 0 } : item
+      )));
+      setOpenConversationMenuId(null);
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not mark this conversation as read.");
+    } finally {
+      setConversationActionBusyId(null);
+    }
+  };
+
+  const toggleConversationMute = async (conversationId: string, muted: boolean) => {
+    setConversationActionBusyId(conversationId);
+    try {
+      await api.post(`/chat/conversations/${encodeURIComponent(conversationId)}/mute`, { muted });
+      setConversations((current) => current.map((item) => (
+        item.id === conversationId ? { ...item, is_muted_by_me: muted } : item
+      )));
+      setOpenConversationMenuId(null);
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not update conversation notifications.");
+    } finally {
+      setConversationActionBusyId(null);
+    }
+  };
+
+  const deleteConversationForMe = async (conversationId: string) => {
+    const confirmed = window.confirm(
+      "Delete this chat from your Messages? It will disappear only from your inbox. Other participants, order records and business audit history will not be deleted."
+    );
+    if (!confirmed) return;
+    setConversationActionBusyId(conversationId);
+    try {
+      await api.delete(`/chat/conversations/${encodeURIComponent(conversationId)}`);
+      setConversations((current) => current.filter((item) => item.id !== conversationId));
+      if (activeId === conversationId) {
+        setActiveId(null);
+        setMessages([]);
+        setMobileView("list");
+      }
+      setOpenConversationMenuId(null);
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not delete this chat from your inbox.");
+    } finally {
+      setConversationActionBusyId(null);
+    }
+  };
+
   const pinMessage = async (message: ChatMsg) => {
     if (!message.id) return;
     const pinned = !message.is_pinned_by_me;
@@ -1794,7 +1851,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 const contextLabel = conversationContextLabel(c);
                 const unread = c.unread_count || 0;
                 return (
-                  <div key={c.id} className={cn("flex items-start gap-1 px-2 py-2", c.id === activeId ? "bg-emerald-50" : "hover:bg-slate-50")}>
+                  <div key={c.id} className={cn("group flex items-start gap-1 px-2 py-2", c.id === activeId ? "bg-emerald-50" : "hover:bg-slate-50")}>
                     <button type="button" onClick={() => openConversation(c.id)}
                       className="flex min-w-0 flex-1 items-start gap-3 rounded-lg px-1 py-1.5 text-left">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-700">
@@ -1817,22 +1874,70 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       </div>
                       {unread > 0 && <Badge variant="destructive" className="h-5 min-w-5 shrink-0 px-1.5 text-[10px]">{unread}</Badge>}
                     </button>
-                    <div className="flex shrink-0 flex-col gap-1 pt-1">
-                      <button type="button" disabled={c.status === "archived" || preferenceBusy} title={c.is_pinned ? "Unpin chat" : "Pin chat"} aria-label={c.is_pinned ? "Unpin chat" : "Pin chat"}
-                        onClick={() => void updateConversationPreference(c.id, "pinned", !c.is_pinned)}
-                        className={cn("rounded-md p-1 hover:bg-slate-200", c.is_pinned ? "text-emerald-700" : "text-slate-400")}>
-                        <Pin className="h-3.5 w-3.5" />
+                    <div className="relative shrink-0 self-start pt-1">
+                      <button
+                        type="button"
+                        aria-label={`Conversation options for ${title}`}
+                        aria-haspopup="menu"
+                        aria-expanded={openConversationMenuId === c.id}
+                        title="Conversation options"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setOpenConversationMenuId((current) => current === c.id ? null : c.id);
+                        }}
+                        className={cn(
+                          "rounded-md p-1.5 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500",
+                          openConversationMenuId === c.id || c.id === activeId ? "visible opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                        )}
+                      >
+                        <MoreVertical className="h-4 w-4" />
                       </button>
-                      <button type="button" disabled={c.status === "archived" || preferenceBusy} title={c.is_priority ? "Remove priority" : "Mark priority"} aria-label={c.is_priority ? "Remove priority" : "Mark priority"}
-                        onClick={() => void updateConversationPreference(c.id, "priority", !c.is_priority)}
-                        className={cn("rounded-md p-1 hover:bg-slate-200", c.is_priority ? "text-amber-600" : "text-slate-400")}>
-                        <Star className="h-3.5 w-3.5" />
-                      </button>
-                      <button type="button" disabled={c.status === "archived" || preferenceBusy} title={c.is_archived_by_me ? "Restore chat" : "Archive chat"} aria-label={c.is_archived_by_me ? "Restore chat" : "Archive chat"}
-                        onClick={() => void updateConversationPreference(c.id, "archived", !c.is_archived_by_me)}
-                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200">
-                        {c.is_archived_by_me ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
-                      </button>
+                      {openConversationMenuId === c.id && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label="Close conversation options"
+                            className="fixed inset-0 z-30 cursor-default"
+                            onClick={() => setOpenConversationMenuId(null)}
+                          />
+                          <div role="menu" className="absolute right-0 top-9 z-40 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 shadow-xl">
+                            <button type="button" role="menuitem" disabled={preferenceBusy || conversationActionBusyId === c.id}
+                              onClick={() => {
+                                void updateConversationPreference(c.id, "pinned", !c.is_pinned);
+                                setOpenConversationMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                              <Pin className={cn("h-4 w-4", c.is_pinned && "fill-emerald-100 text-emerald-700")} />
+                              {c.is_pinned ? "Unpin Conversation" : "Pin Conversation"}
+                            </button>
+                            <button type="button" role="menuitem" disabled={preferenceBusy || conversationActionBusyId === c.id || c.status === "archived"}
+                              onClick={() => {
+                                void updateConversationPreference(c.id, "archived", !c.is_archived_by_me);
+                                setOpenConversationMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                              {c.is_archived_by_me ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                              {c.is_archived_by_me ? "Restore Chat" : "Archive Chat"}
+                            </button>
+                            <button type="button" role="menuitem" disabled={conversationActionBusyId === c.id || !c.unread_count}
+                              onClick={() => void markConversationReadFromMenu(c.id)}
+                              className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                              <Check className="h-4 w-4" /> Mark as Read
+                            </button>
+                            <button type="button" role="menuitem" disabled={conversationActionBusyId === c.id}
+                              onClick={() => void toggleConversationMute(c.id, !Boolean((c as any).is_muted_by_me))}
+                              className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                              <BellOff className="h-4 w-4" /> {(c as any).is_muted_by_me ? "Unmute Conversation" : "Mute Conversation"}
+                            </button>
+                            <div className="my-1 border-t border-slate-100" />
+                            <button type="button" role="menuitem" disabled={conversationActionBusyId === c.id}
+                              onClick={() => void deleteConversationForMe(c.id)}
+                              className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50">
+                              <Trash2 className="h-4 w-4" /> Delete Chat
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
