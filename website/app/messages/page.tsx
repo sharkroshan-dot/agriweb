@@ -35,7 +35,6 @@ const roleMap: Record<string, string> = {
   wholesaler: "business",
   finance: "finance",
   finance_admin: "finance",
-  finance_admin: "admin",
   admin: "admin",
   super_admin: "admin",
   operations: "admin",
