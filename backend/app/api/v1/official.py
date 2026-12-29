@@ -116,10 +116,16 @@ async def _notify(user_id: Optional[str], title: str, message: str, data: dict,
 
 
 async def _notify_issue_participants(issue: dict, title: str, message: str):
+    issue_id = str(issue.get("_id") or issue.get("id") or "")
+    order_id = str(issue.get("order_id") or "")
+    updated_at = issue.get("updatedAt") or issue.get("updated_at") or issue.get("createdAt") or issue.get("created_at")
+    workflow_timestamp = updated_at.isoformat() if isinstance(updated_at, datetime) else str(updated_at or "")
     data = {
-        "targetType": "official_issue", "targetId": str(issue.get("_id") or issue.get("id")),
-        "issueId": str(issue.get("issue_number")), "orderId": str(issue.get("order_id")),
-        "orderNumber": issue.get("order_number"), "actionUrl": "/messages?tab=issues"
+        "targetType": "official_issue", "targetId": issue_id,
+        "issueId": str(issue.get("issue_number")), "orderId": order_id,
+        "orderNumber": issue.get("order_number"),
+        "workflowEventId": f"issue:{issue_id}:{workflow_timestamp}:{title}:{message}",
+        "actionUrl": f"/messages?conversationId=order-chat-{order_id}" if order_id else "/messages"
     }
     order = await order_repository.get_by_id(str(issue.get("order_id") or ""))
     recipients = set()
@@ -340,6 +346,6 @@ async def decide_issue_resolution(
          "$push": {"history": {"action": body.decision, "actor_id": _uid(current_user),
                               "actor_role": role, "note": body.note, "at": now}}}
     )
-    issue.update({"status": new_status})
+    issue.update({"status": new_status, "updatedAt": now})
     await _notify_issue_participants(issue, title, message)
     return {"success": True, "data": _public_issue(issue)}
