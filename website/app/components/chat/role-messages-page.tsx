@@ -129,6 +129,22 @@ function conversationContextLabel(conv: Conversation): string {
   return "General";
 }
 
+function conversationTitle(conv: Conversation, userId: string): string {
+  const category = conversationCategory(conv);
+  const subject = String(conv.subject || "").trim();
+  const orderRef = String(conv.order_id || "").trim();
+  if (category === "official") return subject || "AgriConnect Official";
+  if (category === "support") return subject || "AgriConnect Support";
+  if (category === "orders") {
+    if (/^order\s*#?/i.test(subject)) return subject;
+    const ref = orderRef || (String(conv.id || "").match(/(?:order-chat-|order-)([a-z0-9-]+)/i)?.[1] || "");
+    return ref ? `Order #${ref}` : (subject || "Order conversation");
+  }
+  if (category === "operations") return subject && subject !== "Delivery conversation" ? subject : "Delivery updates";
+  if (category === "products") return subject || "Product discussion";
+  return subject || participantName(conv, userId);
+}
+
 type RoleFilter = "all" | "customer" | "farmers" | "warehouse" | "hubs" | "partners" | "business" | "support" | "cooperative";
 type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "operations" | "issues" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
@@ -151,7 +167,7 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 }
 
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
-  customer: ["official", "support", "orders", "operations", "issues", "archived"],
+  customer: ["official", "support", "orders", "operations"],
   farmer: ["official", "support", "orders", "products", "operations", "issues", "archived"],
   cooperative: ["official", "support", "products", "operations", "issues", "archived"],
   warehouse: ["official", "support", "orders", "operations", "issues", "archived"],
@@ -758,7 +774,12 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   };
 
   const visibleCategoryKeys = ROLE_CHAT_CATEGORIES[currentRole] || ROLE_CHAT_CATEGORIES.customer;
-  const visibleCategories = CONVERSATION_CATEGORIES.filter(({ key }) => key === "all" || visibleCategoryKeys.includes(key));
+  const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = currentRole === "customer"
+    ? { all: "All Chats", official: "Official", support: "Support", orders: "Orders", operations: "Delivery" }
+    : {};
+  const visibleCategories = CONVERSATION_CATEGORIES
+    .filter(({ key }) => key === "all" || visibleCategoryKeys.includes(key))
+    .map((item) => ({ ...item, label: roleCategoryLabels[item.key] || item.label }));
   const categoryFilters = (
     <div className="flex flex-wrap gap-1.5 border-b bg-white px-3 py-2">
       {visibleCategories.map(({ key, label }) => {
@@ -829,6 +850,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
               )}
               {filtered.map((c) => {
                 const name = participantName(c, userId);
+                const title = conversationTitle(c, userId);
                 const role = participantRole(c, userId);
                 const roleLabel = roleDisplayName(role);
                 const contextLabel = conversationContextLabel(c);
@@ -847,7 +869,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-sm font-medium text-slate-800">{name}</p>
+                        <p className="truncate text-sm font-semibold text-slate-800">{title}</p>
                         {lastMessageTime(c) && (
                           <span className="shrink-0 text-[10px] text-gray-400">
                             {timeAgo(lastMessageTime(c))}
@@ -909,7 +931,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       {initials(activeName)}
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-800">{activeName}</p>
+                      <p className="truncate text-sm font-semibold text-slate-800">{conversationTitle(active, userId)}</p>
+                      <p className="truncate text-[11px] text-slate-500">{activeName} · {roleDisplayName(activeRole)}</p>
                       <p className="flex items-center gap-1 text-xs text-gray-400">
                         {connected ? (
                           <Wifi className="h-3 w-3 text-emerald-500" />
