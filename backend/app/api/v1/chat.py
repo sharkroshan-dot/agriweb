@@ -1290,6 +1290,7 @@ async def get_conversations(
     # This keeps opening a notification independent from expensive historical
     # inbox discovery and migration work.
     if order_reference:
+        from bson import ObjectId
         from app.repositories.order_repository import order_repository
         from app.services.chat_event_service import _ensure_order_conversation
         order = None
