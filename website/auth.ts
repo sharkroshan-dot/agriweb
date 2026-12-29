@@ -94,7 +94,18 @@ export const authOptions = {
   secret: authSecret,
   session: {
     strategy: "jwt",
+    // Keep the browser session for 30 days with rolling backend refresh.
+    // Users are signed out immediately when they explicitly choose Logout.
+    maxAge: 30 * 24 * 60 * 60,
+    updateAge: 60 * 60,
   },
+  useSecureCookies: process.env.NODE_ENV === "production",
+  cookies: process.env.NODE_ENV === "production" ? {
+    sessionToken: {
+      name: "__Secure-next-auth.session-token",
+      options: { httpOnly: true, sameSite: "lax", path: "/", secure: true },
+    },
+  } : undefined,
   pages: {
     signIn: "/login",
   },
@@ -209,6 +220,7 @@ async authorize(credentials) {
         const refreshed = await refreshBackendAccessToken(token.refreshToken as string);
         if (refreshed?.access_token) {
           token.accessToken = refreshed.access_token;
+          if (refreshed.refresh_token) token.refreshToken = refreshed.refresh_token;
           token.accessTokenExpires = Date.now() + (refreshed.expires_in || 3600) * 1000;
         } else {
           token.error = "RefreshAccessTokenError";
