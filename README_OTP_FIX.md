@@ -88,7 +88,7 @@ router.push(`/verify?phone=${encodeURIComponent(normalizedPhone)}`);
    ```bash
    # Terminal 1
    cd e:\agri\backend
-   python -m uvicorn app.main:app --reload
+   python -m uvicorn app.main:app --reload --http httptools
    
    # Terminal 2  
    cd e:\agri\website
