@@ -1097,6 +1097,7 @@ async def get_conversations(
     prefs = await chat_user_preferences_repository.get_for_user(user_id)
     pinned_ids = set(prefs["pinned_conversations"])
     priority_ids = set(prefs["priority_conversations"])
+    archived_ids = set(prefs["archived_conversations"])
     visible = []
     for c in convs:
         # Only business-context conversations are valid in AgriConnect Messages.
@@ -1122,6 +1123,8 @@ async def get_conversations(
         )
         c["is_pinned"] = conversation_id in pinned_ids
         c["is_priority"] = conversation_id in priority_ids
+        c["is_archived_by_me"] = conversation_id in archived_ids
+        c["is_archived"] = c.get("status") == "archived" or conversation_id in archived_ids
         # Never show a self-only/stale conversation as a direct chat.
         if not participant.get("id") or str(participant.get("id")) == str(user_id):
             continue
@@ -1157,6 +1160,9 @@ async def get_messages(
     await _ensure_seeded()
     if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
+    await _sync_completed_conversation_archive(
+        conversation_id, await chat_repository.get_conversation(conversation_id)
+    )
     msgs = await chat_message_repository.get_messages(conversation_id)
     user_id = str(current_user["_id"])
     for message in msgs:
@@ -1168,6 +1174,7 @@ async def get_messages(
 class ConversationPreferencesRequest(BaseModel):
     pinned: Optional[bool] = None
     priority: Optional[bool] = None
+    archived: Optional[bool] = None
 
 
 class MessagePinRequest(BaseModel):
@@ -1202,7 +1209,7 @@ async def update_conversation_preferences(
     user_id = str(current_user["_id"])
     if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
-    if body.pinned is None and body.priority is None:
+    if body.pinned is None and body.priority is None and body.archived is None:
         raise HTTPException(status_code=400, detail="At least one preference is required")
     if body.pinned is not None:
         ok = await chat_user_preferences_repository.set_flag(
@@ -1216,12 +1223,19 @@ async def update_conversation_preferences(
         )
         if not ok:
             raise HTTPException(status_code=500, detail="Could not update conversation priority")
+    if body.archived is not None:
+        ok = await chat_user_preferences_repository.set_flag(
+            user_id, conversation_id, "archived_conversations", body.archived
+        )
+        if not ok:
+            raise HTTPException(status_code=500, detail="Could not update archived conversation state")
     await _write_chat_audit_event(
         "conversation_preferences_updated",
         conversation_id,
         user_id,
         pinned=body.pinned,
         priority=body.priority,
+        archived=body.archived,
     )
     prefs = await chat_user_preferences_repository.get_for_user(user_id)
     return {
@@ -1229,35 +1243,9 @@ async def update_conversation_preferences(
         "data": {
             "pinned": conversation_id in prefs["pinned_conversations"],
             "priority": conversation_id in prefs["priority_conversations"],
+            "archived": conversation_id in prefs["archived_conversations"],
         },
     }
-
-
-@router.post("/conversations/{conversation_id}/archive")
-async def archive_conversation(
-    conversation_id: str,
-    current_user: dict = Depends(get_current_user),
-):
-    user_id = str(current_user["_id"])
-    if not await _can_access_conversation(conversation_id, user_id):
-        raise HTTPException(status_code=403, detail="You don't have access to this conversation")
-    conv = await chat_repository.get_conversation(conversation_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    now = datetime.utcnow()
-    await chat_repository.collection.update_one(
-        {"id": conversation_id},
-        {"$set": {
-            "status": "archived",
-            "archived_at": now,
-            "archive_reason": "user_archived",
-            "read_only": True,
-            "archived_by": user_id,
-            "updated_at": now,
-        }},
-    )
-    await _write_chat_audit_event("conversation_archived_by_user", conversation_id, user_id)
-    return {"status": "success", "data": {"conversation_id": conversation_id, "status": "archived"}}
 
 
 @router.post("/messages/{message_id}/pin")
