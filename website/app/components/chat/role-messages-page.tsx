@@ -757,10 +757,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     }
   };
 
-  const markRead = async () => {
-    if (!activeId) return;
+  const markRead = async (conversationId: string | null = activeId) => {
+    if (!conversationId) return;
     try {
-      await api.post(`/chat/conversations/${activeId}/read`);
+      await api.post(`/chat/conversations/${targetId}/read`);
     } catch {
       // Non-fatal — unread badge simply stays until next poll.
     }
@@ -958,7 +958,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const openConversation = (id: string) => {
     setActiveId(id);
     setMobileView("chat");
-    void markRead();
+    void markRead(id);
+    setConversations((current) => current.map((conversation) => (
+      conversation.id === id ? { ...conversation, unread_count: 0 } : conversation
+    )));
   };
 
   const goBackToList = () => {
