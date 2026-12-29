@@ -2450,15 +2450,18 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                       <span>Status: {m.notification.sourceStatus}</span>
                                     )}
                                   </div>
-                                  {m.notification.actionUrl && (
-                                    <a
-                                      href={m.notification.actionUrl}
-                                      className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
-                                    >
-                                      <ExternalLink className="h-3.5 w-3.5" />
-                                      {m.notification.actionLabel || "Open linked workflow"}
-                                    </a>
-                                  )}
+                                  {m.notification.actionUrl
+                                    && !/notification/i.test(String(m.notification.actionLabel || ""))
+                                    && !/\/(?:notifications?|notification-center)(?:\/|\?|$)/i.test(String(m.notification.actionUrl))
+                                    && (
+                                      <a
+                                        href={m.notification.actionUrl}
+                                        className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                        {m.notification.actionLabel || "Open linked workflow"}
+                                      </a>
+                                    )}
                                   {m.notification.details && Object.keys(m.notification.details).length > 0 && (
                                     <dl className="mt-2 grid gap-1.5 border-t border-emerald-100 pt-2">
                                       {Object.entries(m.notification.details).map(([label, value]) => (
