@@ -759,10 +759,17 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
 @router.post("/logout")
 async def logout(
     refresh_token: Optional[str] = Body(None, embed=True),
+    access_token: str = Depends(oauth2_scheme),
     current_user: dict = Depends(get_current_user)
 ):
     """Logout: revoke the current session's refresh token server-side."""
     revoked: list[str] = []
+    access_payload = Security.decode_token(access_token)
+    if access_payload and str(access_payload.get("sub")) == str(current_user["_id"]):
+        await _revoke_token(access_token)
+        await session_repository.revoke_by_jti(access_payload.get("jti") or "", "logout")
+        revoked.append("access")
+
     if refresh_token:
         payload = Security.decode_token(refresh_token)
         if payload and str(payload.get("sub")) == str(current_user["_id"]):
