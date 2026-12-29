@@ -874,10 +874,11 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
 
 
 async def _canonicalize_conversation_id(conversation_id: str, user_id: str) -> str:
-    """Resolve a legacy alias only after validating access to the linked order."""
+    """Resolve a legacy delivery alias after validating access to its order."""
     conversation_id = str(conversation_id or "")
-    is_legacy_delivery = conversation_id.startswith("delivery-chat-")
-    if not is_legacy_delivery and not conversation_id.startswith("order-chat-"):
+    if not conversation_id.startswith("delivery-chat-"):
+        # Canonical order requests still pass through each endpoint's normal ACL
+        # check. Avoid extra repository lookups on every message send/read.
         return conversation_id
 
     # Do not allow an unauthorised caller to trigger order-thread migration
@@ -885,25 +886,17 @@ async def _canonicalize_conversation_id(conversation_id: str, user_id: str) -> s
     if not await _can_access_conversation(conversation_id, str(user_id)):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
 
-    prefix = "delivery-chat-" if is_legacy_delivery else "order-chat-"
-    order_ref = conversation_id[len(prefix):]
-    canonical_id = f"order-chat-{order_ref}"
+    order_ref = conversation_id[len("delivery-chat-"):]
     try:
-        canonical = await chat_repository.get_conversation(canonical_id)
-        legacy = await chat_repository.get_conversation(f"delivery-chat-{order_ref}")
-        needs_migration = not canonical or (
-            legacy and legacy.get("merged_into") != canonical_id
-        )
-        if needs_migration:
-            from app.services.chat_event_service import _ensure_order_conversation
-            resolved = await _ensure_order_conversation(order_ref, delivery=True)
-            if not resolved:
-                raise HTTPException(status_code=404, detail="The linked order could not be found")
+        from app.services.chat_event_service import _ensure_order_conversation
+        canonical_id = await _ensure_order_conversation(order_ref, delivery=True)
+        if not canonical_id:
+            raise HTTPException(status_code=404, detail="The linked order could not be found")
         return canonical_id
     except HTTPException:
         raise
     except Exception:
-        logger.exception("Could not resolve order conversation %s", conversation_id)
+        logger.exception("Could not resolve legacy delivery conversation %s", conversation_id)
         raise HTTPException(status_code=503, detail="The order conversation is temporarily unavailable")
 
 
