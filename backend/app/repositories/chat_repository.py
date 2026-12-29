@@ -536,9 +536,14 @@ class ChatRepository(BaseRepository):
 
     async def mark_read(self, conversation_id: str, user_id: str) -> None:
         try:
+            # Read state is per account. Do not clear another participant's
+            # unread count when this user opens the shared conversation.
             await self.collection.update_one(
                 {"id": conversation_id},
-                {"$set": {"unread_count": 0, "updated_at": datetime.utcnow()}},
+                {"$set": {
+                    f"last_read_by.{user_id}": datetime.utcnow(),
+                    "updated_at": datetime.utcnow(),
+                }},
             )
         except Exception as e:
             logger.error(f"Error marking conversation read: {e}")
@@ -547,6 +552,24 @@ class ChatRepository(BaseRepository):
 class ChatMessageRepository(BaseRepository):
     def __init__(self):
         super().__init__("chat_messages")
+
+    async def count_unread_for_user(
+        self,
+        conversation_id: str,
+        user_id: str,
+        last_read_at: Optional[datetime] = None,
+    ) -> int:
+        """Count incoming messages after this user's last read marker."""
+        query: Dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "sender_id": {"$ne": user_id},
+        }
+        if last_read_at:
+            query["created_at"] = {"$gt": last_read_at}
+        else:
+            # Existing conversations may not yet have per-user read markers.
+            query["read_at"] = None
+        return await self.count(query)
 
     async def add_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         msg.setdefault("created_at", datetime.utcnow())
@@ -609,3 +632,41 @@ class ChatMessageRepository(BaseRepository):
 
 chat_repository = ChatRepository()
 chat_message_repository = ChatMessageRepository()
+
+
+class ChatUserPreferencesRepository(BaseRepository):
+    """Per-account inbox preferences; never written to shared conversation data."""
+
+    ALLOWED_FLAGS = {"pinned_conversations", "priority_conversations"}
+
+    def __init__(self):
+        super().__init__("chat_user_preferences")
+
+    async def get_for_user(self, user_id: str) -> Dict[str, Any]:
+        pref = await self.find_one({"_id": str(user_id)}) or {}
+        return {
+            "pinned_conversations": list(pref.get("pinned_conversations") or []),
+            "priority_conversations": list(pref.get("priority_conversations") or []),
+        }
+
+    async def set_flag(self, user_id: str, conversation_id: str, flag: str, enabled: bool) -> bool:
+        if flag not in self.ALLOWED_FLAGS:
+            return False
+        operator = "$addToSet" if enabled else "$pull"
+        try:
+            await self.collection.update_one(
+                {"_id": str(user_id)},
+                {
+                    operator: {flag: str(conversation_id)},
+                    "$set": {"updated_at": datetime.utcnow()},
+                    "$setOnInsert": {"created_at": datetime.utcnow()},
+                },
+                upsert=True,
+            )
+            return True
+        except Exception as e:
+            logger.error("Error updating chat preference for %s: %s", user_id, e, exc_info=True)
+            return False
+
+
+chat_user_preferences_repository = ChatUserPreferencesRepository()
