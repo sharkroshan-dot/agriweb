@@ -1002,6 +1002,16 @@ async def publish_notification_event(
             conversation_id = await _ensure_issue_conversation(_id(issue_record_id))
         elif data.get("issueId") or data.get("issue_id"):
             conversation_id = await ensure_support_conversation(user_id)
+        elif payment_event and (data.get("orderId") or data.get("order_id")):
+            # Order-linked payment updates belong with the order participants,
+            # not a trip/facility thread discovered from secondary IDs.
+            order_id = _id(data.get("orderId") or data.get("order_id"))
+            is_delivery = kind == "delivery" or "delivery" in event_kind or "dispatch" in event_kind
+            conversation_id = await _ensure_order_conversation(order_id, delivery=is_delivery)
+        elif payment_event:
+            # Private wallet, withdrawal, payout, refund and settlement notices
+            # must never be posted to shared warehouse / trip conversations.
+            conversation_id = await ensure_official_conversation(user_id)
         elif data.get("incomingId") or data.get("incoming_id") or data.get("incomingStockId") or data.get("incoming_stock_id"):
             incoming_id = _id(
                 data.get("incomingId") or data.get("incoming_id")
