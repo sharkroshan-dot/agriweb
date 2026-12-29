@@ -287,6 +287,16 @@ const ROLE_COUNTERPARTS: Record<string, string[]> = {
 function isConversationForRole(conv: Conversation, role: string, userId: string): boolean {
   const normalized = normalizeRole(role);
   const category = conversationCategory(conv);
+  if (category === "archived") {
+    // Archive is a view state, not a business category. Re-check the original
+    // order/RFQ/facility type against this role's normal permissions.
+    return isConversationForRole({
+      ...conv,
+      status: "active",
+      is_archived: false,
+      is_archived_by_me: false,
+    }, normalized, userId);
+  }
   const allowedCategories = ROLE_CHAT_CATEGORIES[normalized] || ROLE_CHAT_CATEGORIES.customer;
   if (category !== "all" && !allowedCategories.includes(category)) return false;
 
