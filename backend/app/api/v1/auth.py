@@ -8,7 +8,7 @@ import secrets
 
 from bson import ObjectId
 
-from app.core.security import Security, validate_password_strength
+from app.core.security import Security, validate_password_strength, ALL_ROLES, normalize_account_role
 from app.core.config import settings
 from app.utils.helpers import normalize_phone_number
 from app.utils.totp import generate_secret, verify_code, otpauth_uri, decrypt_secret
@@ -31,8 +31,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
-# Roles that are required to use TOTP once enabled.
-PRIVILEGED_ROLES = {"admin", "super_admin", "finance", "support", "operations", "security"}
+# Only Admin is a privileged AgriConnect account role.
+PRIVILEGED_ROLES = {"admin"}
 
 
 def _client_info(request: Request):
@@ -225,7 +225,27 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
             detail="User not found",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
+    # Keep old accounts working while removing legacy role types from the live
+    # application. Persist the new canonical role so later authorization and
+    # staff notifications use the same six-role model.
+    stored_role = str(user.get("role") or "customer")
+    canonical_role = normalize_account_role(stored_role)
+    if canonical_role not in ALL_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has an unsupported role. Contact AgriConnect Admin.",
+        )
+    if canonical_role != stored_role:
+        migrated = await user_repository.update_user(str(user["_id"]), {"role": canonical_role})
+        if not migrated:
+            logger.warning(
+                "Could not persist canonical role %s for legacy account %s",
+                canonical_role,
+                user_id,
+            )
+        user["role"] = canonical_role
+
     if not user.get("isActive"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
