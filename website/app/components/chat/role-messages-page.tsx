@@ -85,6 +85,7 @@ interface ChatMsg {
     actionUrl?: string | null;
     actionLabel?: string;
     resourceId?: string;
+    details?: Record<string, any>;
   };
 }
 
@@ -812,12 +813,46 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
 
   const visibleCategoryKeys = ROLE_CHAT_CATEGORIES[currentRole] || ROLE_CHAT_CATEGORIES.customer;
   const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
-    ...(currentRole === "customer" ? { all: "All Chats", official: "Official", support: "Support", orders: "Orders", operations: "Delivery" } : {}),
-    ...(currentRole === "farmer" ? { operations: "Farm Collection & Delivery" } : {}),
-    ...(currentRole === "warehouse" ? { operations: "Warehouse & Hub Coordination" } : {}),
-    ...(currentRole === "local_hub" ? { operations: "Hub & Customer Delivery" } : {}),
-    ...(currentRole === "delivery" ? { operations: "Pickup & Deliveries" } : {}),
-    ...(currentRole === "admin" ? { official: "Official Management", support: "Support Escalations", operations: "Operations Coordination", issues: "Delivery & Order Issues" } : {}),
+    ...(currentRole === "customer" ? {
+      all: "All Chats", official: "AgriConnect Official", support: "Customer Support",
+      orders: "My Orders", operations: "Delivery & Delivery Issues",
+    } : {}),
+    ...(currentRole === "farmer" ? {
+      all: "All Chats", official: "AgriConnect Official · Payments", support: "Farmer Support",
+      cooperative: "Farmer Cooperative", products: "My Products", orders: "My Orders",
+      operations: "Farm Collection",
+    } : {}),
+    ...(currentRole === "cooperative" ? {
+      all: "All Chats", official: "AgriConnect Official", support: "Cooperative Support",
+      cooperative: "Member Farmers", products: "Product Coordination", operations: "Collection Coordination",
+    } : {}),
+    ...(currentRole === "warehouse" ? {
+      all: "All Chats", official: "AgriConnect Official · Finance", support: "Warehouse Support",
+      orders: "Order Operations", operations: "Local Hubs · Incoming Stock · Transfers · Dispatch",
+    } : {}),
+    ...(currentRole === "local_hub" ? {
+      all: "All Chats", official: "AgriConnect Official · Settlements", support: "Hub Support",
+      orders: "Customer Orders", operations: "Main Warehouse · Incoming Stock · Delivery Partners",
+    } : {}),
+    ...(currentRole === "delivery" ? {
+      all: "All Chats", official: "AgriConnect Official · Trip Payments", support: "Delivery Partner Support",
+      orders: "Assigned Deliveries", operations: "Assigned Pickup Teams & Trips",
+    } : {}),
+    ...(currentRole === "business" ? {
+      all: "All Chats", official: "AgriConnect Official", support: "Business Support",
+      requests: "My Business Requests", orders: "Confirmed Orders",
+    } : {}),
+    ...(currentRole === "admin" ? {
+      all: "All Authorized Chats", official: "Official Management · Payments",
+      support: "Customer & Farmer Support Escalations", orders: "Order & Delivery Issues",
+      products: "Product & Stock Issues", cooperative: "Cooperative Coordination",
+      requests: "Business Requests", operations: "Warehouse · Hub · Delivery Coordination",
+      issues: "All Authorized Issues",
+    } : {}),
+    ...(currentRole === "support" ? {
+      all: "Assigned Chats", official: "Official Coordination", support: "Support Cases",
+      issues: "Open Issues & Escalations",
+    } : {}),
   };
   const visibleCategories = CONVERSATION_CATEGORIES
     .filter(({ key }) => key === "all" || visibleCategoryKeys.includes(key))
@@ -865,7 +900,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search or start a new chat…"
+                  placeholder="Search your conversations…"
                   className="pl-9"
                 />
               </div>
@@ -885,7 +920,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   </p>
                   {!search && (
                     <p className="text-xs text-gray-400">
-                      Live chats appear automatically when an order, delivery, RFQ, cooperative thread, or support conversation is available.
+                      Only conversations linked to your AgriConnect role, assigned work, orders, products, trips or support cases appear here. General person-to-person chats are not available.
                     </p>
                   )}
                 </div>
@@ -1093,7 +1128,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   )}
                   {!msgsLoading && messages.length === 0 && (
                     <p className="pt-12 text-center text-sm text-gray-400">
-                      Say hello to {activeName} to start the conversation.
+                      This is a private AgriConnect business conversation. Order, stock, delivery, collection or official updates will appear here. Use messages only for this linked activity.
                     </p>
                   )}
                   {!msgsLoading &&
@@ -1253,7 +1288,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     onKeyDown={(e) => {
                       if (e.key === "Enter") void send();
                     }}
-                    placeholder={blocked ? "Messaging blocked" : `Message ${activeName}…`}
+                    placeholder={blocked ? "Messaging blocked" : conversationCategory(active) === "official" ? "Message AgriConnect Official about payments or account matters…" : `Message about this ${conversationContextLabel(active).toLowerCase()}…`}
                     disabled={sending || blocked}
                     className="h-10 flex-1"
                   />
