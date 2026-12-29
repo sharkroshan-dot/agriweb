@@ -1063,8 +1063,9 @@ async def send_message(
     if not conv_id.startswith((
         "official-", "support-", "order-chat-", "delivery-chat-",
         "product-chat-", "cooperative-chat-", "rfq-chat-",
+        "pickup-route-chat-", "transfer-chat-", "facility-chat-",
     )):
-        raise HTTPException(status_code=403, detail="Only Official, Support and business-linked conversations can receive messages")
+        raise HTTPException(status_code=403, detail="Only Official, Support and AgriConnect business-context conversations can receive messages")
     conv = await chat_repository.get_conversation(conv_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found. Open the linked AgriConnect workflow first.")
