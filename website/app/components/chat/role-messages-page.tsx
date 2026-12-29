@@ -354,7 +354,7 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   // These are the only six AgriConnect account roles. Categories describe
   // business conversations, not additional account or login roles.
-  customer: ["official", "support", "orders", "delivery", "issues"],
+  customer: ["official", "support", "orders", "issues"],
   farmer: ["official", "support", "products", "orders", "cooperative", "farm_collection", "delivery", "issues"],
   warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection", "issues"],
   delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders", "issues"],
@@ -677,7 +677,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         // Notification links can open their exact authorized thread once.
         if (!hasAppliedRequestedConversation) {
           hasAppliedRequestedConversation = true;
-          const requestedId = new URLSearchParams(window.location.search).get("conversationId");
+          const rawRequestedId = new URLSearchParams(window.location.search).get("conversationId");
+          const requestedId = rawRequestedId?.startsWith("delivery-chat-")
+            ? rawRequestedId.replace("delivery-chat-", "order-chat-")
+            : rawRequestedId;
           setActiveId((prev) => (
             requestedId && list.some((item: Conversation) => item.id === requestedId)
               ? requestedId
@@ -1129,7 +1132,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   useEffect(() => {
     if (typeof window === "undefined" || filtered.length === 0) return;
     const params = new URLSearchParams(window.location.search);
-    const requestedId = params.get("conversationId") || params.get("conversation_id");
+    const rawRequestedId = params.get("conversationId") || params.get("conversation_id");
+    const requestedId = rawRequestedId?.startsWith("delivery-chat-")
+      ? rawRequestedId.replace("delivery-chat-", "order-chat-")
+      : rawRequestedId;
     if (!requestedId || !filtered.some((item) => item.id === requestedId)) return;
     setActiveId(requestedId);
     setMobileView("chat");
@@ -1312,7 +1318,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
     ...(currentRole === "customer" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Customer Support",
-      orders: "My Orders", delivery: "Delivery Updates", issues: "Delivery Issues",
+      orders: "My Orders", issues: "Order & Delivery Issues",
     } : {}),
     ...(currentRole === "farmer" ? {
       all: "All Chats", official: "AgriConnect Official · Payments", support: "Farmer Support",
