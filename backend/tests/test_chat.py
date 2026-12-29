@@ -12,7 +12,11 @@ from app.api.v1 import chat as chat_mod
 from app.repositories.chat_repository import chat_repository, chat_message_repository
 from fastapi import WebSocketDisconnect
 
-from app.services.chat_event_service import _event_key, _notification_details
+from app.services.chat_event_service import (
+    _event_key,
+    _notification_details,
+    _is_delivery_notification,
+)
 
 OID = "507f1f77bcf86cd799439011"  # farmer
 OID2 = "507f1f77bcf86cd799439012"  # customer
@@ -502,6 +506,42 @@ def test_notification_details_excludes_private_wallet_balance():
     assert "Commission" not in details
     assert "Platform Fee" not in details
     assert "Balance Due" not in details
+
+
+def test_notification_details_include_safe_delivery_context_and_items():
+    details = _notification_details({
+        "orderDate": "2026-12-28",
+        "deliveryStatus": "out_for_delivery",
+        "deliveryType": "home_delivery",
+        "items": [
+            {"productName": "Tomato", "quantity": 4, "unit": "kg", "totalPrice": 120},
+            {"productName": "Brinjal", "quantity": 2, "unit": "kg", "totalPrice": 60},
+        ],
+        "orderTotal": 180,
+        "deliveryAddress": "private address",
+    })
+    assert details["Order Date"] == "2026-12-28"
+    assert details["Delivery Status"] == "out_for_delivery"
+    assert details["Delivery Type"] == "home_delivery"
+    assert "Tomato × 4 kg" in details["Items"]
+    assert "Brinjal × 2 kg" in details["Items"]
+    assert "Order Total" not in details
+    assert "Delivery Address" not in details
+
+
+def test_legacy_order_notification_with_delivery_status_uses_delivery_thread():
+    assert _is_delivery_notification(
+        "order",
+        "Your order is on the way",
+        "The delivery partner has started the route.",
+        {"orderStatus": "out_for_delivery"},
+    )
+    assert not _is_delivery_notification(
+        "order",
+        "Your order has been confirmed",
+        "The farmer has accepted the order.",
+        {"orderStatus": "confirmed"},
+    )
 
 
 
