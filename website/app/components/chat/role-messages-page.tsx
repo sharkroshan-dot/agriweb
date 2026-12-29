@@ -67,6 +67,7 @@ interface Conversation {
     status?: string;
     proposed_date?: string;
     proposed_time_slot?: string;
+    customer_requested_date?: string;
     resolution_note?: string;
     created_at?: string;
     updated_at?: string;
@@ -1936,12 +1937,20 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   <Badge variant="outline" className="text-[10px]">{String(issue.status || "open").replace(/_/g, " ")}</Badge>
                                 </div>
                                 <p className="mt-1 text-[11px] text-slate-600">{String(issue.category || "Issue").replace(/_/g, " ")}</p>
-                                {issue.proposed_date && (
+                                {(String(issue.status || "").toLowerCase() === "reported" && issue.customer_requested_date) ? (
+                                  <p className="mt-1 text-[11px] font-medium text-amber-800">
+                                    Customer requested another date: {issue.customer_requested_date}
+                                  </p>
+                                ) : issue.proposed_date ? (
                                   <p className="mt-1 text-[11px] font-medium text-emerald-800">
-                                    {String(issue.status || "").toLowerCase() === "awaiting_customer" ? "Proposed delivery date" : "Requested delivery date"}:
+                                    {String(issue.status || "").toLowerCase() === "awaiting_customer"
+                                      ? "Proposed delivery date"
+                                      : String(issue.status || "").toLowerCase() === "resolved"
+                                        ? "Confirmed delivery date"
+                                        : "Last proposed delivery date"}:
                                     {" "}{issue.proposed_date}{issue.proposed_time_slot ? " · " + issue.proposed_time_slot : ""}
                                   </p>
-                                )}
+                                ) : null}
                                 {canDecideIssue && String(issue.status || "").toLowerCase() === "awaiting_customer" && (
                                   <div className="mt-2 flex flex-wrap gap-1.5">
                                     <Button type="button" size="sm" className="h-7 px-2 text-[10px]"
