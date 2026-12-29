@@ -5,7 +5,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Literal
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -1277,6 +1277,7 @@ def _subject_for(conv: dict) -> str:
 # REST endpoints
 @router.get("/conversations")
 async def get_conversations(
+    background_tasks: BackgroundTasks,
     user_id: str = Query(None),
     current_user: dict = Depends(get_current_user),
 ):
@@ -1292,16 +1293,11 @@ async def get_conversations(
     except Exception:
         logger.exception("Could not initialize role-specific Official/Support conversations")
 
-    # Existing notifications were saved before the live Messages mirror existed.
-    # Sync this account's original notification history before returning the
-    # inbox so older alerts appear in their contextual conversations too.
-    try:
-        from app.services.chat_event_service import sync_user_notification_history
-        await sync_user_notification_history(user_id)
-    except Exception:
-        # Never make Messages unavailable if notification backfill is temporarily
-        # unavailable. The sync is idempotent and will retry on the next inbox load.
-        logger.exception("Could not sync historical notifications for %s", user_id)
+    # Historical notification backfill can scan and mirror hundreds of rows.
+    # It is idempotent and protected by a per-user lease, so run it after the
+    # inbox response instead of making every notification click wait for it.
+    from app.services.chat_event_service import sync_user_notification_history
+    background_tasks.add_task(sync_user_notification_history, user_id)
 
     convs = await chat_repository.get_conversations(user_id)
     prefs_before_migration = {
