@@ -86,6 +86,78 @@ interface QuickAction {
   share_kind?: string;
 }
 
+type ActionResponse = "accepted" | "rejected" | "confirmed" | "problem_reported";
+
+function responseOptionsForAction(action?: string): Array<{ response: ActionResponse; label: string }> {
+  switch (String(action || "")) {
+    case "confirm_pickup":
+      return [
+        { response: "confirmed", label: "Confirm pickup" },
+        { response: "rejected", label: "Reject pickup" },
+        { response: "problem_reported", label: "Report problem" },
+      ];
+    case "approve_schedule":
+      return [
+        { response: "accepted", label: "Approve schedule" },
+        { response: "rejected", label: "Reject schedule" },
+        { response: "problem_reported", label: "Report problem" },
+      ];
+    case "confirm_received":
+      return [
+        { response: "confirmed", label: "Confirm received" },
+        { response: "problem_reported", label: "Report discrepancy" },
+      ];
+    case "accept_transfer":
+      return [
+        { response: "accepted", label: "Accept transfer" },
+        { response: "rejected", label: "Reject transfer" },
+        { response: "problem_reported", label: "Report problem" },
+      ];
+    case "reject_transfer":
+      return [
+        { response: "accepted", label: "Acknowledge transfer" },
+        { response: "rejected", label: "Confirm rejection" },
+        { response: "problem_reported", label: "Report problem" },
+      ];
+    case "confirm_quantity":
+      return [
+        { response: "confirmed", label: "Confirm quantity" },
+        { response: "problem_reported", label: "Report discrepancy" },
+      ];
+    case "accept_offer":
+      return [
+        { response: "accepted", label: "Accept offer" },
+        { response: "rejected", label: "Reject offer" },
+        { response: "problem_reported", label: "Ask for changes" },
+      ];
+    case "accept_order":
+      return [
+        { response: "accepted", label: "Accept order" },
+        { response: "rejected", label: "Reject order" },
+        { response: "problem_reported", label: "Report problem" },
+      ];
+    case "reject_order":
+      return [
+        { response: "accepted", label: "Acknowledge" },
+        { response: "rejected", label: "Confirm rejection" },
+        { response: "problem_reported", label: "Request review" },
+      ];
+    case "offer_submitted":
+      return [
+        { response: "accepted", label: "Accept offer" },
+        { response: "rejected", label: "Reject offer" },
+        { response: "problem_reported", label: "Request clarification" },
+      ];
+    default:
+      return [
+        { response: "accepted", label: "Accept" },
+        { response: "rejected", label: "Reject" },
+        { response: "confirmed", label: "Confirm" },
+        { response: "problem_reported", label: "Report problem" },
+      ];
+  }
+}
+
 interface ChatLocation {
   kind?: string;
   label?: string;
@@ -1606,12 +1678,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   </div>
                                   {m.action_status === "pending" && m.sender_id !== userId && (
                                     <div className="mt-2 flex flex-wrap gap-1.5">
-                                      {([
-                                        ["accepted", "Accept"],
-                                        ["rejected", "Reject"],
-                                        ["confirmed", "Confirm"],
-                                        ["problem_reported", "Report problem"],
-                                      ] as const).map(([response, label]) => (
+                                      {responseOptionsForAction(m.action).map(({ response, label }) => (
                                         <Button key={response} size="sm" variant="outline"
                                           className="h-7 border-blue-200 bg-white px-2 text-[11px]"
                                           disabled={Boolean(quickActionBusy)}
