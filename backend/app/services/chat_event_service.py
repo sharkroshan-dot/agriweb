@@ -273,20 +273,26 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
         "last_message": last_message,
         "last_read_by": last_read_by,
         "legacy_conversation_ids": sorted(legacy_ids),
-        "status": (existing or {}).get("status") or (legacy_delivery or {}).get("status") or "active",
+        "status": (
+            "archived"
+            if (existing or {}).get("status") == "archived" or (legacy_delivery or {}).get("status") == "archived"
+            else (existing or {}).get("status") or (legacy_delivery or {}).get("status") or "active"
+        ),
         "archived_at": (existing or {}).get("archived_at") or (legacy_delivery or {}).get("archived_at"),
         "archive_at": (existing or {}).get("archive_at") or (legacy_delivery or {}).get("archive_at"),
         "archive_reason": (existing or {}).get("archive_reason") or (legacy_delivery or {}).get("archive_reason"),
         "completed_at": (existing or {}).get("completed_at") or (legacy_delivery or {}).get("completed_at"),
         "retention_days": (existing or {}).get("retention_days") or (legacy_delivery or {}).get("retention_days"),
-        "read_only": (existing or {}).get("read_only") or (legacy_delivery or {}).get("read_only", False),
+        "read_only": bool((existing or {}).get("read_only") or (legacy_delivery or {}).get("read_only")),
         "created_at": created_at,
         "updated_at": now,
     }
     fields_to_compare = (
         "conversation_type", "participants", "subject", "order_id",
         "order_number", "last_message", "last_read_by",
-        "legacy_conversation_ids", "status", "created_at",
+        "legacy_conversation_ids", "status", "archived_at", "archive_at",
+        "archive_reason", "completed_at", "retention_days", "read_only",
+        "created_at",
     )
     has_canonical_changes = not existing or any(
         existing.get(field) != canonical_conversation.get(field)
