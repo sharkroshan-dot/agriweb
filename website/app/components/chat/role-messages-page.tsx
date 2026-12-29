@@ -210,6 +210,7 @@ const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   delivery: ["official", "support", "orders", "operations"],
   business: ["official", "support", "requests", "orders"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "operations", "issues"],
+  support: ["official", "support", "issues"],
 };
 
 function normalizeRole(role?: string): string {
@@ -217,7 +218,7 @@ function normalizeRole(role?: string): string {
   if (["delivery_partner", "delivery_agent", "partner", "driver"].includes(value)) return "delivery";
   if (["hub", "hub_manager", "localhub", "local_hub_manager"].includes(value)) return "local_hub";
   if (["warehouse_manager", "main_warehouse", "warehouse_admin"].includes(value)) return "warehouse";
-  if (["super_admin", "operations", "support", "agent", "finance", "finance_admin"].includes(value)) return "admin";
+  if (["super_admin", "operations", "agent", "finance", "finance_admin"].includes(value)) return "admin";
   if (["buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
   return value;
 }
@@ -230,7 +231,8 @@ const ROLE_COUNTERPARTS: Record<string, string[]> = {
   local_hub: ["official", "support", "admin", "warehouse", "customer", "delivery", "farmer"],
   delivery: ["official", "support", "admin", "warehouse", "local_hub", "customer", "farmer"],
   business: ["official", "support", "admin", "farmer"],
-  admin: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
+  admin: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business", "operations", "finance"],
+  support: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
 };
 
 function isConversationForRole(conv: Conversation, role: string, userId: string): boolean {
