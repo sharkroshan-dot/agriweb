@@ -119,6 +119,8 @@ function roleDisplayName(role?: string): string {
     business_buyer: "Business Buyer", cooperative: "Cooperative",
     support: "Support", admin: "Admin", super_admin: "Super Admin",
     operations: "Operations",
+    finance: "Finance",
+    official: "Official",
   };
   return labels[value] || (value ? value.replace(/_/g, " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase()) : "AgriConnect participant");
 }
@@ -198,14 +200,14 @@ function normalizeRole(role?: string): string {
   if (["delivery_partner", "delivery_agent", "partner", "driver"].includes(value)) return "delivery";
   if (["hub", "hub_manager", "localhub", "local_hub_manager"].includes(value)) return "local_hub";
   if (["warehouse_manager", "main_warehouse", "warehouse_admin"].includes(value)) return "warehouse";
-  if (["super_admin", "operations", "support", "agent"].includes(value)) return "admin";
+  if (["super_admin", "operations", "support", "agent", "finance", "finance_admin"].includes(value)) return "admin";
   if (["buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
   return value;
 }
 
 const ROLE_COUNTERPARTS: Record<string, string[]> = {
   customer: ["official", "support", "admin", "farmer", "delivery", "warehouse", "local_hub"],
-  farmer: ["official", "support", "admin", "cooperative", "customer", "business", "warehouse", "local_hub", "delivery"],
+  farmer: ["official", "support", "admin", "operations", "cooperative", "customer", "business", "warehouse", "local_hub", "delivery", "farmer"],
   cooperative: ["official", "support", "admin", "farmer", "warehouse", "local_hub"],
   warehouse: ["official", "support", "admin", "farmer", "customer", "local_hub", "delivery"],
   local_hub: ["official", "support", "admin", "warehouse", "customer", "delivery", "farmer"],
@@ -1116,7 +1118,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                     )}
                                   </div>
                                   <p className="text-sm font-semibold">{m.notification.title || "AgriConnect Update"}</p>
-                                  {m.notification.actionUrl && (
+                                  {m.notification.actionUrl && m.notification.actionUrl.startsWith("/") && !m.notification.actionUrl.startsWith("//") && (
                                     <a href={m.notification.actionUrl} className="mt-2 inline-flex text-xs font-semibold text-emerald-800 underline">
                                       {m.notification.actionLabel || "View Details"}
                                     </a>
@@ -1154,7 +1156,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   <span>{m.location.label || "Shared Location"} — tap to open map</span>
                                 </a>
                               )}
-                              <p className="whitespace-pre-line">{m.content}</p>
+                              {m.message_type !== "notification_event" && <p className="whitespace-pre-line">{m.content}</p>}
                               {m.created_at && (
                                 <p
                                   className={cn(
