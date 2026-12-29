@@ -108,6 +108,11 @@ interface ChatMsg {
     actionLabel?: string;
     resourceId?: string;
     details?: Record<string, any>;
+    sourceNotificationId?: string;
+    originalCreatedAt?: string;
+    wasReadInNotificationCentre?: boolean;
+    sourceStatus?: string;
+    sourceType?: string;
   };
 }
 
@@ -1150,6 +1155,21 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   </div>
                                   <p className="text-sm font-semibold">{m.notification.title || "AgriConnect Update"}</p>
                                   <p className="mt-1 whitespace-pre-line text-sm leading-5 text-slate-700">{m.content}</p>
+                                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-emerald-100 pt-2 text-[10px] text-slate-500">
+                                    {m.notification.originalCreatedAt && (
+                                      <span>{formatTime(m.notification.originalCreatedAt)}</span>
+                                    )}
+                                    {m.notification.wasReadInNotificationCentre !== undefined && (
+                                      <span>
+                                        {m.notification.wasReadInNotificationCentre
+                                          ? "Already read in Notifications"
+                                          : "Unread in Notifications"}
+                                      </span>
+                                    )}
+                                    {m.notification.sourceStatus && (
+                                      <span>Status: {m.notification.sourceStatus}</span>
+                                    )}
+                                  </div>
                                   {m.notification.details && Object.keys(m.notification.details).length > 0 && (
                                     <dl className="mt-2 grid gap-1.5 border-t border-emerald-100 pt-2">
                                       {Object.entries(m.notification.details).map(([label, value]) => (
