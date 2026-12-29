@@ -165,6 +165,12 @@ QUICK_ACTIONS = {
 
 
 def _conv_type(conv_id: str) -> str:
+    if conv_id.startswith("pickup-route-chat-"):
+        return "pickup_route"
+    if conv_id.startswith("transfer-chat-"):
+        return "transfer"
+    if conv_id.startswith("facility-chat-"):
+        return "facility"
     if conv_id.startswith("official-"):
         return "official"
     if conv_id.startswith("product-chat-"):
@@ -440,6 +446,10 @@ async def _derive_participant(conv: dict, user_id: Optional[str] = None) -> dict
     if conv_id.startswith("product-chat-"):
         return {"id": "agriconnect-operations", "name": "AgriConnect Operations", "role": "operations"}
 
+    if conv_id.startswith(("pickup-route-chat-", "transfer-chat-", "facility-chat-")):
+        other = next((p for p in participants if str(p.get("id") or "") != str(user_id or "")), None)
+        return other or {"id": "", "name": "", "role": ""}
+
     if conv_id.startswith("official-"):
         owner_id = conv_id[len("official-"):]
         if user_id and str(user_id) != owner_id:
@@ -598,6 +608,33 @@ async def _allowed_user_ids(conversation_id: str) -> set:
             allowed.add(owner)
         allowed.add("agriconnect-official")
 
+    elif conversation_id.startswith("pickup-route-chat-"):
+        try:
+            from app.services.chat_event_service import _ensure_pickup_route_conversation
+            await _ensure_pickup_route_conversation(conversation_id[len("pickup-route-chat-"):])
+            conv = await chat_repository.get_conversation(conversation_id)
+            allowed.update(str(p.get("id")) for p in (conv or {}).get("participants", []) if p.get("id"))
+        except Exception:
+            logger.exception("Could not resolve pickup-route participants for %s", conversation_id)
+
+    elif conversation_id.startswith("transfer-chat-"):
+        try:
+            from app.services.chat_event_service import _ensure_transfer_conversation
+            await _ensure_transfer_conversation(conversation_id[len("transfer-chat-"):])
+            conv = await chat_repository.get_conversation(conversation_id)
+            allowed.update(str(p.get("id")) for p in (conv or {}).get("participants", []) if p.get("id"))
+        except Exception:
+            logger.exception("Could not resolve transfer participants for %s", conversation_id)
+
+    elif conversation_id.startswith("facility-chat-"):
+        try:
+            from app.services.chat_event_service import _ensure_facility_conversation
+            await _ensure_facility_conversation(conversation_id[len("facility-chat-"):])
+            conv = await chat_repository.get_conversation(conversation_id)
+            allowed.update(str(p.get("id")) for p in (conv or {}).get("participants", []) if p.get("id"))
+        except Exception:
+            logger.exception("Could not resolve facility participants for %s", conversation_id)
+
     return allowed
 
 
@@ -611,6 +648,7 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
     linked_prefixes = (
         "delivery-chat-", "order-chat-", "rfq-chat-",
         "cooperative-chat-", "support-", "product-chat-", "official-",
+        "pickup-route-chat-", "transfer-chat-", "facility-chat-",
     )
     if conversation_id.startswith(linked_prefixes):
         allowed = await _allowed_user_ids(conversation_id)
@@ -856,6 +894,7 @@ async def get_conversations(
         if not conversation_id.startswith((
             "official-", "support-", "order-chat-", "delivery-chat-",
             "product-chat-", "cooperative-chat-", "rfq-chat-",
+            "pickup-route-chat-", "transfer-chat-", "facility-chat-",
         )):
             continue
         # Repository list membership alone is not authorization: re-check the
