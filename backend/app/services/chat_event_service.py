@@ -661,12 +661,16 @@ async def publish_notification_event(
         elif data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"):
             transfer_id = _id(data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
-        elif data.get("facilityId") or data.get("warehouseId") or data.get("hubId"):
-            facility_id = _id(data.get("facilityId") or data.get("warehouseId") or data.get("hubId"))
-            conversation_id = await _ensure_facility_conversation(facility_id)
         elif data.get("orderId") or data.get("order_id"):
+            # Order-scoped events take precedence over a warehouseId in the
+            # same payload: packing, receipt and dispatch updates belong to
+            # that order, not a generic facility conversation.
             order_id = _id(data.get("orderId") or data.get("order_id"))
-            is_delivery = kind == "delivery" or str(data.get("type") or "").lower() == "delivery"
+            is_delivery = (
+                kind == "delivery"
+                or "delivery" in event_kind
+                or "dispatch" in event_kind
+            )
             conversation_id = await _ensure_order_conversation(order_id, delivery=is_delivery)
         elif data.get("productId") or data.get("product_id"):
             conversation_id = await _ensure_product_conversation(_id(data.get("productId") or data.get("product_id")))
@@ -678,6 +682,9 @@ async def publish_notification_event(
             candidate = f"cooperative-chat-{_id(data.get('cooperativeId') or data.get('cooperative_id'))}"
             if await chat_repository.get_conversation(candidate):
                 conversation_id = candidate
+        elif data.get("facilityId") or data.get("warehouseId") or data.get("hubId"):
+            facility_id = _id(data.get("facilityId") or data.get("warehouseId") or data.get("hubId"))
+            conversation_id = await _ensure_facility_conversation(facility_id)
         elif data.get("issueId") or data.get("issue_id"):
             conversation_id = await ensure_support_conversation(user_id)
         else:
@@ -705,7 +712,17 @@ async def publish_notification_event(
             action_url = action_url.get("url") or action_url.get("path")
         if not isinstance(action_url, str):
             action_url = None
-        category = "delivery" if kind == "delivery" else "payment" if kind == "payment" else "order" if kind in {"order", "warehouse", "farmer"} else "official"
+        category = (
+            "payment" if payment_event
+            else "delivery" if conversation_id.startswith("delivery-chat-") or event_kind == "delivery"
+            else "order" if conversation_id.startswith("order-chat-")
+            else "transfer" if conversation_id.startswith("transfer-chat-")
+            else "operations" if conversation_id.startswith(("pickup-route-chat-", "facility-chat-"))
+            else "product" if conversation_id.startswith("product-chat-")
+            else "cooperative" if conversation_id.startswith("cooperative-chat-")
+            else "support" if conversation_id.startswith("support-")
+            else "official"
+        )
         saved = await chat_message_repository.add_message({
             "conversation_id": conversation_id,
             "sender_id": "agriconnect-system",
@@ -719,7 +736,11 @@ async def publish_notification_event(
                 "priority": priority,
                 "actionUrl": action_url,
                 "actionLabel": data.get("actionLabel") or "View Details",
-                "resourceId": data.get("orderId") or data.get("productId") or data.get("tripId"),
+                "resourceId": (
+                    data.get("orderId") or data.get("productId") or data.get("tripId")
+                    or data.get("routeId") or data.get("transferId") or data.get("warehouseId")
+                    or data.get("hubId") or data.get("settlementId") or data.get("withdrawalId")
+                ),
             },
             "event_key": event_key,
             "created_at": now,
