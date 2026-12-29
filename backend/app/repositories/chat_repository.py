@@ -514,8 +514,16 @@ class ChatRepository(BaseRepository):
         last_message: Dict[str, Any],
     ) -> None:
         try:
+            created_at = last_message.get("created_at")
             await self.collection.update_one(
-                {"id": conversation_id},
+                {
+                    "id": conversation_id,
+                    "$or": [
+                        {"last_message.created_at": {"$exists": False}},
+                        {"last_message.created_at": None},
+                        {"last_message.created_at": {"$lte": created_at}},
+                    ],
+                },
                 {
                     "$set": {
                         "last_message": last_message,
@@ -555,6 +563,31 @@ class ChatMessageRepository(BaseRepository):
         except Exception as e:
             logger.error(f"Error mirroring message id for {inserted_id}: {e}")
         return {**msg, "id": inserted_id}
+
+    async def upsert_notification_event(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Idempotently store one notification using its deterministic event key."""
+        event_key = str(msg.get("event_key") or "").strip()
+        if not event_key:
+            return None
+        doc = dict(msg)
+        doc.pop("_id", None)
+        doc.setdefault("created_at", datetime.utcnow())
+        doc["id"] = event_key
+        try:
+            # A deterministic _id makes this safe against duplicate inserts when
+            # a live notification and a history backfill arrive concurrently.
+            await self.collection.update_one(
+                {"_id": event_key},
+                {"$setOnInsert": doc},
+                upsert=True,
+            )
+            saved = await self.find_one({"_id": event_key})
+            if saved:
+                saved.setdefault("id", event_key)
+            return saved
+        except Exception as e:
+            logger.error("Error upserting notification event %s: %s", event_key, e, exc_info=True)
+            return None
 
     async def get_messages(
         self,
