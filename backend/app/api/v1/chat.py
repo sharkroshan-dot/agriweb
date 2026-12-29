@@ -221,6 +221,79 @@ QUICK_ACTIONS = {
 }
 
 
+CUSTOMER_DELIVERY_QUICK_ACTIONS = [
+    {"key": "request_eta", "label": "Ask for ETA", "message": "Could you please share the estimated delivery time for my order?"},
+    {"key": "available_to_receive", "label": "Available to Receive", "message": "I am available to receive this order. Please let me know when you are nearby."},
+    {"key": "request_delivery_time", "label": "Request Another Time", "message": "I would like to discuss a different delivery time. Please coordinate with me before changing the order schedule."},
+    {"key": "report_problem", "label": "Report Problem", "message": "I need to report a problem with this delivery. Please review the linked delivery workflow."},
+]
+
+FARMER_DELIVERY_QUICK_ACTIONS = [
+    {"key": "ready_for_dispatch", "label": "Ready for Dispatch", "message": "The order is ready for dispatch. Please coordinate the handover through the warehouse workflow."},
+    {"key": "confirm_handover_details", "label": "Confirm Handover Details", "message": "I have confirmed the delivery handover details. Please record any required status change in the order workflow."},
+    {"key": "report_problem", "label": "Report Problem", "message": "I need to report a problem affecting this order's dispatch or delivery."},
+]
+
+WAREHOUSE_DELIVERY_QUICK_ACTIONS = [
+    {"key": "dispatch_details_shared", "label": "Dispatch Details Shared", "message": "The dispatch details and delivery instructions have been shared. Please follow the assigned delivery workflow."},
+    {"key": "partner_handover_ready", "label": "Partner Handover Ready", "message": "The order is ready for the assigned delivery partner handover. Please confirm receipt in the dispatch workflow."},
+    {"key": "report_problem", "label": "Report Problem", "message": "I need to report a dispatch or delivery problem. Please review the linked warehouse workflow."},
+]
+
+DELIVERY_PARTNER_QUICK_ACTIONS = [
+    action for action in QUICK_ACTIONS["delivery"]
+    if action["key"] in {
+        "arriving", "running_late", "cant_deliver", "on_the_way",
+        "share_delivery_location", "report_problem",
+    }
+]
+
+DELIVERY_QUICK_ACTIONS_BY_ROLE = {
+    "customer": CUSTOMER_DELIVERY_QUICK_ACTIONS,
+    "farmer": FARMER_DELIVERY_QUICK_ACTIONS,
+    "warehouse": WAREHOUSE_DELIVERY_QUICK_ACTIONS,
+    "delivery": DELIVERY_PARTNER_QUICK_ACTIONS,
+}
+
+
+def _normalize_chat_role(role: Any) -> str:
+    value = str(role or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "buyer_customer": "customer",
+        "producer": "farmer",
+        "cooperative": "farmer",
+        "delivery_partner": "delivery",
+        "delivery_agent": "delivery",
+        "delivery_manager": "delivery",
+        "partner": "delivery",
+        "driver": "delivery",
+        "pickup_team": "delivery",
+        "pickup": "delivery",
+        "warehouse_manager": "warehouse",
+        "warehouse_admin": "warehouse",
+        "warehouse_staff": "warehouse",
+        "main_warehouse": "warehouse",
+        "local_hub": "warehouse",
+        "localhub": "warehouse",
+        "hub": "warehouse",
+        "hub_manager": "warehouse",
+        "local_hub_manager": "warehouse",
+        "super_admin": "admin",
+        "operations": "admin",
+        "finance": "admin",
+        "finance_admin": "admin",
+        "security": "admin",
+    }
+    return aliases.get(value, value)
+
+
+def _quick_actions_for_role(conversation_type: str, role: Any) -> list:
+    normalized_type = str(conversation_type or "").strip().lower()
+    if normalized_type in {"delivery", "trip"}:
+        return DELIVERY_QUICK_ACTIONS_BY_ROLE.get(_normalize_chat_role(role), [])
+    return QUICK_ACTIONS.get(normalized_type, [])
+
+
 def _conv_type(conv_id: str) -> str:
     if conv_id.startswith("incoming-stock-chat-"):
         return "incoming_stock"
@@ -533,7 +606,7 @@ def _conversation_doc(conv_id: str, sender_id: str, sender_name: str, sender_rol
         "id": conv_id,
         "conversation_type": conv_type,
         "participants": [{"id": sender_id, "name": sender_name, "role": sender_role}],
-        "subject": "Delivery conversation" if conv_id.startswith("delivery-chat-") else "Chat",
+        "subject": "Delivery Updates" if conv_id.startswith("delivery-chat-") else "Chat",
         "quick_actions": QUICK_ACTIONS.get(conv_type, []),
         "last_message": None,
         "unread_count": 0,
@@ -1164,6 +1237,19 @@ async def get_conversations(
         # live order/RFQ/cooperative/official/support ACL before exposing metadata.
         if not await _can_access_conversation(conversation_id, user_id):
             continue
+        if (
+            conversation_id.startswith("delivery-chat-")
+            and str(c.get("subject") or "").strip().lower() in {"", "chat", "delivery conversation"}
+        ):
+            try:
+                from app.services.chat_event_service import _ensure_order_conversation
+                order_ref = conversation_id[len("delivery-chat-"):]
+                await _ensure_order_conversation(order_ref, delivery=True)
+                c = await chat_repository.get_conversation(conversation_id) or c
+            except Exception:
+                # The frontend still supplies a contextual fallback title if the
+                # linked order is temporarily unavailable.
+                logger.exception("Could not refresh legacy delivery conversation %s", conversation_id)
         c = await _sync_completed_conversation_archive(conversation_id, c) or c
         participant = await _derive_participant(c, user_id)
         # Unread state and pinned/priority indicators belong to the current
@@ -1654,16 +1740,12 @@ async def send_quick_action(
         await _ensure_participant(conv, sender_id, sender_name, sender_role)
 
     conv_type = str(conv.get("conversation_type") or _conv_type(conv_id))
-    if conv_id.startswith("order-chat-"):
+    if conv_id.startswith("delivery-chat-"):
+        conv_type = "delivery"
+    elif conv_id.startswith("order-chat-"):
         conv_type = "order"
-    registry = QUICK_ACTIONS.get(conv_type, [])
+    registry = _quick_actions_for_role(conv_type, sender_role)
     action_def = next((a for a in registry if a["key"] == body.action), None)
-    if action_def is None:
-        # Fall back to a generic registry so older clients still work.
-        action_def = next(
-            (a for a in QUICK_ACTIONS.get("delivery", []) if a["key"] == body.action),
-            None,
-        )
     if action_def is None:
         raise HTTPException(status_code=400, detail=f"Unknown quick action: {body.action}")
     await _assert_chat_open_for_sending(conv_id)
@@ -1770,10 +1852,13 @@ async def get_quick_actions(
         conv = await chat_repository.get_conversation(conversation_id)
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        conversation_type = "order" if conversation_id.startswith("order-chat-") else str(
-            conv.get("conversation_type") or _conv_type(conversation_id)
-        )
-    actions = QUICK_ACTIONS.get(conversation_type, [])
+        if conversation_id.startswith("delivery-chat-"):
+            conversation_type = "delivery"
+        elif conversation_id.startswith("order-chat-"):
+            conversation_type = "order"
+        else:
+            conversation_type = str(conv.get("conversation_type") or _conv_type(conversation_id))
+    actions = _quick_actions_for_role(conversation_type, current_user.get("role"))
     return {"status": "success", "data": actions}
 
 
