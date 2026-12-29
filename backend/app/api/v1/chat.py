@@ -1279,11 +1279,60 @@ def _subject_for(conv: dict) -> str:
 async def get_conversations(
     background_tasks: BackgroundTasks,
     user_id: str = Query(None),
+    order_reference: Optional[str] = Query(None, min_length=1, max_length=128),
     current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
     # Never trust a caller-supplied user_id; list only the authenticated user's threads.
     user_id = str(current_user["_id"])
+    # Notification links carry an order reference. Resolve that one order
+    # directly instead of building/enriching the user's entire inbox first.
+    # This keeps opening a notification independent from expensive historical
+    # inbox discovery and migration work.
+    if order_reference:
+        from app.repositories.order_repository import order_repository
+        from app.services.chat_event_service import _ensure_order_conversation
+        order = None
+        try:
+            if ObjectId.is_valid(order_reference):
+                order = await order_repository.get_by_id(order_reference)
+            if not order:
+                order = await order_repository.get_by_order_number(order_reference)
+        except Exception:
+            logger.exception("Could not resolve notification order reference %s", order_reference)
+        if not order or not order.get("_id"):
+            raise HTTPException(status_code=404, detail="The linked order was not found")
+        requested_conversation_id = f"order-chat-{str(order['_id'])}"
+        if not await _can_access_conversation(requested_conversation_id, user_id):
+            raise HTTPException(status_code=403, detail="You don't have access to this order conversation")
+        canonical_id = await _ensure_order_conversation(str(order["_id"]))
+        if not canonical_id or not await _can_access_conversation(canonical_id, user_id):
+            raise HTTPException(status_code=403, detail="You don't have access to this order conversation")
+        conversation = await chat_repository.get_conversation(canonical_id)
+        if not conversation:
+            raise HTTPException(status_code=404, detail="The order conversation is not available")
+        participant = await _derive_participant(conversation, user_id)
+        preferences = await chat_user_preferences_repository.get_for_user(user_id)
+        last_read_at = (conversation.get("last_read_by") or {}).get(user_id)
+        conversation["unread_count"] = await chat_message_repository.count_unread_for_user(
+            canonical_id, user_id, last_read_at
+        )
+        conversation["is_pinned"] = canonical_id in set(preferences.get("pinned_conversations") or [])
+        conversation["is_priority"] = canonical_id in set(preferences.get("priority_conversations") or [])
+        conversation["is_archived_by_me"] = canonical_id in set(preferences.get("archived_conversations") or [])
+        conversation["is_archived"] = conversation.get("status") == "archived" or conversation["is_archived_by_me"]
+        conversation["is_muted_by_me"] = canonical_id in set(preferences.get("muted_conversations") or [])
+        attention = await chat_message_repository.get_attention_counts([canonical_id], user_id)
+        counts = attention.get(canonical_id, {})
+        conversation["action_required_count"] = int(counts.get("action_required_count") or 0)
+        conversation["urgent_count"] = int(counts.get("urgent_count") or 0)
+        conversation["needs_attention"] = bool(
+            conversation["action_required_count"] or conversation["urgent_count"] or conversation["unread_count"]
+        )
+        conversation["participant"] = participant
+        conversation.setdefault("conversation_type", "order")
+        return {"status": "success", "data": [conversation]}
+
     # Every account gets a persistent Official and Support conversation,
     # even before their first notification or support request.
     try:
