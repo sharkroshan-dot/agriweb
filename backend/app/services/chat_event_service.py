@@ -984,29 +984,33 @@ async def publish_notification_event(
             try:
                 from app.schemas.notification import NotificationType, NotificationPriority
                 from app.services.notification_service import NotificationService
+                staff_by_id: Dict[str, dict] = {}
                 for staff_role in OFFICIAL_STAFF_ROLES:
                     staff_users = await user_repository.get_users_by_role(
                         staff_role, limit=500, is_active=True
                     )
                     for staff in staff_users or []:
                         staff_id = _id(staff.get("_id"))
-                        if not staff_id or staff_id == str(user_id):
-                            continue
-                        await NotificationService.create_in_app_notification(
-                            user_id=staff_id,
-                            type=NotificationType.CHAT,
-                            title=f"Official payment conversation: {title or 'Payment update'}",
-                            message=message or title,
-                            data={
-                                "conversationId": conversation_id,
-                                "senderId": str(user_id),
-                                "messageType": "notification_event",
-                                "targetType": "conversation",
-                                "targetId": conversation_id,
-                                "actionUrl": f"/messages?conversationId={conversation_id}",
-                            },
-                            priority=NotificationPriority.MEDIUM,
-                        )
+                        if staff_id and staff_id != str(user_id):
+                            staff_by_id[staff_id] = staff
+
+                for staff_id in staff_by_id:
+                    await NotificationService.create_in_app_notification(
+                        user_id=staff_id,
+                        type=NotificationType.CHAT,
+                        title=f"Official payment conversation: {title or 'Payment update'}",
+                        message=message or title,
+                        data={
+                            "conversationId": conversation_id,
+                            "senderId": str(user_id),
+                            "messageType": "notification_event",
+                            "targetType": "conversation",
+                            "targetId": conversation_id,
+                            "actionUrl": f"/messages?conversationId={conversation_id}",
+                        },
+                        priority=NotificationPriority.MEDIUM,
+                        mandatory=True,
+                    )
             except Exception:
                 logger.exception("Could not alert official staff about payment event for %s", conversation_id)
         return True
