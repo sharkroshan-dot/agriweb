@@ -278,9 +278,57 @@ class ChatRepository(BaseRepository):
                 except Exception:
                     logger.exception("Could not materialize pickup route chat %s", route_id)
 
-            # Main warehouse and local-hub managers get their own facility
-            # coordination channel. Local hubs also receive the parent
-            # warehouse coordination channel.
+            # Incoming Stock chats are discovered from the receiving record
+            # for warehouse managers, farmers, assigned collection teams and
+            # route partners. The chat builder rehydrates current participants.
+            incoming_repo = BaseRepository("incoming_stock")
+            incoming_filters = []
+            if user_refs:
+                incoming_filters.extend([
+                    {"warehouseId": {"$in": user_refs}},
+                    {"farmerId": {"$in": user_refs}},
+                ])
+            if facility_refs:
+                incoming_filters.append({"warehouseId": {"$in": list(dict.fromkeys(facility_refs))}})
+            if route_ids:
+                route_refs = []
+                for route_id in route_ids:
+                    route_refs.extend([route_id, ObjectId(route_id) if ObjectId.is_valid(route_id) else route_id])
+                incoming_filters.append({"pickupRouteId": {"$in": list(dict.fromkeys(route_refs))}})
+            if profile and profile.get("_id"):
+                collection_refs = [profile["_id"], str(profile["_id"])]
+                team_jobs = await warehouse_collection_repository.find_many({
+                    "collectionTeamId": {"$in": collection_refs},
+                    "deletedAt": None,
+                }, limit=500)
+                for job in team_jobs or []:
+                    incoming_id = job.get("incomingStockId")
+                    if incoming_id:
+                        incoming_filters.append({
+                            "_id": {"$in": [
+                                ObjectId(str(incoming_id)) if ObjectId.is_valid(str(incoming_id)) else str(incoming_id),
+                                str(incoming_id),
+                            ]}
+                        })
+            if incoming_filters:
+                from app.services.chat_event_service import _ensure_incoming_stock_conversation
+                incoming_rows = await incoming_repo.find_many({
+                    "$or": incoming_filters,
+                    "deletedAt": None,
+                }, limit=500)
+                for incoming in incoming_rows or []:
+                    incoming_id = str(incoming.get("_id") or incoming.get("id") or "")
+                    if not incoming_id:
+                        continue
+                    try:
+                        conversation_id = await _ensure_incoming_stock_conversation(incoming_id)
+                        if conversation_id:
+                            ids.append(conversation_id)
+                    except Exception:
+                        logger.exception("Could not materialize incoming stock chat %s", incoming_id)
+
+            # Main warehouse and local-hub managers get one canonical facility
+            # coordination channel with their parent/child facility counterparts.
             facilities = BaseRepository("warehouses")
             facility_query = {
                 "$or": [
