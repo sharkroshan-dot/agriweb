@@ -58,6 +58,7 @@ interface Conversation {
   updated_at?: string;
   status?: string;
   order_id?: string;
+  order_number?: string;
   product_id?: string;
   is_pinned?: boolean;
   is_priority?: boolean;
@@ -282,24 +283,34 @@ function conversationContextLabel(conv: Conversation): string {
 function conversationTitle(conv: Conversation, userId: string): string {
   const category = conversationCategory(conv);
   const subject = String(conv.subject || "").trim();
-  const orderRef = String(conv.order_id || "").trim();
-  if (category === "official") return subject || "AgriConnect Official";
-  if (category === "support") return subject || "AgriConnect Support";
+  const isGenericSubject = !subject || /^(chat|general|delivery conversation)$/i.test(subject);
+  const orderNumber = String(conv.order_number || "").trim();
+
+  if (category === "official") return isGenericSubject ? "AgriConnect Official" : subject;
+  if (category === "support") return isGenericSubject ? "AgriConnect Support" : subject;
   if (category === "orders") {
-    if (/^order\s*#?/i.test(subject)) return subject;
-    const ref = orderRef || (String(conv.id || "").match(/(?:order-chat-|order-)([a-z0-9-]+)/i)?.[1] || "");
-    return ref ? `Order #${ref}` : (subject || "Order conversation");
+    if (!isGenericSubject && /^order\s*#?/i.test(subject)) return subject;
+    if (orderNumber) return `Order #${orderNumber}`;
+    const ref = String(conv.order_id || "").trim()
+      || (String(conv.id || "").match(/(?:order-chat-|order-)([a-z0-9-]+)/i)?.[1] || "");
+    return ref ? `Order #${ref}` : (isGenericSubject ? "Order conversation" : subject);
   }
-  if (category === "operations") {
-    if (subject && subject !== "Delivery conversation") return subject;
-    const id = String(conv.id || "");
-    if (id.startsWith("pickup-route-chat-")) return "Farm Collection Trip";
-    if (id.startsWith("transfer-chat-")) return "Warehouse / Hub Transfer";
-    if (id.startsWith("facility-chat-")) return "Facility Coordination";
-    return "Delivery updates";
+  if (category === "delivery") {
+    // Old delivery-chat documents used the generic subject "Delivery conversation".
+    // Prefer the real order reference and never expose that implementation label.
+    if (orderNumber) return `Delivery Updates · Order #${orderNumber}`;
+    return isGenericSubject ? "Delivery Updates" : subject;
   }
-  if (category === "products") return subject || "Product discussion";
-  return subject || participantName(conv, userId);
+  if (category === "farm_collection") return isGenericSubject ? "Farm Collection Trip" : subject;
+  if (category === "incoming_stock") return isGenericSubject ? "Incoming Stock" : subject;
+  if (category === "transfers") return isGenericSubject ? "Warehouse / Hub Transfer" : subject;
+  if (category === "facility") return isGenericSubject ? "Facility Coordination" : subject;
+  if (category === "requests") return isGenericSubject ? "Business Request" : subject;
+  if (category === "issues") return isGenericSubject ? "Order / Delivery Issue" : subject;
+  if (category === "products") return isGenericSubject ? "Product discussion" : subject;
+  if (category === "cooperative") return isGenericSubject ? "Farmer Cooperative" : subject;
+  if (category === "operations") return isGenericSubject ? "Operations" : subject;
+  return isGenericSubject ? participantName(conv, userId) : subject;
 }
 
 type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "incoming_stock" | "transfers" | "facility" | "farm_collection" | "delivery" | "operations" | "issues" | "archived";
@@ -1909,8 +1920,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <section>
                   <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Conversation</h3>
                   <div className="rounded-xl bg-slate-50 p-3">
-                    <p className="text-sm font-medium text-slate-800">{active.subject || "AgriConnect conversation"}</p>
-                    <p className="mt-1 text-xs capitalize text-slate-500">{(active.conversation_type || "general").replaceAll("_", " ")}</p>
+                    <p className="text-sm font-medium text-slate-800">{conversationTitle(active, userId)}</p>
+                    <p className="mt-1 text-xs text-slate-500">{conversationContextLabel(active)}</p>
                     <p className="mt-2 text-xs text-slate-500">{messages.length} messages in this view</p>
                     {active.archive_at && active.status !== "archived" && (
                       <p className="mt-2 text-xs text-amber-800">
