@@ -1903,53 +1903,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     </Button>
                   </div>
                 </div>
-                {isOrderLinkedConversation && (
-                  <div className="shrink-0 border-b border-slate-200 bg-white px-2 py-1">
-                    <div className="flex min-h-[48px] min-w-0 flex-wrap items-center gap-2 rounded-lg border border-slate-100 bg-white px-2 py-1 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
-                      <div className="flex h-9 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-slate-100 bg-emerald-50 text-emerald-700">
-                        {orderItems[0]?.productImage || orderItems[0]?.image ? (
-                          <img
-                            src={String(orderItems[0]?.productImage || orderItems[0]?.image)}
-                            alt={String(orderItems[0]?.productName || orderItems[0]?.name || "Order item")}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <Package className="h-6 w-6" />
-                        )}
-                      </div>
-                      <div className="min-w-[145px] flex-1">
-                        <p className="text-[10px] font-semibold leading-3 text-slate-500">Order Summary</p>
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <p className="truncate text-[11px] font-bold leading-4 text-slate-900">Order #{orderDisplayNumber}</p>
-                          <Badge className="border-sky-200 bg-sky-50 px-1.5 py-0 text-[9px] leading-4 text-sky-800">
-                            {orderDetailsLoading && !activeOrderDetails ? "Loading order…" : orderDisplayStatus}
-                          </Badge>
-                        </div>
-                      </div>
-                      <div className="flex min-w-[64px] flex-col border-l border-slate-100 pl-2">
-                        <span className="text-[10px] text-slate-500">Items</span>
-                        <span className="text-sm font-bold text-slate-900">{activeOrderDetails ? orderItemCount : "—"}</span>
-                      </div>
-                      <div className="flex min-w-[72px] flex-col border-l border-slate-100 pl-2">
-                        <span className="text-[10px] text-slate-500">Total</span>
-                        <span className="text-sm font-bold text-slate-900">{activeOrderDetails ? formatPrice(orderTotal) : "—"}</span>
-                      </div>
-                      <div className="flex min-w-[96px] flex-col border-l border-slate-100 pl-2">
-                        <span className="text-[10px] text-slate-500">Delivery Date</span>
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800">
-                          <CalendarDays className="h-3.5 w-3.5 text-slate-500" />
-                          {orderDeliveryDate ? formatDate(orderDeliveryDate) : "Not scheduled"}
-                        </span>
-                        {orderDeliverySlot && <span className="pl-[18px] text-[10px] text-slate-500">{orderDeliverySlot}</span>}
-                      </div>
-                      {activeOrderUrl && (
-                        <a href={activeOrderUrl} className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-lg border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-50">
-                          View Details <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                )}
                 {safetyOpen && (
                   <div className="border-b bg-amber-50 px-4 py-3 text-xs text-amber-900">
                     <div className="flex items-start justify-between gap-3">
@@ -2595,6 +2548,35 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 </div>
 
 
+
+                {isOrderLinkedConversation && (
+                  <section>
+                    <h3 className="mb-2 flex items-center gap-2 text-xs font-bold text-slate-800">
+                      <Package className="h-4 w-4 text-emerald-700" /> This Conversation
+                    </h3>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-100 bg-white">
+                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                        <span className="flex min-w-0 items-center gap-2 text-slate-600"><Package className="h-3.5 w-3.5 shrink-0" />Order #{orderDisplayNumber}</span>
+                        {activeOrderUrl ? <a href={activeOrderUrl} aria-label="Open order details" className="text-emerald-700"><ExternalLink className="h-3.5 w-3.5" /></a> : <span className="text-slate-300">›</span>}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                        <span className="flex items-center gap-2 text-slate-600"><Truck className="h-3.5 w-3.5" />Status</span>
+                        <Badge className="border-sky-200 bg-sky-50 text-[10px] text-sky-800">{orderDisplayStatus}</Badge>
+                      </div>
+                      <div className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs">
+                        <span className="flex items-center gap-2 text-slate-600"><CalendarDays className="h-3.5 w-3.5" />Delivery</span>
+                        <span className="text-right font-semibold text-slate-800">
+                          {orderDeliveryDate ? formatDate(orderDeliveryDate) : "Not scheduled"}
+                          {orderDeliverySlot && <span className="block font-normal text-slate-500">{orderDeliverySlot}</span>}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                        <span className="flex items-center gap-2 text-slate-600"><Package className="h-3.5 w-3.5" />Items & total</span>
+                        <span className="font-semibold text-slate-800">{activeOrderDetails ? `${orderItemCount} items · ${formatPrice(orderTotal)}` : "Details unavailable"}</span>
+                      </div>
+                    </div>
+                  </section>
+                )}
 
                 <section>
                   <h3 className="mb-2 text-xs font-bold text-slate-800">
