@@ -190,15 +190,21 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
             logger.debug("Delivery partner participant lookup skipped", exc_info=True)
         await add_user(partner_user_id, partner_name, "delivery")
 
-    warehouse_id = order.get("warehouseId")
-    if warehouse_id:
-        try:
-            from app.services.warehouse_service import WarehouseService
-            warehouse = await WarehouseService.get_warehouse(_id(warehouse_id))
-            if warehouse and warehouse.get("managerId"):
-                await add_user(warehouse.get("managerId"), warehouse.get("name") or "Warehouse", "warehouse")
-        except Exception:
-            logger.debug("Warehouse conversation participant lookup skipped", exc_info=True)
+    # Add every currently assigned warehouse and hub manager to the same
+    # order conversation so issue updates and operational messages stay visible
+    # to the people responsible for source, destination and local-hub handling.
+    for field in (
+        "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
+        "destinationWarehouseId", "currentWarehouseId", "localHubId",
+        "assignedHubId", "sourceHubId", "destinationHubId",
+    ):
+        if order.get(field):
+            await _add_warehouse_manager(participants, order.get(field))
+    await add_user(
+        order.get("warehouseManagerId"),
+        order.get("warehouseName") or "Warehouse",
+        "warehouse",
+    )
 
     # Preserve participants from both former threads and merge current roles.
     merged_participants = []
