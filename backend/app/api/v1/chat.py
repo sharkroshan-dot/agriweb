@@ -1278,19 +1278,22 @@ async def get_conversations(
         logger.exception("Could not sync historical notifications for %s", user_id)
 
     convs = await chat_repository.get_conversations(user_id)
-    # Migrate the former delivery-chat thread for every order into its
-    # canonical order-chat thread before building the final inbox response.
-    # This keeps old messages and participants but exposes one row per order.
+    # Refresh every order conversation against its linked order. This folds in
+    # newly assigned delivery partners and migrates old delivery-chat messages
+    # into the one canonical order thread before the inbox is rendered.
     try:
         from app.services.chat_event_service import _ensure_order_conversation
-        for legacy in convs:
-            legacy_id = str(legacy.get("id") or "")
-            if legacy_id.startswith("delivery-chat-"):
-                order_ref = legacy_id[len("delivery-chat-"):]
+        for item in convs:
+            item_id = str(item.get("id") or "")
+            if item_id.startswith("delivery-chat-"):
+                order_ref = item_id[len("delivery-chat-"):]
                 await _ensure_order_conversation(order_ref, delivery=True)
+            elif item_id.startswith("order-chat-"):
+                order_ref = item_id[len("order-chat-"):]
+                await _ensure_order_conversation(order_ref, delivery=False)
         convs = await chat_repository.get_conversations(user_id)
     except Exception:
-        logger.exception("Could not consolidate legacy order delivery conversations for %s", user_id)
+        logger.exception("Could not reconcile order conversations for %s", user_id)
 
     attention_by_conversation = await chat_message_repository.get_attention_counts(
         [str(item.get("id") or "") for item in convs],
@@ -2175,38 +2178,14 @@ async def create_order_thread(
     requested = {str(body.customer_id), str(body.farmer_id)}
     if not requested.issubset(allowed):
         raise HTTPException(status_code=403, detail="Conversation participants do not match the order")
-    now = datetime.utcnow()
-    conv_id = f"order-chat-{body.order_id}"
-
-    existing = await chat_repository.get_conversation(conv_id)
-    if existing:
-        existing.setdefault("conversation_type", "customer")
-        existing.setdefault("order_id", body.order_id)
-        existing.setdefault("order_number", body.order_number)
-        existing.setdefault("subject", body.product_summary or f"Order {body.order_number or ''}".strip())
-        await chat_repository.upsert_conversation(existing)
-        existing["participant"] = await _derive_participant(existing, body.customer_id)
-        return {"status": "success", "data": existing}
-
-    participants = [
-        {"id": body.customer_id, "name": body.customer_name, "role": "customer"},
-        {"id": body.farmer_id, "name": body.farmer_name, "role": "farmer"},
-    ]
-    conv = {
-        "id": conv_id,
-        "conversation_type": "customer",
-        "participants": participants,
-        "subject": body.product_summary or f"Order {body.order_number or ''}".strip(),
-        "order_id": body.order_id,
-        "order_number": body.order_number,
-        "last_message": None,
-        "unread_count": 0,
-        "status": "active",
-        "created_at": now,
-        "updated_at": now,
-    }
-    await chat_repository.upsert_conversation(conv)
-    conv["participant"] = await _derive_participant(conv, body.customer_id)
+    from app.services.chat_event_service import _ensure_order_conversation
+    conv_id = await _ensure_order_conversation(body.order_id, delivery=False)
+    if not conv_id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    conv = await chat_repository.get_conversation(conv_id)
+    if not conv:
+        raise HTTPException(status_code=500, detail="Could not create the order conversation")
+    conv["participant"] = await _derive_participant(conv, str(current_user["_id"]))
     return {"status": "success", "data": conv}
 
 
