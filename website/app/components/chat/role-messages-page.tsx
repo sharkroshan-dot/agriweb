@@ -625,11 +625,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [orderIssueNotice, setOrderIssueNotice] = useState<string | null>(null);
   const [refundDialogOpen, setRefundDialogOpen] = useState(false);
   const [refundReason, setRefundReason] = useState("damaged_product");
-  const [refundResolution, setRefundResolution] = useState("full_refund");
   const [refundDescription, setRefundDescription] = useState("");
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundNotice, setRefundNotice] = useState<string | null>(null);
-  const [supportBusy, setSupportBusy] = useState(false);
   const [activeOrderDetails, setActiveOrderDetails] = useState<any>(null);
   const [orderDetailsLoading, setOrderDetailsLoading] = useState(false);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
@@ -1444,7 +1442,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         {
           refundType,
           reason: refundReason,
-          resolution: refundResolution,
+          resolution: "full_refund",
           description: refundDescription.trim(),
           affectedItems: [],
         }
@@ -1459,7 +1457,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       setRefundDialogOpen(false);
       setRefundDescription("");
       setRefundReason("damaged_product");
-      setRefundResolution("full_refund");
     } catch (error: any) {
       setRefundNotice(
         error?.response?.data?.detail ||
@@ -1468,33 +1465,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       );
     } finally {
       setRefundBusy(false);
-    }
-  };
-
-  const openOrderSupport = async () => {
-    if (!activeOrderId || supportBusy) return;
-    setSupportBusy(true);
-    setSafetyNotice("");
-    try {
-      const response: any = await api.post("/chat/threads/support", {
-        order_id: activeOrderId,
-        order_number: orderDisplayNumber,
-        issue_type: "order_support",
-      });
-      const supportConversation = response?.data?.data || response?.data || response;
-      const supportId = String(supportConversation?.id || `support-${userId}`);
-      const inbox: any = await api.get("/chat/conversations");
-      const refreshed = Array.isArray(inbox?.data) ? inbox.data : [];
-      if (refreshed.length) setConversations(refreshed);
-      openConversation(supportId);
-    } catch (error: any) {
-      setSafetyNotice(
-        error?.response?.data?.detail ||
-        error?.message ||
-        "AgriConnect Support is temporarily unavailable. Please try again."
-      );
-    } finally {
-      setSupportBusy(false);
     }
   };
 
@@ -2202,15 +2172,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                         </select>
                       </label>
                       <label className="mt-3 block text-xs font-semibold text-slate-700">
-                        Requested resolution
-                        <select value={refundResolution} onChange={(event) => setRefundResolution(event.target.value)}
-                          className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal">
-                          <option value="full_refund">Full refund</option>
-                          <option value="partial_refund">Partial refund</option>
-                          <option value="replacement">Replacement</option>
-                        </select>
-                      </label>
-                      <label className="mt-3 block text-xs font-semibold text-slate-700">
                         Describe the issue
                         <textarea value={refundDescription} onChange={(event) => setRefundDescription(event.target.value)}
                           rows={4} maxLength={2000}
@@ -2780,9 +2741,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       )}
                       <Button type="button" variant="outline"
                         className="h-[64px] flex-col gap-1 rounded-xl border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                        disabled={supportBusy}
-                        onClick={() => void openOrderSupport()}>
-                        {supportBusy ? <Loader2 className="h-5 w-5 animate-spin" /> : <MessageSquare className="h-5 w-5" />}
+                        disabled={Boolean(blocked) || orderIssueBusy}
+                        onClick={() => {
+                          setOrderIssueDialog("report");
+                          setOrderIssueType("other");
+                          setOrderIssueDescription("");
+                          setOrderIssueNotice(null);
+                        }}>
+                        <MessageSquare className="h-5 w-5" />
                         Contact Support
                       </Button>
                     </div>
