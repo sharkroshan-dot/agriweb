@@ -12,8 +12,6 @@ import {
   Search,
   ArrowLeft,
   ArrowDown,
-  Wifi,
-  WifiOff,
   Inbox,
   Truck,
   Paperclip,
@@ -600,7 +598,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [msgsLoading, setMsgsLoading] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [, setConnected] = useState(false);
   const [sending, setSending] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [categoryFilter, setCategoryFilter] = useState<ConversationCategory>("all");
@@ -1156,6 +1154,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
 
   useEffect(() => {
     if (categoryFilter === "archived" && inboxFilter !== "all") setInboxFilter("all");
+    if (inboxFilter === "unread" && activeId && conversations.some((item) => item.id === activeId)) {
+      return;
+    }
     if (filtered.length === 0) {
       if (activeId) setActiveId(null);
       return;
@@ -1163,7 +1164,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     if (!activeId || !filtered.some((item) => item.id === activeId)) {
       setActiveId(filtered[0].id);
     }
-  }, [filtered, activeId]);
+  }, [filtered, activeId, inboxFilter, conversations]);
 
   // Open the exact contextual thread when a notification or issue action links to it.
   useEffect(() => {
@@ -1178,7 +1179,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     setMobileView("chat");
   }, [filtered]);
 
-  const active = filtered.find((c) => c.id === activeId);
+  const active = conversations.find((c) => c.id === activeId);
   const isOrderLinkedConversation = Boolean(
     active?.id.startsWith("order-chat-") || active?.id.startsWith("delivery-chat-")
   );
@@ -1696,7 +1697,22 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
             return Boolean(item.pinned_message_count);
           }).length;
           return (
-            <button key={key} type="button" onClick={() => { setInboxFilter(key); if (categoryFilter === "archived") setCategoryFilter("all"); }}
+            <button key={key} type="button" onClick={() => {
+              const nextCategory = categoryFilter === "archived" ? "all" : categoryFilter;
+              setInboxFilter(key);
+              if (categoryFilter === "archived") setCategoryFilter("all");
+              if (key === "unread") {
+                const firstUnread = conversations.find((item) => {
+                  if (!isConversationForRole(item, currentRole, userId)) return false;
+                  const archived = Boolean(item.status === "archived" || item.is_archived || item.is_archived_by_me);
+                  return !archived
+                    && (nextCategory === "all" || conversationCategory(item) === nextCategory)
+                    && Boolean(item.unread_count);
+                });
+                setActiveId(firstUnread?.id || null);
+                if (firstUnread) setMobileView("chat");
+              }
+            }}
               aria-pressed={inboxFilter === key}
               className={cn("rounded-full px-2.5 py-1 text-[11px] font-medium", inboxFilter === key ? "bg-emerald-700 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200")}>
               {label}<span className="ml-1 opacity-75">{count}</span>
@@ -1757,9 +1773,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <div className="flex flex-col items-center justify-center gap-2 p-8 text-center">
                   <Inbox className="h-8 w-8 text-slate-300" />
                   <p className="text-sm text-gray-500">
-                    {search ? "No conversations match your search." : "No conversations yet for your account."}
+                    {search
+                      ? "No conversations match your search."
+                      : inboxFilter === "unread"
+                        ? "You’re all caught up. There are no unread conversations."
+                        : "No conversations yet for your account."}
                   </p>
-                  {!search && (
+                  {!search && inboxFilter !== "unread" && (
                     <p className="text-xs text-gray-400">
                       Only conversations linked to your AgriConnect role, assigned work, orders, products, trips or support cases appear here. General person-to-person chats are not available.
                     </p>
@@ -1836,7 +1856,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between border-b bg-white px-4 py-3">
+                <div className="flex min-h-[54px] shrink-0 items-center justify-between border-b bg-white px-3 py-1.5">
                   <div className="flex min-w-0 items-center gap-3">
                     <Button
                       variant="ghost"
@@ -1847,29 +1867,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     >
                       <ArrowLeft className="h-5 w-5" />
                     </Button>
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-700">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-700">
                       {initials(activeName)}
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-800">{conversationTitle(active, userId)}</p>
-                      <p className="truncate text-[11px] text-slate-500">{activeName} · {roleDisplayName(activeRole)}</p>
-                      {activeOrderUrl && (
-                        <a href={activeOrderUrl}
-                          className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-900">
-                          <ExternalLink className="h-3 w-3" /> View Order
-                        </a>
-                      )}
-                      <p className="flex items-center gap-1 text-xs text-gray-400">
-                        {connected ? (
-                          <Wifi className="h-3 w-3 text-emerald-500" />
-                        ) : (
-                          <WifiOff className="h-3 w-3 text-amber-500" />
-                        )}
-                        {typing && activePresenceAvailable
-                          ? "typing…"
-                          : !activePresenceAvailable
-                            ? activeRole === "official" ? "Official account" : "AgriConnect support"
-                            : presence.online ? "online" : presence.last_seen ? `last seen ${timeAgo(presence.last_seen)} ago` : "Offline"}
+                      <p className="truncate text-[13px] font-semibold leading-5 text-slate-800">{conversationTitle(active, userId)}</p>
+                      <p className="truncate text-[10px] leading-4 text-slate-500">
+                        {activeName} · {roleDisplayName(activeRole)}
+                        {typing && activePresenceAvailable ? <span className="ml-2 font-medium text-emerald-700">typing…</span> : null}
                       </p>
                     </div>
                   </div>
@@ -1899,9 +1904,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   </div>
                 </div>
                 {isOrderLinkedConversation && (
-                  <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-slate-100 bg-white px-3 py-2 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
-                      <div className="flex h-12 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-emerald-50 text-emerald-700">
+                  <div className="shrink-0 border-b border-slate-200 bg-white px-2 py-1">
+                    <div className="flex min-h-[48px] min-w-0 flex-wrap items-center gap-2 rounded-lg border border-slate-100 bg-white px-2 py-1 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
+                      <div className="flex h-9 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-slate-100 bg-emerald-50 text-emerald-700">
                         {orderItems[0]?.productImage || orderItems[0]?.image ? (
                           <img
                             src={String(orderItems[0]?.productImage || orderItems[0]?.image)}
@@ -1913,21 +1918,23 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                         )}
                       </div>
                       <div className="min-w-[145px] flex-1">
-                        <p className="text-[11px] font-semibold text-slate-500">Order Summary</p>
-                        <p className="truncate text-xs font-bold text-slate-900">Order #{orderDisplayNumber}</p>
-                        <Badge className="mt-1 border-sky-200 bg-sky-50 px-2 py-0 text-[10px] text-sky-800">
-                          {orderDetailsLoading && !activeOrderDetails ? "Loading order…" : orderDisplayStatus}
-                        </Badge>
+                        <p className="text-[10px] font-semibold leading-3 text-slate-500">Order Summary</p>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <p className="truncate text-[11px] font-bold leading-4 text-slate-900">Order #{orderDisplayNumber}</p>
+                          <Badge className="border-sky-200 bg-sky-50 px-1.5 py-0 text-[9px] leading-4 text-sky-800">
+                            {orderDetailsLoading && !activeOrderDetails ? "Loading order…" : orderDisplayStatus}
+                          </Badge>
+                        </div>
                       </div>
-                      <div className="flex min-w-[72px] flex-col border-l border-slate-100 pl-3">
+                      <div className="flex min-w-[64px] flex-col border-l border-slate-100 pl-2">
                         <span className="text-[10px] text-slate-500">Items</span>
                         <span className="text-sm font-bold text-slate-900">{activeOrderDetails ? orderItemCount : "—"}</span>
                       </div>
-                      <div className="flex min-w-[84px] flex-col border-l border-slate-100 pl-3">
+                      <div className="flex min-w-[72px] flex-col border-l border-slate-100 pl-2">
                         <span className="text-[10px] text-slate-500">Total</span>
                         <span className="text-sm font-bold text-slate-900">{activeOrderDetails ? formatPrice(orderTotal) : "—"}</span>
                       </div>
-                      <div className="flex min-w-[105px] flex-col border-l border-slate-100 pl-3">
+                      <div className="flex min-w-[96px] flex-col border-l border-slate-100 pl-2">
                         <span className="text-[10px] text-slate-500">Delivery Date</span>
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800">
                           <CalendarDays className="h-3.5 w-3.5 text-slate-500" />
@@ -1936,7 +1943,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                         {orderDeliverySlot && <span className="pl-[18px] text-[10px] text-slate-500">{orderDeliverySlot}</span>}
                       </div>
                       {activeOrderUrl && (
-                        <a href={activeOrderUrl} className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-lg border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50">
+                        <a href={activeOrderUrl} className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-lg border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-50">
                           View Details <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
@@ -2048,7 +2055,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 ) : (canUseOrderIssueWorkflow || quickActions.length > 0) ? (
                   <div className="border-b bg-white px-3 py-2">
                     {canUseOrderIssueWorkflow && (
-                      <div className="mb-1 rounded-xl border border-emerald-100 bg-emerald-50/60 px-3 py-2">
+                      <div className="mb-1 rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <p className="text-xs font-semibold text-slate-800">Order help & issue tracking</p>
@@ -2056,13 +2063,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                           </div>
                           <div className="flex flex-wrap gap-2">
                             {canReportOrderIssue && (
-                              <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
+                              <Button type="button" size="sm" variant="outline" className="h-7 bg-white"
                                 disabled={Boolean(blocked) || orderIssueBusy}
                                 onClick={() => { setOrderIssueDialog("report"); setOrderIssueNotice(null); }}>
                                 <AlertCircle className="mr-1.5 h-3.5 w-3.5" /> Report issue
                               </Button>
                             )}
-                            <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
+                            <Button type="button" size="sm" variant="outline" className="h-7 bg-white"
                               disabled={Boolean(blocked) || orderIssueBusy || !canRequestReschedule}
                               onClick={() => {
                                 setOrderIssueDialog("reschedule");
@@ -2364,7 +2371,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                               className={cn(
                                 m.message_type === "notification_event"
                                   ? "max-w-[min(94%,760px)] rounded-2xl px-3 py-2 text-sm leading-relaxed"
-                                  : "max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed",
+                                  : "max-w-[88%] rounded-2xl px-3 py-2 text-sm leading-relaxed",
                                 mine
                                   ? "rounded-br-sm bg-emerald-600 text-white"
                                   : "rounded-bl-sm border bg-white text-slate-800 shadow-sm"
