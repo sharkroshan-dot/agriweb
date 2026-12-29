@@ -867,12 +867,17 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
     return False
 
 
-async def _canonicalize_conversation_id(conversation_id: str) -> str:
-    """Resolve old delivery aliases and ensure all order activity uses one thread."""
+async def _canonicalize_conversation_id(conversation_id: str, user_id: str) -> str:
+    """Resolve a legacy alias only after validating access to the linked order."""
     conversation_id = str(conversation_id or "")
     is_legacy_delivery = conversation_id.startswith("delivery-chat-")
     if not is_legacy_delivery and not conversation_id.startswith("order-chat-"):
         return conversation_id
+
+    # Do not allow an unauthorised caller to trigger order-thread migration
+    # merely by guessing an order id in a legacy URL.
+    if not await _can_access_conversation(conversation_id, str(user_id)):
+        raise HTTPException(status_code=403, detail="You don't have access to this conversation")
 
     prefix = "delivery-chat-" if is_legacy_delivery else "order-chat-"
     order_ref = conversation_id[len(prefix):]
@@ -880,8 +885,6 @@ async def _canonicalize_conversation_id(conversation_id: str) -> str:
     try:
         canonical = await chat_repository.get_conversation(canonical_id)
         legacy = await chat_repository.get_conversation(f"delivery-chat-{order_ref}")
-        # A legacy delivery row is retained as a migration tombstone. Re-run
-        # migration only if it has not yet been merged into this order thread.
         needs_migration = not canonical or (
             legacy and legacy.get("merged_into") != canonical_id
         )
@@ -1355,7 +1358,7 @@ async def get_conversation(
     current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, str(current_user["_id"]))
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -1372,7 +1375,7 @@ async def get_messages(
     current_user: dict = Depends(get_current_user),
 ):
     await _ensure_seeded()
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, str(current_user["_id"]))
     if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     await _sync_completed_conversation_archive(
@@ -1431,7 +1434,7 @@ async def update_conversation_preferences(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
     if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     if body.pinned is None and body.priority is None and body.archived is None:
@@ -1640,7 +1643,7 @@ async def block_conversation_user(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
     if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     if not body.other_user_id or str(body.other_user_id) == user_id:
@@ -1656,7 +1659,7 @@ async def unblock_conversation_user(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
     if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     await unblock_user(user_id, str(body.other_user_id))
@@ -1670,7 +1673,7 @@ async def report_conversation_user(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
     if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     if not body.other_user_id or str(body.other_user_id) == user_id:
@@ -1695,7 +1698,7 @@ async def conversation_safety(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
     if not await _can_access_conversation(conversation_id, user_id):
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     participant = await _derive_participant(
@@ -1719,7 +1722,7 @@ async def send_message(
 ):
     await _ensure_seeded()
     now = datetime.utcnow()
-    conv_id = await _canonicalize_conversation_id(body.conversation_id)
+    conv_id = await _canonicalize_conversation_id(body.conversation_id, str(current_user["_id"]))
 
     sender_id, sender_name, sender_role = await _resolve_sender(
         current_user,
@@ -1798,7 +1801,7 @@ async def send_quick_action(
     """Send a validated quick-action message (structured, not free text)."""
     await _ensure_seeded()
     now = datetime.utcnow()
-    conv_id = await _canonicalize_conversation_id(body.conversation_id)
+    conv_id = await _canonicalize_conversation_id(body.conversation_id, str(current_user["_id"]))
 
     sender_id, sender_name, sender_role = await _resolve_sender(
         current_user,
@@ -1926,7 +1929,7 @@ async def get_quick_actions(
 ):
     """List contextual quick responses only for an authorized conversation."""
     if conversation_id:
-        conversation_id = await _canonicalize_conversation_id(conversation_id)
+        conversation_id = await _canonicalize_conversation_id(conversation_id, str(current_user["_id"]))
         if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
             raise HTTPException(status_code=403, detail="You don't have access to this conversation")
         conv = await chat_repository.get_conversation(conversation_id)
@@ -1949,7 +1952,7 @@ async def mark_conversation_read(
 ):
     """Mark a conversation as read for the current user."""
     await _ensure_seeded()
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, str(current_user["_id"]))
     conv = await chat_repository.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -1984,7 +1987,7 @@ async def share_location(
     """
     await _ensure_seeded()
     now = datetime.utcnow()
-    conv_id = await _canonicalize_conversation_id(body.conversation_id)
+    conv_id = await _canonicalize_conversation_id(body.conversation_id, str(current_user["_id"]))
 
     sender_id, sender_name, sender_role = await _resolve_sender(
         current_user,
@@ -2083,7 +2086,7 @@ async def upload_and_send_attachment(
     """
     from app.utils.file_security import validate_upload, scan_for_malware, UploadValidationError
 
-    conversation_id = await _canonicalize_conversation_id(conversation_id)
+    conversation_id = await _canonicalize_conversation_id(conversation_id, str(current_user["_id"]))
     sender_id, sender_name, sender_role = await _resolve_sender(
         current_user,
         sender_id,
@@ -2485,7 +2488,7 @@ async def websocket_endpoint(
         user_id = str(user["_id"])
         user_name = _display_name(user)
         user_role = user.get("role") or user_role
-        conversation_id = await _canonicalize_conversation_id(conversation_id)
+        conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
         websocket.state.access_token = token
 
         if not await _can_access_conversation(conversation_id, user_id):
