@@ -1115,45 +1115,45 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 const contextLabel = conversationContextLabel(c);
                 const unread = c.unread_count || 0;
                 return (
-                  <button
-                    key={c.id}
-                    onClick={() => openConversation(c.id)}
-                    className={cn(
-                      "flex w-full items-start gap-3 px-3 py-3 text-left transition-colors",
-                      c.id === activeId ? "bg-emerald-50" : "hover:bg-slate-50"
-                    )}
-                  >
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-700">
-                      {initials(name)}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-sm font-semibold text-slate-800">{title}</p>
-                        {lastMessageTime(c) && (
-                          <span className="shrink-0 text-[10px] text-gray-400">
-                            {timeAgo(lastMessageTime(c))}
-                          </span>
-                        )}
+                  <div key={c.id} className={cn("flex items-start gap-1 px-2 py-2", c.id === activeId ? "bg-emerald-50" : "hover:bg-slate-50")}>
+                    <button type="button" onClick={() => openConversation(c.id)}
+                      className="flex min-w-0 flex-1 items-start gap-3 rounded-lg px-1 py-1.5 text-left">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-700">
+                        {initials(name)}
                       </div>
-                      <div className="flex items-center gap-1">
-                        {(() => {
-                          const contactId = c.participant?.id || c.participants?.find((p) => p.id !== userId)?.id;
-                          const p = contactId ? presenceMap[contactId] : undefined;
-                          return p?.online ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="Online" /> : null;
-                        })()}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="truncate text-sm font-semibold text-slate-800">{title}</p>
+                          {lastMessageTime(c) && <span className="shrink-0 text-[10px] text-gray-400">{timeAgo(lastMessageTime(c))}</span>}
+                        </div>
                         <p className="truncate text-xs text-gray-500">{lastMessageText(c)}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">{roleLabel}</span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">{contextLabel}</span>
+                          {c.is_priority && <span className="text-[10px] font-semibold text-amber-700">Priority</span>}
+                          {c.is_archived && <span className="text-[10px] font-semibold text-slate-500">Archived</span>}
+                        </div>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">{roleLabel}</span>
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">{contextLabel}</span>
-                      </div>
+                      {unread > 0 && <Badge variant="destructive" className="h-5 min-w-5 shrink-0 px-1.5 text-[10px]">{unread}</Badge>}
+                    </button>
+                    <div className="flex shrink-0 flex-col gap-1 pt-1">
+                      <button type="button" title={c.is_pinned ? "Unpin chat" : "Pin chat"} aria-label={c.is_pinned ? "Unpin chat" : "Pin chat"}
+                        onClick={() => void updateConversationPreference(c.id, "pinned", !c.is_pinned)}
+                        className={cn("rounded-md p-1 hover:bg-slate-200", c.is_pinned ? "text-emerald-700" : "text-slate-400")}>
+                        <Pin className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" title={c.is_priority ? "Remove priority" : "Mark priority"} aria-label={c.is_priority ? "Remove priority" : "Mark priority"}
+                        onClick={() => void updateConversationPreference(c.id, "priority", !c.is_priority)}
+                        className={cn("rounded-md p-1 hover:bg-slate-200", c.is_priority ? "text-amber-600" : "text-slate-400")}>
+                        <Star className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" title={c.is_archived_by_me ? "Restore chat" : "Archive chat"} aria-label={c.is_archived_by_me ? "Restore chat" : "Archive chat"}
+                        onClick={() => void updateConversationPreference(c.id, "archived", !c.is_archived_by_me)}
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200">
+                        {c.is_archived_by_me ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+                      </button>
                     </div>
-                    {unread > 0 && (
-                      <Badge variant="destructive" className="h-5 min-w-5 shrink-0 px-1.5 text-[10px]">
-                        {unread}
-                      </Badge>
-                    )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
