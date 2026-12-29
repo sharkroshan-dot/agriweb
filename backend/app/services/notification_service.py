@@ -127,7 +127,6 @@ class NotificationService:
             try:
                 push_data = dict(data or {})
                 push_data["notificationId"] = str(notification_id)
-                push_data.setdefault("url", "/messages")
                 await NotificationService.send_web_push_to_user(
                     str(user_id), title, message, push_data
                 )
