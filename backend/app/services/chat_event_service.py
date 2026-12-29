@@ -281,6 +281,132 @@ async def _add_delivery_profile_participant(participants: list, profile_id: Any)
     )
 
 
+async def _ensure_incoming_stock_conversation(incoming_id: str) -> Optional[str]:
+    """Build an incoming-stock conversation from its persisted receiving record."""
+    from app.repositories.incoming_stock_repository import incoming_stock_repository
+    from app.repositories.warehouse_collection_repository import warehouse_collection_repository
+    from app.repositories.warehouse_pickup_route_repository import warehouse_pickup_route_repository
+
+    incoming = await incoming_stock_repository.get_by_id(str(incoming_id))
+    if not incoming:
+        return None
+
+    participants: list = []
+    warehouse = await _add_warehouse_manager(participants, incoming.get("warehouseId"))
+    await _add_user_participant(
+        participants,
+        incoming.get("farmerId"),
+        incoming.get("farmerName") or "Farmer",
+        "farmer",
+    )
+
+    collection = None
+    collection_id = _id(incoming.get("collectionId"))
+    if collection_id:
+        collection = await warehouse_collection_repository.get_by_id(collection_id)
+    if collection:
+        await _add_user_participant(
+            participants,
+            collection.get("farmerId"),
+            collection.get("farmerName") or "Farmer",
+            "farmer",
+        )
+        await _add_delivery_profile_participant(
+            participants,
+            collection.get("collectionTeamId"),
+        )
+
+    route_id = _id(incoming.get("pickupRouteId") or (collection or {}).get("pickupRouteId"))
+    if route_id:
+        route = await warehouse_pickup_route_repository.get_by_id(route_id)
+        if route:
+            await _add_delivery_profile_participant(
+                participants,
+                route.get("deliveryPartnerId") or route.get("assignedPartnerId"),
+            )
+            for stop in route.get("stops") or []:
+                if isinstance(stop, dict):
+                    await _add_user_participant(
+                        participants,
+                        stop.get("farmerId") or stop.get("userId"),
+                        stop.get("farmerName") or stop.get("name") or "Farmer",
+                        "farmer",
+                    )
+
+    order_id = _id(incoming.get("orderId") or (collection or {}).get("orderId"))
+    if order_id:
+        try:
+            from app.repositories.order_repository import order_repository
+            order = await order_repository.get_by_id(order_id)
+            if order:
+                await _add_user_participant(
+                    participants,
+                    order.get("customerId"),
+                    order.get("customerName") or "Customer",
+                    "customer",
+                )
+                await _add_user_participant(
+                    participants,
+                    order.get("farmerId"),
+                    order.get("farmerName") or "Farmer",
+                    "farmer",
+                )
+        except Exception:
+            logger.debug("Incoming stock linked order lookup skipped", exc_info=True)
+
+    if not participants:
+        return None
+
+    incoming_ref = _id(incoming.get("_id") or incoming_id)
+    product_name = str(incoming.get("productName") or "").strip()
+    if not product_name and incoming.get("productId"):
+        try:
+            from app.repositories.product_repository import product_repository
+            product = await product_repository.get_by_id(_id(incoming.get("productId")))
+            product_name = str((product or {}).get("name") or "").strip()
+        except Exception:
+            logger.debug("Incoming stock product name lookup skipped", exc_info=True)
+
+    incoming_number = incoming.get("incomingNumber") or incoming.get("referenceNumber") or incoming_ref[-8:]
+    subject = f"Incoming Stock {incoming_number}"
+    if product_name:
+        subject += f" · {product_name}"
+    conv_id = f"incoming-stock-chat-{incoming_ref}"
+    now = datetime.utcnow()
+    existing = await chat_repository.get_conversation(conv_id)
+    if existing:
+        existing.update({
+            "participants": participants,
+            "conversation_type": "incoming_stock",
+            "incoming_stock_id": incoming_ref,
+            "warehouse_id": _id(incoming.get("warehouseId")),
+            "farmer_id": _id(incoming.get("farmerId")),
+            "order_id": order_id or None,
+            "pickup_route_id": route_id or None,
+            "subject": subject,
+            "status": existing.get("status") or "active",
+        })
+        await chat_repository.upsert_conversation(existing)
+    else:
+        await chat_repository.upsert_conversation({
+            "id": conv_id,
+            "conversation_type": "incoming_stock",
+            "participants": participants,
+            "incoming_stock_id": incoming_ref,
+            "warehouse_id": _id(incoming.get("warehouseId")),
+            "farmer_id": _id(incoming.get("farmerId")),
+            "order_id": order_id or None,
+            "pickup_route_id": route_id or None,
+            "subject": subject,
+            "status": "active",
+            "last_message": None,
+            "unread_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        })
+    return conv_id
+
+
 async def _ensure_pickup_route_conversation(route_id: str) -> Optional[str]:
     """Build the real farm-collection trip conversation from its pickup route."""
     from app.repositories.base_repository import BaseRepository
@@ -619,7 +745,7 @@ def _event_key(title: str, message: str, data: Dict[str, Any], conversation_id: 
             key: data.get(key)
             for key in (
                 "orderId", "orderNumber", "productId", "rfqId", "cooperativeId",
-                "tripId", "transferId", "incomingId", "settlementId",
+                "tripId", "transferId", "incomingId", "incomingStockId", "settlementId",
                 "withdrawalId", "status", "stage", "type", "kind",
             )
             if data.get(key) is not None
@@ -668,6 +794,9 @@ async def publish_notification_event(
         )
         if payment_event:
             conversation_id = await ensure_official_conversation(user_id)
+        elif data.get("incomingId") or data.get("incomingStockId"):
+            incoming_id = _id(data.get("incomingId") or data.get("incomingStockId"))
+            conversation_id = await _ensure_incoming_stock_conversation(incoming_id)
         elif data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"):
             route_id = _id(data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"))
             conversation_id = await _ensure_pickup_route_conversation(route_id)
@@ -729,6 +858,7 @@ async def publish_notification_event(
             "payment" if payment_event
             else "delivery" if conversation_id.startswith("delivery-chat-") or event_kind == "delivery"
             else "order" if conversation_id.startswith("order-chat-")
+            else "incoming_stock" if conversation_id.startswith("incoming-stock-chat-")
             else "transfer" if conversation_id.startswith("transfer-chat-")
             else "operations" if conversation_id.startswith(("pickup-route-chat-", "facility-chat-"))
             else "product" if conversation_id.startswith("product-chat-")
@@ -751,6 +881,7 @@ async def publish_notification_event(
                 "actionLabel": data.get("actionLabel") or "View Details",
                 "resourceId": (
                     data.get("orderId") or data.get("productId") or data.get("tripId")
+                    or data.get("incomingId") or data.get("incomingStockId")
                     or data.get("routeId") or data.get("transferId") or data.get("warehouseId")
                     or data.get("hubId") or data.get("settlementId") or data.get("withdrawalId")
                 ),
