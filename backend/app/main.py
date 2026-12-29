@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.upload_storage import get_upload_directory
 from app.core.logging import setup_logging
 from app.core.exceptions import setup_exception_handlers
+from app.middleware.disconnect import DisconnectSafeASGIMiddleware
 from app.database.mongodb import MongoDB
 from app.database.redis import RedisClient
 from app.services.inventory_service import inventory_service
@@ -370,7 +371,8 @@ if __name__ == "__main__":
         "app.main:app",
         host="::",
         port=8000,
-        reload=settings.DEBUG
+        reload=settings.DEBUG,
+        http="httptools",
     )
 
 app.include_router(settlements.router, prefix="/api/v1/settlements", tags=["Settlements"])
@@ -389,3 +391,7 @@ app = CORSMiddleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Keep this as the outermost ASGI wrapper. When the browser has already closed
+# the transport, Starlette must not attempt to send a second 500 response.
+app = DisconnectSafeASGIMiddleware(app)
