@@ -190,6 +190,7 @@ function canCheckParticipantPresence(
 
 interface ChatMsg {
   id: string;
+  conversation_id?: string;
   sender_id: string;
   sender_name: string;
   content: string;
@@ -578,6 +579,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [messageLoadError, setMessageLoadError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
@@ -682,10 +684,21 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
 
 
   useEffect(() => {
-    if (!activeId) return;
+    if (!activeId) {
+      setMessages([]);
+      setMessageLoadError(null);
+      setMsgsLoading(false);
+      return;
+    }
     let cancelled = false;
     let presenceId: number | undefined;
     let presenceCleanup: (() => void) | undefined;
+
+    // Clear the previous thread before loading the newly selected one.
+    setMessages([]);
+    setMessageLoadError(null);
+    setMsgsLoading(true);
+    setNearBottom(true);
 
     const otherParticipant =
       active?.participant || active?.participants?.find((participant) => participant.id !== userId);
@@ -722,20 +735,34 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const loadMessages = async () => {
       try {
         const res: any = await api.get(`/chat/conversations/${activeId}/messages`);
-        if (cancelled || !res?.data) return;
-        setMessages((current) => mergeMessages(current, res.data));
+        if (cancelled) return;
+        if (!Array.isArray(res?.data)) {
+          throw new Error("The Messages service returned an invalid history response.");
+        }
+        setMessages((current) => {
+          const currentThread = current.filter((message) => (
+            !message.conversation_id || message.conversation_id === activeId
+          ));
+          return mergeMessages(currentThread, res.data as ChatMsg[]);
+        });
+        setMessageLoadError(null);
         setConversations((current) =>
           current.map((c) => (c.id === activeId ? { ...c, unread_count: 0 } : c))
         );
         void api.post(`/chat/conversations/${activeId}/read`).catch(() => {});
-      } catch {
-        if (!cancelled) setMessages([]);
+      } catch (error: any) {
+        if (!cancelled) {
+          setMessageLoadError(
+            error?.response?.data?.detail
+            || error?.message
+            || "Messages could not be loaded. The app will retry automatically."
+          );
+        }
       } finally {
         if (!cancelled) setMsgsLoading(false);
       }
     };
 
-    setMsgsLoading(true);
     void loadMessages();
     const pollId = window.setInterval(loadMessages, 4000);
 
@@ -1315,7 +1342,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       </div>
 
       <Card className="overflow-hidden rounded-b-2xl rounded-t-none border-0 shadow-sm">
-        <CardContent className="flex h-[calc(100vh-190px)] min-h-[560px] max-h-[900px] p-0">
+        <CardContent className="flex h-[calc(100dvh-310px)] min-h-[420px] max-h-[720px] w-full p-0">
           {/* Conversation list */}
           <div
             className={cn(
@@ -1413,7 +1440,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           {/* Chat pane */}
           <div
             className={cn(
-              "flex min-w-0 flex-1 flex-col bg-[#efeae2]",
+              "flex min-h-0 min-w-0 flex-1 flex-col bg-[#efeae2]",
               mobileView === "chat" ? "flex" : "hidden sm:flex"
             )}
           >
@@ -1629,7 +1656,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <div
                   ref={listRef}
                   onScroll={handleScroll}
-                  className="relative flex-1 space-y-2 overflow-y-auto bg-[#efeae2] [background-image:radial-gradient(#d8d2c8_0.65px,transparent_0.65px)] [background-size:18px_18px] p-4"
+                  className="relative min-h-0 flex-1 space-y-2 overflow-y-auto bg-[#efeae2] [background-image:radial-gradient(#d8d2c8_0.65px,transparent_0.65px)] [background-size:18px_18px] p-4"
                 >
                   {msgsLoading && (
                     <div className="flex items-center justify-center py-8 text-slate-400">
@@ -1637,9 +1664,25 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     </div>
                   )}
                   {!msgsLoading && messages.length === 0 && (
-                    <p className="pt-12 text-center text-sm text-gray-400">
-                      This is a private AgriConnect business conversation. Use it for the linked order, product, trip, transfer, support case or official payment matter only.
-                    </p>
+                    <div className="mx-auto flex max-w-xl flex-col items-center gap-2 px-4 pt-12 text-center">
+                      {messageLoadError ? (
+                        <>
+                          <p className="text-sm font-semibold text-amber-800">Conversation history could not be loaded</p>
+                          <p className="text-xs leading-5 text-slate-500">{messageLoadError}</p>
+                          <p className="text-xs text-slate-500">The Messages panel retries automatically. You can also check the original alert in Notifications.</p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-sm font-semibold text-slate-600">No messages or activity updates yet</p>
+                          <p className="text-xs leading-5 text-slate-500">
+                            Order, delivery, pickup, transfer and support notifications linked to this conversation appear here in time order.
+                          </p>
+                          <a href="/notifications" className="text-xs font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-900">
+                            Open Notifications
+                          </a>
+                        </>
+                      )}
+                    </div>
                   )}
                   {!msgsLoading && messageFilter === "pinned" && visibleMessages.length === 0 && (
                     <p className="pt-12 text-center text-sm text-gray-400">You have not pinned any messages in this conversation.</p>
