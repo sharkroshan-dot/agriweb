@@ -132,7 +132,14 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
     from app.repositories.order_repository import order_repository
 
     try:
-        order = await order_repository.get_by_id(order_id)
+        order = None
+        # Older notifications sometimes store the human-readable ORD-* value
+        # in orderId instead of the Mongo ObjectId. Resolve both formats to
+        # the same authorized order conversation.
+        if ObjectId.is_valid(str(order_id)):
+            order = await order_repository.get_by_id(str(order_id))
+        if not order:
+            order = await order_repository.get_by_order_number(str(order_id))
     except Exception:
         order = None
     if not order:
@@ -1096,6 +1103,13 @@ async def publish_notification_event(
                             "notification.sourceStatus": notification_status,
                         }},
                     )
+                await chat_repository.update_last_message(conversation_id, {
+                    "content": message or title,
+                    "sender_name": legacy.get("sender_name") or "AgriConnect Updates",
+                    "sender_role": "official",
+                    "message_type": "notification_event",
+                    "created_at": event_created_at,
+                })
                 return True
 
         now = event_created_at
