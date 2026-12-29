@@ -60,16 +60,23 @@ def _device_label(ua: str) -> str:
     return f"{kind} / {os}"
 
 
-async def _register_session(user_id: str, jti: str, ip: Optional[str], ua: str) -> None:
-    """Record a login session with the same expiry as the access token."""
+async def _register_session(
+    user_id: str,
+    jti: str,
+    ip: Optional[str],
+    ua: str,
+    refresh_jti: Optional[str] = None,
+) -> None:
+    """Record access and refresh identifiers for explicit session revocation."""
     try:
         await session_repository.create_session({
             "userId": ObjectId(user_id),
             "jti": jti,
+            "refreshJti": refresh_jti,
             "ip": ip,
             "userAgent": ua,
             "device": _device_label(ua),
-            "expiresAt": datetime.utcnow() + timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES),
+            "expiresAt": datetime.utcnow() + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS),
         })
     except Exception as exc:
         logger.error(f"Session registration failed: {exc}")
@@ -482,7 +489,7 @@ async def login(form_data: LoginForm = Depends(), request: Request = None):
     await UserService.update_last_login(str(user["_id"]))
 
     # Record the session and evaluate login risk.
-    await _register_session(str(user["_id"]), _jti_from_token(access_token) or "", ip, ua)
+    await _register_session(str(user["_id"]), _jti_from_token(access_token) or "", ip, ua, _jti_from_token(refresh_token))
     await AuditService.log(
         actor_id=str(user["_id"]), actor_role=user.get("role"), action="login",
         resource="auth", outcome="success", ip=ip, user_agent=ua,
@@ -759,7 +766,7 @@ async def logout(
         if payload and str(payload.get("sub")) == str(current_user["_id"]):
             await _revoke_token(refresh_token)
             revoked.append("refresh")
-            await session_repository.revoke_by_jti(
+            await session_repository.revoke_by_refresh_jti(
                 payload.get("jti") or "", "logout"
             )
     await AuditService.log(
