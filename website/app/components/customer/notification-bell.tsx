@@ -8,6 +8,7 @@ import { Bell, CheckCheck, Clock, ExternalLink } from "lucide-react";
 import { api } from "../../lib/api/client";
 import toast from "react-hot-toast";
 import { resolveBackendUrl } from "../../lib/utils";
+import { chatConversationUrl, getChatConversationId } from "../../lib/chat-notifications";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Separator } from "../ui/separator";
 
@@ -165,6 +166,16 @@ export function NotificationBell() {
   };
 
   const openDetail = async (notification: any) => {
+    const conversationId = getChatConversationId(notification);
+    if (conversationId) {
+      // Chat notifications should behave like WhatsApp: open this exact
+      // conversation rather than showing a notification detail popup.
+      setOpen(false);
+      if (!notification.isRead) await markRead(notification.id);
+      window.location.assign(chatConversationUrl(conversationId));
+      return;
+    }
+
     try {
       const response = await api.get(`/notifications/detail/${notification.id}`);
       const detail = (response as any)?.data?.notification;
