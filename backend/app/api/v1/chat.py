@@ -848,6 +848,52 @@ async def _notify_recipients(
         logger.warning(f"Chat notification broadcast failed: {e}")
 
 
+def _is_websocket_closed_error(exc: Exception) -> bool:
+    """Return True for normal transport disconnects, not application failures."""
+    error_type = type(exc)
+    module = str(getattr(error_type, "__module__", ""))
+    name = str(getattr(error_type, "__name__", ""))
+    if isinstance(exc, WebSocketDisconnect):
+        return True
+    if name in {"ConnectionClosed", "ConnectionClosedError", "ConnectionClosedOK"}:
+        return True
+    if module.startswith("websockets."):
+        return True
+    if isinstance(exc, RuntimeError):
+        message = str(exc).lower()
+        return any(term in message for term in (
+            "close message has been sent",
+            "websocket is not connected",
+            "cannot call send once",
+        ))
+    return False
+
+
+async def _safe_websocket_send_text(websocket: WebSocket, message: str) -> bool:
+    """Send only while the transport is alive; return False after a disconnect."""
+    try:
+        await websocket.send_text(message)
+        return True
+    except Exception as exc:
+        if _is_websocket_closed_error(exc):
+            return False
+        raise
+
+
+async def _safe_websocket_close(
+    websocket: WebSocket,
+    code: int = 1000,
+    reason: Optional[str] = None,
+) -> bool:
+    try:
+        await websocket.close(code=code, reason=reason)
+        return True
+    except Exception as exc:
+        if _is_websocket_closed_error(exc):
+            return False
+        raise
+
+
 async def _broadcast(conv_id: str, payload: dict, exclude: Optional[WebSocket] = None) -> None:
     dead = []
     for ws in active_connections.get(conv_id, []):
@@ -868,13 +914,18 @@ async def _broadcast(conv_id: str, payload: dict, exclude: Optional[WebSocket] =
                 continue
             if not await _can_access_conversation(conv_id, str(connected_user["_id"])):
                 dead.append(ws)
-                try:
-                    await ws.close(code=1008, reason="Conversation access revoked")
-                except Exception:
-                    pass
+                await _safe_websocket_close(
+                    ws, code=1008, reason="Conversation access revoked"
+                )
+                dead.append(ws)
                 continue
-            await ws.send_text(json.dumps(payload))
-        except Exception:
+            if not await _safe_websocket_send_text(ws, json.dumps(payload)):
+                dead.append(ws)
+        except Exception as exc:
+            if _is_websocket_closed_error(exc):
+                logger.debug("Removing disconnected chat socket from %s", conv_id)
+            else:
+                logger.exception("Chat broadcast failed for %s", conv_id)
             dead.append(ws)
     for ws in dead:
         if conv_id in active_connections and ws in active_connections[conv_id]:
@@ -1816,9 +1867,15 @@ async def websocket_endpoint(
     now = datetime.utcnow()
 
     if not token:
-        await websocket.accept()
-        await websocket.send_text(json.dumps({"type": "error", "data": "Authentication required"}))
-        await websocket.close(code=1008)
+        try:
+            await websocket.accept()
+            await _safe_websocket_send_text(
+                websocket, json.dumps({"type": "error", "data": "Authentication required"})
+            )
+            await _safe_websocket_close(websocket, code=1008)
+        except Exception as exc:
+            if not _is_websocket_closed_error(exc):
+                logger.exception("Could not reject unauthenticated chat socket")
         return
 
     # Prefer the authenticated identity from the token; query parameters are
@@ -1832,15 +1889,27 @@ async def websocket_endpoint(
         user_name = _display_name(user)
         user_role = user.get("role") or user_role
     except HTTPException:
-        await websocket.accept()
-        await websocket.send_text(json.dumps({"type": "error", "data": "Invalid token"}))
-        await websocket.close(code=1008)
+        try:
+            await websocket.accept()
+            await _safe_websocket_send_text(
+                websocket, json.dumps({"type": "error", "data": "Invalid token"})
+            )
+            await _safe_websocket_close(websocket, code=1008)
+        except Exception as exc:
+            if not _is_websocket_closed_error(exc):
+                logger.exception("Could not reject chat socket with invalid token")
         return
 
     if not await _can_access_conversation(conversation_id, user_id):
-        await websocket.accept()
-        await websocket.send_text(json.dumps({"type": "error", "data": "Access denied"}))
-        await websocket.close(code=1008)
+        try:
+            await websocket.accept()
+            await _safe_websocket_send_text(
+                websocket, json.dumps({"type": "error", "data": "Access denied"})
+            )
+            await _safe_websocket_close(websocket, code=1008)
+        except Exception as exc:
+            if not _is_websocket_closed_error(exc):
+                logger.exception("Could not reject unauthorized chat socket")
         return
 
     await websocket.accept()
@@ -1857,19 +1926,27 @@ async def websocket_endpoint(
         active_connections[conversation_id] = []
     active_connections[conversation_id].append(websocket)
 
-    await websocket.send_text(json.dumps({
-        "type": "connected",
-        "data": {"conversation_id": conversation_id, "user_id": user_id, "user_name": user_name},
-    }))
-
     try:
+        # The peer may close immediately after the handshake. Send the initial
+        # frame inside the lifecycle guard so that disconnects always reach the
+        # cleanup block below and never escape as an ASGI application error.
+        connected = await _safe_websocket_send_text(websocket, json.dumps({
+            "type": "connected",
+            "data": {"conversation_id": conversation_id, "user_id": user_id, "user_name": user_name},
+        }))
+        if not connected:
+            logger.info("Chat socket closed before initialization completed: %s", conversation_id)
+            return
+
         while True:
             data = await websocket.receive_text()
             try:
                 # Membership can change while a socket is open; re-check before
                 # accepting any client event, not only at connection time.
                 if not await _can_access_conversation(conversation_id, user_id):
-                    await websocket.close(code=1008, reason="Conversation access revoked")
+                    await _safe_websocket_close(
+                        websocket, code=1008, reason="Conversation access revoked"
+                    )
                     break
                 msg = json.loads(data)
                 if msg.get("type") == "typing":
@@ -1910,19 +1987,28 @@ async def websocket_endpoint(
                 await _notify_recipients(conversation_id, user_id, user_name, content, msg.get("message_type", "text"))
                 await _broadcast(conversation_id, {"type": "new_message", "data": saved, "conversation_id": conversation_id}, exclude=websocket)
 
-                await websocket.send_text(json.dumps({
+                sent = await _safe_websocket_send_text(websocket, json.dumps({
                     "type": "message_sent",
                     "data": saved,
                     "conversation_id": conversation_id,
                 }))
+                if not sent:
+                    break
 
             except json.JSONDecodeError:
-                await websocket.send_text(json.dumps({"type": "error", "data": "Invalid JSON"}))
+                sent = await _safe_websocket_send_text(
+                    websocket, json.dumps({"type": "error", "data": "Invalid JSON"})
+                )
+                if not sent:
+                    break
 
     except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected: {conversation_id}")
-    except Exception as e:
-        logger.error(f"WebSocket error: {e}")
+        logger.info("WebSocket disconnected: %s", conversation_id)
+    except Exception as exc:
+        if _is_websocket_closed_error(exc):
+            logger.info("WebSocket transport closed: %s", conversation_id)
+        else:
+            logger.exception("WebSocket handler failed for %s", conversation_id)
     finally:
         if conversation_id in active_connections:
             active_connections[conversation_id] = [ws for ws in active_connections[conversation_id] if ws != websocket]
