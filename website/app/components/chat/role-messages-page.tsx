@@ -1015,16 +1015,41 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     .filter(({ key }) => key === "all" || key === "archived" || visibleCategoryKeys.includes(key))
     .map((item) => ({ ...item, label: roleCategoryLabels[item.key] || item.label }));
   const categoryFilters = (
-    <div className="flex flex-wrap gap-1.5 border-b bg-white px-3 py-2">
-      {visibleCategories.map(({ key, label }) => {
-        const count = key === "all"
-          ? conversations.filter((item) => isConversationForRole(item, currentRole, userId)).length
-          : conversations.filter((item) => isConversationForRole(item, currentRole, userId) && conversationCategory(item) === key).length;
-        return <button key={key} type="button" onClick={() => setCategoryFilter(key)} aria-pressed={categoryFilter === key}
-          className={cn("rounded-full px-3 py-1.5 text-xs font-medium", categoryFilter === key ? "bg-emerald-700 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")}>
-          {label}<span className={cn("ml-1.5 rounded-full px-1.5 py-0.5 text-[10px]", categoryFilter === key ? "bg-white/20" : "bg-slate-100")}>{count}</span>
-        </button>;
-      })}
+    <div className="border-b bg-white">
+      <div className="flex flex-wrap gap-1.5 px-3 py-2">
+        {visibleCategories.map(({ key, label }) => {
+          const count = conversations.filter((item) => {
+            if (!isConversationForRole(item, currentRole, userId)) return false;
+            const archived = Boolean(item.status === "archived" || item.is_archived || item.is_archived_by_me);
+            return key === "all" ? !archived : key === "archived" ? archived : !archived && conversationCategory(item) === key;
+          }).length;
+          return <button key={key} type="button" onClick={() => { setCategoryFilter(key); setInboxFilter("all"); }} aria-pressed={categoryFilter === key}
+            className={cn("rounded-full px-3 py-1.5 text-xs font-medium", categoryFilter === key ? "bg-emerald-700 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")}>
+            {label}<span className={cn("ml-1.5 rounded-full px-1.5 py-0.5 text-[10px]", categoryFilter === key ? "bg-white/20" : "bg-slate-100")}>{count}</span>
+          </button>;
+        })}
+      </div>
+      <div className="flex flex-wrap gap-1.5 px-3 pb-2">
+        {([
+          ["all", "All"],
+          ["unread", "Unread"],
+          ["priority", "Priority"],
+          ["pinned", "Pinned"],
+        ] as const).map(([key, label]) => {
+          const count = conversations.filter((item) => {
+            if (!isConversationForRole(item, currentRole, userId)) return false;
+            if (item.status === "archived" || item.is_archived || item.is_archived_by_me) return false;
+            return key === "all" ? true : key === "unread" ? Boolean(item.unread_count) : key === "priority" ? Boolean(item.is_priority) : Boolean(item.is_pinned);
+          }).length;
+          return (
+            <button key={key} type="button" onClick={() => { setInboxFilter(key); if (categoryFilter === "archived") setCategoryFilter("all"); }}
+              aria-pressed={inboxFilter === key}
+              className={cn("rounded-full px-2.5 py-1 text-[11px] font-medium", inboxFilter === key ? "bg-emerald-700 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200")}>
+              {label}<span className="ml-1 opacity-75">{count}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 
