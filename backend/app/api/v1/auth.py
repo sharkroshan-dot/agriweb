@@ -719,13 +719,30 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
             detail="User account is inactive"
         )
 
-    # Create new access token
+    # Rotate refresh tokens on every successful refresh. This provides a
+    # rolling persistent session while ensuring a copied old refresh token
+    # cannot be replayed after rotation.
     access_token = Security.create_access_token(
         data={"sub": str(user["_id"]), "role": user["role"]}
     )
-    
+    new_refresh_token = Security.create_refresh_token(
+        data={"sub": str(user["_id"])}
+    )
+    await _revoke_token(refresh_token)
+    old_jti = payload.get("jti") or ""
+    if old_jti:
+        await session_repository.revoke_by_jti(old_jti, "refresh_rotation")
+    access_payload = Security.decode_token(access_token)
+    await _register_session(
+        str(user["_id"]),
+        access_payload.get("jti") or "",
+        None,
+        "refresh rotation",
+    )
+
     return {
         "access_token": access_token,
+        "refresh_token": new_refresh_token,
         "token_type": "bearer",
         "expires_in": settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60
     }
