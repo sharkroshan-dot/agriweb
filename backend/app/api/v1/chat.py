@@ -674,7 +674,7 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
 
         # Administrators and operations can audit contextual business threads.
         # Finance staff can see Official payment threads, not customer operations.
-        if conversation_id.startswith("official-") and role in {"admin", "super_admin", "operations", "finance"}:
+        if conversation_id.startswith("official-") and role in {"admin", "super_admin", "operations", "finance", "finance_admin"}:
             return True
         if role in {"admin", "super_admin", "operations"} and conversation_id.startswith((
             "order-chat-", "delivery-chat-", "rfq-chat-", "cooperative-chat-",
@@ -810,7 +810,7 @@ async def _notify_recipients(
         try:
             from app.repositories.user_repository import user_repository
             if conversation_id.startswith("official-"):
-                for staff_role in ("admin", "super_admin", "operations", "finance"):
+                for staff_role in ("admin", "super_admin", "operations", "finance", "finance_admin"):
                     staff_users = await user_repository.get_users_by_role(staff_role, limit=500, is_active=True)
                     recipients.update(str(staff.get("_id")) for staff in staff_users or [] if staff.get("_id"))
             elif conversation_id.startswith("support-"):
