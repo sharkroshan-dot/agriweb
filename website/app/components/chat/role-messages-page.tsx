@@ -78,6 +78,14 @@ interface ChatMsg {
   location?: ChatLocation;
   read_at?: string | null;
   delivered_at?: string | null;
+  notification?: {
+    title?: string;
+    category?: string;
+    priority?: string;
+    actionUrl?: string | null;
+    actionLabel?: string;
+    resourceId?: string;
+  };
 }
 
 function participantName(conv: Conversation, userId: string): string {
@@ -146,12 +154,18 @@ function conversationTitle(conv: Conversation, userId: string): string {
 }
 
 type RoleFilter = "all" | "customer" | "farmers" | "warehouse" | "hubs" | "partners" | "business" | "support" | "cooperative";
-type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "operations" | "issues" | "archived";
+type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "operations" | "issues" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
-  { key: "all", label: "All Chats" }, { key: "official", label: "Official" },
-  { key: "support", label: "Support" }, { key: "orders", label: "Orders" },
-  { key: "products", label: "Products" }, { key: "operations", label: "Operations" },
-  { key: "issues", label: "Issues" }, { key: "archived", label: "Archived" },
+  { key: "all", label: "All Chats" },
+  { key: "official", label: "Official" },
+  { key: "support", label: "Support" },
+  { key: "orders", label: "Orders" },
+  { key: "products", label: "Products" },
+  { key: "cooperative", label: "Cooperative" },
+  { key: "requests", label: "Business Requests" },
+  { key: "operations", label: "Operations" },
+  { key: "issues", label: "Issues" },
+  { key: "archived", label: "Archived" },
 ];
 function conversationCategory(conv: Conversation): ConversationCategory {
   const type = String(conv.conversation_type || "").toLowerCase();
@@ -160,6 +174,8 @@ function conversationCategory(conv: Conversation): ConversationCategory {
   if (type === "official" || id.startsWith("official-")) return "official";
   if (type === "support" || id.startsWith("support-")) return "support";
   if (type === "product" || id.startsWith("product-chat-")) return "products";
+  if (type === "cooperative" || id.startsWith("cooperative-chat-")) return "cooperative";
+  if (type === "b2b" || type === "rfq" || id.startsWith("rfq-chat-")) return "requests";
   if (type === "issue" || id.startsWith("issue-chat-")) return "issues";
   if (type === "delivery" || id.startsWith("delivery-chat-") || type === "trip") return "operations";
   if (type === "customer" || type === "order" || id.startsWith("order-chat-") || conv.order_id) return "orders";
@@ -168,13 +184,13 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   customer: ["official", "support", "orders", "operations"],
-  farmer: ["official", "support", "orders", "products", "operations", "issues", "archived"],
-  cooperative: ["official", "support", "products", "operations", "issues", "archived"],
-  warehouse: ["official", "support", "orders", "operations", "issues", "archived"],
-  local_hub: ["official", "support", "orders", "operations", "issues", "archived"],
-  delivery: ["official", "support", "orders", "operations", "issues", "archived"],
-  business: ["official", "support", "orders", "issues", "archived"],
-  admin: ["official", "support", "orders", "products", "operations", "issues", "archived"],
+  farmer: ["official", "support", "cooperative", "products", "orders", "operations"],
+  cooperative: ["official", "support", "cooperative", "products", "operations"],
+  warehouse: ["official", "support", "orders", "operations", "issues"],
+  local_hub: ["official", "support", "orders", "operations", "issues"],
+  delivery: ["official", "support", "orders", "operations"],
+  business: ["official", "support", "requests", "orders"],
+  admin: ["official", "support", "orders", "products", "cooperative", "requests", "operations", "issues"],
 };
 
 function normalizeRole(role?: string): string {
@@ -774,9 +790,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   };
 
   const visibleCategoryKeys = ROLE_CHAT_CATEGORIES[currentRole] || ROLE_CHAT_CATEGORIES.customer;
-  const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = currentRole === "customer"
-    ? { all: "All Chats", official: "Official", support: "Support", orders: "Orders", operations: "Delivery" }
-    : {};
+  const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
+    ...(currentRole === "customer" ? { all: "All Chats", official: "Official", support: "Support", orders: "Orders", operations: "Delivery" } : {}),
+    ...(currentRole === "farmer" ? { operations: "Farm Collection & Delivery" } : {}),
+    ...(currentRole === "warehouse" ? { operations: "Warehouse & Hub Coordination" } : {}),
+    ...(currentRole === "local_hub" ? { operations: "Hub & Customer Delivery" } : {}),
+    ...(currentRole === "delivery" ? { operations: "Pickup & Deliveries" } : {}),
+    ...(currentRole === "admin" ? { official: "Official Management", support: "Support Escalations", operations: "Operations Coordination", issues: "Delivery & Order Issues" } : {}),
+  };
   const visibleCategories = CONVERSATION_CATEGORIES
     .filter(({ key }) => key === "all" || visibleCategoryKeys.includes(key))
     .map((item) => ({ ...item, label: roleCategoryLabels[item.key] || item.label }));
@@ -1081,6 +1102,26 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                 <p className="mb-1 text-[10px] font-semibold text-emerald-700">
                                   {m.sender_name || activeName}
                                 </p>
+                              )}
+                              {m.message_type === "notification_event" && m.notification && (
+                                <div className="mb-2 rounded-xl border border-emerald-100 bg-emerald-50/90 p-3 text-slate-800">
+                                  <div className="mb-1 flex flex-wrap items-center gap-2">
+                                    <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white">
+                                      {String(m.notification.category || "official").replace(/_/g, " ")}
+                                    </span>
+                                    {m.notification.priority && (
+                                      <span className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                                        {m.notification.priority}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-sm font-semibold">{m.notification.title || "AgriConnect Update"}</p>
+                                  {m.notification.actionUrl && (
+                                    <a href={m.notification.actionUrl} className="mt-2 inline-flex text-xs font-semibold text-emerald-800 underline">
+                                      {m.notification.actionLabel || "View Details"}
+                                    </a>
+                                  )}
+                                </div>
                               )}
                               {isImageAttachment(m) && messageAttachmentUrl(m) && (
                                 <a
