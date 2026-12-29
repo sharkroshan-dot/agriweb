@@ -736,6 +736,66 @@ async def _ensure_product_conversation(product_id: str) -> Optional[str]:
     return conv_id
 
 
+_SAFE_NOTIFICATION_DETAIL_LABELS = {
+    "orderNumber": "Order Number", "order_number": "Order Number",
+    "orderStatus": "Order Status", "order_status": "Order Status",
+    "status": "Status", "stage": "Workflow Stage",
+    "productName": "Product", "product_name": "Product",
+    "quantity": "Quantity", "unit": "Unit",
+    "amount": "Amount", "totalAmount": "Order Total", "total_amount": "Order Total",
+    "paymentStatus": "Payment Status", "payment_status": "Payment Status",
+    "paymentMethod": "Payment Method", "payment_method": "Payment Method",
+    "settlementStatus": "Settlement Status", "withdrawalStatus": "Withdrawal Status",
+    "refundStatus": "Refund Status", "deliveryStatus": "Delivery Status",
+    "deliveryPartnerName": "Delivery Partner", "warehouseName": "Warehouse",
+    "hubName": "Local Hub", "routeNumber": "Route", "tripNumber": "Trip",
+    "transferNumber": "Transfer", "incomingNumber": "Incoming Stock",
+    "scheduledDate": "Scheduled Date", "proposedDate": "Proposed Date",
+    "proposed_date": "Proposed Date", "proposedTimeSlot": "Proposed Time",
+    "proposed_time_slot": "Proposed Time", "timeSlot": "Time Slot",
+    "issueNumber": "Issue Number", "issueType": "Issue Type",
+    "referenceNumber": "Reference", "points": "Points Earned",
+    "balance": "Current Balance",
+}
+
+
+def _notification_details(data: Dict[str, Any]) -> Dict[str, str]:
+    """Return a strict allowlist of useful, non-sensitive event details for chat cards."""
+    details: Dict[str, str] = {}
+    sources = [data]
+    for key in ("details", "order", "payment", "delivery", "settlement"):
+        nested = data.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
+
+    for source in sources:
+        for key, label in _SAFE_NOTIFICATION_DETAIL_LABELS.items():
+            value = source.get(key)
+            if value is None or isinstance(value, (dict, list, tuple, set)):
+                continue
+            rendered = str(value).strip()
+            if not rendered or rendered.lower() in {"none", "null", "unknown"}:
+                continue
+            details.setdefault(label, rendered[:240])
+
+        items = source.get("items")
+        if isinstance(items, list) and "Items" not in details:
+            summary = []
+            for item in items[:5]:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("productName") or item.get("name") or "Product").strip()
+                quantity = item.get("quantity")
+                unit = str(item.get("unit") or item.get("unitName") or "").strip()
+                line = name
+                if quantity is not None:
+                    line += f" × {quantity}{(' ' + unit) if unit else ''}"
+                summary.append(line[:120])
+            if summary:
+                details["Items"] = "; ".join(summary)[:480]
+    return details
+
+
 def _event_key(title: str, message: str, data: Dict[str, Any], conversation_id: str) -> str:
     event_id = data.get("eventId") or data.get("event_id") or data.get("workflowEventId")
     if event_id:
@@ -880,6 +940,7 @@ async def publish_notification_event(
                     or data.get("routeId") or data.get("transferId") or data.get("warehouseId")
                     or data.get("hubId") or data.get("settlementId") or data.get("withdrawalId")
                 ),
+                "details": _notification_details(data),
             },
             "event_key": event_key,
             "created_at": now,
