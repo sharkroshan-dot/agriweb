@@ -281,6 +281,31 @@ class ChatRepository(BaseRepository):
             # Incoming Stock chats are discovered from the receiving record
             # for warehouse managers, farmers, assigned collection teams and
             # route partners. The chat builder rehydrates current participants.
+            # Resolve facilities before constructing incoming-stock filters.
+            # The previous ordering referenced facility_refs before assignment.
+            facilities = BaseRepository("warehouses")
+            facility_query = {
+                "$or": [
+                    {"managerId": {"$in": user_refs}},
+                    {"userId": {"$in": user_refs}},
+                    {"ownerId": {"$in": user_refs}},
+                ],
+                "deletedAt": None,
+            }
+            managed_facilities = await facilities.find_many(facility_query, limit=50)
+            facility_ids = set()
+            facility_refs: List[Any] = []
+            for facility in managed_facilities or []:
+                if facility.get("_id"):
+                    facility_id = str(facility["_id"])
+                    facility_ids.add(facility_id)
+                    facility_refs.extend([facility_id, facility["_id"]])
+                parent_id = facility.get("parentWarehouseId")
+                if parent_id:
+                    facility_id = str(parent_id)
+                    facility_ids.add(facility_id)
+                    facility_refs.extend([facility_id, parent_id])
+
             incoming_repo = BaseRepository("incoming_stock")
             incoming_filters = []
             if user_refs:
@@ -327,30 +352,9 @@ class ChatRepository(BaseRepository):
                     except Exception:
                         logger.exception("Could not materialize incoming stock chat %s", incoming_id)
 
-            # Main warehouse and local-hub managers get one canonical facility
-            # coordination channel with their parent/child facility counterparts.
-            facilities = BaseRepository("warehouses")
-            facility_query = {
-                "$or": [
-                    {"managerId": {"$in": user_refs}},
-                    {"userId": {"$in": user_refs}},
-                    {"ownerId": {"$in": user_refs}},
-                ],
-                "deletedAt": None,
-            }
-            managed_facilities = await facilities.find_many(facility_query, limit=50)
-            facility_ids = set()
-            facility_refs: List[Any] = []
-            for facility in managed_facilities or []:
-                if facility.get("_id"):
-                    facility_id = str(facility["_id"])
-                    facility_ids.add(facility_id)
-                    facility_refs.extend([facility_id, facility["_id"]])
-                parent_id = facility.get("parentWarehouseId")
-                if parent_id:
-                    facility_id = str(parent_id)
-                    facility_ids.add(facility_id)
-                    facility_refs.extend([facility_id, parent_id])
+            # Main warehouse and local-hub facility IDs were resolved before
+            # incoming-stock discovery so the same canonical IDs can be used
+            # for both incoming stock and transfer/facility conversations.
             # Find transfers relevant to this user's managed facility, assigned
             # delivery profile, or own customer/farmer order. These are separate
             # conversation threads from the ordinary order chat.
