@@ -1147,17 +1147,17 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       {unread > 0 && <Badge variant="destructive" className="h-5 min-w-5 shrink-0 px-1.5 text-[10px]">{unread}</Badge>}
                     </button>
                     <div className="flex shrink-0 flex-col gap-1 pt-1">
-                      <button type="button" title={c.is_pinned ? "Unpin chat" : "Pin chat"} aria-label={c.is_pinned ? "Unpin chat" : "Pin chat"}
+                      <button type="button" disabled={c.status === "archived" || preferenceBusy} title={c.is_pinned ? "Unpin chat" : "Pin chat"} aria-label={c.is_pinned ? "Unpin chat" : "Pin chat"}
                         onClick={() => void updateConversationPreference(c.id, "pinned", !c.is_pinned)}
                         className={cn("rounded-md p-1 hover:bg-slate-200", c.is_pinned ? "text-emerald-700" : "text-slate-400")}>
                         <Pin className="h-3.5 w-3.5" />
                       </button>
-                      <button type="button" title={c.is_priority ? "Remove priority" : "Mark priority"} aria-label={c.is_priority ? "Remove priority" : "Mark priority"}
+                      <button type="button" disabled={c.status === "archived" || preferenceBusy} title={c.is_priority ? "Remove priority" : "Mark priority"} aria-label={c.is_priority ? "Remove priority" : "Mark priority"}
                         onClick={() => void updateConversationPreference(c.id, "priority", !c.is_priority)}
                         className={cn("rounded-md p-1 hover:bg-slate-200", c.is_priority ? "text-amber-600" : "text-slate-400")}>
                         <Star className="h-3.5 w-3.5" />
                       </button>
-                      <button type="button" title={c.is_archived_by_me ? "Restore chat" : "Archive chat"} aria-label={c.is_archived_by_me ? "Restore chat" : "Archive chat"}
+                      <button type="button" disabled={c.status === "archived" || preferenceBusy} title={c.is_archived_by_me ? "Restore chat" : "Archive chat"} aria-label={c.is_archived_by_me ? "Restore chat" : "Archive chat"}
                         onClick={() => void updateConversationPreference(c.id, "archived", !c.is_archived_by_me)}
                         className="rounded-md p-1 text-slate-400 hover:bg-slate-200">
                         {c.is_archived_by_me ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
@@ -1217,19 +1217,19 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <Button variant="ghost" size="icon" disabled={preferenceBusy}
+                    <Button variant="ghost" size="icon" disabled={preferenceBusy || active.status === "archived"}
                       title={active.is_pinned ? "Unpin chat" : "Pin chat"}
                       aria-label={active.is_pinned ? "Unpin chat" : "Pin chat"}
                       onClick={() => void updateConversationPreference(active.id, "pinned", !active.is_pinned)}>
                       <Pin className={cn("h-4 w-4", active.is_pinned && "fill-current text-emerald-700")} />
                     </Button>
-                    <Button variant="ghost" size="icon" disabled={preferenceBusy}
+                    <Button variant="ghost" size="icon" disabled={preferenceBusy || active.status === "archived"}
                       title={active.is_priority ? "Remove priority" : "Mark priority"}
                       aria-label={active.is_priority ? "Remove priority" : "Mark priority"}
                       onClick={() => void updateConversationPreference(active.id, "priority", !active.is_priority)}>
                       <Star className={cn("h-4 w-4", active.is_priority && "fill-current text-amber-500")} />
                     </Button>
-                    <Button variant="ghost" size="icon" disabled={preferenceBusy}
+                    <Button variant="ghost" size="icon" disabled={preferenceBusy || active.status === "archived"}
                       title={active.is_archived_by_me ? "Restore chat" : "Archive chat"}
                       aria-label={active.is_archived_by_me ? "Restore chat" : "Archive chat"}
                       onClick={() => void updateConversationPreference(active.id, "archived", !active.is_archived_by_me)}>
@@ -1584,8 +1584,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     size="icon"
                     disabled={uploading || !activeId || active.status === "archived" || active.is_archived_by_me}
                     onClick={() => fileInputRef.current?.click()}
-                    aria-label="Attach image"
-                    title="Attach product image / quality evidence"
+                    aria-label="Attach photo, document or video"
+                    title="Attach a product photo, damaged-item photo, invoice, receipt or delivery video"
                   >
                     {uploading ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1596,7 +1596,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   <Button
                     variant="ghost"
                     size="icon"
-                    disabled={sharingLocation || !activeId}
+                    disabled={sharingLocation || !activeId || active.status === "archived" || active.is_archived_by_me}
                     onClick={() => void shareLocation()}
                     aria-label="Share pickup location"
                     title="Share farm pickup location"
