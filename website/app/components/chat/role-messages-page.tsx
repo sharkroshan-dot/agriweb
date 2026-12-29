@@ -24,7 +24,6 @@ import {
   Ban,
   Info,
   ShieldCheck,
-  ClipboardList,
   Pin,
   Star,
   Archive,
@@ -277,7 +276,7 @@ function conversationContextLabel(conv: Conversation): string {
   if (id.startsWith("cooperative-chat-") || type === "cooperative") return "Cooperative";
   if (id.startsWith("support-") || type === "support") return "Support";
   if (id.startsWith("official-") || type === "official") return "Official";
-  if (id.startsWith("issue-chat-") || type === "issue") return "Issue";
+  if (id.startsWith("issue-chat-") || type === "issue") return conv.order_id ? "Order" : "Support";
   return "General";
 }
 
@@ -307,14 +306,13 @@ function conversationTitle(conv: Conversation, userId: string): string {
   if (category === "transfers") return isGenericSubject ? "Warehouse / Hub Transfer" : subject;
   if (category === "facility") return isGenericSubject ? "Facility Coordination" : subject;
   if (category === "requests") return isGenericSubject ? "Business Request" : subject;
-  if (category === "issues") return isGenericSubject ? "Order / Delivery Issue" : subject;
   if (category === "products") return isGenericSubject ? "Product discussion" : subject;
   if (category === "cooperative") return isGenericSubject ? "Farmer Cooperative" : subject;
   if (category === "operations") return isGenericSubject ? "Operations" : subject;
   return isGenericSubject ? participantName(conv, userId) : subject;
 }
 
-type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "incoming_stock" | "transfers" | "facility" | "farm_collection" | "delivery" | "operations" | "issues" | "archived";
+type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "incoming_stock" | "transfers" | "facility" | "farm_collection" | "delivery" | "operations" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
   { key: "all", label: "All Chats" },
   { key: "official", label: "Official" },
@@ -329,7 +327,6 @@ const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = 
   { key: "farm_collection", label: "Farm Collection" },
   { key: "delivery", label: "Delivery" },
   { key: "operations", label: "Operations" },
-  { key: "issues", label: "Issues" },
   { key: "archived", label: "Archived" },
 ];
 function conversationCategory(conv: Conversation): ConversationCategory {
@@ -341,7 +338,7 @@ function conversationCategory(conv: Conversation): ConversationCategory {
   if (type === "product" || id.startsWith("product-chat-")) return "products";
   if (type === "cooperative" || id.startsWith("cooperative-chat-")) return "cooperative";
   if (type === "b2b" || type === "rfq" || id.startsWith("rfq-chat-")) return "requests";
-  if (type === "issue" || id.startsWith("issue-chat-")) return "issues";
+  if (type === "issue" || id.startsWith("issue-chat-")) return conv.order_id ? "orders" : "support";
   if (type === "incoming_stock" || id.startsWith("incoming-stock-chat-")) return "incoming_stock";
   if (type === "transfer" || id.startsWith("transfer-chat-")) return "transfers";
   if (type === "facility" || id.startsWith("facility-chat-")) return "facility";
@@ -354,12 +351,12 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   // These are the only six AgriConnect account roles. Categories describe
   // business conversations, not additional account or login roles.
-  customer: ["official", "support", "orders", "issues"],
-  farmer: ["official", "support", "products", "orders", "cooperative", "farm_collection", "delivery", "issues"],
-  warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection", "issues"],
-  delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders", "issues"],
-  business: ["official", "support", "requests", "orders", "issues"],
-  admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
+  customer: ["official", "support", "orders"],
+  farmer: ["official", "support", "products", "orders", "cooperative", "farm_collection", "delivery"],
+  warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection"],
+  delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders"],
+  business: ["official", "support", "requests", "orders"],
+  admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery"],
 };
 
 function normalizeRole(role?: string): string {
@@ -1318,27 +1315,27 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
     ...(currentRole === "customer" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Customer Support",
-      orders: "My Orders", issues: "Order & Delivery Issues",
+      orders: "My Orders",
     } : {}),
     ...(currentRole === "farmer" ? {
       all: "All Chats", official: "AgriConnect Official · Payments", support: "Farmer Support",
       cooperative: "Farmer Cooperative", products: "Product Discussions", orders: "Order Chats",
-      farm_collection: "Farm Collection", delivery: "Customer Delivery", issues: "Order & Delivery Issues",
+      farm_collection: "Farm Collection", delivery: "Customer Delivery",
     } : {}),
     ...(currentRole === "warehouse" ? {
       all: "All Chats", official: "AgriConnect Official · Finance & Settlements", support: "Warehouse Support",
       facility: "Local Hub Coordination", incoming_stock: "Incoming Stock",
       transfers: "Warehouse Transfers", orders: "Order Operations",
-      delivery: "Outgoing Dispatch & Deliveries", farm_collection: "Farm Collection", issues: "Operational Issues",
+      delivery: "Outgoing Dispatch & Deliveries", farm_collection: "Farm Collection",
     } : {}),
     ...(currentRole === "delivery" ? {
       all: "All Chats", official: "AgriConnect Official · Trip Payments", support: "Delivery Partner Support",
       facility: "Main Warehouse / Assigned Local Hub", incoming_stock: "Assigned Pickup Team & Incoming Stock",
-      farm_collection: "Assigned Pickup Trips", delivery: "Assigned Deliveries", orders: "Order Details", issues: "Delivery Issues",
+      farm_collection: "Assigned Pickup Trips", delivery: "Assigned Deliveries", orders: "Order Details",
     } : {}),
     ...(currentRole === "business" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Business Support",
-      requests: "My Business Requests", orders: "Confirmed Orders", issues: "Order Issues",
+      requests: "My Business Requests", orders: "Confirmed Orders",
     } : {}),
     ...(currentRole === "admin" ? {
       all: "All Authorized Chats", official: "AgriConnect Official Management · Payments",
@@ -1347,7 +1344,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       requests: "Business Requests", incoming_stock: "Incoming Stock",
       transfers: "Warehouse & Hub Transfers", facility: "Warehouse & Local Hub Coordination",
       farm_collection: "Farm Collection Trips", delivery: "Delivery Partner Issues",
-      issues: "All Authorized Issues",
     } : {}),
   };
   const visibleCategories = CONVERSATION_CATEGORIES
@@ -2072,7 +2068,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900"><ShieldCheck className="h-4 w-4" /> Account privacy</div>
                   <p className="mt-1 text-xs leading-relaxed text-emerald-800">This conversation is available only when your account is authorized for the underlying AgriConnect transaction.</p>
                 </section>
-                <a href="/messages?tab=issues" className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 px-3 py-2.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-50"><ClipboardList className="h-4 w-4" /> Report an order issue</a>
               </div>
             )}
           </aside>
