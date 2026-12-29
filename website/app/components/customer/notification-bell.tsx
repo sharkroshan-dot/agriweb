@@ -8,7 +8,7 @@ import { Bell, CheckCheck, Clock, ExternalLink } from "lucide-react";
 import { api } from "../../lib/api/client";
 import toast from "react-hot-toast";
 import { resolveBackendUrl } from "../../lib/utils";
-import { chatConversationUrl, getChatConversationId } from "../../lib/chat-notifications";
+import { chatConversationUrl, getChatConversationId, getNotificationOrderReference, notificationOrderConversationUrl } from "../../lib/chat-notifications";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Separator } from "../ui/separator";
 
@@ -167,12 +167,17 @@ export function NotificationBell() {
 
   const openDetail = async (notification: any) => {
     const conversationId = getChatConversationId(notification);
-    if (conversationId) {
-      // Chat notifications should behave like WhatsApp: open this exact
-      // conversation rather than showing a notification detail popup.
+    const orderReference = getNotificationOrderReference(notification);
+    if (conversationId || orderReference) {
+      // All transaction and chat notifications lead to the single source of
+      // truth: the matching contextual conversation in AgriConnect Messages.
       setOpen(false);
       if (!notification.isRead) await markRead(notification.id);
-      window.location.assign(chatConversationUrl(conversationId));
+      window.location.assign(
+        conversationId
+          ? chatConversationUrl(conversationId)
+          : notificationOrderConversationUrl(orderReference!),
+      );
       return;
     }
 
@@ -290,7 +295,7 @@ export function NotificationBell() {
                           />
                         )}
                         <p className="mt-1.5 text-[11px] font-medium text-emerald-700">
-                          {getChatConversationId(notification) ? "Click to open conversation" : "Click to view details"}
+                          {getChatConversationId(notification) || getNotificationOrderReference(notification) ? "Click to open order conversation" : "Click to view details"}
                         </p>
                       </div>
                     </div>
@@ -301,11 +306,11 @@ export function NotificationBell() {
 
             <div className="border-t border-slate-100 bg-slate-50 p-2">
               <Link
-                href="/notifications"
+                href="/messages"
                 onClick={() => setOpen(false)}
                 className="flex w-full items-center justify-center rounded-xl px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
               >
-                View all notifications
+                Open AgriConnect Messages
               </Link>
             </div>
           </div>
