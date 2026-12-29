@@ -689,6 +689,91 @@ async def _ensure_transfer_conversation(transfer_id: str) -> Optional[str]:
     return conv_id
 
 
+async def _ensure_issue_conversation(issue_id: str) -> Optional[str]:
+    """Build a private issue thread from its official issue and current order assignments."""
+    from app.repositories.base_repository import BaseRepository
+    from app.repositories.order_repository import order_repository
+
+    issue_repo = BaseRepository("official_order_issues")
+    issue = None
+    refs = _refs(issue_id)
+    if refs:
+        issue = await issue_repo.find_one({"_id": refs[-1]})
+        if not issue:
+            issue = await issue_repo.find_one({"_id": refs[0]})
+    if not issue:
+        issue = await issue_repo.find_one({"issue_number": issue_id})
+    if not issue:
+        return None
+
+    issue_ref = _id(issue.get("_id") or issue_id)
+    order_id = _id(issue.get("order_id"))
+    participants: list = []
+
+    # Keep the original reporter in the issue thread, while all operational
+    # counterparts are rebuilt from the current order assignments.
+    await _add_user_participant(
+        participants,
+        issue.get("reported_by"),
+        "Issue Reporter",
+        str(issue.get("reported_role") or "user"),
+    )
+
+    order = await order_repository.get_by_id(order_id) if order_id else None
+    if order:
+        await _add_user_participant(participants, order.get("customerId"), order.get("customerName") or "Customer", "customer")
+        await _add_user_participant(participants, order.get("farmerId"), order.get("farmerName") or "Farmer", "farmer")
+        await _add_user_participant(participants, order.get("businessUserId"), order.get("businessName") or "Business Buyer", "business")
+        await _add_delivery_profile_participant(participants, order.get("deliveryPartnerId"))
+
+        for field in (
+            "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
+            "destinationWarehouseId", "currentWarehouseId",
+            "localHubId", "assignedHubId", "sourceHubId", "destinationHubId",
+        ):
+            if order.get(field):
+                await _add_warehouse_manager(participants, order.get(field))
+
+    if not participants:
+        return None
+
+    issue_number = str(issue.get("issue_number") or issue_ref[-8:])
+    order_number = str(issue.get("order_number") or (order or {}).get("orderNumber") or order_id)
+    subject = f"Issue {issue_number} · Order #{order_number}"
+    conv_id = f"issue-chat-{issue_ref}"
+    now = datetime.utcnow()
+    existing = await chat_repository.get_conversation(conv_id)
+    if existing:
+        existing.update({
+            "participants": participants,
+            "conversation_type": "issue",
+            "issue_id": issue_ref,
+            "issue_number": issue_number,
+            "order_id": order_id or None,
+            "order_number": order_number,
+            "subject": subject,
+            "status": existing.get("status") or "active",
+        })
+        await chat_repository.upsert_conversation(existing)
+    else:
+        await chat_repository.upsert_conversation({
+            "id": conv_id,
+            "conversation_type": "issue",
+            "participants": participants,
+            "issue_id": issue_ref,
+            "issue_number": issue_number,
+            "order_id": order_id or None,
+            "order_number": order_number,
+            "subject": subject,
+            "status": "active",
+            "last_message": None,
+            "unread_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        })
+    return conv_id
+
+
 async def _ensure_product_conversation(product_id: str) -> Optional[str]:
     from app.repositories.base_repository import BaseRepository
 
@@ -873,7 +958,13 @@ async def publish_notification_event(
             or any(token in event_kind for token in payment_terms)
             or any(token in f"{title} {message}".lower() for token in payment_terms)
         )
-        if payment_event:
+        issue_record_id = (
+            data.get("issueRecordId")
+            or (data.get("targetId") if data.get("targetType") == "official_issue" else None)
+        )
+        if issue_record_id:
+            conversation_id = await _ensure_issue_conversation(_id(issue_record_id))
+        elif payment_event:
             conversation_id = await ensure_official_conversation(user_id)
         elif data.get("incomingId") or data.get("incomingStockId"):
             incoming_id = _id(data.get("incomingId") or data.get("incomingStockId"))
@@ -896,7 +987,21 @@ async def publish_notification_event(
             )
             conversation_id = await _ensure_order_conversation(order_id, delivery=is_delivery)
         elif data.get("productId") or data.get("product_id"):
-            conversation_id = await _ensure_product_conversation(_id(data.get("productId") or data.get("product_id")))
+            product_id = _id(data.get("productId") or data.get("product_id"))
+            product = None
+            try:
+                from app.repositories.product_repository import product_repository
+                product = await product_repository.get_by_id(product_id)
+            except Exception:
+                logger.debug("Product recipient ownership lookup skipped", exc_info=True)
+            product_owner_id = _id((product or {}).get("farmerId"))
+            recipient = await user_repository.get_by_id(str(user_id))
+            recipient_role = str((recipient or {}).get("role") or "").lower()
+            if product_owner_id != str(user_id) and recipient_role not in OFFICIAL_STAFF_ROLES and recipient_role != "support":
+                # Customer back-in-stock/price-drop alerts remain in the
+                # notification centre; customers do not get farmer product chats.
+                return False
+            conversation_id = await _ensure_product_conversation(product_id)
         elif data.get("rfqId") or data.get("rfq_id"):
             candidate = f"rfq-chat-{_id(data.get('rfqId') or data.get('rfq_id'))}"
             if await chat_repository.get_conversation(candidate):
