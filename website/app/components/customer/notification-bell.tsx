@@ -289,7 +289,9 @@ export function NotificationBell() {
                             className="mt-2 h-16 w-20 rounded-lg border object-cover"
                           />
                         )}
-                        <p className="mt-1.5 text-[11px] font-medium text-emerald-700">Click to view details</p>
+                        <p className="mt-1.5 text-[11px] font-medium text-emerald-700">
+                          {getChatConversationId(notification) ? "Click to open conversation" : "Click to view details"}
+                        </p>
                       </div>
                     </div>
                   </button>
