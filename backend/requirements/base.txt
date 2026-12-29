@@ -45,7 +45,6 @@ joblib==1.3.2
 tensorflow==2.18.0
 torch==2.14.0
 opencv-python==4.8.1.78
-Pillow==13.1.0
 
 # Utilities
 python-json-logger==2.0.7
