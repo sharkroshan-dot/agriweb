@@ -818,13 +818,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                 <div className="flex flex-col items-center justify-center gap-2 p-8 text-center">
                   <Inbox className="h-8 w-8 text-slate-300" />
                   <p className="text-sm text-gray-500">
-                    {search
-                      ? "No conversations match your search."
-                      : roleFilter !== "all"
-                        ? `No ${ROLE_FILTERS.find((r) => r.key === roleFilter)?.label.toLowerCase()} conversations yet.`
-                        : "No conversations yet."}
+                    {search ? "No conversations match your search." : "No conversations yet for your account."}
                   </p>
-                  {!search && roleFilter === "all" && (
+                  {!search && (
                     <p className="text-xs text-gray-400">
                       Live chats appear automatically when an order, delivery, RFQ, cooperative thread, or support conversation is available.
                     </p>
