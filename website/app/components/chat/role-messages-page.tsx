@@ -1342,7 +1342,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       </div>
 
       <Card className="overflow-hidden rounded-b-2xl rounded-t-none border-0 shadow-sm">
-        <CardContent className="flex h-[calc(100dvh-310px)] min-h-[420px] max-h-[720px] w-full p-0">
+        <CardContent className="flex h-[calc(100dvh-390px)] min-h-[320px] max-h-[720px] w-full p-0">
           {/* Conversation list */}
           <div
             className={cn(
