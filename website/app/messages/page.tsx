@@ -95,7 +95,7 @@ export default function MessagesPage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-[1800px] space-y-3 px-2 py-3 sm:px-4 lg:px-5">
+    <main className="mx-auto w-full max-w-[1800px] space-y-3 px-2 pb-3 pt-[84px] sm:px-4 lg:px-5 max-md:pt-[78px]">
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white p-3 shadow-sm">
         <div className="flex items-center gap-3">
           <span className="rounded-xl bg-emerald-100 p-2.5 text-emerald-700"><ShieldCheck className="h-6 w-6" /></span>
