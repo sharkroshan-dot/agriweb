@@ -756,6 +756,19 @@ _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "issueNumber": "Issue Number", "issueType": "Issue Type",
     "referenceNumber": "Reference", "points": "Points Earned",
     "balance": "Current Balance",
+    "paymentDate": "Payment Date", "paidAt": "Paid At", "settledAt": "Settled At",
+    "payoutDate": "Payout Date", "requestedAt": "Requested At", "approvedAt": "Approved At",
+    "expectedDate": "Expected Date", "deliveryDate": "Delivery Date",
+    "estimatedDelivery": "Estimated Delivery", "deliveredAt": "Delivered At",
+    "trackingStatus": "Tracking Status", "productStatus": "Product Status",
+    "stockStatus": "Stock Status", "availableStock": "Available Stock",
+    "availableQuantity": "Available Quantity", "reservedStock": "Reserved Stock",
+    "receivedQuantity": "Received Quantity", "expectedQuantity": "Expected Quantity",
+    "requestedAmount": "Requested Amount", "approvedAmount": "Approved Amount",
+    "amountPaid": "Amount Paid", "amountRequested": "Amount Requested",
+    "refundAmount": "Refund Amount", "deliveryFee": "Delivery Fee",
+    "commission": "Commission", "platformFee": "Platform Fee", "balanceDue": "Balance Due",
+    "resolutionNote": "Resolution", "issueReason": "Issue Reason",
 }
 
 
