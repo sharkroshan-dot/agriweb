@@ -121,6 +121,18 @@ class NotificationService:
                 )
             except Exception:
                 logger.exception("Notification saved, but chat event mirror failed for user %s", user_id)
+
+            # Browser push is best-effort and never blocks saving the in-app
+            # notification or publishing its chat activity.
+            try:
+                push_data = dict(data or {})
+                push_data["notificationId"] = str(notification_id)
+                push_data.setdefault("url", "/messages")
+                await NotificationService.send_web_push_to_user(
+                    str(user_id), title, message, push_data
+                )
+            except Exception:
+                logger.exception("Browser push dispatch failed for user %s", user_id)
             return notification
         return None
 
@@ -259,6 +271,74 @@ class NotificationService:
             return False
 
     @staticmethod
+    async def send_web_push_to_user(
+        user_id: str,
+        title: str,
+        body: str,
+        data: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """Deliver a standards-based Web Push to every active browser subscription."""
+        if not settings.WEB_PUSH_VAPID_PUBLIC_KEY or not settings.WEB_PUSH_VAPID_PRIVATE_KEY:
+            return 0
+        try:
+            from app.database.mongodb import MongoDB
+            collection = MongoDB.get_collection("web_push_subscriptions")
+            subscriptions = await collection.find({
+                "userId": ObjectId(user_id),
+                "isActive": True,
+            }).to_list(length=100)
+        except Exception:
+            logger.exception("Could not load browser subscriptions for user %s", user_id)
+            return 0
+        if not subscriptions:
+            return 0
+
+        try:
+            from pywebpush import webpush, WebPushException
+        except ImportError:
+            logger.error("pywebpush is not installed; browser push is disabled")
+            return 0
+
+        payload = json.dumps({
+            "title": title,
+            "body": body,
+            "data": data or {"url": "/messages"},
+            "icon": "/icon.svg",
+            "badge": "/icon.svg",
+        }, ensure_ascii=False)
+
+        async def deliver(subscription: Dict[str, Any]) -> bool:
+            info = {
+                "endpoint": subscription.get("endpoint"),
+                "keys": subscription.get("keys") or {},
+            }
+            try:
+                await asyncio.to_thread(
+                    webpush,
+                    subscription_info=info,
+                    data=payload,
+                    vapid_private_key=settings.WEB_PUSH_VAPID_PRIVATE_KEY,
+                    vapid_claims={"sub": settings.WEB_PUSH_VAPID_SUBJECT},
+                    ttl=60 * 60,
+                )
+                return True
+            except WebPushException as exc:
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                if status_code in (404, 410):
+                    await collection.update_one(
+                        {"_id": subscription["_id"]},
+                        {"$set": {"isActive": False, "updatedAt": datetime.utcnow()}},
+                    )
+                logger.warning("Web Push failed (HTTP %s): %s", status_code, exc)
+                return False
+            except Exception:
+                logger.exception("Web Push delivery failed")
+                return False
+
+        results = await asyncio.gather(*(deliver(item) for item in subscriptions))
+        return sum(1 for result in results if result)
+
+    @staticmethod
     async def send_web_push(
         device_token: str,
         title: str,
@@ -266,8 +346,27 @@ class NotificationService:
         data: Optional[Dict[str, Any]] = None,
         image: Optional[str] = None
     ) -> bool:
-        logger.info(f"Web Push: {title} - {body} to {device_token}")
-        return True
+        """Compatibility wrapper for a serialized Web Push subscription."""
+        try:
+            subscription = json.loads(device_token)
+            from pywebpush import webpush
+            payload = json.dumps({
+                "title": title, "body": body,
+                "data": data or {"url": "/messages"},
+                "icon": image or "/icon.svg",
+            })
+            await asyncio.to_thread(
+                webpush,
+                subscription_info=subscription,
+                data=payload,
+                vapid_private_key=settings.WEB_PUSH_VAPID_PRIVATE_KEY,
+                vapid_claims={"sub": settings.WEB_PUSH_VAPID_SUBJECT},
+                ttl=3600,
+            )
+            return True
+        except Exception:
+            logger.exception("Compatibility Web Push delivery failed")
+            return False
 
     @staticmethod
     async def send_email(
