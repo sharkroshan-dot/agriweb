@@ -143,10 +143,24 @@ export function NotificationBell() {
   const unreadCount = (countData as any)?.data?.count ?? 0;
   const notifications: any[] = (listData as any)?.data?.notifications ?? [];
   const previousUnreadCount = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (sessionStatus !== "authenticated" || !("serviceWorker" in navigator)) return;
+    let cancelled = false;
+    navigator.serviceWorker.getRegistration("/")
+      .then((registration) => registration?.pushManager.getSubscription())
+      .then((subscription) => {
+        if (!cancelled && subscription) setPushEnabled(true);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [sessionStatus]);
   const previousNotificationIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!countData) return;
+    // Wait for the initial list as well as the count; otherwise the first
+    // background list response could be mistaken for newly arrived messages.
+    if (!countData || !listData) return;
     const currentIds = new Set(notifications.map((item) => String(item.id)));
     if (previousUnreadCount.current === null) {
       previousUnreadCount.current = unreadCount;
