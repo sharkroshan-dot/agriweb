@@ -10,6 +10,7 @@ import pytest
 
 from app.api.v1 import chat as chat_mod
 from app.repositories.chat_repository import chat_repository, chat_message_repository
+from app.services.chat_event_service import _event_key, _notification_details
 
 OID = "507f1f77bcf86cd799439011"  # farmer
 OID2 = "507f1f77bcf86cd799439012"  # customer
@@ -385,3 +386,37 @@ async def test_critical_message_is_blocked(monkeypatch):
 
 async def _async_set(*items):
     return set(items)
+
+
+
+# ============ Notification event history ============
+
+def test_notification_event_key_is_stable_per_original_notification():
+    payload = {"orderId": ORDER_OID, "type": "order", "status": "confirmed"}
+    first = _event_key(
+        "Order confirmed", "Your order was confirmed", payload,
+        f"order-chat-{ORDER_OID}", notification_id="notification-1",
+    )
+    repeated = _event_key(
+        "Order confirmed", "Your order was confirmed", payload,
+        f"order-chat-{ORDER_OID}", notification_id="notification-1",
+    )
+    separate_alert = _event_key(
+        "Order confirmed", "Your order was confirmed", payload,
+        f"order-chat-{ORDER_OID}", notification_id="notification-2",
+    )
+    assert first == repeated
+    assert first != separate_alert
+
+
+def test_notification_details_excludes_private_wallet_balance():
+    details = _notification_details({
+        "orderNumber": "ORD-100",
+        "orderStatus": "confirmed",
+        "balance": 12500,
+        "amountPaid": 500,
+    })
+    assert details["Order Number"] == "ORD-100"
+    assert details["Order Status"] == "confirmed"
+    assert details["Amount Paid"] == "500"
+    assert "balance" not in details
