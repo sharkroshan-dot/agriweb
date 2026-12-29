@@ -114,6 +114,10 @@ class NotificationService:
                     message=message,
                     data=data or {},
                     priority=priority.value,
+                    notification_id=str((notification or {}).get("_id") or notification_id),
+                    created_at=(notification or {}).get("createdAt"),
+                    is_read=bool((notification or {}).get("isRead", False)),
+                    notification_status=(notification or {}).get("status"),
                 )
             except Exception:
                 logger.exception("Notification saved, but chat event mirror failed for user %s", user_id)
