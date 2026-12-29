@@ -165,6 +165,8 @@ QUICK_ACTIONS = {
 
 
 def _conv_type(conv_id: str) -> str:
+    if conv_id.startswith("incoming-stock-chat-"):
+        return "incoming_stock"
     if conv_id.startswith("pickup-route-chat-"):
         return "pickup_route"
     if conv_id.startswith("transfer-chat-"):
@@ -608,6 +610,15 @@ async def _allowed_user_ids(conversation_id: str) -> set:
             allowed.add(owner)
         allowed.add("agriconnect-official")
 
+    elif conversation_id.startswith("incoming-stock-chat-"):
+        try:
+            from app.services.chat_event_service import _ensure_incoming_stock_conversation
+            await _ensure_incoming_stock_conversation(conversation_id[len("incoming-stock-chat-"):])
+            conv = await chat_repository.get_conversation(conversation_id)
+            allowed.update(str(p.get("id")) for p in (conv or {}).get("participants", []) if p.get("id"))
+        except Exception:
+            logger.exception("Could not resolve incoming-stock participants for %s", conversation_id)
+
     elif conversation_id.startswith("pickup-route-chat-"):
         try:
             from app.services.chat_event_service import _ensure_pickup_route_conversation
@@ -648,20 +659,28 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
     linked_prefixes = (
         "delivery-chat-", "order-chat-", "rfq-chat-",
         "cooperative-chat-", "support-", "product-chat-", "official-",
-        "pickup-route-chat-", "transfer-chat-", "facility-chat-",
+        "pickup-route-chat-", "transfer-chat-", "facility-chat-", "incoming-stock-chat-",
     )
     if conversation_id.startswith(linked_prefixes):
         allowed = await _allowed_user_ids(conversation_id)
         if str(user_id) in {str(value) for value in allowed}:
             return True
-        if conversation_id.startswith("official-"):
-            try:
-                from app.repositories.user_repository import user_repository
-                user = await user_repository.get_by_id(str(user_id))
-                role = str((user or {}).get("role") or "").lower()
-                return role in {"admin", "super_admin", "operations", "finance"}
-            except Exception:
-                return False
+        try:
+            from app.repositories.user_repository import user_repository
+            user = await user_repository.get_by_id(str(user_id))
+            role = str((user or {}).get("role") or "").lower()
+        except Exception:
+            role = ""
+
+        # Administrators and operations can audit contextual business threads.
+        # Finance staff can see Official payment threads, not customer operations.
+        if conversation_id.startswith("official-") and role in {"admin", "super_admin", "operations", "finance"}:
+            return True
+        if role in {"admin", "super_admin", "operations"} and conversation_id.startswith((
+            "order-chat-", "delivery-chat-", "rfq-chat-", "cooperative-chat-",
+            "pickup-route-chat-", "transfer-chat-", "facility-chat-", "incoming-stock-chat-",
+        )):
+            return True
         if conversation_id.startswith("product-chat-"):
             try:
                 from app.repositories.user_repository import user_repository
@@ -894,7 +913,7 @@ async def get_conversations(
         if not conversation_id.startswith((
             "official-", "support-", "order-chat-", "delivery-chat-",
             "product-chat-", "cooperative-chat-", "rfq-chat-",
-            "pickup-route-chat-", "transfer-chat-", "facility-chat-",
+            "pickup-route-chat-", "transfer-chat-", "facility-chat-", "incoming-stock-chat-",
         )):
             continue
         # Repository list membership alone is not authorization: re-check the
@@ -1063,7 +1082,7 @@ async def send_message(
     if not conv_id.startswith((
         "official-", "support-", "order-chat-", "delivery-chat-",
         "product-chat-", "cooperative-chat-", "rfq-chat-",
-        "pickup-route-chat-", "transfer-chat-", "facility-chat-",
+        "pickup-route-chat-", "transfer-chat-", "facility-chat-", "incoming-stock-chat-",
     )):
         raise HTTPException(status_code=403, detail="Only Official, Support and AgriConnect business-context conversations can receive messages")
     conv = await chat_repository.get_conversation(conv_id)
