@@ -197,13 +197,17 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
         if not any(str(p.get("id")) == participant["id"] for p in current_participants):
             current_participants.append(participant)
     order_number = order.get("orderNumber") or order_id
+    desired_subject = f"Delivery #{order_number}" if delivery else f"Order #{order_number}"
+    existing_subject = str((existing or {}).get("subject") or "").strip()
+    if existing_subject.lower() in {"", "chat", "delivery conversation"}:
+        existing_subject = desired_subject
     if existing:
         existing.update({
             "participants": current_participants,
             "conversation_type": "delivery" if delivery else "order",
             "order_id": canonical_order_id,
             "order_number": order_number,
-            "subject": existing.get("subject") or (f"Delivery #{order_number}" if delivery else f"Order #{order_number}"),
+            "subject": existing_subject or desired_subject,
             "status": existing.get("status") or "active",
         })
         await chat_repository.upsert_conversation(existing)
@@ -213,7 +217,7 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
             "conversation_type": "delivery" if delivery else "order",
             "participants": current_participants,
             "subject": f"Delivery #{order_number}" if delivery else f"Order #{order_number}",
-            "order_id": order_id,
+            "order_id": canonical_order_id,
             "order_number": order_number,
             "status": "active",
             "last_message": None,
