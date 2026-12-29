@@ -827,6 +827,7 @@ async def _ensure_issue_conversation(
         return None
 
     issue_ref = _id(issue.get("_id") or issue_id)
+    issue_chat_id = f"issue-chat-{issue_ref}"
     order_ref = _id(issue.get("order_id"))
     order = None
     if order_ref:
@@ -837,11 +838,84 @@ async def _ensure_issue_conversation(
         except Exception:
             logger.exception("Could not resolve order for issue %s", issue_ref)
 
-    # An issue without an order belongs to the reporter's private support
-    # conversation. It must not create a second customer-facing issue thread.
+    # An issue without an order belongs to the reporter's private Support
+    # conversation. Do not expose its old group thread to other recipients.
     if not order:
-        support_owner = _id(recipient_user_id) or _id(issue.get("reported_by"))
-        return await ensure_support_conversation(support_owner) if support_owner else None
+        reporter_id = _id(issue.get("reported_by"))
+        requested_user_id = _id(recipient_user_id)
+        if reporter_id and requested_user_id and reporter_id != requested_user_id:
+            return None
+        support_owner = reporter_id or requested_user_id
+        if not support_owner:
+            return None
+        support_id = await ensure_support_conversation(support_owner)
+        if not support_id:
+            return None
+
+        legacy_issue = await chat_repository.get_conversation(issue_chat_id)
+        if legacy_issue and legacy_issue.get("merged_into") != support_id:
+            support = await chat_repository.get_conversation(support_id) or {
+                "id": support_id,
+                "conversation_type": "support",
+                "participants": [],
+                "subject": "AgriConnect Support",
+                "status": "active",
+                "last_message": None,
+                "last_read_by": {},
+                "created_at": now if "now" in locals() else datetime.utcnow(),
+                "updated_at": datetime.utcnow(),
+            }
+            await chat_message_repository.collection.update_many(
+                {"conversation_id": issue_chat_id},
+                {"$set": {
+                    "conversation_id": support_id,
+                    "source_issue_id": issue_ref,
+                    "source_issue_number": str(issue.get("issue_number") or issue_ref[-8:]),
+                }},
+            )
+
+            # Carry forward read markers and the most recent preview without
+            # exposing the issue thread to other participants.
+            def orphan_timestamp_rank(value: Any) -> float:
+                if isinstance(value, datetime):
+                    try:
+                        return value.timestamp()
+                    except (OverflowError, OSError, ValueError):
+                        return 0
+                if isinstance(value, str):
+                    try:
+                        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                        if parsed.tzinfo is not None:
+                            parsed = parsed.replace(tzinfo=None)
+                        return parsed.timestamp()
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        return 0
+                return 0
+
+            merged_read_markers = dict(support.get("last_read_by") or {})
+            for reader_id, read_at in (legacy_issue.get("last_read_by") or {}).items():
+                current = merged_read_markers.get(reader_id)
+                if current is None or orphan_timestamp_rank(read_at) > orphan_timestamp_rank(current):
+                    merged_read_markers[reader_id] = read_at
+            support["last_read_by"] = merged_read_markers
+
+            legacy_preview = legacy_issue.get("last_message")
+            support_preview = support.get("last_message")
+            if isinstance(legacy_preview, dict):
+                if (
+                    not isinstance(support_preview, dict)
+                    or orphan_timestamp_rank(legacy_preview.get("created_at"))
+                    > orphan_timestamp_rank(support_preview.get("created_at"))
+                ):
+                    support["last_message"] = dict(legacy_preview)
+            await chat_repository.upsert_conversation(support)
+
+            legacy_issue["merged_into"] = support_id
+            legacy_issue["merged_at"] = datetime.utcnow()
+            legacy_issue["read_only"] = True
+            legacy_issue["updated_at"] = datetime.utcnow()
+            await chat_repository.upsert_conversation(legacy_issue)
+        return support_id
 
     canonical_order_id = _id(order.get("_id") or order.get("id") or order_ref)
     canonical_id = await _ensure_order_conversation(canonical_order_id, delivery=False)
@@ -850,7 +924,6 @@ async def _ensure_issue_conversation(
 
     issue_number = str(issue.get("issue_number") or issue_ref[-8:])
     now = datetime.utcnow()
-    issue_chat_id = f"issue-chat-{issue_ref}"
     canonical = await chat_repository.get_conversation(canonical_id)
     if not canonical:
         logger.warning("Canonical order conversation %s is missing for issue %s", canonical_id, issue_ref)
@@ -902,21 +975,22 @@ async def _ensure_issue_conversation(
         # Preserve per-user read markers and the latest preview when the old
         # issue thread contains newer activity than the order conversation.
         merged_read_markers = dict(canonical.get("last_read_by") or {})
+
         def marker_rank(value: Any) -> float:
-                if isinstance(value, datetime):
-                    try:
-                        return value.timestamp()
-                    except (OverflowError, OSError, ValueError):
-                        return 0
-                if isinstance(value, str):
-                    try:
-                        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                        if parsed.tzinfo is not None:
-                            parsed = parsed.replace(tzinfo=None)
-                        return parsed.timestamp()
-                    except (TypeError, ValueError, OverflowError, OSError):
-                        return 0
-                return 0
+            if isinstance(value, datetime):
+                try:
+                    return value.timestamp()
+                except (OverflowError, OSError, ValueError):
+                    return 0
+            if isinstance(value, str):
+                try:
+                    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if parsed.tzinfo is not None:
+                        parsed = parsed.replace(tzinfo=None)
+                    return parsed.timestamp()
+                except (TypeError, ValueError, OverflowError, OSError):
+                    return 0
+            return 0
         for reader_id, read_at in (legacy_issue.get("last_read_by") or {}).items():
             current = merged_read_markers.get(reader_id)
             if current is None or marker_rank(read_at) > marker_rank(current):
