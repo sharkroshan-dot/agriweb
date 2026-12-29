@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -902,7 +903,9 @@ async def _broadcast(conv_id: str, payload: dict, exclude: Optional[WebSocket] =
         try:
             # Revalidate live membership for every delivery. A socket opened
             # before an order reassignment must not keep receiving private data.
-            token = ws.query_params.get("token")
+            # New clients send credentials in the first WebSocket frame, not
+            # the URL. Keep query-token fallback for older clients during rollout.
+            token = getattr(ws.state, "access_token", None) or ws.query_params.get("token")
             if not token:
                 dead.append(ws)
                 continue
@@ -1863,70 +1866,67 @@ async def websocket_endpoint(
     token: str = Query(None),
 ):
     await _ensure_seeded()
-
     now = datetime.utcnow()
 
-    if not token:
-        try:
-            await websocket.accept()
-            await _safe_websocket_send_text(
-                websocket, json.dumps({"type": "error", "data": "Authentication required"})
-            )
-            await _safe_websocket_close(websocket, code=1008)
-        except Exception as exc:
-            if not _is_websocket_closed_error(exc):
-                logger.exception("Could not reject unauthenticated chat socket")
-        return
-
-    # Prefer the authenticated identity from the token; query parameters are
-    # never trusted for identity.
-    # sender can never be spoofed through query params.
+    # Browsers cannot attach arbitrary Authorization headers to a WebSocket.
+    # Receive the access token as the first frame instead of putting it in the
+    # URL, where browser/proxy/server access logs can record it. The query
+    # parameter remains temporarily supported for older deployed clients.
+    await websocket.accept()
+    registered = False
     try:
-        from app.api.v1.auth import get_current_user as _resolve_ws_user
+        if not token:
+            try:
+                auth_frame = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+                auth_payload = json.loads(auth_frame)
+                if auth_payload.get("type") != "authenticate":
+                    raise ValueError("Authentication frame required")
+                token = str(auth_payload.get("token") or "").strip()
+                if not token:
+                    raise ValueError("Authentication token missing")
+            except (asyncio.TimeoutError, json.JSONDecodeError, ValueError):
+                await _safe_websocket_send_text(
+                    websocket, json.dumps({"type": "error", "data": "Authentication required"})
+                )
+                await _safe_websocket_close(websocket, code=1008)
+                return
 
-        user = await _resolve_ws_user(token)
-        user_id = str(user["_id"])
-        user_name = _display_name(user)
-        user_role = user.get("role") or user_role
-    except HTTPException:
         try:
-            await websocket.accept()
+            from app.api.v1.auth import get_current_user as _resolve_ws_user
+            user = await _resolve_ws_user(token)
+        except HTTPException:
             await _safe_websocket_send_text(
                 websocket, json.dumps({"type": "error", "data": "Invalid token"})
             )
             await _safe_websocket_close(websocket, code=1008)
-        except Exception as exc:
-            if not _is_websocket_closed_error(exc):
-                logger.exception("Could not reject chat socket with invalid token")
-        return
+            return
 
-    if not await _can_access_conversation(conversation_id, user_id):
-        try:
-            await websocket.accept()
+        user_id = str(user["_id"])
+        user_name = _display_name(user)
+        user_role = user.get("role") or user_role
+        websocket.state.access_token = token
+
+        if not await _can_access_conversation(conversation_id, user_id):
             await _safe_websocket_send_text(
                 websocket, json.dumps({"type": "error", "data": "Access denied"})
             )
             await _safe_websocket_close(websocket, code=1008)
-        except Exception as exc:
-            if not _is_websocket_closed_error(exc):
-                logger.exception("Could not reject unauthorized chat socket")
-        return
+            return
 
-    await websocket.accept()
-    logger.info(f"WebSocket connected: {conversation_id} for user {user_name}")
+        logger.info("WebSocket connected: %s for user %s", conversation_id, user_name)
 
-    conv = await chat_repository.get_conversation(conversation_id)
-    if not conv:
-        conv = _conversation_doc(conversation_id, user_id, user_name, user_role, now)
-        await chat_repository.upsert_conversation(conv)
-    else:
-        await _ensure_participant(conv, user_id, user_name, user_role)
+        conv = await chat_repository.get_conversation(conversation_id)
+        if not conv:
+            conv = _conversation_doc(conversation_id, user_id, user_name, user_role, now)
+            await chat_repository.upsert_conversation(conv)
+        else:
+            await _ensure_participant(conv, user_id, user_name, user_role)
 
-    if conversation_id not in active_connections:
-        active_connections[conversation_id] = []
-    active_connections[conversation_id].append(websocket)
+        if conversation_id not in active_connections:
+            active_connections[conversation_id] = []
+        active_connections[conversation_id].append(websocket)
+        registered = True
 
-    try:
         # The peer may close immediately after the handshake. Send the initial
         # frame inside the lifecycle guard so that disconnects always reach the
         # cleanup block below and never escape as an ASGI application error.
@@ -2010,7 +2010,9 @@ async def websocket_endpoint(
         else:
             logger.exception("WebSocket handler failed for %s", conversation_id)
     finally:
-        if conversation_id in active_connections:
-            active_connections[conversation_id] = [ws for ws in active_connections[conversation_id] if ws != websocket]
+        if registered and conversation_id in active_connections:
+            active_connections[conversation_id] = [
+                ws for ws in active_connections[conversation_id] if ws != websocket
+            ]
             if not active_connections[conversation_id]:
                 del active_connections[conversation_id]
