@@ -3,7 +3,7 @@ import Credentials from "next-auth/providers/credentials";
 type AppRole = "customer" | "farmer" | "warehouse" | "delivery" | "admin" | "business";
 
 function normalizeRole(role?: string): AppRole {
-  const value = String(role || "customer").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+  const value = String(role || "customer").trim().toLowerCase().replace(/[\s-]+/g, "_");
   // The website exposes six account roles. Legacy staff categories are
   // presented under Admin; the backend retains their narrower permissions.
   if (["farmer", "producer", "cooperative"].includes(value)) return "farmer";
