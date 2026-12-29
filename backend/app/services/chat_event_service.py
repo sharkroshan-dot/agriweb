@@ -347,12 +347,8 @@ async def _ensure_pickup_route_conversation(route_id: str) -> Optional[str]:
     now = datetime.utcnow()
     existing = await chat_repository.get_conversation(conv_id)
     if existing:
-        current = existing.get("participants") or []
-        for person in participants:
-            if not any(str(item.get("id")) == person["id"] for item in current):
-                current.append(person)
         existing.update({
-            "participants": current,
+            "participants": participants,
             "conversation_type": "pickup_route",
             "route_id": _id(route.get("_id") or route_id),
             "warehouse_id": _id(route.get("warehouseId")),
@@ -367,6 +363,75 @@ async def _ensure_pickup_route_conversation(route_id: str) -> Optional[str]:
             "participants": participants,
             "route_id": _id(route.get("_id") or route_id),
             "warehouse_id": _id(route.get("warehouseId")),
+            "subject": subject,
+            "status": "active",
+            "last_message": None,
+            "unread_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        })
+    return conv_id
+
+
+async def _ensure_facility_conversation(facility_id: str) -> Optional[str]:
+    """Build a shared Main Warehouse <-> Local Hub conversation from facility links."""
+    from app.repositories.base_repository import BaseRepository
+
+    refs = _refs(facility_id)
+    if not refs:
+        return None
+    warehouses = BaseRepository("warehouses")
+    facility = await warehouses.find_one({"_id": refs[-1], "deletedAt": None})
+    if not facility:
+        facility = await warehouses.find_one({"_id": refs[0], "deletedAt": None})
+    if not facility:
+        return None
+
+    participants: list = []
+    facility_type = str(facility.get("facilityType") or "warehouse").lower()
+    await _add_warehouse_manager(participants, facility.get("_id") or facility_id)
+
+    facility_refs = _refs(facility.get("_id") or facility_id)
+    if facility_type == "local_hub":
+        parent_id = facility.get("parentWarehouseId")
+        if parent_id:
+            await _add_warehouse_manager(participants, parent_id)
+    else:
+        child_hubs = await warehouses.find_many({
+            "parentWarehouseId": {"$in": facility_refs},
+            "facilityType": "local_hub",
+            "deletedAt": None,
+        }, limit=200)
+        for hub in child_hubs or []:
+            await _add_warehouse_manager(participants, hub.get("_id"))
+
+    if not participants:
+        return None
+
+    facility_ref = _id(facility.get("_id") or facility_id)
+    conv_id = f"facility-chat-{facility_ref}"
+    subject = f"{'Local Hub' if facility_type == 'local_hub' else 'Main Warehouse'} Coordination — {facility.get('name') or facility_ref[-8:]}"
+    now = datetime.utcnow()
+    existing = await chat_repository.get_conversation(conv_id)
+    if existing:
+        existing.update({
+            "participants": participants,
+            "conversation_type": "facility",
+            "facility_id": facility_ref,
+            "facility_type": facility_type,
+            "parent_warehouse_id": _id(facility.get("parentWarehouseId")) or None,
+            "subject": subject,
+            "status": existing.get("status") or "active",
+        })
+        await chat_repository.upsert_conversation(existing)
+    else:
+        await chat_repository.upsert_conversation({
+            "id": conv_id,
+            "conversation_type": "facility",
+            "participants": participants,
+            "facility_id": facility_ref,
+            "facility_type": facility_type,
+            "parent_warehouse_id": _id(facility.get("parentWarehouseId")) or None,
             "subject": subject,
             "status": "active",
             "last_message": None,
@@ -443,12 +508,8 @@ async def _ensure_transfer_conversation(transfer_id: str) -> Optional[str]:
     now = datetime.utcnow()
     existing = await chat_repository.get_conversation(conv_id)
     if existing:
-        current = existing.get("participants") or []
-        for person in participants:
-            if not any(str(item.get("id")) == person["id"] for item in current):
-                current.append(person)
         existing.update({
-            "participants": current,
+            "participants": participants,
             "conversation_type": "transfer",
             "transfer_id": transfer_ref,
             "transfer_collection": source_collection,
@@ -567,10 +628,18 @@ async def publish_notification_event(
     conversation_id: Optional[str] = None
     try:
         # The platform/admin team handles every payment, refund and settlement conversation.
-        if kind == "payment" or any(data.get(key) for key in (
-            "paymentId", "settlementId", "withdrawalId", "payoutId",
-            "cashSettlementId", "refundId", "tripSettlementId",
-        )):
+        event_kind = str(data.get("type") or data.get("kind") or "").lower()
+        payment_event = (
+            kind == "payment"
+            or any(data.get(key) for key in (
+                "paymentId", "settlementId", "withdrawalId", "payoutId",
+                "cashSettlementId", "refundId", "tripSettlementId",
+            ))
+            or any(token in event_kind for token in (
+                "payment", "payout", "settlement", "withdrawal", "refund", "remittance",
+            ))
+        )
+        if payment_event:
             conversation_id = await ensure_official_conversation(user_id)
         elif data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"):
             route_id = _id(data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"))
@@ -578,6 +647,9 @@ async def publish_notification_event(
         elif data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"):
             transfer_id = _id(data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
+        elif data.get("facilityId") or data.get("warehouseId") or data.get("hubId"):
+            facility_id = _id(data.get("facilityId") or data.get("warehouseId") or data.get("hubId"))
+            conversation_id = await _ensure_facility_conversation(facility_id)
         elif data.get("orderId") or data.get("order_id"):
             order_id = _id(data.get("orderId") or data.get("order_id"))
             is_delivery = kind == "delivery" or str(data.get("type") or "").lower() == "delivery"
