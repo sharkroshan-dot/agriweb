@@ -1592,13 +1592,22 @@ def _notification_matches_order(
     target_id = str(order_id)
     order_refs: list[str] = []
     sources = [data]
-    for key in (
+    # Notification producers have used several nested shapes over time.
+    # Walk a bounded set of common payload containers so legacy events still
+    # resolve to their exact order without matching unrelated records.
+    container_keys = (
         "order", "details", "shipment", "delivery", "transfer",
         "entity", "resource", "relatedOrder", "related_order",
-    ):
-        value = data.get(key)
-        if isinstance(value, dict):
-            sources.append(value)
+        "relatedEntity", "related_entity", "data",
+    )
+    cursor = 0
+    while cursor < len(sources) and cursor < 40:
+        source = sources[cursor]
+        cursor += 1
+        for key in container_keys:
+            value = source.get(key)
+            if isinstance(value, dict) and value not in sources:
+                sources.append(value)
 
     order_id_keys = (
         "orderId", "order_id", "relatedOrderId", "related_order_id",
@@ -1726,10 +1735,22 @@ async def sync_order_notification_history(
         {"orderId": {"$in": order_values}},
         {"order_id": {"$in": order_values}},
     ])
+    # Nested legacy references (e.g. data.details.order._id).
+    for prefix in (
+        "data.order.", "data.details.order.", "data.details.relatedOrder.",
+        "data.transfer.order.", "data.delivery.order.", "data.shipment.order.",
+        "data.entity.", "data.resource.", "data.relatedOrder.",
+    ):
+        for field in ("_id", "id", "orderId", "order_id", "relatedOrderId"):
+            order_matches.append({f"{prefix}{field}": {"$in": order_values}})
     if order_number:
         order_matches.extend([
             {"orderNumber": order_number},
             {"order_number": order_number},
+            {"data.details.order.orderNumber": order_number},
+            {"data.details.order.order_number": order_number},
+            {"data.transfer.order.orderNumber": order_number},
+            {"data.delivery.order.orderNumber": order_number},
         ])
 
     query: Dict[str, Any] = {
