@@ -738,13 +738,15 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
     await _revoke_token(refresh_token)
     old_jti = payload.get("jti") or ""
     if old_jti:
-        await session_repository.revoke_by_jti(old_jti, "refresh_rotation")
+        await session_repository.revoke_by_refresh_jti(old_jti, "refresh_rotation")
     access_payload = Security.decode_token(access_token)
+    new_refresh_payload = Security.decode_token(new_refresh_token)
     await _register_session(
         str(user["_id"]),
         access_payload.get("jti") or "",
         None,
         "refresh rotation",
+        new_refresh_payload.get("jti") or "",
     )
 
     return {
