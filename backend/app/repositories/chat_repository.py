@@ -574,6 +574,69 @@ class ChatMessageRepository(BaseRepository):
             query["created_at"] = {"$gt": last_read_at}
         return await self.count(query)
 
+    async def get_attention_counts(
+        self,
+        conversation_ids: List[str],
+        user_id: str,
+    ) -> Dict[str, Dict[str, int]]:
+        """Summarize urgent and unanswered interactive messages per inbox thread.
+
+        Attention is recipient-specific: messages sent by the current user are
+        never counted as actions awaiting their own response.
+        """
+        ids = [str(value) for value in conversation_ids if value]
+        if not ids:
+            return {}
+        urgent_levels = ["urgent", "high", "critical"]
+        pipeline = [
+            {
+                "$match": {
+                    "conversation_id": {"$in": ids},
+                    "sender_id": {"$ne": str(user_id)},
+                    "$or": [
+                        {"action_status": "pending"},
+                        {"priority": {"$in": urgent_levels}},
+                        {"notification.priority": {"$in": urgent_levels}},
+                    ],
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$conversation_id",
+                    "action_required_count": {
+                        "$sum": {"$cond": [{"$eq": ["$action_status", "pending"]}, 1, 0]}
+                    },
+                    "urgent_count": {
+                        "$sum": {
+                            "$cond": [
+                                {
+                                    "$or": [
+                                        {"$in": ["$priority", urgent_levels]},
+                                        {"$in": ["$notification.priority", urgent_levels]},
+                                    ]
+                                },
+                                1,
+                                0,
+                            ]
+                        }
+                    },
+                }
+            },
+        ]
+        try:
+            rows = await self.aggregate(pipeline)
+            return {
+                str(row.get("_id")): {
+                    "action_required_count": int(row.get("action_required_count") or 0),
+                    "urgent_count": int(row.get("urgent_count") or 0),
+                }
+                for row in (rows or [])
+                if row.get("_id")
+            }
+        except Exception as e:
+            logger.error("Could not calculate chat attention counts: %s", e, exc_info=True)
+            return {}
+
     async def add_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         msg.setdefault("created_at", datetime.utcnow())
         inserted_id = await self.create(msg)
