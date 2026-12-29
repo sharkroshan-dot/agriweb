@@ -234,6 +234,82 @@ async def test_quick_actions_include_location(monkeypatch):
     assert "share_delivery_location" in keys
 
 
+@pytest.mark.asyncio
+async def test_customer_delivery_quick_actions_are_not_delivery_partner_controls(monkeypatch):
+    conversation_id = f"delivery-chat-{ORDER_OID}"
+
+    async def fake_get_conversation(cid):
+        return {
+            "id": conversation_id,
+            "conversation_type": "delivery",
+            "participants": [
+                {"id": OID2, "name": "Asha Devi", "role": "customer"},
+                {"id": OID, "name": "Kumar Rao", "role": "farmer"},
+                {"id": OID3, "name": "Ravi Das", "role": "delivery"},
+            ],
+        }
+
+    monkeypatch.setattr(chat_mod, "_can_access_conversation", AsyncMock(return_value=True))
+    monkeypatch.setattr(chat_repository, "get_conversation", fake_get_conversation)
+
+    response = await chat_mod.get_quick_actions("delivery", conversation_id, _customer_user())
+    keys = {action["key"] for action in response["data"]}
+
+    assert {"request_eta", "available_to_receive", "request_delivery_time", "report_problem"} <= keys
+    assert not {"arriving", "pickup_completed", "confirm_pickup", "running_late", "cant_deliver"} & keys
+
+
+@pytest.mark.asyncio
+async def test_delivery_partner_keeps_delivery_status_quick_actions(monkeypatch):
+    conversation_id = f"delivery-chat-{ORDER_OID}"
+
+    async def fake_get_conversation(cid):
+        return {"id": conversation_id, "conversation_type": "delivery"}
+
+    monkeypatch.setattr(chat_mod, "_can_access_conversation", AsyncMock(return_value=True))
+    monkeypatch.setattr(chat_repository, "get_conversation", fake_get_conversation)
+
+    response = await chat_mod.get_quick_actions("delivery", conversation_id, _delivery_user())
+    keys = {action["key"] for action in response["data"]}
+
+    assert {"arriving", "running_late", "cant_deliver", "on_the_way"} <= keys
+    assert "confirm_pickup" not in keys
+
+
+@pytest.mark.asyncio
+async def test_customer_cannot_send_delivery_partner_only_quick_action(monkeypatch):
+    conversation_id = f"delivery-chat-{ORDER_OID}"
+
+    async def fake_get_conversation(cid):
+        return {
+            "id": conversation_id,
+            "conversation_type": "delivery",
+            "participants": [
+                {"id": OID2, "name": "Asha Devi", "role": "customer"},
+                {"id": OID, "name": "Kumar Rao", "role": "farmer"},
+                {"id": OID3, "name": "Ravi Das", "role": "delivery"},
+            ],
+        }
+
+    monkeypatch.setattr(chat_mod, "_ensure_seeded", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_mod, "_can_access_conversation", AsyncMock(return_value=True))
+    monkeypatch.setattr(chat_mod, "is_restricted", AsyncMock(return_value=False))
+    monkeypatch.setattr(chat_repository, "get_conversation", fake_get_conversation)
+
+    with pytest.raises(Exception) as excinfo:
+        await chat_mod.send_quick_action(
+            chat_mod.QuickActionSend(
+                conversation_id=conversation_id,
+                action="arriving",
+                sender_id=OID2,
+                sender_name="Asha Devi",
+                sender_role="customer",
+            ),
+            _customer_user(),
+        )
+    assert excinfo.value.status_code == 400
+
+
 # ============ Location sharing ============
 
 @pytest.mark.asyncio
