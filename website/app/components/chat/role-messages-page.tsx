@@ -337,7 +337,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [connected, setConnected] = useState(false);
   const [sending, setSending] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
-  const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<ConversationCategory>("all");
   const [uploading, setUploading] = useState(false);
   const [sharingLocation, setSharingLocation] = useState(false);
@@ -721,9 +720,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const matching = conversations.filter((c) => {
-      const role = roleBucket(participantRole(c, userId), c.conversation_type);
       if (!isConversationForRole(c, currentRole, userId)) return false;
-      if (roleFilter !== "all" && role !== roleFilter) return false;
       if (categoryFilter !== "all" && conversationCategory(c) !== categoryFilter) return false;
       if (!q) return true;
       return (
@@ -733,30 +730,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       );
     });
     return matching;
-  }, [conversations, search, userId, roleFilter, categoryFilter, currentRole]);
-
-  const roleCounts = useMemo(() => {
-    const all = conversations;
-    const counts: Record<RoleFilter, number> = {
-      all: all.length,
-      customer: 0,
-      farmers: 0,
-      warehouse: 0,
-      hubs: 0,
-      partners: 0,
-      business: 0,
-      support: 0,
-      cooperative: 0,
-    };
-    all.forEach((c) => {
-      const b = roleBucket(participantRole(c, userId), c.conversation_type);
-      if (b !== "all") counts[b] += 1;
-    });
-    return counts;
-  }, [conversations, userId]);
-
-  const toggleRoleFilter = (key: RoleFilter) =>
-    setRoleFilter((prev) => (prev === key ? "all" : key));
+  }, [conversations, search, userId, categoryFilter, currentRole]);
 
   useEffect(() => {
     if (filtered.length === 0) {
@@ -788,7 +762,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const categoryFilters = (
     <div className="flex flex-wrap gap-1.5 border-b bg-white px-3 py-2">
       {visibleCategories.map(({ key, label }) => {
-        const count = key === "all" ? conversations.filter((item) => isConversationForRole(item, currentRole, userId)).length : conversations.filter((item) => isConversationForRole(item, currentRole) && conversationCategory(item) === key).length;
+        const count = key === "all"
+          ? conversations.filter((item) => isConversationForRole(item, currentRole, userId)).length
+          : conversations.filter((item) => isConversationForRole(item, currentRole, userId) && conversationCategory(item) === key).length;
         return <button key={key} type="button" onClick={() => setCategoryFilter(key)} aria-pressed={categoryFilter === key}
           className={cn("rounded-full px-3 py-1.5 text-xs font-medium", categoryFilter === key ? "bg-emerald-700 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")}>
           {label}<span className={cn("ml-1.5 rounded-full px-1.5 py-0.5 text-[10px]", categoryFilter === key ? "bg-white/20" : "bg-slate-100")}>{count}</span>
@@ -797,57 +773,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     </div>
   );
 
-  const roleFilters = (
-    <div className="flex flex-wrap items-center gap-2">
-      <button
-        onClick={() => setRoleFilter("all")}
-        aria-pressed={roleFilter === "all"}
-        className={cn(
-          "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-          roleFilter === "all"
-            ? "border-emerald-600 bg-emerald-600 text-white"
-            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
-        )}
-      >
-        All
-        <span className={cn("rounded-full px-1.5 text-[10px]", roleFilter === "all" ? "bg-white/20" : "bg-slate-100")}>
-          {roleCounts.all}
-        </span>
-      </button>
-      {ROLE_FILTERS.map(({ key, label }) => {
-        const icon =
-          key === "customer" ? (
-            <Users className="h-3 w-3" />
-          ) : key === "partners" ? (
-            <Truck className="h-3 w-3" />
-          ) : key === "business" ? (
-            <Store className="h-3 w-3" />
-          ) : (
-            <Bell className="h-3 w-3" />
-          );
-        const active = roleFilter === key;
-        return (
-          <button
-            key={key}
-            onClick={() => toggleRoleFilter(key)}
-            aria-pressed={active}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-              active
-                ? "border-emerald-600 bg-emerald-600 text-white"
-                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
-            )}
-          >
-            {icon}
-            {label}
-            <span className={cn("rounded-full px-1.5 text-[10px]", active ? "bg-white/20" : "bg-slate-100")}>
-              {roleCounts[key]}
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
+
 
   return (
     <div className="space-y-3">
