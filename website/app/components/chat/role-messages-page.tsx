@@ -1727,7 +1727,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 bg-emerald-900 px-4 py-3 text-white">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-emerald-950/20 bg-emerald-900 px-4 py-2.5 text-white">
         <div className="flex items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15"><ShieldCheck className="h-6 w-6" /></span>
           <div><h1 className="text-lg font-bold">AgriConnect Official</h1><p className="text-xs text-emerald-100">Private order and support messaging</p></div>
@@ -1735,8 +1735,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         <div className="rounded-full bg-white/10 px-3 py-1 text-xs text-emerald-50">{roleName} conversations</div>
       </div>
 
-      <Card className="flex min-h-0 flex-1 overflow-hidden rounded-none border-0 shadow-none">
-        <CardContent className="flex min-h-0 flex-1 w-full p-0">
+      <Card className="mt-0 flex min-h-0 flex-1 overflow-hidden rounded-none border-0 shadow-none">
+        <CardContent className="!m-0 flex min-h-0 flex-1 w-full !p-0">
           {/* Conversation list */}
           <div
             className={cn(
@@ -2052,46 +2052,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       )}
                     </div>
                   </div>
-                ) : (canUseOrderIssueWorkflow || quickActions.length > 0) ? (
+                ) : (quickActions.length > 0 && !isOrderLinkedConversation) ? (
                   <div className="border-b bg-white px-3 py-2">
-                    {canUseOrderIssueWorkflow && (
-                      <div className="mb-1 rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <p className="text-xs font-semibold text-slate-800">Order help & issue tracking</p>
-                            <p className="mt-0.5 text-[10px] text-slate-600">Keep complaints, delivery questions and schedule changes in this order conversation.</p>
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {canReportOrderIssue && (
-                              <Button type="button" size="sm" variant="outline" className="h-7 bg-white"
-                                disabled={Boolean(blocked) || orderIssueBusy}
-                                onClick={() => { setOrderIssueDialog("report"); setOrderIssueNotice(null); }}>
-                                <AlertCircle className="mr-1.5 h-3.5 w-3.5" /> Report issue
-                              </Button>
-                            )}
-                            <Button type="button" size="sm" variant="outline" className="h-7 bg-white"
-                              disabled={Boolean(blocked) || orderIssueBusy || !canRequestReschedule}
-                              onClick={() => {
-                                setOrderIssueDialog("reschedule");
-                                setOrderIssueType("delivery_delay");
-                                setSelectedIssueId(canProposeSchedule
-                                  ? activeLinkedIssues.find((issue) => !["resolved", "cancelled"].includes(String(issue.status || "").toLowerCase()))?.id || ""
-                                  : "");
-                                setOrderIssueNotice(null);
-                              }}>
-                              <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
-                              {canProposeSchedule ? "Propose new date" : "Request reschedule"}
-                            </Button>
-                          </div>
-                        </div>
-                        {issueDecisionNotice && !issueDecisionDialog && (
-                          <p className="mt-2 text-xs text-emerald-700" role="status">{issueDecisionNotice}</p>
-                        )}
-                        {orderIssueNotice && !orderIssueDialog && (
-                          <p className="mt-2 text-xs text-emerald-700" role="status">{orderIssueNotice}</p>
-                        )}
-                      </div>
-                    )}
                     {quickActions.length > 0 && !isOrderLinkedConversation && (
                       <>
                     <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
@@ -2632,34 +2594,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   </div>
                 </div>
 
-                {isOrderLinkedConversation && (
-                  <section>
-                    <h3 className="mb-2 flex items-center gap-2 text-xs font-bold text-slate-800">
-                      <Package className="h-4 w-4 text-emerald-700" /> This Conversation
-                    </h3>
-                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-100 bg-white">
-                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                        <span className="flex min-w-0 items-center gap-2 text-slate-600"><Package className="h-3.5 w-3.5 shrink-0" />Order #{orderDisplayNumber}</span>
-                        {activeOrderUrl ? <a href={activeOrderUrl} aria-label="Open order details" className="text-emerald-700"><ExternalLink className="h-3.5 w-3.5" /></a> : <span className="text-slate-300">›</span>}
-                      </div>
-                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                        <span className="flex items-center gap-2 text-slate-600"><Truck className="h-3.5 w-3.5" />Status</span>
-                        <Badge className="border-sky-200 bg-sky-50 text-[10px] text-sky-800">{orderDisplayStatus}</Badge>
-                      </div>
-                      <div className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs">
-                        <span className="flex items-center gap-2 text-slate-600"><CalendarDays className="h-3.5 w-3.5" />Delivery</span>
-                        <span className="text-right font-semibold text-slate-800">
-                          {orderDeliveryDate ? formatDate(orderDeliveryDate) : "Not scheduled"}
-                          {orderDeliverySlot && <span className="block font-normal text-slate-500">{orderDeliverySlot}</span>}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                        <span className="flex items-center gap-2 text-slate-600"><Package className="h-3.5 w-3.5" />Items & total</span>
-                        <span className="font-semibold text-slate-800">{activeOrderDetails ? `${orderItemCount} items · ${formatPrice(orderTotal)}` : "Details unavailable"}</span>
-                      </div>
-                    </div>
-                  </section>
-                )}
+
 
                 <section>
                   <h3 className="mb-2 text-xs font-bold text-slate-800">
