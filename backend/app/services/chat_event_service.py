@@ -838,7 +838,6 @@ _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "status": "Status", "stage": "Workflow Stage",
     "productName": "Product", "product_name": "Product",
     "quantity": "Quantity", "unit": "Unit",
-    "amount": "Amount", "totalAmount": "Order Total", "total_amount": "Order Total",
     "paymentStatus": "Payment Status", "payment_status": "Payment Status",
     "paymentMethod": "Payment Method", "payment_method": "Payment Method",
     "settlementStatus": "Settlement Status", "withdrawalStatus": "Withdrawal Status",
@@ -850,19 +849,12 @@ _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "proposed_date": "Proposed Date", "proposedTimeSlot": "Proposed Time",
     "proposed_time_slot": "Proposed Time", "timeSlot": "Time Slot",
     "issueNumber": "Issue Number", "issueType": "Issue Type",
-    "referenceNumber": "Reference", "points": "Points Earned",
-    "paymentDate": "Payment Date", "paidAt": "Paid At", "settledAt": "Settled At",
-    "payoutDate": "Payout Date", "requestedAt": "Requested At", "approvedAt": "Approved At",
     "expectedDate": "Expected Date", "deliveryDate": "Delivery Date",
     "estimatedDelivery": "Estimated Delivery", "deliveredAt": "Delivered At",
     "trackingStatus": "Tracking Status", "productStatus": "Product Status",
     "stockStatus": "Stock Status", "availableStock": "Available Stock",
     "availableQuantity": "Available Quantity", "reservedStock": "Reserved Stock",
     "receivedQuantity": "Received Quantity", "expectedQuantity": "Expected Quantity",
-    "requestedAmount": "Requested Amount", "approvedAmount": "Approved Amount",
-    "amountPaid": "Amount Paid", "amountRequested": "Amount Requested",
-    "refundAmount": "Refund Amount", "deliveryFee": "Delivery Fee",
-    "commission": "Commission", "platformFee": "Platform Fee", "balanceDue": "Balance Due",
     "resolutionNote": "Resolution", "issueReason": "Issue Reason",
 }
 
@@ -1028,10 +1020,6 @@ async def publish_notification_event(
         elif data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"):
             transfer_id = _id(data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
-        elif payment_event and not (data.get("orderId") or data.get("order_id")):
-            # Wallet, withdrawal, refund-without-order, payout and standalone
-            # settlement alerts stay in the account's private Official thread.
-            conversation_id = await ensure_official_conversation(user_id)
         elif data.get("orderId") or data.get("order_id"):
             # Order-scoped events take precedence over a warehouseId in the
             # same payload: packing, receipt and dispatch updates belong to
