@@ -1280,6 +1280,10 @@ async def get_conversations(
         logger.exception("Could not sync historical notifications for %s", user_id)
 
     convs = await chat_repository.get_conversations(user_id)
+    prefs_before_migration = {
+        key: set(value)
+        for key, value in (await chat_user_preferences_repository.get_for_user(user_id)).items()
+    }
     # Refresh every order conversation against its linked order. This folds in
     # newly assigned delivery partners and migrates old delivery-chat messages
     # into the one canonical order thread before the inbox is rendered.
@@ -1287,12 +1291,33 @@ async def get_conversations(
         from app.services.chat_event_service import _ensure_order_conversation
         for item in convs:
             item_id = str(item.get("id") or "")
-            if item_id.startswith("delivery-chat-"):
-                order_ref = item_id[len("delivery-chat-"):]
-                await _ensure_order_conversation(order_ref, delivery=True)
-            elif item_id.startswith("order-chat-"):
-                order_ref = item_id[len("order-chat-"):]
-                await _ensure_order_conversation(order_ref, delivery=False)
+            if not item_id.startswith(("delivery-chat-", "order-chat-")):
+                continue
+            # Never let a stale participant record trigger migration. The
+            # linked order ACL is authoritative for both old and new IDs.
+            if not await _can_access_conversation(item_id, user_id):
+                continue
+            order_ref = item_id.split("-", 2)[2]
+            canonical_id = await _ensure_order_conversation(
+                order_ref,
+                delivery=item_id.startswith("delivery-chat-"),
+            )
+
+            # Conversation preferences belong to the account, not the shared
+            # thread. Move legacy pin/priority/archive flags to the canonical ID.
+            if canonical_id:
+                for flag in (
+                    "pinned_conversations",
+                    "priority_conversations",
+                    "archived_conversations",
+                ):
+                    if item_id in prefs_before_migration.get(flag, set()):
+                        await chat_user_preferences_repository.set_flag(
+                            user_id, canonical_id, flag, True
+                        )
+                        await chat_user_preferences_repository.set_flag(
+                            user_id, item_id, flag, False
+                        )
         convs = await chat_repository.get_conversations(user_id)
     except Exception:
         logger.exception("Could not reconcile order conversations for %s", user_id)
