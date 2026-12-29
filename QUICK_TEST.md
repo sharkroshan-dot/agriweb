@@ -7,7 +7,7 @@ From the repository root:
 
 ```bash
 cd backend
-poetry run uvicorn app.main:app --reload
+poetry run uvicorn app.main:app --reload --http httptools
 ```
 
 Backend API documentation:
