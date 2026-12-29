@@ -26,13 +26,20 @@ self.addEventListener("push", (event) => {
   }
   const data = payload.data && typeof payload.data === "object" ? payload.data : {};
   const title = payload.title || "AgriConnect";
+  const orderReference = data.orderNumber || data.order_number || data.orderId || data.order_id;
+  const conversationId = data.conversationId || data.conversation_id;
+  const fallbackUrl = conversationId
+    ? "/messages?conversationId=" + encodeURIComponent(String(conversationId))
+    : orderReference
+      ? "/messages?orderReference=" + encodeURIComponent(String(orderReference))
+      : "/messages";
   const options = {
     body: payload.body || "You have a new update.",
     icon: payload.icon || "/icon.svg",
     badge: payload.badge || "/icon.svg",
     tag: data.notificationId ? "agriconnect-" + data.notificationId : undefined,
     renotify: false,
-    data: { url: safeNotificationUrl(data.url) },
+    data: { url: safeNotificationUrl(data.url || fallbackUrl) },
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });
