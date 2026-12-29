@@ -659,16 +659,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           throw new Error("The inbox service returned an invalid conversation list.");
         }
 
-        // A transient empty result from live ACL/business lookups must not
-        // remove a previously loaded inbox. The message endpoints continue
-        // to enforce authorization when a conversation is opened.
-        if (list.length === 0 && hasLoadedNonEmptyInbox) {
-          setInboxRefreshNotice(
-            "The inbox refresh returned no conversations. Your existing conversations remain visible while we retry."
-          );
-          return;
-        }
-
+        // A successful empty array is authoritative (for example, after
+        // access to all linked work has ended). Only failed or malformed
+        // requests preserve the previous inbox.
         setConversations(list);
         setInboxRefreshNotice(null);
         if (list.length > 0) hasLoadedNonEmptyInbox = true;
