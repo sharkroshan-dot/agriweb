@@ -51,8 +51,22 @@ class ChatRepository(BaseRepository):
                 ids.append(str(ObjectId(user_id)))
             except Exception:
                 pass
+            delivery_profile_ids = []
+            try:
+                from app.repositories.delivery_repository import delivery_repository
+                profile = await delivery_repository.get_by_user_id(user_id)
+                if profile and profile.get("_id"):
+                    delivery_profile_ids.append(profile["_id"])
+                    delivery_profile_ids.append(str(profile["_id"]))
+            except Exception:
+                logger.debug("Delivery profile lookup skipped for chat inbox", exc_info=True)
+            assignment_refs = list(dict.fromkeys(ids + delivery_profile_ids))
             orders = await order_repository.find_many(
-                {"$or": [{"farmerId": {"$in": ids}}, {"customerId": {"$in": ids}}, {"deliveryPartnerId": {"$in": ids}}]},
+                {"$or": [
+                    {"farmerId": {"$in": ids}},
+                    {"customerId": {"$in": ids}},
+                    {"deliveryPartnerId": {"$in": assignment_refs}},
+                ]},
                 limit=500,
             )
             return [f"delivery-chat-{str(o.get('_id'))}" for o in (orders or []) if o.get("_id")]
@@ -98,8 +112,22 @@ class ChatRepository(BaseRepository):
                 ids.append(str(ObjectId(user_id)))
             except Exception:
                 pass
+            delivery_profile_ids = []
+            try:
+                from app.repositories.delivery_repository import delivery_repository
+                profile = await delivery_repository.get_by_user_id(user_id)
+                if profile and profile.get("_id"):
+                    delivery_profile_ids.append(profile["_id"])
+                    delivery_profile_ids.append(str(profile["_id"]))
+            except Exception:
+                logger.debug("Delivery profile lookup skipped for chat inbox", exc_info=True)
+            assignment_refs = list(dict.fromkeys(ids + delivery_profile_ids))
             orders = await order_repository.find_many(
-                {"$or": [{"farmerId": {"$in": ids}}, {"customerId": {"$in": ids}}, {"deliveryPartnerId": {"$in": ids}}]},
+                {"$or": [
+                    {"farmerId": {"$in": ids}},
+                    {"customerId": {"$in": ids}},
+                    {"deliveryPartnerId": {"$in": assignment_refs}},
+                ]},
                 limit=500,
             )
             return [f"order-chat-{str(o.get('_id'))}" for o in (orders or []) if o.get("_id")]
