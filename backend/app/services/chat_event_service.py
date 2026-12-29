@@ -277,9 +277,22 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
         "created_at": created_at,
         "updated_at": now,
     }
-    await chat_repository.upsert_conversation(canonical_conversation)
+    fields_to_compare = (
+        "conversation_type", "participants", "subject", "order_id",
+        "order_number", "last_message", "last_read_by",
+        "legacy_conversation_ids", "status", "created_at",
+    )
+    has_canonical_changes = not existing or any(
+        existing.get(field) != canonical_conversation.get(field)
+        for field in fields_to_compare
+    )
+    if has_canonical_changes:
+        await chat_repository.upsert_conversation(canonical_conversation)
 
-    if legacy_delivery:
+    legacy_needs_migration = bool(
+        legacy_delivery and legacy_delivery.get("merged_into") != canonical_id
+    )
+    if legacy_needs_migration:
         # Preserve all text, attachments, locations, notification cards, read
         # receipts and action state while moving old delivery messages.
         await chat_message_repository.collection.update_many(
