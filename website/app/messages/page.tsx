@@ -26,6 +26,7 @@ const roleMap: Record<string, string> = {
   local_hub: "local_hub",
   hub: "local_hub",
   hub_manager: "local_hub",
+  local_hub_manager: "local_hub",
   delivery: "delivery",
   delivery_partner: "delivery",
   delivery_agent: "delivery",
@@ -33,10 +34,11 @@ const roleMap: Record<string, string> = {
   buyer: "business",
   wholesaler: "business",
   finance: "admin",
+  finance_admin: "admin",
   admin: "admin",
   super_admin: "admin",
   operations: "admin",
-  support: "admin",
+  support: "support",
 };
 
 export default function MessagesPage() {
