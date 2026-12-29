@@ -300,19 +300,31 @@ async def _delivery_chat_participant(conversation_id: str, user_id: Optional[str
 
         delivery_partner_id = order.get("deliveryPartnerId")
         delivery_partner_name = order.get("deliveryPartnerName")
+        delivery_partner_user_id = str(delivery_partner_id or "")
+        try:
+            if delivery_partner_id:
+                from app.repositories.delivery_repository import delivery_repository
+                profile = await delivery_repository.get_by_id(str(delivery_partner_id))
+                if profile:
+                    delivery_partner_user_id = str(profile.get("userId") or delivery_partner_user_id)
+                    partner_user = await user_repository.get_by_id(delivery_partner_user_id)
+                    if partner_user:
+                        delivery_partner_name = _display_name(partner_user)
+        except Exception:
+            logger.debug("Delivery partner user lookup skipped for delivery conversation", exc_info=True)
 
-        if user_id and farmer_id and str(farmer_id) == str(user_id):
-            # The farmer is talking to the delivery partner (or the customer if
-            # no partner is assigned yet).
-            if delivery_partner_name:
-                return {"id": str(delivery_partner_id or ""), "name": delivery_partner_name, "role": "delivery"}
+        if user_id and str(farmer_id or "") == str(user_id):
+            if delivery_partner_id:
+                return {"id": delivery_partner_user_id, "name": delivery_partner_name or "Delivery Partner", "role": "delivery"}
             return {"id": str(customer_id or ""), "name": customer_name, "role": "customer"}
-        if user_id and customer_id and str(customer_id) == str(user_id):
+        if user_id and str(customer_id or "") == str(user_id):
+            if delivery_partner_id:
+                return {"id": delivery_partner_user_id, "name": delivery_partner_name or "Delivery Partner", "role": "delivery"}
             return {"id": str(farmer_id or ""), "name": farmer_name or "Farmer", "role": "farmer"}
-        if user_id and delivery_partner_id and str(delivery_partner_id) == str(user_id):
+        if user_id and delivery_partner_user_id == str(user_id):
             return {"id": str(farmer_id or ""), "name": farmer_name or "Farmer", "role": "farmer"}
-        if delivery_partner_name:
-            return {"id": str(delivery_partner_id or ""), "name": delivery_partner_name, "role": "delivery"}
+        if delivery_partner_id:
+            return {"id": delivery_partner_user_id, "name": delivery_partner_name or "Delivery Partner", "role": "delivery"}
         return {"id": str(farmer_id or ""), "name": farmer_name or "Farmer", "role": "farmer"}
     except Exception as e:
         logger.error(f"Delivery chat participant lookup failed: {e}")
@@ -388,6 +400,11 @@ async def _derive_participant(conv: dict, user_id: Optional[str] = None) -> dict
     """Resolve the other party; never return the authenticated user as contact."""
     participants = conv.get("participants", [])
     conv_id = conv.get("id", "")
+    # Delivery threads resolve the currently assigned delivery partner from
+    # the order, so customers and farmers see the correct live counterpart.
+    enriched = await _delivery_chat_participant(conv_id, user_id)
+    if enriched and enriched.get("id") and str(enriched.get("id")) != str(user_id):
+        return enriched
     if user_id:
         for p in participants:
             pid = str(p.get("id", ""))
@@ -485,10 +502,20 @@ async def _allowed_user_ids(conversation_id: str) -> set:
 
             order = await order_repository.get_by_id(order_id)
             if order:
-                for key in ("farmerId", "customerId", "deliveryPartnerId"):
+                for key in ("farmerId", "customerId"):
                     val = order.get(key)
                     if val:
                         allowed.add(str(val))
+                delivery_partner_id = order.get("deliveryPartnerId")
+                if delivery_partner_id:
+                    allowed.add(str(delivery_partner_id))
+                    try:
+                        from app.repositories.delivery_repository import delivery_repository
+                        partner_profile = await delivery_repository.get_by_id(str(delivery_partner_id))
+                        if partner_profile and partner_profile.get("userId"):
+                            allowed.add(str(partner_profile["userId"]))
+                    except Exception as partner_error:
+                        logger.debug("Delivery user ID lookup skipped: %s", partner_error)
                 warehouse_id = order.get("warehouseId")
                 if warehouse_id:
                     allowed.add(str(warehouse_id))
