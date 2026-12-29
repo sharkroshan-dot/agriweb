@@ -55,7 +55,10 @@ async function authenticateWithBackend(identifier: string, password: string, isD
     name: [user.firstName, user.lastName].filter(Boolean).join(" ") || identifier,
     image: user.avatar_url || user.avatarUrl,
     phone: user.phone || "",
+    // role is the six-role UI identity; permissionRole preserves the real
+    // backend role so legacy finance/support accounts do not gain Admin access.
     role: normalizeRole(user.role),
+    permissionRole: String(user.role || "customer").trim().toLowerCase(),
     facilityType,
     accessToken: payload.access_token,
     refreshToken: payload.refresh_token,
@@ -175,6 +178,7 @@ async authorize(credentials) {
             image: backendUser?.avatar_url || backendUser?.avatarUrl || null,
             phone: backendUser?.phone || "",
             role: normalizeRole(backendUser?.role),
+            permissionRole: String(backendUser?.role || "customer").trim().toLowerCase(),
             facilityType: backendUser?.facilityType || backendUser?.facility_type || backendUser?.user?.facilityType || null,
             accessToken,
             refreshToken: credentials?.refreshToken?.toString() || "",
@@ -193,6 +197,7 @@ async authorize(credentials) {
         token.name = user.name;
         token.email = user.email;
         token.role = user.role;
+        (token as any).permissionRole = (user as any).permissionRole || user.role;
         (token as any).facilityType = (user as any).facilityType || null;
         token.picture = user.image;
         (token as any).phone = (user as any).phone || "";
@@ -222,6 +227,7 @@ async authorize(credentials) {
         session.user.name = (token.name as string) || session.user.name;
         session.user.email = (token.email as string) || session.user.email;
         session.user.role = token.role as AppRole;
+        (session.user as any).permissionRole = (token as any).permissionRole || token.role;
         (session.user as any).facilityType = (token as any).facilityType as string | null;
         session.user.image = token.picture as string;
         (session.user as any).phone = (token as any).phone || "";
