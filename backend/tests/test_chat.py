@@ -523,9 +523,9 @@ def test_notification_details_include_safe_delivery_context_and_items():
     assert details["Order Date"] == "2026-12-28"
     assert details["Delivery Status"] == "out_for_delivery"
     assert details["Delivery Type"] == "home_delivery"
-    assert "Tomato × 4 kg" in details["Items"]
-    assert "Brinjal × 2 kg" in details["Items"]
-    assert "Order Total" not in details
+    assert "Tomato × 4 kg · ₹120" in details["Items"]
+    assert "Brinjal × 2 kg · ₹60" in details["Items"]
+    assert details["Order Total"] == "180"
     assert "Delivery Address" not in details
 
 
