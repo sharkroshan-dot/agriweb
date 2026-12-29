@@ -702,16 +702,40 @@ async def _allowed_user_ids(conversation_id: str) -> set:
                             allowed.add(str(partner_profile["userId"]))
                     except Exception as partner_error:
                         logger.debug("Delivery user ID lookup skipped: %s", partner_error)
-                warehouse_id = order.get("warehouseId")
-                if warehouse_id:
-                    allowed.add(str(warehouse_id))
-                    try:
-                        from app.services.warehouse_service import WarehouseService
-                        warehouse = await WarehouseService.get_warehouse(str(warehouse_id))
-                        if warehouse and warehouse.get("managerId"):
-                            allowed.add(str(warehouse["managerId"]))
-                    except Exception as warehouse_error:
-                        logger.debug(f"Warehouse manager lookup skipped: {warehouse_error}")
+                # Include every current facility assignment, not just the
+                # original warehouse. Issue/report and dispatch roles may belong
+                # to a Local Hub or a source/destination warehouse.
+                facility_fields = (
+                    "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
+                    "destinationWarehouseId", "currentWarehouseId", "localHubId",
+                    "assignedHubId", "sourceHubId", "destinationHubId",
+                )
+                facility_ids = set()
+                for field in facility_fields:
+                    facility_id = order.get(field)
+                    if not facility_id:
+                        continue
+                    facility_ref = str(facility_id)
+                    allowed.add(facility_ref)
+                    facility_ids.add(facility_ref)
+                if order.get("warehouseManagerId"):
+                    allowed.add(str(order["warehouseManagerId"]))
+                try:
+                    from app.services.warehouse_service import WarehouseService
+                    for facility_id in facility_ids:
+                        try:
+                            warehouse = await WarehouseService.get_warehouse(facility_id)
+                            manager_id = (warehouse or {}).get("managerId") or (warehouse or {}).get("userId")
+                            if manager_id:
+                                allowed.add(str(manager_id))
+                        except Exception:
+                            logger.debug(
+                                "Warehouse manager lookup skipped for %s",
+                                facility_id,
+                                exc_info=True,
+                            )
+                except Exception:
+                    logger.debug("Warehouse service lookup unavailable", exc_info=True)
         except Exception as e:
             logger.error(f"Order participant lookup failed for {conversation_id}: {e}")
 
