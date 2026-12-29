@@ -868,6 +868,12 @@ async def _assert_chat_open_for_sending(conversation_id: str) -> None:
 
 
 async def _assert_chat_safety(conversation_id: str, user_id: str, content: str) -> dict:
+    prefs = await chat_user_preferences_repository.get_for_user(user_id)
+    if conversation_id in set(prefs.get("archived_conversations") or []):
+        raise HTTPException(
+            status_code=403,
+            detail="This conversation is archived in your inbox. Restore it before sending.",
+        )
     await _assert_chat_open_for_sending(conversation_id)
     for other_id in await _conversation_other_ids(conversation_id, user_id):
         if await is_blocked(user_id, other_id):
@@ -1575,9 +1581,22 @@ async def submit_safety_appeal(
 
 
 @router.get("/quick-actions")
-async def get_quick_actions(conversation_type: str = Query("delivery")):
-    """List the quick actions available for a conversation type."""
-    actions = QUICK_ACTIONS.get(conversation_type) or QUICK_ACTIONS.get("delivery", [])
+async def get_quick_actions(
+    conversation_type: str = Query("delivery"),
+    conversation_id: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+):
+    """List contextual quick responses only for an authorized conversation."""
+    if conversation_id:
+        if not await _can_access_conversation(conversation_id, str(current_user["_id"])):
+            raise HTTPException(status_code=403, detail="You don't have access to this conversation")
+        conv = await chat_repository.get_conversation(conversation_id)
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        conversation_type = "order" if conversation_id.startswith("order-chat-") else str(
+            conv.get("conversation_type") or _conv_type(conversation_id)
+        )
+    actions = QUICK_ACTIONS.get(conversation_type, [])
     return {"status": "success", "data": actions}
 
 
@@ -1731,6 +1750,9 @@ async def upload_and_send_attachment(
         raise HTTPException(status_code=403, detail="You don't have access to this conversation")
     if await is_restricted(sender_id):
         raise HTTPException(status_code=403, detail="Messaging access is temporarily restricted pending safety review")
+    prefs = await chat_user_preferences_repository.get_for_user(sender_id)
+    if conversation_id in set(prefs.get("archived_conversations") or []):
+        raise HTTPException(status_code=403, detail="Restore this conversation before sending attachments")
     await _assert_chat_open_for_sending(conversation_id)
     enforce_message_rate(sender_id)
 
@@ -1766,7 +1788,13 @@ async def upload_and_send_attachment(
     else:
         await _ensure_participant(conv, sender_id, sender_name, sender_role)
 
-    attachment = {"type": "image" if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif") else "document", "url": url, "name": filename}
+    media_type = (
+        "image" if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif")
+        else "video" if ext in (".mp4", ".webm", ".mov")
+        else "document"
+    )
+    display_name = os.path.basename((file.filename or "attachment").replace("\\", "/"))[:160]
+    attachment = {"type": media_type, "url": url, "name": display_name}
     saved = await chat_message_repository.add_message({
         "conversation_id": conversation_id,
         "sender_id": sender_id,
