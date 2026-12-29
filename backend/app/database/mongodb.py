@@ -146,6 +146,10 @@ class MongoDB:
         # Auth sessions (lookup + cleanup)
         await cls.db.auth_sessions.create_index([("userId", 1), ("revoked", 1)])
         await cls.db.auth_sessions.create_index("jti")
+        await cls.db.auth_sessions.create_index("refreshJti", sparse=True)
+        # Web Push endpoint is globally unique per browser subscription.
+        await cls.db.web_push_subscriptions.create_index("endpoint", unique=True)
+        await cls.db.web_push_subscriptions.create_index([("userId", 1), ("isActive", 1)])
         # Financial ledger (immutable, indexed for reconciliation queries)
         await cls.db.ledger_entries.create_index([("userId", 1), ("createdAt", -1)])
         await cls.db.ledger_entries.create_index([("orderId", 1), ("type", 1)])
