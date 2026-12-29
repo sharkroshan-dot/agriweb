@@ -42,10 +42,26 @@ export default withAuth(
       || (CUSTOMER_ONLY_PREFIXES.some((prefix) => matches(pathname, prefix)) ? "customer" : undefined)
       || (WAREHOUSE_ONLY_PREFIXES.some((prefix) => matches(pathname, prefix)) ? "warehouse" : undefined);
 
-    if (requiredRole && token?.role !== requiredRole) {
+    // The session role is the six-role UI identity. Always enforce access
+    // with the original backend permission role so legacy finance/support
+    // accounts mapped to the Admin interface cannot open Admin-only routes.
+    const permissionRole =
+      typeof token?.permissionRole === "string"
+        ? token.permissionRole
+        : typeof token?.role === "string"
+          ? token.role
+          : "";
+
+    if (requiredRole && permissionRole !== requiredRole) {
       const destination = req.nextUrl.clone();
-      const role = typeof token?.role === "string" ? token.role : "";
-      destination.pathname = role ? `/${role}/dashboard` : "/login";
+      const uiRole = typeof token?.role === "string" ? token.role : "";
+      // Legacy staff accounts are shown the Admin communication interface,
+      // but are not full Admins; keep them in Messages rather than redirecting
+      // them into an Admin dashboard they are not authorized to open.
+      destination.pathname =
+        uiRole === "admin" && permissionRole !== "admin"
+          ? "/messages"
+          : uiRole ? `/${uiRole}/dashboard` : "/login";
       destination.search = "";
       return NextResponse.redirect(destination);
     }
