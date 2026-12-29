@@ -128,6 +128,9 @@ function roleDisplayName(role?: string): string {
 function conversationContextLabel(conv: Conversation): string {
   const id = String(conv.id || "").toLowerCase();
   const type = String(conv.conversation_type || "").toLowerCase();
+  if (id.startsWith("pickup-route-chat-") || type === "pickup_route") return "Farm Collection Trip";
+  if (id.startsWith("transfer-chat-") || type === "transfer") return "Warehouse / Hub Transfer";
+  if (id.startsWith("facility-chat-") || type === "facility") return "Facility Coordination";
   if (id.startsWith("delivery-chat-") || type === "delivery" || type === "trip") return "Delivery";
   if (id.startsWith("order-chat-") || type === "order" || conv.order_id) return "Order";
   if (id.startsWith("product-chat-") || type === "product" || conv.product_id) return "Product";
@@ -150,7 +153,14 @@ function conversationTitle(conv: Conversation, userId: string): string {
     const ref = orderRef || (String(conv.id || "").match(/(?:order-chat-|order-)([a-z0-9-]+)/i)?.[1] || "");
     return ref ? `Order #${ref}` : (subject || "Order conversation");
   }
-  if (category === "operations") return subject && subject !== "Delivery conversation" ? subject : "Delivery updates";
+  if (category === "operations") {
+    if (subject && subject !== "Delivery conversation") return subject;
+    const id = String(conv.id || "");
+    if (id.startsWith("pickup-route-chat-")) return "Farm Collection Trip";
+    if (id.startsWith("transfer-chat-")) return "Warehouse / Hub Transfer";
+    if (id.startsWith("facility-chat-")) return "Facility Coordination";
+    return "Delivery updates";
+  }
   if (category === "products") return subject || "Product discussion";
   return subject || participantName(conv, userId);
 }
@@ -179,7 +189,12 @@ function conversationCategory(conv: Conversation): ConversationCategory {
   if (type === "cooperative" || id.startsWith("cooperative-chat-")) return "cooperative";
   if (type === "b2b" || type === "rfq" || id.startsWith("rfq-chat-")) return "requests";
   if (type === "issue" || id.startsWith("issue-chat-")) return "issues";
-  if (type === "delivery" || id.startsWith("delivery-chat-") || type === "trip") return "operations";
+  if (
+    type === "delivery" || type === "trip" || type === "pickup_route"
+    || type === "transfer" || type === "facility"
+    || id.startsWith("delivery-chat-") || id.startsWith("pickup-route-chat-")
+    || id.startsWith("transfer-chat-") || id.startsWith("facility-chat-")
+  ) return "operations";
   if (type === "customer" || type === "order" || id.startsWith("order-chat-") || conv.order_id) return "orders";
   return "all";
 }
