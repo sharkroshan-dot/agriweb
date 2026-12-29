@@ -64,6 +64,12 @@ interface Conversation {
   is_archived?: boolean;
   is_archived_by_me?: boolean;
   archive_at?: string;
+  completed_at?: string;
+  retention_days?: number;
+  action_required_count?: number;
+  urgent_count?: number;
+  pinned_message_count?: number;
+  needs_attention?: boolean;
 }
 
 interface ChatAttachment {
@@ -121,6 +127,13 @@ interface ChatMsg {
   location?: ChatLocation;
   pinned_by?: string[];
   is_pinned_by_me?: boolean;
+  priority?: "normal" | "high";
+  action_status?: "pending" | "accepted" | "rejected" | "confirmed" | "problem_reported" | null;
+  action_response_by?: string;
+  action_response_name?: string;
+  action_response_at?: string;
+  action_response_note?: string | null;
+  action_response_label?: string;
   read_at?: string | null;
   delivered_at?: string | null;
   notification?: {
@@ -491,7 +504,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [sending, setSending] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [categoryFilter, setCategoryFilter] = useState<ConversationCategory>("all");
-  const [inboxFilter, setInboxFilter] = useState<"all" | "unread" | "priority" | "pinned">("all");
+  const [inboxFilter, setInboxFilter] = useState<"all" | "unread" | "priority" | "pinned" | "attention" | "urgent" | "pinned_messages">("all");
+  const [messageFilter, setMessageFilter] = useState<"all" | "pinned">("all");
   const [quickActions, setQuickActions] = useState<QuickAction[]>([]);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
   const [preferenceBusy, setPreferenceBusy] = useState(false);
@@ -815,26 +829,42 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const markRead = async (conversationId: string | null = activeId) => {
     if (!conversationId) return;
     try {
-      await api.post(`/chat/conversations/${targetId}/read`);
+      await api.post(`/chat/conversations/${encodeURIComponent(conversationId)}/read`);
     } catch {
       // Non-fatal — unread badge simply stays until next poll.
     }
   };
 
-  const handleAttachment = async (file: File | undefined) => {
-    if (!file || !activeId || uploading) return;
+  const handleAttachments = async (selection: FileList | File[] | undefined) => {
+    const files = Array.from(selection || []);
+    if (!files.length || !activeId || uploading) return;
     setUploading(true);
+    let uploaded = 0;
+    const failures: string[] = [];
     try {
-      const res: any = await api.upload(
-        `/chat/messages/attachment?conversation_id=${encodeURIComponent(activeId)}`,
-        file
-      );
-      if (res?.data) {
-        const msg = res.data as ChatMsg;
-        setMessages((current) => mergeMessages(current, [msg]));
+      for (const file of files) {
+        try {
+          const res: any = await api.upload(
+            `/chat/messages/attachment?conversation_id=${encodeURIComponent(activeId)}`,
+            file,
+          );
+          if (res?.data) {
+            setMessages((current) => mergeMessages(current, [res.data as ChatMsg]));
+            uploaded += 1;
+          } else {
+            failures.push(file.name);
+          }
+        } catch (error: any) {
+          failures.push(file.name);
+          const detail = error?.response?.data?.detail;
+          if (detail) setSafetyNotice(String(detail));
+        }
       }
-    } catch (error: any) {
-      setSafetyNotice(error?.response?.data?.detail || "Attachment upload failed. Check the file type, size and malware scanner availability.");
+      if (failures.length) {
+        setSafetyNotice(`Uploaded ${uploaded} of ${files.length} files. Failed: ${failures.slice(0, 3).join(", ")}.`);
+      } else {
+        setSafetyNotice(uploaded ? `Uploaded ${uploaded} attachment(s).` : "No attachment was uploaded.");
+      }
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -889,6 +919,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       if (inboxFilter === "unread" && !(c.unread_count || 0)) return false;
       if (inboxFilter === "priority" && !c.is_priority) return false;
       if (inboxFilter === "pinned" && !c.is_pinned) return false;
+      if (inboxFilter === "attention" && !(c.action_required_count || c.unread_count || c.urgent_count)) return false;
+      if (inboxFilter === "urgent" && !(c.urgent_count || 0)) return false;
+      if (inboxFilter === "pinned_messages" && !(c.pinned_message_count || 0)) return false;
       if (!q) return true;
       return (
         participantName(c, userId).toLowerCase().includes(q) ||
@@ -941,6 +974,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const activeParticipant = active?.participant || active?.participants?.find((participant) => participant.id !== userId);
   const activePresenceAvailable = canCheckParticipantPresence(activeParticipant, userId);
   const activeParticipantId = activeParticipant?.id || "";
+  const archiveDate = active?.archive_at ? new Date(active.archive_at) : null;
+  const archiveDaysRemaining = archiveDate && !Number.isNaN(archiveDate.getTime())
+    ? Math.max(0, Math.ceil((archiveDate.getTime() - Date.now()) / 86400000))
+    : null;
+  const visibleMessages = messageFilter === "pinned" ? messages.filter((message) => message.is_pinned_by_me) : messages;
 
   const updateConversationPreference = async (
     conversationId: string,
@@ -996,6 +1034,42 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       }));
     } catch (error: any) {
       setSafetyNotice(error?.response?.data?.detail || "Could not update message pin.");
+    }
+  };
+
+  const setMessagePriority = async (message: ChatMsg) => {
+    if (!message.id) return;
+    const priority = message.priority === "high" ? "normal" : "high";
+    try {
+      await api.post(`/chat/messages/${encodeURIComponent(message.id)}/priority`, { priority });
+      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, priority } : item));
+      setSafetyNotice("");
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not update message priority.");
+    }
+  };
+
+  const respondToAction = async (
+    message: ChatMsg,
+    response: "accepted" | "rejected" | "confirmed" | "problem_reported",
+  ) => {
+    if (!message.id || !activeId || message.action_status !== "pending" || quickActionBusy) return;
+    setQuickActionBusy(`response-${message.id}`);
+    try {
+      const result: any = await api.post(
+        `/chat/messages/${encodeURIComponent(message.id)}/action-response`,
+        { response },
+      );
+      if (result?.data) {
+        setMessages((current) => current.map((item) => item.id === message.id ? { ...item, ...result.data } : item));
+      }
+      const inbox: any = await api.get("/chat/conversations");
+      if (Array.isArray(inbox?.data)) setConversations(inbox.data);
+      setSafetyNotice("");
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not record your response.");
+    } finally {
+      setQuickActionBusy(null);
     }
   };
 
@@ -1107,13 +1181,22 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         {([
           ["all", "All"],
           ["unread", "Unread"],
+          ["attention", "Needs action"],
+          ["urgent", "Urgent"],
           ["priority", "Priority"],
-          ["pinned", "Pinned"],
+          ["pinned", "Pinned chats"],
+          ["pinned_messages", "Pinned messages"],
         ] as const).map(([key, label]) => {
           const count = conversations.filter((item) => {
             if (!isConversationForRole(item, currentRole, userId)) return false;
             if (item.status === "archived" || item.is_archived || item.is_archived_by_me) return false;
-            return key === "all" ? true : key === "unread" ? Boolean(item.unread_count) : key === "priority" ? Boolean(item.is_priority) : Boolean(item.is_pinned);
+            if (key === "all") return true;
+            if (key === "unread") return Boolean(item.unread_count);
+            if (key === "attention") return Boolean(item.action_required_count || item.unread_count || item.urgent_count);
+            if (key === "urgent") return Boolean(item.urgent_count);
+            if (key === "priority") return Boolean(item.is_priority);
+            if (key === "pinned") return Boolean(item.is_pinned);
+            return Boolean(item.pinned_message_count);
           }).length;
           return (
             <button key={key} type="button" onClick={() => { setInboxFilter(key); if (categoryFilter === "archived") setCategoryFilter("all"); }}
@@ -1205,6 +1288,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">{roleLabel}</span>
                           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">{contextLabel}</span>
                           {c.is_priority && <span className="text-[10px] font-semibold text-amber-700">Priority</span>}
+                          {(c.urgent_count || 0) > 0 && <span className="rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">{c.urgent_count} urgent</span>}
+                          {(c.action_required_count || 0) > 0 && <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">{c.action_required_count} awaiting response</span>}
                           {c.is_archived && <span className="text-[10px] font-semibold text-slate-500">Archived</span>}
                         </div>
                       </div>
@@ -1436,6 +1521,19 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     </p>
                   </div>
                 ) : null}
+                <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-4 py-2 text-xs">
+                  <span className="font-semibold text-slate-500">Messages</span>
+                  <button type="button" onClick={() => setMessageFilter("all")}
+                    aria-pressed={messageFilter === "all"}
+                    className={cn("rounded-full px-2.5 py-1", messageFilter === "all" ? "bg-emerald-700 text-white" : "bg-slate-100 text-slate-600")}>
+                    All ({messages.length})
+                  </button>
+                  <button type="button" onClick={() => setMessageFilter("pinned")}
+                    aria-pressed={messageFilter === "pinned"}
+                    className={cn("rounded-full px-2.5 py-1", messageFilter === "pinned" ? "bg-emerald-700 text-white" : "bg-slate-100 text-slate-600")}>
+                    Pinned ({messages.filter((message) => message.is_pinned_by_me).length})
+                  </button>
+                </div>
                 <div
                   ref={listRef}
                   onScroll={handleScroll}
@@ -1451,8 +1549,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       This is a private AgriConnect business conversation. Use it for the linked order, product, trip, transfer, support case or official payment matter only.
                     </p>
                   )}
+                  {!msgsLoading && messageFilter === "pinned" && visibleMessages.length === 0 && (
+                    <p className="pt-12 text-center text-sm text-gray-400">You have not pinned any messages in this conversation.</p>
+                  )}
                   {!msgsLoading &&
-                    messages.map((m, idx) => {
+                    visibleMessages.map((m, idx) => {
                       const day = formatDay(m.created_at);
                       const prevDay = idx > 0 ? formatDay(messages[idx - 1].created_at) : "";
                       const mine = m.sender_id === userId;
@@ -1485,8 +1586,40 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                 </div>
                               )}
                               {m.message_type === "quick_action" && (
-                                <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                                  <CheckCircle2 className="h-3 w-3" /> {String(m.action || "quick response").replace(/_/g, " ")}
+                                <div className="mb-2 rounded-xl border border-blue-100 bg-blue-50/90 p-3 text-slate-800">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-blue-700 px-2 py-0.5 text-[10px] font-semibold text-white">
+                                      <CheckCircle2 className="h-3 w-3" /> {String(m.action || "quick response").replace(/_/g, " ")}
+                                    </span>
+                                    {m.priority === "high" && <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">Urgent</span>}
+                                    {m.action_status === "pending" && <span className="text-[10px] font-semibold text-amber-800">Awaiting response</span>}
+                                    {m.action_status && m.action_status !== "pending" && <span className="text-[10px] font-semibold text-emerald-800">{m.action_status.replace(/_/g, " ")}</span>}
+                                  </div>
+                                  {m.action_status === "pending" && m.sender_id !== userId && (
+                                    <div className="mt-2 flex flex-wrap gap-1.5">
+                                      {([
+                                        ["accepted", "Accept"],
+                                        ["rejected", "Reject"],
+                                        ["confirmed", "Confirm"],
+                                        ["problem_reported", "Report problem"],
+                                      ] as const).map(([response, label]) => (
+                                        <Button key={response} size="sm" variant="outline"
+                                          className="h-7 border-blue-200 bg-white px-2 text-[11px]"
+                                          disabled={Boolean(quickActionBusy)}
+                                          onClick={() => void respondToAction(m, response)}>
+                                          {quickActionBusy === `response-${m.id}` ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
+                                          {label}
+                                        </Button>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {m.action_response_name && (
+                                    <p className="mt-2 text-[10px] text-slate-600">
+                                      Response by {m.action_response_name}
+                                      {m.action_response_at ? ` · ${formatTime(m.action_response_at)}` : ""}
+                                      {m.action_response_note ? ` · ${m.action_response_note}` : ""}
+                                    </p>
+                                  )}
                                 </div>
                               )}
                               {m.message_type === "notification_event" && m.notification && (
@@ -1567,6 +1700,16 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                               )}
                               {m.message_type !== "notification_event" && <p className="whitespace-pre-line">{m.content}</p>}
                               <div className="mt-1 flex items-center justify-end gap-2">
+                                {m.priority === "high" && <span className={cn("mr-auto text-[10px] font-semibold", mine ? "text-amber-100" : "text-red-700")}>Urgent</span>}
+                                <button
+                                  type="button"
+                                  title={m.priority === "high" ? "Remove urgent priority" : "Mark message urgent"}
+                                  aria-label={m.priority === "high" ? "Remove urgent priority" : "Mark message urgent"}
+                                  onClick={() => void setMessagePriority(m)}
+                                  className={cn("rounded p-0.5 opacity-70 hover:opacity-100", m.priority === "high" ? "text-amber-500" : mine ? "text-emerald-100" : "text-slate-400")}
+                                >
+                                  <Star className={cn("h-3 w-3", m.priority === "high" && "fill-current")} />
+                                </button>
                                 <button
                                   type="button"
                                   title={m.is_pinned_by_me ? "Unpin message" : "Pin important message"}
@@ -1611,9 +1754,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept="image/*,.pdf,.txt,video/mp4,video/webm,video/quicktime"
                     className="hidden"
-                    onChange={(e) => void handleAttachment(e.target.files?.[0])}
+                    onChange={(e) => void handleAttachments(e.target.files || undefined)}
                   />
                   <Button
                     variant="ghost"
@@ -1692,6 +1836,15 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     <p className="text-sm font-medium text-slate-800">{active.subject || "AgriConnect conversation"}</p>
                     <p className="mt-1 text-xs capitalize text-slate-500">{(active.conversation_type || "general").replaceAll("_", " ")}</p>
                     <p className="mt-2 text-xs text-slate-500">{messages.length} messages in this view</p>
+                    {active.archive_at && active.status !== "archived" && (
+                      <p className="mt-2 text-xs text-amber-800">
+                        Scheduled archive: {archiveDate?.toLocaleDateString()}
+                        {archiveDaysRemaining !== null ? ` · ${archiveDaysRemaining} day(s) remaining` : ""}
+                      </p>
+                    )}
+                    {active.status === "archived" && (
+                      <p className="mt-2 text-xs font-medium text-slate-600">Archived history is retained for audit and reference.</p>
+                    )}
                   </div>
                 </section>
                 <section>
