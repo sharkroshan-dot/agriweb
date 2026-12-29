@@ -408,7 +408,26 @@ async def _derive_participant(conv: dict, user_id: Optional[str] = None) -> dict
         return enriched
 
     if conv_id.startswith("support-"):
+        owner_id = conv_id[len("support-"):]
+        if user_id and str(user_id) != owner_id:
+            try:
+                from app.repositories.user_repository import user_repository
+                owner = await user_repository.get_by_id(owner_id)
+                return {"id": owner_id, "name": _display_name(owner) if owner else "Account", "role": (owner or {}).get("role", "user")}
+            except Exception:
+                return {"id": owner_id, "name": "Account", "role": "user"}
         return {"id": "support", "name": "AgriConnect Support", "role": "support"}
+
+    if conv_id.startswith("official-"):
+        owner_id = conv_id[len("official-"):]
+        if user_id and str(user_id) != owner_id:
+            try:
+                from app.repositories.user_repository import user_repository
+                owner = await user_repository.get_by_id(owner_id)
+                return {"id": owner_id, "name": _display_name(owner) if owner else "Account", "role": (owner or {}).get("role", "user")}
+            except Exception:
+                return {"id": owner_id, "name": "Account", "role": "user"}
+        return {"id": "agriconnect-official", "name": "AgriConnect Official", "role": "official"}
 
     # Empty counterpart means this conversation is not displayable as a
     # direct chat for the current user.
@@ -537,8 +556,15 @@ async def _allowed_user_ids(conversation_id: str) -> set:
         owner = conversation_id[len("support-"):]
         if owner:
             allowed.add(owner)
-        # Platform support agents may always access support threads.
+        # Pseudo-participant is used only for display; staff access is role-checked
+        # in _can_access_conversation and never trusts client-supplied IDs.
         allowed.add("support")
+
+    elif conversation_id.startswith("official-"):
+        owner = conversation_id[len("official-"):]
+        if owner:
+            allowed.add(owner)
+        allowed.add("agriconnect-official")
 
     return allowed
 
@@ -552,12 +578,20 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
     """
     linked_prefixes = (
         "delivery-chat-", "order-chat-", "rfq-chat-",
-        "cooperative-chat-", "support-", "product-chat-",
+        "cooperative-chat-", "support-", "product-chat-", "official-",
     )
     if conversation_id.startswith(linked_prefixes):
         allowed = await _allowed_user_ids(conversation_id)
         if str(user_id) in {str(value) for value in allowed}:
             return True
+        if conversation_id.startswith("official-"):
+            try:
+                from app.repositories.user_repository import user_repository
+                user = await user_repository.get_by_id(str(user_id))
+                role = str((user or {}).get("role") or "").lower()
+                return role in {"admin", "super_admin", "operations", "finance"}
+            except Exception:
+                return False
         if conversation_id.startswith("product-chat-"):
             try:
                 from app.repositories.user_repository import user_repository
@@ -591,6 +625,7 @@ async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str
     ids.update(await _allowed_user_ids(conversation_id))
     ids.discard(str(user_id))
     ids.discard("support")
+    ids.discard("agriconnect-official")
     ids.discard("")
     return ids
 
@@ -756,18 +791,34 @@ async def get_conversations(
     await _ensure_seeded()
     # Never trust a caller-supplied user_id; list only the authenticated user's threads.
     user_id = str(current_user["_id"])
+    # Every account gets a persistent Official and Support conversation,
+    # even before their first notification or support request.
+    try:
+        from app.services.chat_event_service import ensure_official_conversation, ensure_support_conversation
+        await ensure_official_conversation(user_id)
+        await ensure_support_conversation(user_id)
+    except Exception:
+        logger.exception("Could not initialize role-specific Official/Support conversations")
     convs = await chat_repository.get_conversations(user_id)
     visible = []
     for c in convs:
+        # Only business-context conversations are valid in AgriConnect Messages.
+        # Old generic direct-message/demo threads are intentionally excluded.
+        conversation_id = str(c.get("id") or "")
+        if not conversation_id.startswith((
+            "official-", "support-", "order-chat-", "delivery-chat-",
+            "product-chat-", "cooperative-chat-", "rfq-chat-",
+        )):
+            continue
         # Repository list membership alone is not authorization: re-check the
-        # live order/RFQ/cooperative/support ACL before exposing any metadata.
-        if not await _can_access_conversation(str(c.get("id") or ""), user_id):
+        # live order/RFQ/cooperative/official/support ACL before exposing metadata.
+        if not await _can_access_conversation(conversation_id, user_id):
             continue
         participant = await _derive_participant(c, user_id)
         # Never show a self-only/stale conversation as a direct chat.
         if not participant.get("id") or str(participant.get("id")) == str(user_id):
             continue
-        if await is_blocked(user_id, str(participant["id"])):
+        if participant.get("id") not in {"agriconnect-official", "support"} and await is_blocked(user_id, str(participant["id"])):
             continue
         c["participant"] = participant
         c.setdefault("conversation_type", _conv_type(c.get("id", "")))
@@ -922,12 +973,15 @@ async def send_message(
     if len(body.content) > 5000:
         raise HTTPException(status_code=400, detail="Message is too long (maximum 5000 characters)")
 
+    if not conv_id.startswith((
+        "official-", "support-", "order-chat-", "delivery-chat-",
+        "product-chat-", "cooperative-chat-", "rfq-chat-",
+    )):
+        raise HTTPException(status_code=403, detail="Only Official, Support and business-linked conversations can receive messages")
     conv = await chat_repository.get_conversation(conv_id)
     if not conv:
-        conv = _conversation_doc(conv_id, sender_id, sender_name, sender_role, now)
-        await chat_repository.upsert_conversation(conv)
-    else:
-        await _ensure_participant(conv, sender_id, sender_name, sender_role)
+        raise HTTPException(status_code=404, detail="Conversation not found. Open the linked AgriConnect workflow first.")
+    await _ensure_participant(conv, sender_id, sender_name, sender_role)
 
     saved = await chat_message_repository.add_message({
         "conversation_id": conv_id,
