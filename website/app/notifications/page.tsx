@@ -97,6 +97,7 @@ export default function NotificationsPage() {
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [currentPage, setCurrentPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState("");
+  const [requestedNotificationHandled, setRequestedNotificationHandled] = useState(false);
   const pageSize = 5;
 
   useEffect(() => {
@@ -216,6 +217,48 @@ export default function NotificationsPage() {
     setActionMenuId(null);
     if (!notification.isRead) await markRead(notification.id);
   };
+
+  useEffect(() => {
+    if (status !== "authenticated" || requestedNotificationHandled) return;
+    const notificationId = new URLSearchParams(window.location.search).get("notificationId");
+    if (!notificationId) {
+      setRequestedNotificationHandled(true);
+      return;
+    }
+
+    let cancelled = false;
+    const loadRequestedNotification = async () => {
+      try {
+        // Fetch directly by ID so notifications older than the current
+        // five-item page can still open their complete original details.
+        const response: any = await api.get(
+          `/notifications/detail/${encodeURIComponent(notificationId)}`,
+        );
+        const notification = response?.data?.notification
+          || response?.notification
+          || response?.data?.data?.notification;
+        if (cancelled || !notification) return;
+        setSelectedNotification({
+          ...notification,
+          actionUrl: notification.actionUrl || notification.data?.actionUrl || notification.data?.url,
+          actionLabel: notification.actionLabel || (
+            notification.data?.type === "farmer_fulfillment_pickup_ready" ? "Open Farm Collection Queue" : "View Details"
+          ),
+        });
+        if (!notification.isRead) {
+          void api.put(`/notifications/${notification.id}/read`).then(() => {
+            void queryClient.invalidateQueries({ queryKey: ["notificationsList"] });
+          }).catch(() => {});
+        }
+      } catch {
+        if (!cancelled) setFeedback("The original notification could not be opened. It may have been removed.");
+      } finally {
+        if (!cancelled) setRequestedNotificationHandled(true);
+      }
+    };
+    void loadRequestedNotification();
+    return () => { cancelled = true; };
+  }, [status, requestedNotificationHandled, queryClient]);
 
   const isCooperativeInvitation = selectedNotification?.data?.kind === "cooperative_invitation" && Boolean(selectedNotification.data?.invitationId);
 
