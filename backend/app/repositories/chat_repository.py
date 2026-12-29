@@ -425,6 +425,7 @@ class ChatRepository(BaseRepository):
         self,
         user_id: Optional[str] = None,
         limit: int = 200,
+        role: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if user_id:
             ids = [user_id]
@@ -432,32 +433,63 @@ class ChatRepository(BaseRepository):
                 ids.append(str(ObjectId(user_id)))
             except Exception:
                 pass
-            # Threads may be created implicitly before the other party opens
-            # them, so include the user's own order/RFQ threads even when they
-            # are not yet a recorded participant — but never threads that don't
-            # involve this user.
-            # These independent data sources used to be queried one after
-            # another. On accounts with many orders, routes and facilities that
-            # made the inbox request exceed the browser/API timeout. Run the
-            # discovery queries concurrently while preserving their ACL filters.
-            (
-                delivery_ids,
-                order_ids,
-                rfq_ids,
-                cooperative_ids,
-                product_ids,
-                warehouse_ids,
-                operational_ids,
-            ) = await asyncio.gather(
-                self._delivery_chat_ids_for_user(user_id),
-                self._order_chat_ids_for_user(user_id),
-                self._rfq_chat_ids_for_user(user_id),
-                self._cooperative_chat_ids_for_user(user_id),
-                self._product_chat_ids_for_user(user_id),
-                self._warehouse_chat_ids_for_user(user_id),
-                self._operational_chat_ids_for_user(user_id),
-                return_exceptions=False,
-            )
+
+            # Discover only the business records that can belong to this role.
+            # Running every discovery pipeline for every account caused ordinary
+            # customer inbox requests to scan pickup routes, facilities, RFQs,
+            # cooperatives and products they could never access.
+            normalized_role = str(role or "").strip().lower()
+            if not normalized_role:
+                try:
+                    from app.repositories.user_repository import user_repository
+                    user = await user_repository.get_by_id(user_id)
+                    normalized_role = str((user or {}).get("role") or "customer").lower()
+                except Exception:
+                    normalized_role = "customer"
+
+            role_aliases = {
+                "buyer": "business", "wholesaler": "business", "business_buyer": "business",
+                "cooperative": "farmer", "producer": "farmer",
+                "warehouse_manager": "warehouse", "warehouse_admin": "warehouse",
+                "warehouse_staff": "warehouse", "main_warehouse": "warehouse",
+                "local_hub": "warehouse", "localhub": "warehouse", "hub": "warehouse",
+                "hub_manager": "warehouse", "local_hub_manager": "warehouse",
+                "delivery_partner": "delivery", "delivery_agent": "delivery",
+                "delivery_manager": "delivery", "driver": "delivery", "partner": "delivery",
+                "pickup_team": "delivery",
+            }
+            normalized_role = role_aliases.get(normalized_role, normalized_role)
+
+            discovery = {}
+            discovery["delivery"] = self._delivery_chat_ids_for_user(user_id)
+            discovery["orders"] = self._order_chat_ids_for_user(user_id)
+            if normalized_role in {"farmer", "business", "admin", "super_admin", "operations", "finance", "finance_admin"}:
+                discovery["rfq"] = self._rfq_chat_ids_for_user(user_id)
+            if normalized_role in {"farmer", "admin", "super_admin", "operations"}:
+                discovery["cooperative"] = self._cooperative_chat_ids_for_user(user_id)
+            if normalized_role in {"farmer", "admin", "super_admin", "operations", "finance", "finance_admin"}:
+                discovery["product"] = self._product_chat_ids_for_user(user_id)
+            if normalized_role in {"warehouse", "admin", "super_admin", "operations", "finance", "finance_admin"}:
+                discovery["warehouse"] = self._warehouse_chat_ids_for_user(user_id)
+            if normalized_role in {"farmer", "warehouse", "delivery", "admin", "super_admin", "operations"}:
+                discovery["operational"] = self._operational_chat_ids_for_user(user_id)
+
+            discovery_results = await asyncio.gather(*discovery.values(), return_exceptions=True)
+            discovered = {}
+            for key, result in zip(discovery.keys(), discovery_results):
+                if isinstance(result, Exception):
+                    logger.warning("Chat %s discovery failed for %s: %s", key, user_id, result)
+                    discovered[key] = []
+                else:
+                    discovered[key] = result or []
+
+            delivery_ids = discovered.get("delivery", [])
+            order_ids = discovered.get("orders", [])
+            rfq_ids = discovered.get("rfq", [])
+            cooperative_ids = discovered.get("cooperative", [])
+            product_ids = discovered.get("product", [])
+            warehouse_ids = discovered.get("warehouse", [])
+            operational_ids = discovered.get("operational", [])
             support_ids = [f"support-{user_id}"]
             official_ids = [f"official-{user_id}"]
             privileged_context_ids: List[str] = []
@@ -468,10 +500,7 @@ class ChatRepository(BaseRepository):
             # conversations. Each thread remains owned by one user and access
             # is checked again by the chat API before metadata is returned.
             try:
-                from app.repositories.user_repository import user_repository
-                user = await user_repository.get_by_id(user_id)
-                role = str((user or {}).get("role") or "").lower()
-                if role in {"support", "admin", "super_admin", "operations", "finance", "finance_admin"}:
+                if normalized_role in {"support", "admin", "super_admin", "operations", "finance", "finance_admin"}:
                     support_threads = await self.find_many(
                         {"conversation_type": "support", "status": {"$ne": "archived"}},
                         limit=500,
