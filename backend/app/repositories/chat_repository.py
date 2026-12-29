@@ -597,7 +597,6 @@ class ChatMessageRepository(BaseRepository):
                         {"action_status": "pending"},
                         {"priority": {"$in": urgent_levels}},
                         {"notification.priority": {"$in": urgent_levels}},
-                        {"pinned_by": str(user_id)},
                     ],
                 }
             },
@@ -635,15 +634,31 @@ class ChatMessageRepository(BaseRepository):
         ]
         try:
             rows = await self.aggregate(pipeline)
-            return {
+            summary = {
                 str(row.get("_id")): {
                     "action_required_count": int(row.get("action_required_count") or 0),
                     "urgent_count": int(row.get("urgent_count") or 0),
-                    "pinned_message_count": int(row.get("pinned_message_count") or 0),
+                    "pinned_message_count": 0,
                 }
                 for row in (rows or [])
                 if row.get("_id")
             }
+            pinned_rows = await self.aggregate([
+                {
+                    "$match": {
+                        "conversation_id": {"$in": ids},
+                        "pinned_by": str(user_id),
+                    }
+                },
+                {"$group": {"_id": "$conversation_id", "count": {"$sum": 1}}},
+            ])
+            for row in pinned_rows or []:
+                if row.get("_id"):
+                    summary.setdefault(str(row["_id"]), {
+                        "action_required_count": 0, "urgent_count": 0, "pinned_message_count": 0
+                    })
+                    summary[str(row["_id"])]["pinned_message_count"] = int(row.get("count") or 0)
+            return summary
         except Exception as e:
             logger.error("Could not calculate chat attention counts: %s", e, exc_info=True)
             return {}
