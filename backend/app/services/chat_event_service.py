@@ -1272,11 +1272,26 @@ async def publish_notification_event(
             data.get("issueRecordId")
             or (data.get("targetId") if data.get("targetType") == "official_issue" else None)
         )
+        nested_order_for_routing = data.get("order") if isinstance(data.get("order"), dict) else {}
+        nested_details_for_routing = data.get("details") if isinstance(data.get("details"), dict) else {}
+        order_reference_for_routing = (
+            data.get("orderId") or data.get("order_id")
+            or data.get("orderNumber") or data.get("order_number")
+            or nested_order_for_routing.get("_id") or nested_order_for_routing.get("id")
+            or nested_order_for_routing.get("orderNumber") or nested_order_for_routing.get("order_number")
+            or nested_details_for_routing.get("orderId") or nested_details_for_routing.get("order_id")
+            or nested_details_for_routing.get("orderNumber") or nested_details_for_routing.get("order_number")
+        )
         if issue_record_id:
             conversation_id = await _ensure_issue_conversation(
                 _id(issue_record_id), recipient_user_id=_id(user_id)
             )
         elif data.get("issueId") or data.get("issue_id"):
+            conversation_id = (
+                await _ensure_order_conversation(_id(order_reference_for_routing), delivery=False)
+                if order_reference_for_routing
+                else await ensure_support_conversation(user_id)
+            )
             conversation_id = await ensure_support_conversation(user_id)
         elif payment_event:
             # Payment, refund, wallet, withdrawal, payout, COD and settlement
@@ -1284,6 +1299,13 @@ async def publish_notification_event(
             # Keep every one in that account's private Official conversation,
             # even when the notification also carries an order or trip ID.
             conversation_id = await ensure_official_conversation(user_id)
+        elif order_reference_for_routing:
+            # Order-linked delivery, transfer, warehouse and fulfillment updates
+            # must be visible in the same order timeline for every participant.
+            conversation_id = await _ensure_order_conversation(
+                _id(order_reference_for_routing),
+                delivery=_is_delivery_notification(kind, title, message, data),
+            )
         elif data.get("incomingId") or data.get("incoming_id") or data.get("incomingStockId") or data.get("incoming_stock_id"):
             incoming_id = _id(
                 data.get("incomingId") or data.get("incoming_id")
@@ -1300,34 +1322,6 @@ async def publish_notification_event(
         elif data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"):
             transfer_id = _id(data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
-        elif (
-            data.get("orderId") or data.get("order_id")
-            or data.get("orderNumber") or data.get("order_number")
-            or (isinstance(data.get("order"), dict) and (
-                data["order"].get("_id") or data["order"].get("id")
-                or data["order"].get("orderNumber") or data["order"].get("order_number")
-            ))
-            or (isinstance(data.get("details"), dict) and (
-                data["details"].get("orderId") or data["details"].get("order_id")
-                or data["details"].get("orderNumber") or data["details"].get("order_number")
-            ))
-        ):
-            # Older producers may store only the human order number or nest it
-            # inside an "order"/"details" object.
-            nested_order = data.get("order") if isinstance(data.get("order"), dict) else {}
-            nested_details = data.get("details") if isinstance(data.get("details"), dict) else {}
-            order_reference = (
-                data.get("orderId") or data.get("order_id")
-                or data.get("orderNumber") or data.get("order_number")
-                or nested_order.get("_id") or nested_order.get("id")
-                or nested_order.get("orderNumber") or nested_order.get("order_number")
-                or nested_details.get("orderId") or nested_details.get("order_id")
-                or nested_details.get("orderNumber") or nested_details.get("order_number")
-            )
-            conversation_id = await _ensure_order_conversation(
-                _id(order_reference),
-                delivery=_is_delivery_notification(kind, title, message, data),
-            )
         elif data.get("productId") or data.get("product_id"):
             product_id = _id(data.get("productId") or data.get("product_id"))
             product = None
