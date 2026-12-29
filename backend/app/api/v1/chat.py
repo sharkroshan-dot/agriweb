@@ -289,8 +289,20 @@ def _normalize_chat_role(role: Any) -> str:
 
 def _quick_actions_for_role(conversation_type: str, role: Any) -> list:
     normalized_type = str(conversation_type or "").strip().lower()
-    if normalized_type in {"delivery", "trip"}:
-        return DELIVERY_QUICK_ACTIONS_BY_ROLE.get(_normalize_chat_role(role), [])
+    normalized_role = _normalize_chat_role(role)
+    if normalized_type in {"delivery", "trip", "order", "customer"}:
+        # An order has one conversation for its complete lifecycle. Combine
+        # order-level responses with role-appropriate delivery updates instead
+        # of splitting those actions across a second delivery conversation.
+        delivery_actions = DELIVERY_QUICK_ACTIONS_BY_ROLE.get(normalized_role, [])
+        order_actions = QUICK_ACTIONS.get("order", [])
+        merged = []
+        seen = set()
+        for action in [*delivery_actions, *order_actions]:
+            if action["key"] not in seen:
+                merged.append(action)
+                seen.add(action["key"])
+        return merged
     return QUICK_ACTIONS.get(normalized_type, [])
 
 
@@ -484,10 +496,37 @@ async def _order_chat_participant(conversation_id: str, user_id: Optional[str] =
             return None
         farmer_id = str(order.get("farmerId") or "")
         customer_id = str(order.get("customerId") or "")
-        if user_id and customer_id == str(user_id):
+        partner_profile_id = str(order.get("deliveryPartnerId") or "")
+        partner_user_id = partner_profile_id
+        partner_name = order.get("deliveryPartnerName") or "Delivery Partner"
+        try:
+            if partner_profile_id:
+                from app.repositories.delivery_repository import delivery_repository
+                profile = await delivery_repository.get_by_id(partner_profile_id)
+                if profile:
+                    partner_user_id = str(profile.get("userId") or partner_profile_id)
+                    partner_user = await user_repository.get_by_id(partner_user_id)
+                    if partner_user:
+                        partner_name = _display_name(partner_user)
+        except Exception:
+            logger.debug("Order chat delivery participant lookup skipped", exc_info=True)
+
+        # The customer/farmer sees the assigned delivery partner in the same
+        # order thread once dispatch has been assigned. Before assignment,
+        # the counterpart remains the other order participant.
+        if user_id and str(order.get("customerId") or "") == str(user_id):
+            if partner_profile_id:
+                return {"id": partner_user_id, "name": partner_name, "role": "delivery"}
             return {"id": farmer_id, "name": order.get("farmerName") or "Farmer", "role": "farmer"}
         if user_id and farmer_id == str(user_id):
+            if partner_profile_id:
+                return {"id": partner_user_id, "name": partner_name, "role": "delivery"}
             return {"id": customer_id, "name": order.get("customerName") or "Customer", "role": "customer"}
+        if user_id and partner_user_id == str(user_id):
+            farmer = await user_repository.get_by_id(farmer_id) if farmer_id else None
+            return {"id": farmer_id, "name": _display_name(farmer) if farmer else (order.get("farmerName") or "Farmer"), "role": "farmer"}
+        if partner_profile_id:
+            return {"id": partner_user_id, "name": partner_name, "role": "delivery"}
         if order.get("farmerId"):
             farmer = await user_repository.get_by_id(farmer_id)
             if farmer:
@@ -1214,6 +1253,20 @@ async def get_conversations(
         logger.exception("Could not sync historical notifications for %s", user_id)
 
     convs = await chat_repository.get_conversations(user_id)
+    # Migrate the former delivery-chat thread for every order into its
+    # canonical order-chat thread before building the final inbox response.
+    # This keeps old messages and participants but exposes one row per order.
+    try:
+        from app.services.chat_event_service import _ensure_order_conversation
+        for legacy in convs:
+            legacy_id = str(legacy.get("id") or "")
+            if legacy_id.startswith("delivery-chat-"):
+                order_ref = legacy_id[len("delivery-chat-"):]
+                await _ensure_order_conversation(order_ref, delivery=True)
+        convs = await chat_repository.get_conversations(user_id)
+    except Exception:
+        logger.exception("Could not consolidate legacy order delivery conversations for %s", user_id)
+
     attention_by_conversation = await chat_message_repository.get_attention_counts(
         [str(item.get("id") or "") for item in convs],
         user_id,
@@ -1227,8 +1280,12 @@ async def get_conversations(
         # Only business-context conversations are valid in AgriConnect Messages.
         # Old generic direct-message/demo threads are intentionally excluded.
         conversation_id = str(c.get("id") or "")
+        if c.get("merged_into") or conversation_id.startswith("delivery-chat-"):
+            # Legacy delivery rows remain as migration tombstones; their
+            # messages now live in order-chat-{orderId}.
+            continue
         if not conversation_id.startswith((
-            "official-", "support-", "order-chat-", "delivery-chat-",
+            "official-", "support-", "order-chat-",
             "product-chat-", "cooperative-chat-", "rfq-chat-",
             "pickup-route-chat-", "transfer-chat-", "facility-chat-", "incoming-stock-chat-",
         )):
@@ -1237,19 +1294,6 @@ async def get_conversations(
         # live order/RFQ/cooperative/official/support ACL before exposing metadata.
         if not await _can_access_conversation(conversation_id, user_id):
             continue
-        if (
-            conversation_id.startswith("delivery-chat-")
-            and str(c.get("subject") or "").strip().lower() in {"", "chat", "delivery conversation"}
-        ):
-            try:
-                from app.services.chat_event_service import _ensure_order_conversation
-                order_ref = conversation_id[len("delivery-chat-"):]
-                await _ensure_order_conversation(order_ref, delivery=True)
-                c = await chat_repository.get_conversation(conversation_id) or c
-            except Exception:
-                # The frontend still supplies a contextual fallback title if the
-                # linked order is temporarily unavailable.
-                logger.exception("Could not refresh legacy delivery conversation %s", conversation_id)
         c = await _sync_completed_conversation_archive(conversation_id, c) or c
         participant = await _derive_participant(c, user_id)
         # Unread state and pinned/priority indicators belong to the current
@@ -2148,44 +2192,17 @@ async def create_delivery_thread(
     if not requested.issubset(allowed):
         raise HTTPException(status_code=403, detail="Conversation participants do not match the order")
     now = datetime.utcnow()
-    conv_id = f"delivery-chat-{body.order_id}"
-
-    existing = await chat_repository.get_conversation(conv_id)
-    if existing:
-        if body.delivery_partner_id and not any(
-            str(p.get("id")) == str(body.delivery_partner_id) for p in existing.get("participants", [])
-        ):
-            existing.setdefault("participants", []).append(
-                {"id": body.delivery_partner_id, "name": body.delivery_partner_name or "Delivery Partner", "role": "delivery"}
-            )
-        existing.setdefault("conversation_type", "delivery")
-        existing.setdefault("order_id", body.order_id)
-        existing.setdefault("order_number", body.order_number)
-        existing.setdefault("subject", body.product_summary or f"Delivery #{body.order_number or ''}".strip())
-        await chat_repository.upsert_conversation(existing)
-        existing["participant"] = await _derive_participant(existing, body.farmer_id)
-        return {"status": "success", "data": existing}
-
-    participants = [
-        {"id": body.farmer_id, "name": body.farmer_name, "role": "farmer"},
-        {"id": body.delivery_partner_id or body.customer_id, "name": body.delivery_partner_name or body.customer_name, "role": "delivery" if body.delivery_partner_id else "customer"},
-    ]
-    conv = {
-        "id": conv_id,
-        "conversation_type": "delivery",
-        "participants": participants,
-        "subject": body.product_summary or f"Delivery #{body.order_number or ''}".strip(),
-        "order_id": body.order_id,
-        "order_number": body.order_number,
-        "quick_actions": QUICK_ACTIONS["delivery"],
-        "last_message": None,
-        "unread_count": 0,
-        "status": "active",
-        "created_at": now,
-        "updated_at": now,
-    }
-    await chat_repository.upsert_conversation(conv)
-    conv["participant"] = await _derive_participant(conv, body.farmer_id)
+    # Backward-compatible delivery-thread creation now opens the order's
+    # canonical conversation. Delivery updates and customer/farmer messages
+    # therefore share one history for this order.
+    from app.services.chat_event_service import _ensure_order_conversation
+    canonical_id = await _ensure_order_conversation(body.order_id, delivery=True)
+    if not canonical_id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    conv = await chat_repository.get_conversation(canonical_id)
+    if not conv:
+        raise HTTPException(status_code=500, detail="Could not create the order conversation")
+    conv["participant"] = await _derive_participant(conv, str(current_user["_id"]))
     return {"status": "success", "data": conv}
 
 
