@@ -17,7 +17,7 @@ from app.repositories.user_repository import user_repository
 
 logger = logging.getLogger(__name__)
 
-OFFICIAL_STAFF_ROLES = {"admin", "super_admin", "operations", "finance"}
+OFFICIAL_STAFF_ROLES = {"admin", "super_admin", "operations", "finance", "finance_admin"}
 
 
 def _id(value: Any) -> str:
