@@ -1402,6 +1402,7 @@ async def get_conversations(
     pinned_ids = set(prefs["pinned_conversations"])
     priority_ids = set(prefs["priority_conversations"])
     archived_ids = set(prefs["archived_conversations"])
+    deleted_ids = set(prefs["deleted_conversations"])
     visible = []
     for c in convs:
         # Only business-context conversations are valid in AgriConnect Messages.
@@ -1410,6 +1411,10 @@ async def get_conversations(
         if c.get("merged_into") or conversation_id.startswith("delivery-chat-"):
             # Legacy delivery rows remain as migration tombstones; their
             # messages now live in order-chat-{orderId}.
+            continue
+        # A user deletion hides only this inbox entry. The shared conversation,
+        # messages, notification mirrors and business records remain untouched.
+        if conversation_id in deleted_ids:
             continue
         if not conversation_id.startswith((
             "official-", "support-", "order-chat-",
@@ -1582,8 +1587,56 @@ async def update_conversation_preferences(
             "pinned": conversation_id in prefs["pinned_conversations"],
             "priority": conversation_id in prefs["priority_conversations"],
             "archived": conversation_id in prefs["archived_conversations"],
+            "muted": conversation_id in prefs["muted_conversations"],
+            "deleted": conversation_id in prefs["deleted_conversations"],
         },
     }
+
+
+@router.post("/conversations/{conversation_id}/mute")
+async def mute_conversation(
+    conversation_id: str,
+    body: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this conversation")
+    muted = bool(body.get("muted", True))
+    if not await chat_user_preferences_repository.set_flag(
+        user_id, conversation_id, "muted_conversations", muted
+    ):
+        raise HTTPException(status_code=500, detail="Could not update mute preference")
+    await _write_chat_audit_event(
+        "conversation_muted" if muted else "conversation_unmuted",
+        conversation_id,
+        user_id,
+    )
+    return {"status": "success", "data": {"conversation_id": conversation_id, "muted": muted}}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation_for_me(
+    conversation_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Hide a conversation only from the requesting user's inbox; retain all records."""
+    user_id = str(current_user["_id"])
+    conversation_id = await _canonicalize_conversation_id(conversation_id, user_id)
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this conversation")
+    if not await chat_user_preferences_repository.set_flag(
+        user_id, conversation_id, "deleted_conversations", True
+    ):
+        raise HTTPException(status_code=500, detail="Could not delete conversation from your inbox")
+    await _write_chat_audit_event(
+        "conversation_hidden_for_user",
+        conversation_id,
+        user_id,
+        retention="soft_delete",
+    )
+    return {"status": "success", "data": {"conversation_id": conversation_id, "deleted": True}}
 
 
 @router.post("/messages/{message_id}/pin")
