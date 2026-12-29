@@ -663,19 +663,19 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     let hasAppliedRequestedConversation = false;
     let pollTimer: number | undefined;
 
-    const scheduleNextRefresh = () => {
+    const scheduleNextRefresh = (delayMs = 60000) => {
       if (cancelled) return;
       window.clearTimeout(pollTimer);
-      // The inbox endpoint revalidates every linked conversation. Use a
-      // slower, single-flight refresh so a slow API response cannot overlap
-      // the next poll and erase the already loaded inbox.
+      // After opening a notification, first load its exact order thread, then
+      // hydrate the rest of the inbox in the background. Normal refreshes stay
+      // slow and single-flight to avoid overlapping expensive inbox requests.
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === "visible") {
           void load(true);
         } else {
-          scheduleNextRefresh();
+          scheduleNextRefresh(delayMs);
         }
-      }, 60000);
+      }, delayMs);
     };
 
     const load = async (backgroundRefresh = false) => {
@@ -763,7 +763,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         requestInFlight = false;
         if (!cancelled) {
           setLoading(false);
-          scheduleNextRefresh();
+          scheduleNextRefresh(!backgroundRefresh && Boolean(
+            new URLSearchParams(window.location.search).get("orderReference")
+            || new URLSearchParams(window.location.search).get("order_reference")
+          ) ? 1200 : 60000);
         }
       }
     };
