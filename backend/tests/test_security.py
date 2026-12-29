@@ -50,7 +50,7 @@ def test_registration_rejects_finance_support_roles():
             UserRegister(**_register_payload(role=privileged))
 
 
-@pytest.mark.parametrize("role", ["customer", "farmer", "delivery", "warehouse"])
+@pytest.mark.parametrize("role", ["customer", "farmer", "delivery", "warehouse", "business"])
 def test_registration_accepts_self_service_roles(role):
     user = UserRegister(**_register_payload(role=role))
     assert user.role == role
