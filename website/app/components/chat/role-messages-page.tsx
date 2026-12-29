@@ -623,6 +623,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [issueDecisionNotice, setIssueDecisionNotice] = useState<string | null>(null);
   const [orderIssueBusy, setOrderIssueBusy] = useState(false);
   const [orderIssueNotice, setOrderIssueNotice] = useState<string | null>(null);
+  const [refundDialogOpen, setRefundDialogOpen] = useState(false);
+  const [refundReason, setRefundReason] = useState("damaged_product");
+  const [refundResolution, setRefundResolution] = useState("full_refund");
+  const [refundDescription, setRefundDescription] = useState("");
+  const [refundBusy, setRefundBusy] = useState(false);
+  const [refundNotice, setRefundNotice] = useState<string | null>(null);
+  const [supportBusy, setSupportBusy] = useState(false);
   const [activeOrderDetails, setActiveOrderDetails] = useState<any>(null);
   const [orderDetailsLoading, setOrderDetailsLoading] = useState(false);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
@@ -1424,6 +1431,73 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     }
   };
 
+  const submitOrderRefundRequest = async () => {
+    if (!activeOrderId || !refundDescription.trim() || refundBusy) return;
+    setRefundBusy(true);
+    setRefundNotice(null);
+    try {
+      const refundType = ["damaged_product", "missing_quantity", "wrong_product", "poor_quality", "spoiled_expired"].includes(refundReason)
+        ? refundReason
+        : "other";
+      const response: any = await api.post(
+        `/refunds/orders/${encodeURIComponent(activeOrderId)}/refund-request`,
+        {
+          refundType,
+          reason: refundReason,
+          resolution: refundResolution,
+          description: refundDescription.trim(),
+          affectedItems: [],
+        }
+      );
+      const request = response?.data?.data || response?.data || response;
+      const reference = request?.refundId || request?.id || request?.requestId;
+      setRefundNotice(
+        reference
+          ? `Return / refund request ${reference} was submitted.`
+          : "Your return / refund request was submitted."
+      );
+      setRefundDialogOpen(false);
+      setRefundDescription("");
+      setRefundReason("damaged_product");
+      setRefundResolution("full_refund");
+    } catch (error: any) {
+      setRefundNotice(
+        error?.response?.data?.detail ||
+        error?.message ||
+        "The return / refund request could not be submitted. Please try again."
+      );
+    } finally {
+      setRefundBusy(false);
+    }
+  };
+
+  const openOrderSupport = async () => {
+    if (!activeOrderId || supportBusy) return;
+    setSupportBusy(true);
+    setSafetyNotice("");
+    try {
+      const response: any = await api.post("/chat/threads/support", {
+        order_id: activeOrderId,
+        order_number: orderDisplayNumber,
+        issue_type: "order_support",
+      });
+      const supportConversation = response?.data?.data || response?.data || response;
+      const supportId = String(supportConversation?.id || `support-${userId}`);
+      const inbox: any = await api.get("/chat/conversations");
+      const refreshed = Array.isArray(inbox?.data) ? inbox.data : [];
+      if (refreshed.length) setConversations(refreshed);
+      openConversation(supportId);
+    } catch (error: any) {
+      setSafetyNotice(
+        error?.response?.data?.detail ||
+        error?.message ||
+        "AgriConnect Support is temporarily unavailable. Please try again."
+      );
+    } finally {
+      setSupportBusy(false);
+    }
+  };
+
   const updateConversationPreference = async (
     conversationId: string,
     field: "pinned" | "priority" | "archived",
@@ -2100,6 +2174,63 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     </div>
                   </div>
                 )}
+                {refundDialogOpen && canUseOrderIssueWorkflow && currentRole === "customer" && (
+                  <div className="fixed inset-0 z-[1202] flex items-center justify-center bg-slate-950/40 p-4">
+                    <div role="dialog" aria-modal="true" aria-labelledby="order-refund-title"
+                      className="w-full max-w-lg rounded-2xl border bg-white p-5 shadow-2xl">
+                      <div className="mb-4 flex items-start justify-between gap-3">
+                        <div>
+                          <h2 id="order-refund-title" className="text-base font-bold text-slate-900">Return / Refund Request</h2>
+                          <p className="mt-1 text-xs text-slate-500">Order #{orderDisplayNumber}. AgriConnect will check the request against its refund policy.</p>
+                        </div>
+                        <Button type="button" size="icon" variant="ghost" disabled={refundBusy}
+                          onClick={() => setRefundDialogOpen(false)} aria-label="Close refund form">
+                          <X className="h-4 w-4" />
+                        </Button>
+                      </div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Reason
+                        <select value={refundReason} onChange={(event) => setRefundReason(event.target.value)}
+                          className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal">
+                          <option value="damaged_product">Damaged product</option>
+                          <option value="missing_quantity">Missing quantity</option>
+                          <option value="wrong_product">Wrong product</option>
+                          <option value="poor_quality">Poor quality</option>
+                          <option value="spoiled_expired">Spoiled / expired</option>
+                          <option value="delivery_too_slow">Delivery taking too long</option>
+                          <option value="other">Other</option>
+                        </select>
+                      </label>
+                      <label className="mt-3 block text-xs font-semibold text-slate-700">
+                        Requested resolution
+                        <select value={refundResolution} onChange={(event) => setRefundResolution(event.target.value)}
+                          className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal">
+                          <option value="full_refund">Full refund</option>
+                          <option value="partial_refund">Partial refund</option>
+                          <option value="replacement">Replacement</option>
+                        </select>
+                      </label>
+                      <label className="mt-3 block text-xs font-semibold text-slate-700">
+                        Describe the issue
+                        <textarea value={refundDescription} onChange={(event) => setRefundDescription(event.target.value)}
+                          rows={4} maxLength={2000}
+                          placeholder="Describe the affected product, quantity and what happened…"
+                          className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 p-3 text-sm font-normal" />
+                      </label>
+                      {refundNotice && refundDialogOpen && (
+                        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800" role="alert">{refundNotice}</p>
+                      )}
+                      <div className="mt-4 flex justify-end gap-2">
+                        <Button type="button" variant="outline" disabled={refundBusy} onClick={() => setRefundDialogOpen(false)}>Cancel</Button>
+                        <Button type="button" disabled={refundBusy || refundDescription.trim().length < 5}
+                          onClick={() => void submitOrderRefundRequest()}>
+                          {refundBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                          Submit Request
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {orderIssueDialog && canUseOrderIssueWorkflow && (
                   <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-950/40 p-4">
                     <div role="dialog" aria-modal="true" aria-labelledby="order-issue-title"
@@ -2642,30 +2773,25 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       {currentRole === "customer" && (
                         <Button type="button" variant="outline"
                           className="h-[64px] flex-col gap-1 rounded-xl border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                          onClick={() => window.location.assign(`/refunds?orderId=${encodeURIComponent(activeOrderId)}`)}>
+                          disabled={Boolean(blocked) || refundBusy}
+                          onClick={() => { setRefundDialogOpen(true); setRefundNotice(null); }}>
                           <RotateCcw className="h-5 w-5" /> Return / Refund
                         </Button>
                       )}
                       <Button type="button" variant="outline"
                         className="h-[64px] flex-col gap-1 rounded-xl border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                        onClick={() => {
-                          const supportThread = conversations.find((item) =>
-                            conversationCategory(item) === "support" && item.id !== active.id
-                          );
-                          if (supportThread) {
-                            openConversation(supportThread.id);
-                          } else {
-                            setCategoryFilter("support");
-                            setInboxFilter("all");
-                            setSafetyNotice("No separate support conversation is available yet. Use Report Issue to contact the order team.");
-                          }
-                        }}>
-                        <MessageSquare className="h-5 w-5" /> Contact Support
+                        disabled={supportBusy}
+                        onClick={() => void openOrderSupport()}>
+                        {supportBusy ? <Loader2 className="h-5 w-5 animate-spin" /> : <MessageSquare className="h-5 w-5" />}
+                        Contact Support
                       </Button>
                     </div>
                   </section>
                 )}
 
+                {refundNotice && (
+                  <p role="status" className="rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2 text-[10px] font-medium text-emerald-800">{refundNotice}</p>
+                )}
                 {active.archive_at && active.status !== "archived" && (
                   <p className="rounded-lg bg-amber-50 px-3 py-2 text-[10px] text-amber-800">
                     Scheduled archive: {archiveDate?.toLocaleDateString()}
