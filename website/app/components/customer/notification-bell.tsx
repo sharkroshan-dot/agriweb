@@ -113,8 +113,8 @@ export function NotificationBell() {
     queryKey: [...NOTIFICATIONS_QUERY_KEY, "count"],
     queryFn: () => api.get("/notifications/unread/count"),
     enabled: sessionStatus === "authenticated",
-    refetchInterval: 30000,
-    refetchIntervalInBackground: false,
+    refetchInterval: 10000,
+    refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
     retry: false,
   });
@@ -122,14 +122,16 @@ export function NotificationBell() {
   const { data: listData, refetch: refetchList } = useQuery({
     queryKey: [...NOTIFICATIONS_QUERY_KEY, "list"],
     queryFn: () => api.get("/notifications/", { params: { limit: 10 } }),
-    enabled: open,
-    refetchInterval: open ? 5000 : false,
+    enabled: sessionStatus === "authenticated",
+    refetchInterval: 10000,
+    refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
   });
 
   const unreadCount = (countData as any)?.data?.count ?? 0;
   const notifications: any[] = (listData as any)?.data?.notifications ?? [];
   const previousUnreadCount = useRef<number | null>(null);
+  const previousNotificationIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!countData) return;
@@ -137,11 +139,32 @@ export function NotificationBell() {
       previousUnreadCount.current = unreadCount;
       return;
     }
-    if (isWarehouseUser && unreadCount > previousUnreadCount.current) {
-      toast.success("New warehouse notification received. Open the bell to view it.");
+    if (unreadCount > previousUnreadCount.current && notifications.length > 0) {
+      const newest = notifications[0];
+      if (newest?.id && !previousNotificationIds.current.has(String(newest.id))) {
+        toast.custom((toastItem) => (
+          <button
+            type="button"
+            onClick={() => {
+              toast.dismiss(toastItem.id);
+              void openDetail(newest);
+            }}
+            className="w-[min(360px,calc(100vw-32px))] rounded-2xl border border-emerald-100 bg-white p-4 text-left shadow-2xl"
+          >
+            <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-emerald-700">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+              New AgriConnect notification
+            </span>
+            <span className="mt-2 block text-sm font-bold text-slate-900">{notificationTitle(newest)}</span>
+            <span className="mt-1 block line-clamp-2 text-xs leading-5 text-slate-600">{newest.message}</span>
+            <span className="mt-2 block text-xs font-semibold text-emerald-700">Tap to open conversation</span>
+          </button>
+        ), { duration: 7000, position: "top-right" });
+      }
     }
     previousUnreadCount.current = unreadCount;
-  }, [countData, unreadCount, isWarehouseUser]);
+    previousNotificationIds.current = new Set(notifications.map((item) => String(item.id)));
+  }, [countData, unreadCount, isWarehouseUser, notifications]);
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: NOTIFICATIONS_QUERY_KEY });
