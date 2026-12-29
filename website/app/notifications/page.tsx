@@ -13,6 +13,7 @@ import { Button } from "../components/ui/button";
 import { Separator } from "../components/ui/separator";
 import { Badge } from "../components/ui/badge";
 import { api } from "../lib/api/client";
+import { chatConversationUrl, getChatConversationId } from "../lib/chat-notifications";
 
 type NotificationDetail = {
   id: string;
@@ -206,6 +207,15 @@ export default function NotificationsPage() {
   };
 
   const openDetail = async (notification: NotificationDetail) => {
+    const conversationId = getChatConversationId(notification);
+    if (conversationId) {
+      // Chat notifications should open their exact authorized conversation.
+      setActionMenuId(null);
+      if (!notification.isRead) await markRead(notification.id);
+      router.push(chatConversationUrl(conversationId));
+      return;
+    }
+
     const normalized = {
       ...notification,
       actionUrl: notification.actionUrl || notification.data?.actionUrl || notification.data?.url,
