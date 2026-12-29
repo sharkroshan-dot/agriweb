@@ -67,6 +67,28 @@ interface ChatLocation {
   longitude?: number;
 }
 
+const NON_PRESENCE_PARTICIPANT_IDS = new Set([
+  "support",
+  "agriconnect-official",
+  "agriconnect-operations",
+  "agriconnect-system",
+]);
+
+function canCheckParticipantPresence(
+  participant: Participant | undefined,
+  currentUserId: string,
+): participant is Participant {
+  if (!participant) return false;
+  const participantId = String(participant.id || "").trim();
+  const participantRole = String(participant.role || "").toLowerCase();
+  return Boolean(
+    participantId
+    && participantId !== currentUserId
+    && !NON_PRESENCE_PARTICIPANT_IDS.has(participantId)
+    && !["official", "support", "system"].includes(participantRole),
+  );
+}
+
 interface ChatMsg {
   id: string;
   sender_id: string;
@@ -422,8 +444,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     let cancelled = false;
     const loadListPresence = async () => {
       const contacts = conversations
-        .map((c) => c.participant?.id || c.participants?.find((p) => p.id !== userId)?.id)
-        .filter((id): id is string => Boolean(id && id !== userId));
+        .map((conversation) => (
+          conversation.participant
+          || conversation.participants?.find((participant) => participant.id !== userId)
+        ))
+        .filter((participant): participant is Participant => (
+          canCheckParticipantPresence(participant, userId)
+        ))
+        .map((participant) => participant.id);
       const unique = Array.from(new Set(contacts)).slice(0, 50);
       const entries = await Promise.all(unique.map(async (id) => {
         try {
@@ -447,8 +475,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     let presenceId: number | undefined;
     let presenceCleanup: (() => void) | undefined;
 
-    const otherId =
-      active?.participant?.id || active?.participants?.find((p) => p.id !== userId)?.id;
+    const otherParticipant =
+      active?.participant || active?.participants?.find((participant) => participant.id !== userId);
+    const otherId = canCheckParticipantPresence(otherParticipant, userId)
+      ? otherParticipant.id
+      : null;
 
     if (otherId) {
       const loadPresence = () => {
@@ -461,6 +492,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       loadPresence();
       presenceId = window.setInterval(loadPresence, 30000);
       presenceCleanup = () => window.clearInterval(presenceId);
+    } else {
+      setPresence({ online: false, last_seen: null });
     }
 
     const loadSafety = async () => {
@@ -751,7 +784,9 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const active = filtered.find((c) => c.id === activeId);
   const activeName = active ? participantName(active, userId) : "";
   const activeRole = active ? participantRole(active, userId) : "";
-  const activeParticipantId = active?.participant?.id || active?.participants?.find((p) => p.id !== userId)?.id || "";
+  const activeParticipant = active?.participant || active?.participants?.find((participant) => participant.id !== userId);
+  const activePresenceAvailable = canCheckParticipantPresence(activeParticipant, userId);
+  const activeParticipantId = activeParticipant?.id || "";
 
   const openConversation = (id: string) => {
     setActiveId(id);
@@ -976,7 +1011,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                         ) : (
                           <WifiOff className="h-3 w-3 text-amber-500" />
                         )}
-                        {typing ? "typing…" : presence.online ? "online" : presence.last_seen ? `last seen ${timeAgo(presence.last_seen)} ago` : "Offline"}
+                        {typing && activePresenceAvailable
+                          ? "typing…"
+                          : !activePresenceAvailable
+                            ? activeRole === "official" ? "Official account" : "AgriConnect support"
+                            : presence.online ? "online" : presence.last_seen ? `last seen ${timeAgo(presence.last_seen)} ago` : "Offline"}
                       </p>
                     </div>
                   </div>
@@ -1288,7 +1327,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-xl font-semibold text-emerald-800">{initials(activeName)}</div>
                   <h2 className="mt-3 font-semibold text-slate-900">{activeName}</h2>
                   <p className="mt-1 text-xs capitalize text-slate-500">{roleDisplayName(activeRole)}</p>
-                  <p className="mt-2 inline-flex items-center gap-1 text-xs text-slate-500">{presence.online ? <span className="h-2 w-2 rounded-full bg-emerald-500" /> : <span className="h-2 w-2 rounded-full bg-slate-300" />}{presence.online ? "Online" : "Offline"}</p>
+                  <p className="mt-2 inline-flex items-center gap-1 text-xs text-slate-500">
+                    {activePresenceAvailable
+                      ? <>{presence.online ? <span className="h-2 w-2 rounded-full bg-emerald-500" /> : <span className="h-2 w-2 rounded-full bg-slate-300" />}{presence.online ? "Online" : "Offline"}</>
+                      : activeRole === "official" ? "Official business account" : "AgriConnect support channel"}
+                  </p>
                 </div>
                 <section>
                   <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Conversation</h3>
