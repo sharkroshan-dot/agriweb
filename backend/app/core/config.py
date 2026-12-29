@@ -58,7 +58,11 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = False
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
-    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # Web Push (VAPID). Generate with: npx web-push generate-vapid-keys
+    WEB_PUSH_VAPID_PUBLIC_KEY: Optional[str] = None
+    WEB_PUSH_VAPID_PRIVATE_KEY: Optional[str] = None
+    WEB_PUSH_VAPID_SUBJECT: str = "mailto:support@agriconnect.in"
     
     # Security
     OTP_EXPIRY_MINUTES: int = 5
