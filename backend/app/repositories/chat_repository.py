@@ -288,12 +288,74 @@ class ChatRepository(BaseRepository):
             }
             managed_facilities = await facilities.find_many(facility_query, limit=50)
             facility_ids = set()
+            facility_refs: List[Any] = []
             for facility in managed_facilities or []:
                 if facility.get("_id"):
-                    facility_ids.add(str(facility["_id"]))
+                    facility_id = str(facility["_id"])
+                    facility_ids.add(facility_id)
+                    facility_refs.extend([facility_id, facility["_id"]])
                 parent_id = facility.get("parentWarehouseId")
                 if parent_id:
-                    facility_ids.add(str(parent_id))
+                    facility_id = str(parent_id)
+                    facility_ids.add(facility_id)
+                    facility_refs.extend([facility_id, parent_id])
+            # Find transfers relevant to this user's managed facility, assigned
+            # delivery profile, or own customer/farmer order. These are separate
+            # conversation threads from the ordinary order chat.
+            try:
+                from app.repositories.order_repository import order_repository
+                transfer_refs: List[Any] = []
+                own_orders = await order_repository.find_many(
+                    {"$or": [
+                        {"customerId": {"$in": user_refs}},
+                        {"farmerId": {"$in": user_refs}},
+                        {"deliveryPartnerId": {"$in": (
+                            user_refs + [profile.get("_id"), str(profile.get("_id"))]
+                            if profile and profile.get("_id") else user_refs
+                        )}},
+                    ]},
+                    limit=500,
+                )
+                for order in own_orders or []:
+                    order_id = order.get("_id") or order.get("id")
+                    if order_id:
+                        transfer_refs.extend([str(order_id), order_id])
+            except Exception:
+                logger.debug("Order references for operational transfer chats could not be loaded", exc_info=True)
+
+            transfer_filters = []
+            if facility_refs:
+                for field in (
+                    "sourceWarehouseId", "destinationWarehouseId",
+                    "fromWarehouseId", "toWarehouseId", "warehouseId",
+                    "hubId", "sourceHubId", "destinationHubId", "localHubId",
+                ):
+                    transfer_filters.append({field: {"$in": list(dict.fromkeys(facility_refs))}})
+            if transfer_refs:
+                transfer_filters.append({"orderId": {"$in": list(dict.fromkeys(transfer_refs))}})
+            if transfer_filters:
+                from app.services.chat_event_service import _ensure_transfer_conversation
+                for collection_name in (
+                    "warehouse_order_transfers",
+                    "farmer_fulfillment_transfer_legs",
+                    "farmer_fulfillment_hub_transfers",
+                ):
+                    try:
+                        transfer_repo = BaseRepository(collection_name)
+                        transfer_rows = await transfer_repo.find_many(
+                            {"$or": transfer_filters, "deletedAt": None},
+                            limit=500,
+                        )
+                        for transfer in transfer_rows or []:
+                            transfer_id = str(transfer.get("_id") or transfer.get("id") or "")
+                            if not transfer_id:
+                                continue
+                            conversation_id = await _ensure_transfer_conversation(transfer_id)
+                            if conversation_id:
+                                ids.append(conversation_id)
+                    except Exception:
+                        logger.debug("Could not discover %s for %s", collection_name, user_id, exc_info=True)
+
             for facility_id in facility_ids:
                 try:
                     conversation_id = await _ensure_facility_conversation(facility_id)
