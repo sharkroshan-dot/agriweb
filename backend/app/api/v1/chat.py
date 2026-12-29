@@ -1367,14 +1367,12 @@ async def get_conversations(
 
             if item_id.startswith("issue-chat-"):
                 order_ref = str(item.get("order_id") or "").strip()
-                if not order_ref:
-                    # Unlinked issues are handled by the account's Support chat.
-                    continue
-                canonical_order_id = f"order-chat-{order_ref}"
-                # Do not let stale issue participants trigger migration or gain
-                # access to an unrelated order's shared conversation.
-                if not await _can_access_conversation(canonical_order_id, user_id):
-                    continue
+                if order_ref:
+                    canonical_order_id = f"order-chat-{order_ref}"
+                    # Do not let stale issue participants trigger migration or gain
+                    # access to an unrelated order's shared conversation.
+                    if not await _can_access_conversation(canonical_order_id, user_id):
+                        continue
                 canonical_id = await _ensure_issue_conversation(
                     item_id[len("issue-chat-"):],
                     recipient_user_id=user_id,
