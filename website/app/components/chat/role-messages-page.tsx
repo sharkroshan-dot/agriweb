@@ -260,21 +260,6 @@ function isConversationForRole(conv: Conversation, role: string, userId: string)
   }
   return counterpartRoles.some((counterpart) => allowedRoles.includes(counterpart));
 }
-function roleBucket(role: string, conversationType?: string): string {
-  if (conversationType === "cooperative") return "cooperative";
-  const r = (role || "").toLowerCase().replace(/[\s-]+/g, "_");
-  if (r === "customer" || r === "buyer_customer") return "customer";
-  if (r === "farmer" || r === "producer") return "farmers";
-  if (["warehouse", "warehouse_manager", "main_warehouse", "warehouse_admin"].includes(r)) return "warehouse";
-  if (["local_hub", "hub", "hub_manager", "localhub"].includes(r)) return "hubs";
-  if (["delivery", "delivery_partner", "partner", "driver", "delivery_agent"].includes(r)) return "partners";
-  if (["business", "buyer", "wholesaler", "business_buyer"].includes(r)) return "business";
-  if (["support", "admin", "super_admin", "operations", "agent"].includes(r)) return "support";
-  return "all";
-}
-
-
-
 function lastMessageText(conv: Conversation): string {
   const content = conv.last_message?.content || conv.lastMessage || "No messages yet";
   if (!conv.last_message?.content) return content;
@@ -706,7 +691,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000 })
       );
       const { latitude, longitude } = pos.coords;
-      const isDelivery = roleBucket(participantRole(active, userId)) === "partners";
+      const isDelivery = normalizeRole(participantRole(active, userId)) === "delivery";
       const res: any = await api.post("/chat/messages/location", {
         conversation_id: activeId,
         sender_id: userId,
@@ -726,45 +711,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     } finally {
       setSharingLocation(false);
     }
-  };
-
-  // The backend stores separate transaction threads (order, delivery, RFQ, etc.).
-  // The sidebar is a contact inbox, so the same person must appear only once.
-  // We keep the most recently active thread as the row that opens when selected.
-  const dedupeByContact = (items: Conversation[]) => {
-    const groups = new Map<string, Conversation>();
-    for (const conversation of items) {
-      const bucket = roleBucket(participantRole(conversation, userId), conversation.conversation_type);
-      // Cooperative chats are group conversations, not one-to-one contacts.
-      const participant = conversation.participant || conversation.participants?.find((p) => p.id !== userId);
-      const contactId =
-        bucket === "cooperative"
-          ? `cooperative:${conversation.id}`
-          : `${bucket}:${participant?.id || participantName(conversation, userId).trim().toLowerCase()}`;
-      const existing = groups.get(contactId);
-      if (!existing) {
-        groups.set(contactId, conversation);
-        continue;
-      }
-      const existingTime = new Date(lastMessageTime(existing)).getTime() || 0;
-      const currentTime = new Date(lastMessageTime(conversation)).getTime() || 0;
-      if (currentTime > existingTime) {
-        groups.set(contactId, {
-          ...conversation,
-          unread_count: (existing.unread_count || 0) + (conversation.unread_count || 0),
-        });
-      } else {
-        groups.set(contactId, {
-          ...existing,
-          unread_count: (existing.unread_count || 0) + (conversation.unread_count || 0),
-        });
-      }
-    }
-    return Array.from(groups.values()).sort(
-      (a, b) =>
-        (new Date(lastMessageTime(b)).getTime() || 0) -
-        (new Date(lastMessageTime(a)).getTime() || 0)
-    );
   };
 
   const filtered = useMemo(() => {
