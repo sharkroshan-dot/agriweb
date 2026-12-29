@@ -637,7 +637,7 @@ chat_message_repository = ChatMessageRepository()
 class ChatUserPreferencesRepository(BaseRepository):
     """Per-account inbox preferences; never written to shared conversation data."""
 
-    ALLOWED_FLAGS = {"pinned_conversations", "priority_conversations"}
+    ALLOWED_FLAGS = {"pinned_conversations", "priority_conversations", "archived_conversations"}
 
     def __init__(self):
         super().__init__("chat_user_preferences")
@@ -647,6 +647,7 @@ class ChatUserPreferencesRepository(BaseRepository):
         return {
             "pinned_conversations": list(pref.get("pinned_conversations") or []),
             "priority_conversations": list(pref.get("priority_conversations") or []),
+            "archived_conversations": list(pref.get("archived_conversations") or []),
         }
 
     async def set_flag(self, user_id: str, conversation_id: str, flag: str, enabled: bool) -> bool:
