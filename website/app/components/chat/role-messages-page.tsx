@@ -131,19 +131,19 @@ function roleDisplayName(role?: string): string {
   const value = String(role || "").toLowerCase().replace(/[\\s-]+/g, "_");
   const labels: Record<string, string> = {
     customer: "Customer", buyer_customer: "Customer",
-    farmer: "Farmer", producer: "Farmer",
-    warehouse: "Warehouse", warehouse_manager: "Warehouse Manager",
-    main_warehouse: "Main Warehouse", warehouse_admin: "Warehouse Admin",
-    local_hub: "Local Hub", hub: "Local Hub", hub_manager: "Local Hub Manager",
-    local_hub_manager: "Local Hub Manager", localhub: "Local Hub",
+    farmer: "Farmer", producer: "Farmer", cooperative: "Farmer",
+    warehouse: "Warehouse", warehouse_manager: "Warehouse", warehouse_staff: "Warehouse",
+    main_warehouse: "Warehouse", warehouse_admin: "Warehouse",
+    local_hub: "Warehouse", hub: "Warehouse", hub_manager: "Warehouse",
+    local_hub_manager: "Warehouse", localhub: "Warehouse",
     delivery: "Delivery Partner", delivery_partner: "Delivery Partner",
-    delivery_agent: "Delivery Partner", partner: "Delivery Partner", driver: "Delivery Partner",
-    business: "Business Buyer", buyer: "Business Buyer", wholesaler: "Wholesaler",
-    business_buyer: "Business Buyer", cooperative: "Cooperative",
-    support: "Support", admin: "Admin", super_admin: "Super Admin",
-    operations: "Operations",
-    finance: "Finance",
-    official: "Official",
+    delivery_agent: "Delivery Partner", delivery_manager: "Delivery Partner",
+    partner: "Delivery Partner", driver: "Delivery Partner", pickup_team: "Delivery Partner",
+    business: "Business", buyer: "Business", wholesaler: "Business",
+    business_buyer: "Business",
+    admin: "Admin", super_admin: "Admin", finance: "Admin",
+    finance_admin: "Admin", support: "Admin", operations: "Admin", security: "Admin",
+    official: "AgriConnect Official",
   };
   return labels[value] || (value ? value.replace(/_/g, " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase()) : "AgriConnect participant");
 }
@@ -227,40 +227,33 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 }
 
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
+  // These are the only six AgriConnect account roles. Categories describe
+  // business conversations, not additional account or login roles.
   customer: ["official", "support", "orders", "delivery", "issues"],
-  farmer: ["cooperative", "official", "support", "products", "orders", "farm_collection", "delivery", "issues"],
-  cooperative: ["official", "support", "cooperative", "products", "farm_collection"],
+  farmer: ["official", "support", "products", "orders", "cooperative", "farm_collection", "delivery", "issues"],
   warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection", "issues"],
-  local_hub: ["official", "support", "facility", "incoming_stock", "transfers", "delivery", "orders", "issues"],
   delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders", "issues"],
   business: ["official", "support", "requests", "orders", "issues"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
-  finance: ["official"],
-  support: ["support", "issues"],
 };
 
 function normalizeRole(role?: string): string {
-  const value = String(role || "").toLowerCase().replace(/[\\s-]+/g, "_");
-  if (["delivery_partner", "delivery_agent", "partner", "driver"].includes(value)) return "delivery";
-  if (["hub", "hub_manager", "localhub", "local_hub_manager"].includes(value)) return "local_hub";
-  if (["warehouse_manager", "main_warehouse", "warehouse_admin"].includes(value)) return "warehouse";
-  if (["finance", "finance_admin"].includes(value)) return "finance";
-  if (["super_admin", "operations", "agent"].includes(value)) return "admin";
+  const value = String(role || "").toLowerCase().trim().replace(/[\\s-]+/g, "_");
+  if (["delivery_partner", "delivery_agent", "delivery_manager", "partner", "driver", "pickup_team", "pickup"].includes(value)) return "delivery";
+  if (["hub", "hub_manager", "localhub", "local_hub", "local_hub_manager", "warehouse_manager", "warehouse_admin", "warehouse_staff", "main_warehouse"].includes(value)) return "warehouse";
+  if (["finance", "finance_admin", "support", "operations", "security", "super_admin", "agent"].includes(value)) return "admin";
   if (["buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
-  return value;
+  if (["cooperative", "producer"].includes(value)) return "farmer";
+  return ["customer", "farmer", "warehouse", "delivery", "business", "admin"].includes(value) ? value : "customer";
 }
 
 const ROLE_COUNTERPARTS: Record<string, string[]> = {
-  customer: ["official", "support", "admin", "farmer", "delivery", "warehouse", "local_hub"],
-  farmer: ["official", "support", "admin", "operations", "cooperative", "customer", "business", "warehouse", "local_hub", "delivery", "farmer"],
-  cooperative: ["official", "support", "admin", "farmer", "warehouse", "local_hub"],
-  warehouse: ["official", "support", "admin", "farmer", "customer", "local_hub", "delivery"],
-  local_hub: ["official", "support", "admin", "warehouse", "customer", "delivery", "farmer"],
-  delivery: ["official", "support", "admin", "warehouse", "local_hub", "customer", "farmer"],
-  business: ["official", "support", "admin", "farmer"],
-  admin: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business", "operations", "finance"],
-  finance: ["customer", "farmer", "warehouse", "local_hub", "delivery", "cooperative", "business", "official"],
-  support: ["support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
+  customer: ["official", "support", "admin", "farmer", "delivery", "warehouse"],
+  farmer: ["official", "support", "admin", "customer", "business", "warehouse", "delivery", "farmer"],
+  warehouse: ["official", "support", "admin", "farmer", "customer", "delivery", "warehouse"],
+  delivery: ["official", "support", "admin", "warehouse", "customer", "farmer"],
+  business: ["official", "support", "admin", "farmer", "warehouse"],
+  admin: ["official", "support", "customer", "farmer", "warehouse", "delivery", "business", "admin"],
 };
 
 function isConversationForRole(conv: Conversation, role: string, userId: string): boolean {
@@ -809,20 +802,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       cooperative: "Farmer Cooperative", products: "Product Discussions", orders: "Order Chats",
       farm_collection: "Farm Collection", delivery: "Customer Delivery", issues: "Order & Delivery Issues",
     } : {}),
-    ...(currentRole === "cooperative" ? {
-      all: "All Chats", official: "AgriConnect Official", support: "Cooperative Support",
-      cooperative: "Member Farmers", products: "Product Coordination", farm_collection: "Collection Coordination",
-    } : {}),
     ...(currentRole === "warehouse" ? {
       all: "All Chats", official: "AgriConnect Official · Finance & Settlements", support: "Warehouse Support",
       facility: "Local Hub Coordination", incoming_stock: "Incoming Stock",
       transfers: "Warehouse Transfers", orders: "Order Operations",
       delivery: "Outgoing Dispatch & Deliveries", farm_collection: "Farm Collection", issues: "Operational Issues",
-    } : {}),
-    ...(currentRole === "local_hub" ? {
-      all: "All Chats", official: "AgriConnect Official · Settlements", support: "Hub Support",
-      facility: "Main Warehouse", incoming_stock: "Incoming Stock",
-      transfers: "Warehouse Transfers", delivery: "Customer Delivery & Partners", orders: "Delivery Orders", issues: "Delivery Issues",
     } : {}),
     ...(currentRole === "delivery" ? {
       all: "All Chats", official: "AgriConnect Official · Trip Payments", support: "Delivery Partner Support",
@@ -841,12 +825,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       transfers: "Warehouse & Hub Transfers", facility: "Warehouse & Local Hub Coordination",
       farm_collection: "Farm Collection Trips", delivery: "Delivery Partner Issues",
       issues: "All Authorized Issues",
-    } : {}),
-    ...(currentRole === "finance" ? {
-      all: "Payment Conversations", official: "AgriConnect Official · Payments & Settlements",
-    } : {}),
-    ...(currentRole === "support" ? {
-      all: "Assigned Chats", support: "Support Cases", issues: "Open Issues & Escalations",
     } : {}),
   };
   const visibleCategories = CONVERSATION_CATEGORIES
