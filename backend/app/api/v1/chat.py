@@ -688,7 +688,7 @@ async def _allowed_user_ids(conversation_id: str) -> set:
 
             order = await order_repository.get_by_id(order_id)
             if order:
-                for key in ("farmerId", "customerId"):
+                for key in ("farmerId", "customerId", "businessUserId"):
                     val = order.get(key)
                     if val:
                         allowed.add(str(val))
@@ -1284,48 +1284,93 @@ async def get_conversations(
         key: set(value)
         for key, value in (await chat_user_preferences_repository.get_for_user(user_id)).items()
     }
-    # Refresh every order conversation against its linked order. This folds in
-    # newly assigned delivery partners and migrates old delivery-chat messages
-    # into the one canonical order thread before the inbox is rendered.
+    # Refresh linked order threads and absorb any legacy issue threads into
+    # their order conversation. Each issue remains a separate business record.
     try:
-        from app.services.chat_event_service import _ensure_order_conversation
+        from app.services.chat_event_service import (
+            _ensure_order_conversation,
+            _ensure_issue_conversation,
+        )
         for item in convs:
             item_id = str(item.get("id") or "")
-            if not item_id.startswith(("delivery-chat-", "order-chat-")):
-                continue
-            # Never let a stale participant record trigger migration. The
-            # linked order ACL is authoritative for both old and new IDs.
-            if not await _can_access_conversation(item_id, user_id):
-                continue
-            order_ref = item_id.split("-", 2)[2]
-            canonical_id = await _ensure_order_conversation(
-                order_ref,
-                delivery=item_id.startswith("delivery-chat-"),
-            )
-
-            # Conversation preferences belong to the account, not the shared
-            # thread. Move legacy delivery flags whether or not the old row
-            # still exists in the repository result.
-            if canonical_id:
-                legacy_alias_id = f"delivery-chat-{order_ref}"
-                for flag in (
-                    "pinned_conversations",
-                    "priority_conversations",
-                    "archived_conversations",
-                ):
-                    source_ids = {item_id, legacy_alias_id}
-                    if source_ids.intersection(prefs_before_migration.get(flag, set())):
-                        await chat_user_preferences_repository.set_flag(
-                            user_id, canonical_id, flag, True
-                        )
-                        for source_id in source_ids:
-                            if source_id != canonical_id:
+            if item.get("merged_into"):
+                # Existing migration tombstones are not inbox entries. Their
+                # per-user flags are still moved to the surviving conversation.
+                if item_id.startswith("issue-chat-"):
+                    canonical_id = str(item.get("merged_into") or "")
+                    if canonical_id and await _can_access_conversation(canonical_id, user_id):
+                        for flag in (
+                            "pinned_conversations",
+                            "priority_conversations",
+                            "archived_conversations",
+                        ):
+                            if item_id in prefs_before_migration.get(flag, set()):
                                 await chat_user_preferences_repository.set_flag(
-                                    user_id, source_id, flag, False
+                                    user_id, canonical_id, flag, True
                                 )
+                                await chat_user_preferences_repository.set_flag(
+                                    user_id, item_id, flag, False
+                                )
+                continue
+
+            if item_id.startswith(("delivery-chat-", "order-chat-")):
+                # The linked order ACL is authoritative for both old and new IDs.
+                if not await _can_access_conversation(item_id, user_id):
+                    continue
+                order_ref = item_id.split("-", 2)[2]
+                canonical_id = await _ensure_order_conversation(
+                    order_ref,
+                    delivery=item_id.startswith("delivery-chat-"),
+                )
+                if canonical_id:
+                    legacy_alias_id = f"delivery-chat-{order_ref}"
+                    for flag in (
+                        "pinned_conversations",
+                        "priority_conversations",
+                        "archived_conversations",
+                    ):
+                        source_ids = {item_id, legacy_alias_id}
+                        if source_ids.intersection(prefs_before_migration.get(flag, set())):
+                            await chat_user_preferences_repository.set_flag(
+                                user_id, canonical_id, flag, True
+                            )
+                            for source_id in source_ids:
+                                if source_id != canonical_id:
+                                    await chat_user_preferences_repository.set_flag(
+                                        user_id, source_id, flag, False
+                                    )
+                continue
+
+            if item_id.startswith("issue-chat-"):
+                order_ref = str(item.get("order_id") or "").strip()
+                if not order_ref:
+                    # Unlinked issues are handled by the account's Support chat.
+                    continue
+                canonical_order_id = f"order-chat-{order_ref}"
+                # Do not let stale issue participants trigger migration or gain
+                # access to an unrelated order's shared conversation.
+                if not await _can_access_conversation(canonical_order_id, user_id):
+                    continue
+                canonical_id = await _ensure_issue_conversation(
+                    item_id[len("issue-chat-"):],
+                    recipient_user_id=user_id,
+                )
+                if canonical_id and await _can_access_conversation(canonical_id, user_id):
+                    for flag in (
+                        "pinned_conversations",
+                        "priority_conversations",
+                        "archived_conversations",
+                    ):
+                        if item_id in prefs_before_migration.get(flag, set()):
+                            await chat_user_preferences_repository.set_flag(
+                                user_id, canonical_id, flag, True
+                            )
+                            await chat_user_preferences_repository.set_flag(
+                                user_id, item_id, flag, False
+                            )
         convs = await chat_repository.get_conversations(user_id)
     except Exception:
-        logger.exception("Could not reconcile order conversations for %s", user_id)
+        logger.exception("Could not reconcile linked conversations for %s", user_id)
 
     attention_by_conversation = await chat_message_repository.get_attention_counts(
         [str(item.get("id") or "") for item in convs],
