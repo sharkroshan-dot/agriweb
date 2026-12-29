@@ -213,7 +213,7 @@ const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   delivery: ["official", "support", "facility", "farm_collection", "delivery", "orders"],
   business: ["official", "support", "requests", "orders"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
-  finance: ["official"],
+  finance: ["official", "customer", "farmer", "warehouse", "local_hub", "delivery", "cooperative", "business"],
   support: ["support", "issues"],
 };
 
