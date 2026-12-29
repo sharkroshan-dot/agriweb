@@ -167,7 +167,6 @@ function conversationTitle(conv: Conversation, userId: string): string {
   return subject || participantName(conv, userId);
 }
 
-type RoleFilter = "all" | "customer" | "farmers" | "warehouse" | "hubs" | "partners" | "business" | "support" | "cooperative";
 type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "incoming_stock" | "transfers" | "facility" | "farm_collection" | "delivery" | "operations" | "issues" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
   { key: "all", label: "All Chats" },
@@ -258,7 +257,7 @@ function isConversationForRole(conv: Conversation, role: string, userId: string)
   }
   return counterpartRoles.some((counterpart) => allowedRoles.includes(counterpart));
 }
-function roleBucket(role: string, conversationType?: string): RoleFilter {
+function roleBucket(role: string, conversationType?: string): string {
   if (conversationType === "cooperative") return "cooperative";
   const r = (role || "").toLowerCase().replace(/[\s-]+/g, "_");
   if (r === "customer" || r === "buyer_customer") return "customer";
@@ -271,16 +270,7 @@ function roleBucket(role: string, conversationType?: string): RoleFilter {
   return "all";
 }
 
-const ROLE_FILTERS: { key: RoleFilter; label: string }[] = [
-  { key: "customer", label: "Customers" },
-  { key: "farmers", label: "Farmers" },
-  { key: "warehouse", label: "Warehouse" },
-  { key: "hubs", label: "Local Hubs" },
-  { key: "partners", label: "Delivery Partners" },
-  { key: "business", label: "Business Buyers" },
-  { key: "support", label: "Support" },
-  { key: "cooperative", label: "Cooperatives" },
-];
+
 
 function lastMessageText(conv: Conversation): string {
   const content = conv.last_message?.content || conv.lastMessage || "No messages yet";
@@ -818,38 +808,44 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
     ...(currentRole === "customer" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Customer Support",
-      orders: "My Orders", operations: "Delivery & Delivery Issues",
+      orders: "My Orders", delivery: "Delivery Updates",
     } : {}),
     ...(currentRole === "farmer" ? {
       all: "All Chats", official: "AgriConnect Official · Payments", support: "Farmer Support",
-      cooperative: "Farmer Cooperative", products: "My Products", orders: "My Orders",
-      operations: "Farm Collection",
+      cooperative: "Farmer Cooperative", products: "Product Discussions", orders: "Order Chats",
+      farm_collection: "Farm Collection", delivery: "Customer Delivery",
     } : {}),
     ...(currentRole === "cooperative" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Cooperative Support",
-      cooperative: "Member Farmers", products: "Product Coordination", operations: "Collection Coordination",
+      cooperative: "Member Farmers", products: "Product Coordination", farm_collection: "Collection Coordination",
     } : {}),
     ...(currentRole === "warehouse" ? {
-      all: "All Chats", official: "AgriConnect Official · Finance", support: "Warehouse Support",
-      orders: "Order Operations", operations: "Local Hubs · Incoming Stock · Transfers · Dispatch",
+      all: "All Chats", official: "AgriConnect Official · Finance & Settlements", support: "Warehouse Support",
+      facility: "Local Hub Coordination", incoming_stock: "Incoming Stock",
+      transfers: "Warehouse Transfers", orders: "Order Operations",
+      delivery: "Outgoing Dispatch & Deliveries", farm_collection: "Farm Collection",
     } : {}),
     ...(currentRole === "local_hub" ? {
       all: "All Chats", official: "AgriConnect Official · Settlements", support: "Hub Support",
-      orders: "Customer Orders", operations: "Main Warehouse · Incoming Stock · Delivery Partners",
+      facility: "Main Warehouse", incoming_stock: "Incoming Stock",
+      transfers: "Warehouse Transfers", delivery: "Customer Delivery & Partners", orders: "Delivery Orders",
     } : {}),
     ...(currentRole === "delivery" ? {
       all: "All Chats", official: "AgriConnect Official · Trip Payments", support: "Delivery Partner Support",
-      orders: "Assigned Deliveries", operations: "Assigned Pickup Teams & Trips",
+      facility: "Main Warehouse / Assigned Local Hub", incoming_stock: "Assigned Pickup Team",
+      farm_collection: "Assigned Pickup Trips", delivery: "Assigned Deliveries", orders: "Order Details",
     } : {}),
     ...(currentRole === "business" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Business Support",
       requests: "My Business Requests", orders: "Confirmed Orders",
     } : {}),
     ...(currentRole === "admin" ? {
-      all: "All Authorized Chats", official: "Official Management · Payments",
+      all: "All Authorized Chats", official: "AgriConnect Official Management · Payments",
       support: "Customer & Farmer Support Escalations", orders: "Order & Delivery Issues",
       products: "Product & Stock Issues", cooperative: "Cooperative Coordination",
-      requests: "Business Requests", operations: "Warehouse · Hub · Delivery Coordination",
+      requests: "Business Requests", incoming_stock: "Incoming Stock",
+      transfers: "Warehouse & Hub Transfers", facility: "Warehouse & Local Hub Coordination",
+      farm_collection: "Farm Collection Trips", delivery: "Delivery Partner Issues",
       issues: "All Authorized Issues",
     } : {}),
     ...(currentRole === "support" ? {
@@ -1131,7 +1127,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   )}
                   {!msgsLoading && messages.length === 0 && (
                     <p className="pt-12 text-center text-sm text-gray-400">
-                      This is a private AgriConnect business conversation. Order, stock, delivery, collection or official updates will appear here. Use messages only for this linked activity.
+                      This is a private AgriConnect business conversation. Use it for the linked order, product, trip, transfer, support case or official payment matter only.
                     </p>
                   )}
                   {!msgsLoading &&
@@ -1176,6 +1172,16 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   </div>
                                   <p className="text-sm font-semibold">{m.notification.title || "AgriConnect Update"}</p>
                                   <p className="mt-1 whitespace-pre-line text-sm leading-5 text-slate-700">{m.content}</p>
+                                  {m.notification.details && Object.keys(m.notification.details).length > 0 && (
+                                    <dl className="mt-2 grid gap-1.5 border-t border-emerald-100 pt-2">
+                                      {Object.entries(m.notification.details).map(([label, value]) => (
+                                        <div key={label} className="flex items-start justify-between gap-3 text-xs">
+                                          <dt className="shrink-0 text-slate-500">{label}</dt>
+                                          <dd className="text-right font-semibold text-slate-800 break-words">{String(value)}</dd>
+                                        </div>
+                                      ))}
+                                    </dl>
+                                  )}
                                 </div>
                               )}
                               {isImageAttachment(m) && messageAttachmentUrl(m) && (
