@@ -173,6 +173,7 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
 
     await add_user(order.get("customerId"), order.get("customerName") or "Customer", "customer")
     await add_user(order.get("farmerId"), order.get("farmerName") or "Farmer", "farmer")
+    await add_user(order.get("businessUserId"), order.get("businessName") or "Business Buyer", "business")
 
     partner_id = order.get("deliveryPartnerId")
     if partner_id:
@@ -794,8 +795,16 @@ async def _ensure_transfer_conversation(transfer_id: str) -> Optional[str]:
     return conv_id
 
 
-async def _ensure_issue_conversation(issue_id: str) -> Optional[str]:
-    """Build a private issue thread from its official issue and current order assignments."""
+async def _ensure_issue_conversation(
+    issue_id: str,
+    recipient_user_id: Optional[str] = None,
+) -> Optional[str]:
+    """Attach order-linked issue activity to the canonical order conversation.
+
+    The official issue record remains the source of truth for issue status and
+    resolution. Chat is only the shared communication timeline; it never
+    replaces or deletes the issue record.
+    """
     from app.repositories.base_repository import BaseRepository
     from app.repositories.order_repository import order_repository
 
@@ -812,72 +821,117 @@ async def _ensure_issue_conversation(issue_id: str) -> Optional[str]:
         return None
 
     issue_ref = _id(issue.get("_id") or issue_id)
-    order_id = _id(issue.get("order_id"))
-    participants: list = []
+    order_ref = _id(issue.get("order_id"))
+    order = None
+    if order_ref:
+        try:
+            order = await order_repository.get_by_id(order_ref)
+            if not order:
+                order = await order_repository.get_by_order_number(order_ref)
+        except Exception:
+            logger.exception("Could not resolve order for issue %s", issue_ref)
 
-    # Keep the original reporter in the issue thread, while all operational
-    # counterparts are rebuilt from the current order assignments.
-    await _add_user_participant(
-        participants,
-        issue.get("reported_by"),
-        "Issue Reporter",
-        str(issue.get("reported_role") or "user"),
-    )
+    # An issue without an order belongs to the reporter's private support
+    # conversation. It must not create a second customer-facing issue thread.
+    if not order:
+        support_owner = _id(recipient_user_id) or _id(issue.get("reported_by"))
+        return await ensure_support_conversation(support_owner) if support_owner else None
 
-    order = await order_repository.get_by_id(order_id) if order_id else None
-    if order:
-        await _add_user_participant(participants, order.get("customerId"), order.get("customerName") or "Customer", "customer")
-        await _add_user_participant(participants, order.get("farmerId"), order.get("farmerName") or "Farmer", "farmer")
-        await _add_user_participant(participants, order.get("businessUserId"), order.get("businessName") or "Business Buyer", "business")
-        await _add_delivery_profile_participant(participants, order.get("deliveryPartnerId"))
-
-        for field in (
-            "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
-            "destinationWarehouseId", "currentWarehouseId",
-            "localHubId", "assignedHubId", "sourceHubId", "destinationHubId",
-        ):
-            if order.get(field):
-                await _add_warehouse_manager(participants, order.get(field))
-
-    if not participants:
+    canonical_order_id = _id(order.get("_id") or order.get("id") or order_ref)
+    canonical_id = await _ensure_order_conversation(canonical_order_id, delivery=False)
+    if not canonical_id:
         return None
 
     issue_number = str(issue.get("issue_number") or issue_ref[-8:])
-    order_number = str(issue.get("order_number") or (order or {}).get("orderNumber") or order_id)
-    subject = f"Issue {issue_number} · Order #{order_number}"
-    conv_id = f"issue-chat-{issue_ref}"
     now = datetime.utcnow()
-    existing = await chat_repository.get_conversation(conv_id)
-    if existing:
-        existing.update({
-            "participants": participants,
-            "conversation_type": "issue",
-            "issue_id": issue_ref,
-            "issue_number": issue_number,
-            "order_id": order_id or None,
-            "order_number": order_number,
-            "subject": subject,
-            "status": existing.get("status") or "active",
-        })
-        await chat_repository.upsert_conversation(existing)
-    else:
-        await chat_repository.upsert_conversation({
-            "id": conv_id,
-            "conversation_type": "issue",
-            "participants": participants,
-            "issue_id": issue_ref,
-            "issue_number": issue_number,
-            "order_id": order_id or None,
-            "order_number": order_number,
-            "subject": subject,
-            "status": "active",
-            "last_message": None,
-            "unread_count": 0,
-            "created_at": now,
-            "updated_at": now,
-        })
-    return conv_id
+    issue_chat_id = f"issue-chat-{issue_ref}"
+    canonical = await chat_repository.get_conversation(canonical_id)
+    if not canonical:
+        logger.warning("Canonical order conversation %s is missing for issue %s", canonical_id, issue_ref)
+        return None
 
+    # Keep a lightweight pointer to the separately persisted issue record so
+    # staff can audit multiple issues without creating multiple chat threads.
+    linked_issue_ids = list(canonical.get("linked_issue_ids") or [])
+    if issue_ref not in {str(value) for value in linked_issue_ids}:
+        linked_issue_ids.append(issue_ref)
+    linked_issues = list(canonical.get("linked_issues") or [])
+    issue_summary = {
+        "id": issue_ref,
+        "number": issue_number,
+        "category": str(issue.get("category") or issue.get("issue_type") or ""),
+        "status": str(issue.get("status") or "open"),
+        "created_at": issue.get("created_at"),
+        "updated_at": issue.get("updated_at"),
+    }
+    existing_summary_index = next(
+        (index for index, item in enumerate(linked_issues)
+         if str((item or {}).get("id") or "") == issue_ref),
+        None,
+    )
+    if existing_summary_index is None:
+        linked_issues.append(issue_summary)
+    else:
+        linked_issues[existing_summary_index] = {
+            **(linked_issues[existing_summary_index] or {}),
+            **issue_summary,
+        }
+
+    legacy_issue = await chat_repository.get_conversation(issue_chat_id)
+    if legacy_issue and legacy_issue.get("merged_into") != canonical_id:
+        # Re-home the old issue messages without rewriting their content,
+        # attachments, sender, receipts, action responses or timestamps.
+        await chat_message_repository.collection.update_many(
+            {"conversation_id": issue_chat_id},
+            {"$set": {
+                "conversation_id": canonical_id,
+                "source_issue_id": issue_ref,
+                "source_issue_number": issue_number,
+            }},
+        )
+
+        # Preserve per-user read markers and the latest preview when the old
+        # issue thread contains newer activity than the order conversation.
+        merged_read_markers = dict(canonical.get("last_read_by") or {})
+        for reader_id, read_at in (legacy_issue.get("last_read_by") or {}).items():
+            current = merged_read_markers.get(reader_id)
+            def marker_rank(value: Any) -> float:
+                if isinstance(value, datetime):
+                    try:
+                        return value.timestamp()
+                    except (OverflowError, OSError, ValueError):
+                        return 0
+                if isinstance(value, str):
+                    try:
+                        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                        if parsed.tzinfo is not None:
+                            parsed = parsed.replace(tzinfo=None)
+                        return parsed.timestamp()
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        return 0
+                return 0
+            if current is None or marker_rank(read_at) > marker_rank(current):
+                merged_read_markers[reader_id] = read_at
+        canonical["last_read_by"] = merged_read_markers
+
+        legacy_preview = legacy_issue.get("last_message")
+        current_preview = canonical.get("last_message")
+        if isinstance(legacy_preview, dict):
+            legacy_time = marker_rank(legacy_preview.get("created_at"))
+            current_time = marker_rank((current_preview or {}).get("created_at"))
+            if current_preview is None or legacy_time > current_time:
+                canonical["last_message"] = dict(legacy_preview)
+
+        legacy_issue["merged_into"] = canonical_id
+        legacy_issue["merged_at"] = now
+        legacy_issue["read_only"] = True
+        legacy_issue["updated_at"] = now
+        await chat_repository.upsert_conversation(legacy_issue)
+
+    canonical["linked_issue_ids"] = sorted({str(value) for value in linked_issue_ids})
+    canonical["linked_issues"] = linked_issues
+    await chat_repository.upsert_conversation(canonical)
+    return canonical_id
 
 async def _ensure_product_conversation(product_id: str) -> Optional[str]:
     from app.repositories.base_repository import BaseRepository
@@ -1133,7 +1187,9 @@ async def publish_notification_event(
             or (data.get("targetId") if data.get("targetType") == "official_issue" else None)
         )
         if issue_record_id:
-            conversation_id = await _ensure_issue_conversation(_id(issue_record_id))
+            conversation_id = await _ensure_issue_conversation(
+                _id(issue_record_id), recipient_user_id=_id(user_id)
+            )
         elif data.get("issueId") or data.get("issue_id"):
             conversation_id = await ensure_support_conversation(user_id)
         elif payment_event:
