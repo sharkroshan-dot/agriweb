@@ -416,13 +416,28 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   useEffect(() => {
     if (status !== "authenticated" || !userId) return;
     let cancelled = false;
+    let hasAppliedRequestedConversation = false;
     const load = async () => {
       try {
         const res: any = await api.get("/chat/conversations");
         if (cancelled) return;
         const list: Conversation[] = res?.data || res?.conversations || [];
         setConversations(list);
-        setActiveId((prev) => prev ?? list[0]?.id ?? null);
+
+        // Notification links may point to a specific order, delivery, payment
+        // or support conversation. Open that exact authorized thread once,
+        // rather than always selecting the first item in the inbox.
+        if (!hasAppliedRequestedConversation) {
+          hasAppliedRequestedConversation = true;
+          const requestedId = new URLSearchParams(window.location.search).get("conversationId");
+          setActiveId((prev) => (
+            requestedId && list.some((item) => item.id === requestedId)
+              ? requestedId
+              : prev ?? list[0]?.id ?? null
+          ));
+        } else {
+          setActiveId((prev) => prev ?? list[0]?.id ?? null);
+        }
       } catch {
         if (!cancelled) setConversations([]);
       } finally {
