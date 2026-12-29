@@ -1219,6 +1219,7 @@ async def publish_notification_event(
     is_read: Optional[bool] = None,
     notification_status: Optional[str] = None,
     notify_admin: bool = True,
+    order_id: Optional[str] = None,
 ) -> bool:
     """Mirror one persisted in-app alert into its business conversation.
 
@@ -1369,6 +1370,20 @@ async def publish_notification_event(
         if not conversation_id:
             return False
 
+        # A backfill invoked from an already-authorized order conversation may
+        # place an order-linked alert in that canonical order thread even when
+        # the original alert also contains a transfer/route reference. Issue
+        # records must independently resolve to the same order before sharing.
+        if order_id and not (payment_event and not issue_record_id):
+            forced_order_conversation = await _ensure_order_conversation(_id(order_id), delivery=False)
+            if not forced_order_conversation:
+                return False
+            if issue_record_id and conversation_id != forced_order_conversation:
+                return False
+            conversation_id = forced_order_conversation
+
+        shared_order_event = conversation_id.startswith("order-chat-") and not payment_event
+
         # Notification cards show useful operational details only. Never copy
         # recipient-specific dashboard links or arbitrary payloads into shared chats.
         category = (
@@ -1408,9 +1423,9 @@ async def publish_notification_event(
             "details": _notification_details(data),
             # Issue updates are shared order-chat events. Per-recipient
             # notification IDs/read states stay in the notification centre.
-            "sourceNotificationId": None if issue_record_id else source_notification_id,
+            "sourceNotificationId": None if issue_record_id or shared_order_event else source_notification_id,
             "originalCreatedAt": event_created_at,
-            "wasReadInNotificationCentre": None if issue_record_id else is_read,
+            "wasReadInNotificationCentre": None if issue_record_id or shared_order_event else is_read,
             "sourceStatus": notification_status,
             "sourceType": kind,
         }
@@ -1418,11 +1433,23 @@ async def publish_notification_event(
             data.get("workflowEventId")
             or f"issue:{_id(issue_record_id)}:{title}:{message}"
         ) if issue_record_id else None
+        shared_workflow_event_id = (
+            data.get("workflowEventId") or data.get("eventId") or data.get("event_id")
+        ) if shared_order_event else None
         event_key = _event_key(
-            title, message, data, conversation_id,
-            shared_issue_event_id or source_notification_id,
+            title,
+            message,
+            data,
+            conversation_id,
+            shared_issue_event_id or shared_workflow_event_id or (
+                None if shared_order_event else source_notification_id
+            ),
         )
-        legacy_event_key = _event_key(title, message, data, conversation_id) if source_notification_id and not issue_record_id else None
+        legacy_event_key = (
+            _event_key(title, message, data, conversation_id)
+            if source_notification_id and not issue_record_id and not shared_order_event
+            else None
+        )
 
         existing = await chat_message_repository.find_one({
             "conversation_id": conversation_id,
@@ -1449,8 +1476,9 @@ async def publish_notification_event(
                 # A single order issue transition is mirrored once for all
                 # authorized participants. Do not overwrite the shared event
                 # with another recipient's private notification metadata.
-                if not issue_record_id:
+                if not issue_record_id or shared_order_event:
                     update_fields["notification"] = notification_card
+                if not issue_record_id and not shared_order_event:
                     update_fields["created_at"] = event_created_at
                 await chat_message_repository.collection.update_one(
                     {"_id": existing_id},
@@ -1504,7 +1532,7 @@ async def publish_notification_event(
             "sender_name": "AgriConnect Official" if category in {"payment", "official"} else "AgriConnect Updates",
             "sender_role": "official",
             "message_type": "notification_event",
-            "created_at": now,
+            "created_at": event_created_at,
         })
 
         # Alert the authorized officials when a user-facing payment event arrives.
@@ -1556,6 +1584,194 @@ async def publish_notification_event(
     except Exception:
         logger.exception("Could not mirror notification into AgriConnect Messages for %s", user_id)
         return False
+
+
+def _notification_matches_order(
+    data: Dict[str, Any],
+    order_id: str,
+    order_number: Optional[str] = None,
+    title: str = "",
+    message: str = "",
+) -> bool:
+    """Match a notification to one exact order without guessing from unrelated text."""
+    order_refs = []
+    sources = [data]
+    for key in ("order", "details", "shipment", "delivery", "transfer"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            sources.append(value)
+    for source in sources:
+        for key in ("orderId", "order_id", "relatedOrderId", "related_order_id"):
+            value = source.get(key)
+            if value is not None:
+                order_refs.append(_id(value))
+        if order_number:
+            for key in ("orderNumber", "order_number"):
+                value = source.get(key)
+                if value is not None and str(value).strip().lower() == str(order_number).strip().lower():
+                    return True
+    if any(value == str(order_id) for value in order_refs):
+        return True
+    # Some older order alerts retain the human order number in their text but
+    # omit the machine order id from the data payload.
+    if order_number:
+        text_value = f"{title} {message}".lower()
+        return str(order_number).strip().lower() in text_value
+    return False
+
+
+async def sync_order_notification_history(
+    user_id: str,
+    order_id: str,
+) -> Dict[str, Any]:
+    """Backfill this user's order-related notifications into the one order chat.
+
+    The per-order marker keeps the 4-second message poll inexpensive. Initial
+    history is paged once; subsequent calls only reconcile notifications newer
+    than the last scanned timestamp and any previously failed source records.
+    """
+    from app.repositories.base_repository import BaseRepository
+    from app.repositories.notification_repository import notification_repository
+    from app.repositories.order_repository import order_repository
+
+    uid = _id(user_id)
+    order_ref = _id(order_id)
+    if not uid or not order_ref:
+        return {"status": "skipped", "synced": 0, "failed": 0}
+
+    order = None
+    try:
+        if ObjectId.is_valid(order_ref):
+            order = await order_repository.get_by_id(order_ref)
+        if not order:
+            order = await order_repository.get_by_order_number(order_ref)
+    except Exception:
+        logger.exception("Could not load order %s for notification history sync", order_ref)
+        return {"status": "unavailable", "synced": 0, "failed": 0}
+    if not order:
+        return {"status": "not_found", "synced": 0, "failed": 0}
+
+    canonical_order_id = _id(order.get("_id") or order.get("id") or order_ref)
+    order_number = str(order.get("orderNumber") or "")
+    conversation_id = f"order-chat-{canonical_order_id}"
+    marker_id = f"{uid}:{canonical_order_id}"
+    marker_collection = BaseRepository("chat_order_notification_backfills").collection
+    now = datetime.utcnow()
+
+    marker = await marker_collection.find_one({"_id": marker_id}) or {}
+    last_synced_at = marker.get("lastSyncedAt")
+    failed_ids = [
+        ObjectId(value)
+        for value in (marker.get("failedNotificationIds") or [])
+        if ObjectId.is_valid(str(value))
+    ]
+
+    try:
+        if isinstance(last_synced_at, datetime):
+            query: Dict[str, Any] = {
+                "userId": ObjectId(uid),
+                "deletedAt": None,
+                "$or": [{"createdAt": {"$gt": last_synced_at}}],
+            }
+            if failed_ids:
+                query["$or"].append({"_id": {"$in": failed_ids}})
+            notifications = await notification_repository.collection.find(query).sort(
+                "createdAt", 1
+            ).limit(1000).to_list(length=1000)
+            batches = [notifications]
+        else:
+            batches = []
+            offset = 0
+            batch_size = 200
+            while True:
+                batch = await notification_repository.get_by_user_id(
+                    uid, skip=offset, limit=batch_size
+                )
+                if not batch:
+                    break
+                batches.append(list(reversed(batch)))
+                offset += len(batch)
+                if len(batch) < batch_size:
+                    break
+    except Exception:
+        logger.exception("Could not read notifications for order %s", canonical_order_id)
+        return {"status": "unavailable", "synced": 0, "failed": 0}
+
+    synced = 0
+    failed_ids_out: list[str] = []
+    skipped = 0
+    max_scanned_at = last_synced_at if isinstance(last_synced_at, datetime) else None
+
+    for batch in batches:
+        for notification in batch:
+            created_at = notification.get("createdAt") or notification.get("created_at")
+            if isinstance(created_at, datetime) and (
+                max_scanned_at is None or created_at > max_scanned_at
+            ):
+                max_scanned_at = created_at
+
+            data = notification.get("data") if isinstance(notification.get("data"), dict) else {}
+            notification_type = str(notification.get("type") or "").lower()
+            if (
+                notification_type == "chat"
+                or data.get("conversationId")
+                or data.get("conversation_id")
+                or not _notification_matches_order(
+                    data,
+                    canonical_order_id,
+                    order_number,
+                    str(notification.get("title") or ""),
+                    str(notification.get("message") or ""),
+                )
+            ):
+                skipped += 1
+                continue
+
+            notification_id = _id(notification.get("_id") or notification.get("id")) or None
+            ok = await publish_notification_event(
+                user_id=uid,
+                notification_type=notification_type,
+                title=str(notification.get("title") or "AgriConnect Update"),
+                message=str(notification.get("message") or ""),
+                data=data,
+                priority=str(notification.get("priority") or "medium"),
+                notification_id=notification_id,
+                created_at=created_at,
+                is_read=bool(notification.get("isRead", False)),
+                notification_status=str(notification.get("status") or ""),
+                notify_admin=False,
+                order_id=canonical_order_id,
+            )
+            if ok:
+                synced += 1
+            elif notification_id:
+                failed_ids_out.append(notification_id)
+
+    completed_at = datetime.utcnow()
+    new_last_synced_at = max_scanned_at or completed_at
+    await marker_collection.update_one(
+        {"_id": marker_id},
+        {
+            "$set": {
+                "userId": uid,
+                "orderId": canonical_order_id,
+                "conversationId": conversation_id,
+                "lastSyncedAt": new_last_synced_at,
+                "failedNotificationIds": failed_ids_out,
+                "lastSyncedCount": synced,
+                "lastFailedCount": len(failed_ids_out),
+                "updatedAt": completed_at,
+            },
+            "$setOnInsert": {"createdAt": completed_at},
+        },
+        upsert=True,
+    )
+    return {
+        "status": "completed" if not failed_ids_out else "partial",
+        "synced": synced,
+        "failed": len(failed_ids_out),
+        "skipped": skipped,
+    }
 
 
 async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
