@@ -68,7 +68,8 @@ cp .env.example .env
 
 # Run development server
 python run.py
-# Or with auto-reload: uvicorn app.main:app --reload --port 8000
+# Or with auto-reload (use the installed httptools parser):
+python -m uvicorn app.main:app --reload --http httptools --port 8000
 ```
 
 If you use a locally installed MongoDB instead of Docker, B2B batch acceptance
