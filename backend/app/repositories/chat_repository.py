@@ -597,6 +597,7 @@ class ChatMessageRepository(BaseRepository):
                         {"action_status": "pending"},
                         {"priority": {"$in": urgent_levels}},
                         {"notification.priority": {"$in": urgent_levels}},
+                        {"pinned_by": str(user_id)},
                     ],
                 }
             },
@@ -620,6 +621,15 @@ class ChatMessageRepository(BaseRepository):
                             ]
                         }
                     },
+                    "pinned_message_count": {
+                        "$sum": {
+                            "$cond": [
+                                {"$in": [str(user_id), {"$ifNull": ["$pinned_by", []]}]},
+                                1,
+                                0,
+                            ]
+                        }
+                    },
                 }
             },
         ]
@@ -629,6 +639,7 @@ class ChatMessageRepository(BaseRepository):
                 str(row.get("_id")): {
                     "action_required_count": int(row.get("action_required_count") or 0),
                     "urgent_count": int(row.get("urgent_count") or 0),
+                    "pinned_message_count": int(row.get("pinned_message_count") or 0),
                 }
                 for row in (rows or [])
                 if row.get("_id")
