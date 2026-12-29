@@ -200,19 +200,26 @@ class ChatRepository(BaseRepository):
             product_ids = await self._product_chat_ids_for_user(user_id)
             warehouse_ids = await self._warehouse_chat_ids_for_user(user_id)
             support_ids = [f"support-{user_id}"]
-            # Support and platform operations may triage all open support
-            # conversations; ordinary users only receive their own thread.
+            official_ids = [f"official-{user_id}"]
+            # Staff inboxes can review all user-specific official/payment
+            # conversations. Each thread remains owned by one user and access
+            # is checked again by the chat API before metadata is returned.
             try:
                 from app.repositories.user_repository import user_repository
                 user = await user_repository.get_by_id(user_id)
                 role = str((user or {}).get("role") or "").lower()
-                if role in {"support", "admin", "super_admin", "operations"}:
+                if role in {"support", "admin", "super_admin", "operations", "finance"}:
                     support_threads = await self.find_many(
                         {"conversation_type": "support", "status": {"$ne": "archived"}},
                         limit=500,
                     )
                     support_ids.extend(str(item.get("id")) for item in support_threads if item.get("id"))
-                    # Authorized operations roles can triage product discussions.
+                if role in {"admin", "super_admin", "operations", "finance"}:
+                    official_threads = await self.find_many(
+                        {"conversation_type": "official", "status": {"$ne": "archived"}},
+                        limit=1000,
+                    )
+                    official_ids.extend(str(item.get("id")) for item in official_threads if item.get("id"))
                     product_threads = await self.find_many(
                         {"conversation_type": "product", "status": {"$ne": "archived"}},
                         limit=500,
@@ -220,7 +227,7 @@ class ChatRepository(BaseRepository):
                     product_ids.extend(str(item.get("id")) for item in product_threads if item.get("id"))
             except Exception as e:
                 logger.warning(f"Unable to expand authorized operations inbox for {user_id}: {e}")
-            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids + warehouse_ids + support_ids))
+            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids + warehouse_ids + support_ids + official_ids))
             pipeline = [
                 {
                     "$match": {
