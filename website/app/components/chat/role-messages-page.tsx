@@ -975,7 +975,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       : currentRole === "farmer"
         ? `/farmer/orders/${encodeURIComponent(activeOrderId)}`
         : currentRole === "delivery"
-          ? `/delivery/deliveries?orderId=${encodeURIComponent(activeOrderId)}`
+          ? `/delivery/route?orderId=${encodeURIComponent(activeOrderId)}`
           : null
     : null;
   const activeName = active ? participantName(active, userId) : "";
