@@ -145,6 +145,10 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
     if not order:
         return None
 
+    canonical_order_id = _id(order.get("_id") or order.get("id") or order_id)
+    if not canonical_order_id:
+        return None
+
     participants = []
     async def add_user(user_id: Any, name: str, role: str) -> None:
         uid = _id(user_id)
@@ -185,7 +189,7 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
         except Exception:
             logger.debug("Warehouse conversation participant lookup skipped", exc_info=True)
 
-    conv_id = f"{'delivery-chat' if delivery else 'order-chat'}-{order_id}"
+    conv_id = f"{'delivery-chat' if delivery else 'order-chat'}-{canonical_order_id}"
     now = datetime.utcnow()
     existing = await chat_repository.get_conversation(conv_id)
     current_participants = (existing or {}).get("participants") or []
@@ -197,7 +201,7 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
         existing.update({
             "participants": current_participants,
             "conversation_type": "delivery" if delivery else "order",
-            "order_id": order_id,
+            "order_id": canonical_order_id,
             "order_number": order_number,
             "subject": existing.get("subject") or (f"Delivery #{order_number}" if delivery else f"Order #{order_number}"),
             "status": existing.get("status") or "active",
@@ -1238,6 +1242,82 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
 
     marker_collection = BaseRepository("chat_notification_backfills").collection
     now = datetime.utcnow()
+
+    existing_marker = await marker_collection.find_one({"_id": uid})
+    if existing_marker and existing_marker.get("status") == "completed":
+        # Reconcile notifications created since the last successful inbox
+        # sync. The overlap protects against timestamp ties and delayed writes.
+        last_synced_at = existing_marker.get("lastSyncedAt") or existing_marker.get("completedAt")
+        if not isinstance(last_synced_at, datetime):
+            last_synced_at = now - timedelta(days=1)
+        scan_from = last_synced_at - timedelta(minutes=10)
+        failed_ids = [
+            ObjectId(value)
+            for value in (existing_marker.get("failedNotificationIds") or [])
+            if ObjectId.is_valid(str(value))
+        ]
+        query: Dict[str, Any] = {
+            "userId": ObjectId(uid),
+            "deletedAt": None,
+            "$or": [{"createdAt": {"$gte": scan_from}}],
+        }
+        if failed_ids:
+            query["$or"].append({"_id": {"$in": failed_ids}})
+
+        try:
+            recent = await notification_repository.collection.find(query).sort(
+                "createdAt", 1
+            ).limit(1000).to_list(length=1000)
+        except Exception:
+            logger.exception("Could not reconcile recent notifications for %s", uid)
+            return {"status": "unavailable", "synced": 0, "failed": 0}
+
+        reconciled = 0
+        failed_recent: list[str] = []
+        skipped_recent = 0
+        for notification in recent or []:
+            data = notification.get("data") if isinstance(notification.get("data"), dict) else {}
+            notification_type = str(notification.get("type") or "").lower()
+            if notification_type == "chat" or data.get("conversationId") or data.get("conversation_id"):
+                skipped_recent += 1
+                continue
+            notification_id = _id(notification.get("_id") or notification.get("id"))
+            ok = await publish_notification_event(
+                user_id=uid,
+                notification_type=notification_type,
+                title=str(notification.get("title") or "AgriConnect Update"),
+                message=str(notification.get("message") or ""),
+                data=data,
+                priority=str(notification.get("priority") or "medium"),
+                notification_id=notification_id or None,
+                created_at=notification.get("createdAt") or notification.get("created_at"),
+                is_read=bool(notification.get("isRead", False)),
+                notification_status=str(notification.get("status") or ""),
+                notify_admin=False,
+            )
+            if ok:
+                reconciled += 1
+            elif notification_id:
+                failed_recent.append(notification_id)
+
+        reconciled_at = datetime.utcnow()
+        await marker_collection.update_one(
+            {"_id": uid},
+            {"$set": {
+                "lastSyncedAt": reconciled_at,
+                "failedNotificationIds": failed_recent,
+                "recentReconciledCount": reconciled,
+                "recentFailedCount": len(failed_recent),
+                "updatedAt": reconciled_at,
+            }},
+        )
+        return {
+            "status": "completed" if not failed_recent else "partial",
+            "synced": reconciled,
+            "failed": len(failed_recent),
+            "skipped": skipped_recent,
+        }
+
     lease_until = now + timedelta(minutes=15)
     try:
         claim = await marker_collection.update_one(
@@ -1277,6 +1357,7 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
 
     synced = 0
     failed = 0
+    failed_ids: list[str] = []
     skipped = 0
     offset = 0
     batch_size = 200
@@ -1316,6 +1397,8 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
                     synced += 1
                 else:
                     failed += 1
+                    if notification_id:
+                        failed_ids.append(notification_id)
 
             offset += len(batch)
             if len(batch) < batch_size:
@@ -1329,7 +1412,9 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
                 "status": final_status,
                 "syncedCount": synced,
                 "failedCount": failed,
+                "failedNotificationIds": failed_ids,
                 "skippedChatNotifications": skipped,
+                "lastSyncedAt": completed_at,
                 "completedAt": completed_at if failed == 0 else None,
                 "leaseUntil": completed_at if failed == 0 else completed_at + timedelta(minutes=5),
                 "updatedAt": completed_at,
@@ -1346,7 +1431,9 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
                 "status": "partial",
                 "syncedCount": synced,
                 "failedCount": failed,
+                "failedNotificationIds": failed_ids,
                 "skippedChatNotifications": skipped,
+                "lastSyncedAt": failed_at,
                 "leaseUntil": failed_at + timedelta(minutes=5),
                 "updatedAt": failed_at,
             }},
