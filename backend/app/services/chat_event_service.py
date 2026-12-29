@@ -213,6 +213,268 @@ async def _ensure_order_conversation(order_id: str, delivery: bool = False) -> O
     return conv_id
 
 
+def _refs(value: Any) -> list:
+    value_id = _id(value)
+    if not value_id:
+        return []
+    values = [value_id]
+    if ObjectId.is_valid(value_id):
+        values.append(ObjectId(value_id))
+    return values
+
+
+async def _add_user_participant(participants: list, user_id: Any, name: str, role: str) -> None:
+    uid = _id(user_id)
+    if not uid or uid in {"support", "agriconnect-official", "agriconnect-system"}:
+        return
+    if any(str(item.get("id")) == uid for item in participants):
+        return
+    user = await user_repository.get_by_id(uid)
+    participants.append({
+        "id": uid,
+        "name": name or _user_name(user, role.replace("_", " ").title()),
+        "role": role,
+    })
+
+
+async def _add_warehouse_manager(participants: list, warehouse_id: Any) -> Optional[dict]:
+    from app.repositories.base_repository import BaseRepository
+
+    refs = _refs(warehouse_id)
+    if not refs:
+        return None
+    warehouse = await BaseRepository("warehouses").find_one({
+        "_id": refs[1] if len(refs) > 1 else refs[0],
+        "deletedAt": None,
+    })
+    if not warehouse:
+        warehouse = await BaseRepository("warehouses").find_one({
+            "_id": refs[0],
+            "deletedAt": None,
+        })
+    if not warehouse:
+        return None
+    manager_id = warehouse.get("managerId") or warehouse.get("userId") or warehouse.get("ownerId")
+    await _add_user_participant(
+        participants,
+        manager_id,
+        warehouse.get("name") or "Warehouse",
+        "local_hub" if warehouse.get("facilityType") == "local_hub" else "warehouse",
+    )
+    return warehouse
+
+
+async def _add_delivery_profile_participant(participants: list, profile_id: Any) -> None:
+    from app.repositories.delivery_repository import delivery_repository
+
+    pid = _id(profile_id)
+    if not pid:
+        return
+    profile = await delivery_repository.get_by_id(pid)
+    user_id = _id((profile or {}).get("userId") or pid)
+    user = await user_repository.get_by_id(user_id)
+    await _add_user_participant(
+        participants,
+        user_id,
+        _user_name(user, (profile or {}).get("name") or "Delivery Partner"),
+        "delivery",
+    )
+
+
+async def _ensure_pickup_route_conversation(route_id: str) -> Optional[str]:
+    """Build the real farm-collection trip conversation from its pickup route."""
+    from app.repositories.base_repository import BaseRepository
+
+    refs = _refs(route_id)
+    if not refs:
+        return None
+    routes = BaseRepository("warehouse_pickup_routes")
+    route = await routes.find_one({"_id": refs[-1], "deletedAt": None})
+    if not route:
+        route = await routes.find_one({"id": route_id, "deletedAt": None})
+    if not route:
+        return None
+
+    participants: list = []
+    warehouse = await _add_warehouse_manager(participants, route.get("warehouseId"))
+    await _add_delivery_profile_participant(
+        participants,
+        route.get("deliveryPartnerId") or route.get("assignedPartnerId"),
+    )
+
+    collection_repo = BaseRepository("warehouse_collections")
+    collection_refs = _refs(route.get("_id") or route_id)
+    collection_jobs = await collection_repo.find_many({
+        "pickupRouteId": {"$in": collection_refs},
+        "deletedAt": None,
+    }, limit=500)
+    for job in collection_jobs or []:
+        await _add_user_participant(
+            participants,
+            job.get("farmerId"),
+            job.get("farmerName") or "Farmer",
+            "farmer",
+        )
+        await _add_delivery_profile_participant(
+            participants,
+            job.get("collectionTeamId"),
+        )
+        if job.get("orderId"):
+            try:
+                from app.repositories.order_repository import order_repository
+                order = await order_repository.get_by_id(_id(job.get("orderId")))
+                if order:
+                    await _add_user_participant(participants, order.get("customerId"), order.get("customerName") or "Customer", "customer")
+                    await _add_user_participant(participants, order.get("farmerId"), order.get("farmerName") or "Farmer", "farmer")
+            except Exception:
+                logger.debug("Pickup route linked order lookup skipped", exc_info=True)
+
+    for stop in route.get("stops") or []:
+        if isinstance(stop, dict):
+            await _add_user_participant(
+                participants,
+                stop.get("farmerId") or stop.get("userId"),
+                stop.get("farmerName") or stop.get("name") or "Farmer",
+                "farmer",
+            )
+
+    if not participants:
+        return None
+
+    conv_id = f"pickup-route-chat-{_id(route.get('_id') or route_id)}"
+    route_number = route.get("routeNumber") or route.get("displayId") or _id(route.get("_id") or route_id)[-8:]
+    subject = f"Farm Collection Route {route_number}"
+    now = datetime.utcnow()
+    existing = await chat_repository.get_conversation(conv_id)
+    if existing:
+        current = existing.get("participants") or []
+        for person in participants:
+            if not any(str(item.get("id")) == person["id"] for item in current):
+                current.append(person)
+        existing.update({
+            "participants": current,
+            "conversation_type": "pickup_route",
+            "route_id": _id(route.get("_id") or route_id),
+            "warehouse_id": _id(route.get("warehouseId")),
+            "subject": subject,
+            "status": existing.get("status") or "active",
+        })
+        await chat_repository.upsert_conversation(existing)
+    else:
+        await chat_repository.upsert_conversation({
+            "id": conv_id,
+            "conversation_type": "pickup_route",
+            "participants": participants,
+            "route_id": _id(route.get("_id") or route_id),
+            "warehouse_id": _id(route.get("warehouseId")),
+            "subject": subject,
+            "status": "active",
+            "last_message": None,
+            "unread_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        })
+    return conv_id
+
+
+async def _ensure_transfer_conversation(transfer_id: str) -> Optional[str]:
+    """Build a warehouse/local-hub transfer conversation from its real transfer record."""
+    from app.repositories.base_repository import BaseRepository
+
+    refs = _refs(transfer_id)
+    if not refs:
+        return None
+    transfer = None
+    source_collection = None
+    for collection_name in (
+        "warehouse_order_transfers",
+        "farmer_fulfillment_transfer_legs",
+        "farmer_fulfillment_hub_transfers",
+        "warehouse_farmer_transfers",
+    ):
+        repository = BaseRepository(collection_name)
+        transfer = await repository.find_one({"_id": refs[-1], "deletedAt": None})
+        if not transfer:
+            transfer = await repository.find_one({"id": transfer_id, "deletedAt": None})
+        if transfer:
+            source_collection = collection_name
+            break
+    if not transfer:
+        return None
+
+    participants: list = []
+    warehouse_ids = []
+    for key in (
+        "sourceWarehouseId", "destinationWarehouseId", "fromWarehouseId",
+        "toWarehouseId", "warehouseId", "hubId", "sourceHubId",
+        "destinationHubId", "localHubId",
+    ):
+        value = transfer.get(key)
+        if value and _id(value) not in warehouse_ids:
+            warehouse_ids.append(_id(value))
+            await _add_warehouse_manager(participants, value)
+
+    order_id = _id(transfer.get("orderId") or transfer.get("order_id"))
+    if order_id:
+        try:
+            from app.repositories.order_repository import order_repository
+            order = await order_repository.get_by_id(order_id)
+            if order:
+                await _add_user_participant(participants, order.get("customerId"), order.get("customerName") or "Customer", "customer")
+                await _add_user_participant(participants, order.get("farmerId"), order.get("farmerName") or "Farmer", "farmer")
+                await _add_delivery_profile_participant(participants, order.get("deliveryPartnerId"))
+        except Exception:
+            logger.debug("Transfer linked order lookup skipped", exc_info=True)
+
+    await _add_user_participant(participants, transfer.get("farmerId"), "Farmer", "farmer")
+    await _add_delivery_profile_participant(
+        participants,
+        transfer.get("deliveryPartnerId") or transfer.get("assignedPartnerId") or transfer.get("pickupTeamId"),
+    )
+    for key in ("createdBy", "assignedBy", "dispatchedBy", "receivedBy", "requestedBy"):
+        await _add_user_participant(participants, transfer.get(key), "Operations", "warehouse")
+
+    if not participants:
+        return None
+    transfer_ref = _id(transfer.get("_id") or transfer_id)
+    conv_id = f"transfer-chat-{transfer_ref}"
+    transfer_number = transfer.get("transferNumber") or transfer.get("referenceNumber") or transfer_ref[-8:]
+    subject = f"Transfer {transfer_number}"
+    now = datetime.utcnow()
+    existing = await chat_repository.get_conversation(conv_id)
+    if existing:
+        current = existing.get("participants") or []
+        for person in participants:
+            if not any(str(item.get("id")) == person["id"] for item in current):
+                current.append(person)
+        existing.update({
+            "participants": current,
+            "conversation_type": "transfer",
+            "transfer_id": transfer_ref,
+            "transfer_collection": source_collection,
+            "order_id": order_id or None,
+            "subject": subject,
+            "status": existing.get("status") or "active",
+        })
+        await chat_repository.upsert_conversation(existing)
+    else:
+        await chat_repository.upsert_conversation({
+            "id": conv_id,
+            "conversation_type": "transfer",
+            "participants": participants,
+            "transfer_id": transfer_ref,
+            "transfer_collection": source_collection,
+            "order_id": order_id or None,
+            "subject": subject,
+            "status": "active",
+            "last_message": None,
+            "unread_count": 0,
+            "created_at": now,
+            "updated_at": now,
+        })
+    return conv_id
+
+
 async def _ensure_product_conversation(product_id: str) -> Optional[str]:
     from app.repositories.base_repository import BaseRepository
 
@@ -304,9 +566,18 @@ async def publish_notification_event(
 
     conversation_id: Optional[str] = None
     try:
-        # The platform/admin team handles every payment communication.
-        if kind == "payment":
+        # The platform/admin team handles every payment, refund and settlement conversation.
+        if kind == "payment" or any(data.get(key) for key in (
+            "paymentId", "settlementId", "withdrawalId", "payoutId",
+            "cashSettlementId", "refundId", "tripSettlementId",
+        )):
             conversation_id = await ensure_official_conversation(user_id)
+        elif data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"):
+            route_id = _id(data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"))
+            conversation_id = await _ensure_pickup_route_conversation(route_id)
+        elif data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"):
+            transfer_id = _id(data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"))
+            conversation_id = await _ensure_transfer_conversation(transfer_id)
         elif data.get("orderId") or data.get("order_id"):
             order_id = _id(data.get("orderId") or data.get("order_id"))
             is_delivery = kind == "delivery" or str(data.get("type") or "").lower() == "delivery"
