@@ -171,27 +171,36 @@ function normalizeRole(role?: string): string {
   return value;
 }
 
-function isConversationForRole(conv: Conversation, role: string): boolean {
+const ROLE_COUNTERPARTS: Record<string, string[]> = {
+  customer: ["official", "support", "admin", "farmer", "delivery", "warehouse", "local_hub"],
+  farmer: ["official", "support", "admin", "cooperative", "customer", "business", "warehouse", "local_hub", "delivery"],
+  cooperative: ["official", "support", "admin", "farmer", "warehouse", "local_hub"],
+  warehouse: ["official", "support", "admin", "farmer", "customer", "local_hub", "delivery"],
+  local_hub: ["official", "support", "admin", "warehouse", "customer", "delivery", "farmer"],
+  delivery: ["official", "support", "admin", "warehouse", "local_hub", "customer", "farmer"],
+  business: ["official", "support", "admin", "farmer"],
+  admin: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
+};
+
+function isConversationForRole(conv: Conversation, role: string, userId: string): boolean {
   const normalized = normalizeRole(role);
   const category = conversationCategory(conv);
-  const allowed = ROLE_CHAT_CATEGORIES[normalized] || ROLE_CHAT_CATEGORIES.customer;
-  if (category !== "all" && allowed.includes(category)) return true;
-  // RFQ threads are only relevant to farmers and business buyers.
-  if (String(conv.id || "").startsWith("rfq-chat-")) return normalized === "farmer" || normalized === "business";
-  if (category === "all") {
-    const counterpartRole = normalizeRole(participantRole(conv, ""));
-    if (normalized === "farmer") return ["cooperative", "customer", "delivery", "warehouse", "local_hub", "admin"].includes(counterpartRole);
-    if (normalized === "customer") return ["farmer", "delivery", "admin"].includes(counterpartRole);
-    if (normalized === "warehouse") return ["farmer", "delivery", "local_hub", "admin"].includes(counterpartRole);
-    if (normalized === "local_hub") return ["warehouse", "delivery", "admin"].includes(counterpartRole);
-    if (normalized === "delivery") return ["warehouse", "local_hub", "farmer", "customer", "admin"].includes(counterpartRole);
-    if (normalized === "cooperative") return ["farmer", "admin"].includes(counterpartRole);
-    if (normalized === "business") return ["farmer", "admin"].includes(counterpartRole);
-    return normalized === "admin";
-  }
-  return false;
-}
+  const allowedCategories = ROLE_CHAT_CATEGORIES[normalized] || ROLE_CHAT_CATEGORIES.customer;
+  if (category !== "all" && !allowedCategories.includes(category)) return false;
 
+  const otherParticipants = (conv.participants || []).filter((participant) => String(participant.id) !== userId);
+  const directParticipant = conv.participant && String(conv.participant.id) !== userId ? [conv.participant] : [];
+  const participants = directParticipant.length ? directParticipant : otherParticipants;
+  const counterpartRoles = participants.map((participant) => normalizeRole(participant.role || ""));
+  const allowedRoles = ROLE_COUNTERPARTS[normalized] || ROLE_COUNTERPARTS.customer;
+
+  // Keep only conversations involving a counterpart this role is allowed to contact.
+  // Empty participant metadata is not enough to expose a conversation in the inbox.
+  if (counterpartRoles.length === 0) {
+    return category === "official" || category === "support";
+  }
+  return counterpartRoles.some((counterpart) => allowedRoles.includes(counterpart));
+}
 function roleBucket(role: string, conversationType?: string): RoleFilter {
   if (conversationType === "cooperative") return "cooperative";
   const r = (role || "").toLowerCase().replace(/[\s-]+/g, "_");
@@ -713,7 +722,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const q = search.trim().toLowerCase();
     const matching = conversations.filter((c) => {
       const role = roleBucket(participantRole(c, userId), c.conversation_type);
-      if (!isConversationForRole(c, currentRole)) return false;
+      if (!isConversationForRole(c, currentRole, userId)) return false;
       if (roleFilter !== "all" && role !== roleFilter) return false;
       if (categoryFilter !== "all" && conversationCategory(c) !== categoryFilter) return false;
       if (!q) return true;
@@ -779,7 +788,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const categoryFilters = (
     <div className="flex flex-wrap gap-1.5 border-b bg-white px-3 py-2">
       {visibleCategories.map(({ key, label }) => {
-        const count = key === "all" ? conversations.filter((item) => isConversationForRole(item, currentRole)).length : conversations.filter((item) => isConversationForRole(item, currentRole) && conversationCategory(item) === key).length;
+        const count = key === "all" ? conversations.filter((item) => isConversationForRole(item, currentRole, userId)).length : conversations.filter((item) => isConversationForRole(item, currentRole) && conversationCategory(item) === key).length;
         return <button key={key} type="button" onClick={() => setCategoryFilter(key)} aria-pressed={categoryFilter === key}
           className={cn("rounded-full px-3 py-1.5 text-xs font-medium", categoryFilter === key ? "bg-emerald-700 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50")}>
           {label}<span className={cn("ml-1.5 rounded-full px-1.5 py-0.5 text-[10px]", categoryFilter === key ? "bg-white/20" : "bg-slate-100")}>{count}</span>
