@@ -967,7 +967,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const type = activeId.startsWith("order-chat-")
       ? "order"
       : String(active.conversation_type || "").toLowerCase() || "delivery";
-    void api.get(`/chat/quick-actions?conversation_type=${encodeURIComponent(type)}`)
+    void api.get(`/chat/quick-actions?conversation_type=${encodeURIComponent(type)}&conversation_id=${encodeURIComponent(activeId)}`)
       .then((res: any) => {
         if (!cancelled) setQuickActions(Array.isArray(res?.data) ? res.data : []);
       })
@@ -1206,15 +1206,30 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       </p>
                     </div>
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Chat safety"
-                    title="Block or report"
-                    onClick={() => setSafetyOpen((v) => !v)}
-                  >
-                    <ShieldAlert className="h-4 w-4" />
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="icon" disabled={preferenceBusy}
+                      title={active.is_pinned ? "Unpin chat" : "Pin chat"}
+                      aria-label={active.is_pinned ? "Unpin chat" : "Pin chat"}
+                      onClick={() => void updateConversationPreference(active.id, "pinned", !active.is_pinned)}>
+                      <Pin className={cn("h-4 w-4", active.is_pinned && "fill-current text-emerald-700")} />
+                    </Button>
+                    <Button variant="ghost" size="icon" disabled={preferenceBusy}
+                      title={active.is_priority ? "Remove priority" : "Mark priority"}
+                      aria-label={active.is_priority ? "Remove priority" : "Mark priority"}
+                      onClick={() => void updateConversationPreference(active.id, "priority", !active.is_priority)}>
+                      <Star className={cn("h-4 w-4", active.is_priority && "fill-current text-amber-500")} />
+                    </Button>
+                    <Button variant="ghost" size="icon" disabled={preferenceBusy}
+                      title={active.is_archived_by_me ? "Restore chat" : "Archive chat"}
+                      aria-label={active.is_archived_by_me ? "Restore chat" : "Archive chat"}
+                      onClick={() => void updateConversationPreference(active.id, "archived", !active.is_archived_by_me)}>
+                      {active.is_archived_by_me ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                    </Button>
+                    <Button variant="ghost" size="icon" aria-label="Chat safety" title="Block or report"
+                      onClick={() => setSafetyOpen((v) => !v)}>
+                      <ShieldAlert className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
                 {safetyOpen && (
                   <div className="border-b bg-amber-50 px-4 py-3 text-xs text-amber-900">
@@ -1302,6 +1317,45 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   </div>
                 )}
 
+                {active.is_archived || active.is_archived_by_me ? (
+                  <div className="border-b bg-slate-100 px-4 py-2 text-xs text-slate-700">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {active.status === "archived"
+                          ? "This completed conversation is archived and read-only. Its messages and audit history are retained."
+                          : "This conversation is archived in your inbox. Its history is retained."}
+                      </span>
+                      {active.is_archived_by_me && active.status !== "archived" && (
+                        <Button size="sm" variant="outline" disabled={preferenceBusy}
+                          onClick={() => void updateConversationPreference(active.id, "archived", false)}>
+                          <ArchiveRestore className="mr-1 h-3.5 w-3.5" /> Restore
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ) : quickActions.length > 0 ? (
+                  <div className="border-b bg-white px-3 py-2">
+                    <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      <CheckCircle2 className="h-3 w-3" /> Suggested chat responses
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {quickActions.map((action) => (
+                        <Button key={action.key} type="button" size="sm" variant="outline"
+                          className="h-7 px-2 text-[11px]"
+                          disabled={Boolean(quickActionBusy) || blocked}
+                          onClick={() => void sendQuickAction(action)}>
+                          {quickActionBusy === action.key
+                            ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                            : <CheckCircle2 className="mr-1 h-3 w-3" />}
+                          {action.label}
+                        </Button>
+                      ))}
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-400">
+                      These buttons send a message only. Complete order, pickup, payment or transfer changes in the linked AgriConnect workflow.
+                    </p>
+                  </div>
+                ) : null}
                 <div
                   ref={listRef}
                   onScroll={handleScroll}
@@ -1345,6 +1399,16 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   {m.sender_name || activeName}
                                 </p>
                               )}
+                              {m.pinned_by && m.pinned_by.length > 0 && (
+                                <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold text-amber-600">
+                                  <Pin className="h-3 w-3 fill-current" /> Important message
+                                </div>
+                              )}
+                              {m.message_type === "quick_action" && (
+                                <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                                  <CheckCircle2 className="h-3 w-3" /> {String(m.action || "quick response").replace(/_/g, " ")}
+                                </div>
+                              )}
                               {m.message_type === "notification_event" && m.notification && (
                                 <div className="mb-2 rounded-xl border border-emerald-100 bg-emerald-50/90 p-3 text-slate-800">
                                   <div className="mb-1 flex flex-wrap items-center gap-2">
@@ -1374,6 +1438,15 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                       <span>Status: {m.notification.sourceStatus}</span>
                                     )}
                                   </div>
+                                  {m.notification.actionUrl && (
+                                    <a
+                                      href={m.notification.actionUrl}
+                                      className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                      {m.notification.actionLabel || "Open linked workflow"}
+                                    </a>
+                                  )}
                                   {m.notification.sourceNotificationId && (
                                     <a
                                       href={`/notifications?notificationId=${encodeURIComponent(m.notification.sourceNotificationId)}`}
@@ -1410,6 +1483,26 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   />
                                 </a>
                               )}
+                              {isVideoAttachment(m) && messageAttachmentUrl(m) && (
+                                <video
+                                  src={messageAttachmentUrl(m)!}
+                                  controls
+                                  preload="metadata"
+                                  className="mb-2 max-h-56 w-full rounded-lg bg-slate-950"
+                                />
+                              )}
+                              {isDocumentAttachment(m) && messageAttachmentUrl(m) && (
+                                <a
+                                  href={messageAttachmentUrl(m)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                >
+                                  <FileText className="h-5 w-5 shrink-0 text-emerald-700" />
+                                  <span className="min-w-0 flex-1 truncate">{m.attachments?.[0]?.name || "Open attachment"}</span>
+                                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                                </a>
+                              )}
                               {m.location && (
                                 <a
                                   href={mapsLink(m.location)}
@@ -1427,27 +1520,30 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                 </a>
                               )}
                               {m.message_type !== "notification_event" && <p className="whitespace-pre-line">{m.content}</p>}
-                              {m.created_at && (
-                                <p
+                              <div className="mt-1 flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  title={m.is_pinned_by_me ? "Unpin message" : "Pin important message"}
+                                  aria-label={m.is_pinned_by_me ? "Unpin message" : "Pin important message"}
+                                  onClick={() => void pinMessage(m)}
                                   className={cn(
-                                    "mt-1 text-right text-[10px]",
-                                    mine ? "text-emerald-100" : "text-gray-400"
+                                    "rounded p-0.5 opacity-70 hover:opacity-100",
+                                    m.is_pinned_by_me ? "text-amber-500" : mine ? "text-emerald-100" : "text-slate-400"
                                   )}
                                 >
-                                  <span>{formatTime(m.created_at)}</span>
-                                  {mine && (
-                                    <span
-                                      className={cn(
-                                        "ml-1 font-semibold",
-                                        mine ? "text-emerald-100" : "text-gray-400"
-                                      )}
-                                      title={m.read_at ? "Read" : m.delivered_at ? "Delivered" : "Sent"}
-                                    >
-                                      {m.read_at ? "✓✓" : m.delivered_at ? "✓✓" : "✓"}
-                                    </span>
-                                  )}
-                                </p>
-                              )}
+                                  <Pin className={cn("h-3 w-3", m.is_pinned_by_me && "fill-current")} />
+                                </button>
+                                {m.created_at && (
+                                  <p className={cn("text-right text-[10px]", mine ? "text-emerald-100" : "text-gray-400")}>
+                                    <span>{formatTime(m.created_at)}</span>
+                                    {mine && (
+                                      <span className="ml-1 font-semibold" title={m.read_at ? "Read" : m.delivered_at ? "Delivered" : "Sent"}>
+                                        {m.read_at ? "✓✓" : m.delivered_at ? "✓✓" : "✓"}
+                                      </span>
+                                    )}
+                                  </p>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1469,14 +1565,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*,.pdf"
+                    accept="image/*,.pdf,.txt,video/mp4,video/webm,video/quicktime"
                     className="hidden"
                     onChange={(e) => void handleAttachment(e.target.files?.[0])}
                   />
                   <Button
                     variant="ghost"
                     size="icon"
-                    disabled={uploading || !activeId}
+                    disabled={uploading || !activeId || active.status === "archived" || active.is_archived_by_me}
                     onClick={() => fileInputRef.current?.click()}
                     aria-label="Attach image"
                     title="Attach product image / quality evidence"
@@ -1509,10 +1605,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       if (e.key === "Enter") void send();
                     }}
                     placeholder={blocked ? "Messaging blocked" : conversationCategory(active) === "official" ? "Message AgriConnect Official about payments or account matters…" : `Message about this ${conversationContextLabel(active).toLowerCase()}…`}
-                    disabled={sending || blocked}
+                    disabled={sending || blocked || active.status === "archived" || active.is_archived_by_me}
                     className="h-10 flex-1"
                   />
-                  <Button onClick={() => void send()} disabled={!text.trim() || sending || blocked} size="icon">
+                  <Button onClick={() => void send()} disabled={!text.trim() || sending || blocked || active.status === "archived" || active.is_archived_by_me} size="icon">
                     {sending ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
