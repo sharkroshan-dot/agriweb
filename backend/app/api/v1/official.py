@@ -292,13 +292,15 @@ async def decide_issue_resolution(
     if not issue or not await _issue_access(issue, current_user):
         raise HTTPException(status_code=404, detail="Issue not found")
     role = _role(current_user)
-    if role not in {"customer", "admin", "super_admin", "operations"}:
-        raise HTTPException(status_code=403, detail="Only the customer or authorized admin can decide")
+    if role not in {"customer", "business", "admin", "super_admin", "operations"}:
+        raise HTTPException(status_code=403, detail="Only the order customer, B2B buyer or authorized admin can decide")
     order = await order_repository.get_by_id(str(issue.get("order_id")))
     if not order:
         raise HTTPException(status_code=404, detail="Related order not found")
     if role == "customer" and str(order.get("customerId")) != _uid(current_user):
         raise HTTPException(status_code=403, detail="Only the order customer can decide")
+    if role == "business" and str(order.get("businessUserId")) != _uid(current_user):
+        raise HTTPException(status_code=403, detail="Only the business buyer for this order can decide")
     if issue.get("status") != "awaiting_customer":
         raise HTTPException(status_code=409, detail="There is no proposed schedule awaiting a decision")
     now = datetime.utcnow()
