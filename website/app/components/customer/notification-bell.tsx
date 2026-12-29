@@ -46,6 +46,15 @@ function notificationTitle(notification: any) {
   return notification.title || typeLabels[notification.type] || "Notification";
 }
 
+function decodeVapidPublicKey(value: string): Uint8Array {
+  const padding = "=".repeat((4 - (value.length % 4)) % 4);
+  const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = window.atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index += 1) output[index] = raw.charCodeAt(index);
+  return output;
+}
+
 function humanLabel(key: string) {
   const labels: Record<string, string> = {
     orderNumber: "Order Number", createdAt: "Order Date", orderStatus: "Order Status",
@@ -82,6 +91,9 @@ function humanValue(value: any, key = ""): string {
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [selectedNotification, setSelectedNotification] = useState<any | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushMessage, setPushMessage] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const { data: session, status: sessionStatus } = useSession();
@@ -236,6 +248,40 @@ export function NotificationBell() {
     }
   };
 
+  const enableBrowserPush = async () => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      setPushMessage("This browser does not support web push notifications.");
+      return;
+    }
+    setPushBusy(true);
+    setPushMessage("");
+    try {
+      const permission = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+      if (permission !== "granted") {
+        setPushMessage("Allow notifications in your browser settings to receive AgriConnect updates.");
+        return;
+      }
+      const keyResponse = await api.get("/notifications/web-push/public-key");
+      const publicKey = keyResponse?.data?.publicKey;
+      if (!publicKey) throw new Error("Browser push is not configured on the server.");
+      const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const existing = await registration.pushManager.getSubscription();
+      const subscription = existing || await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidPublicKey(publicKey) as BufferSource,
+      });
+      await api.post("/notifications/web-push/subscriptions", subscription.toJSON());
+      setPushEnabled(true);
+      setPushMessage("Mobile and desktop notifications are enabled on this device.");
+    } catch (error: any) {
+      setPushMessage(error?.message || "Could not enable browser notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   const closeDetail = () => setSelectedNotification(null);
 
   const toggle = () => {
@@ -283,6 +329,18 @@ export function NotificationBell() {
               )}
             </div>
 
+            <div className="border-b border-slate-100 px-4 py-2.5">
+              <button
+                type="button"
+                disabled={pushBusy || pushEnabled}
+                onClick={() => void enableBrowserPush()}
+                className="flex w-full items-center justify-between gap-3 rounded-lg bg-emerald-50 px-3 py-2 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+              >
+                <span>{pushEnabled ? "Browser notifications enabled" : "Enable mobile & desktop notifications"}</span>
+                <span>{pushBusy ? "Enabling…" : pushEnabled ? "Enabled" : "Enable"}</span>
+              </button>
+              {pushMessage && <p role="status" className="mt-1.5 text-[11px] text-slate-500">{pushMessage}</p>}
+            </div>
             <div className="max-h-[420px] overflow-y-auto">
               {notifications.length === 0 ? (
                 <div className="px-4 py-10 text-center">
