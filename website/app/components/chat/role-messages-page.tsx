@@ -927,6 +927,15 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   }, [filtered]);
 
   const active = filtered.find((c) => c.id === activeId);
+  const activeOrderId = active?.order_id
+    || (active?.id.startsWith("order-chat-") ? active.id.slice("order-chat-".length) : "");
+  const activeOrderUrl = activeOrderId && active?.id.startsWith("order-chat-")
+    ? currentRole === "customer"
+      ? `/orders/${encodeURIComponent(activeOrderId)}`
+      : currentRole === "farmer"
+        ? `/farmer/orders/${encodeURIComponent(activeOrderId)}`
+        : null
+    : null;
   const activeName = active ? participantName(active, userId) : "";
   const activeRole = active ? participantRole(active, userId) : "";
   const activeParticipant = active?.participant || active?.participants?.find((participant) => participant.id !== userId);
@@ -1257,6 +1266,12 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-800">{conversationTitle(active, userId)}</p>
                       <p className="truncate text-[11px] text-slate-500">{activeName} · {roleDisplayName(activeRole)}</p>
+                      {activeOrderUrl && (
+                        <a href={activeOrderUrl}
+                          className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-900">
+                          <ExternalLink className="h-3 w-3" /> View Order
+                        </a>
+                      )}
                       <p className="flex items-center gap-1 text-xs text-gray-400">
                         {connected ? (
                           <Wifi className="h-3 w-3 text-emerald-500" />
