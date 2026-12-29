@@ -573,8 +573,14 @@ async def _derive_participant(conv: dict, user_id: Optional[str] = None) -> dict
     """Resolve the other party; never return the authenticated user as contact."""
     participants = conv.get("participants", [])
     conv_id = conv.get("id", "")
-    # Delivery threads resolve the currently assigned delivery partner from
-    # the order, so customers and farmers see the correct live counterpart.
+    # For a canonical order thread, resolve the live assigned delivery partner
+    # before falling back to stored customer/farmer participants.
+    if conv_id.startswith("order-chat-"):
+        enriched = await _order_chat_participant(conv_id, user_id)
+        if enriched and enriched.get("id") and str(enriched.get("id")) != str(user_id):
+            return enriched
+
+    # Retain compatibility for any not-yet-migrated legacy records.
     enriched = await _delivery_chat_participant(conv_id, user_id)
     if enriched and enriched.get("id") and str(enriched.get("id")) != str(user_id):
         return enriched
