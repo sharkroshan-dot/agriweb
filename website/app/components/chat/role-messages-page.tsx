@@ -31,6 +31,8 @@ import {
   FileText,
   ExternalLink,
   CheckCircle2,
+  CalendarClock,
+  AlertCircle,
 } from "lucide-react";
 import { api } from "../../lib/api/client";
 import { cn, formatTime } from "../../lib/utils";
@@ -58,6 +60,14 @@ interface Conversation {
   status?: string;
   order_id?: string;
   order_number?: string;
+  linked_issues?: Array<{
+    id: string;
+    number?: string;
+    category?: string;
+    status?: string;
+    created_at?: string;
+    updated_at?: string;
+  }>;
   product_id?: string;
   is_pinned?: boolean;
   is_priority?: boolean;
@@ -590,6 +600,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [inboxFilter, setInboxFilter] = useState<"all" | "unread" | "priority" | "pinned" | "attention" | "urgent" | "pinned_messages">("all");
   const [messageFilter, setMessageFilter] = useState<"all" | "pinned">("all");
   const [quickActions, setQuickActions] = useState<QuickAction[]>([]);
+  const [orderIssueDialog, setOrderIssueDialog] = useState<"report" | "reschedule" | null>(null);
+  const [orderIssueType, setOrderIssueType] = useState("quality_issue");
+  const [orderIssueDescription, setOrderIssueDescription] = useState("");
+  const [requestedDeliveryDate, setRequestedDeliveryDate] = useState("");
+  const [requestedDeliverySlot, setRequestedDeliverySlot] = useState("");
+  const [orderIssueBusy, setOrderIssueBusy] = useState(false);
+  const [orderIssueNotice, setOrderIssueNotice] = useState<string | null>(null);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
   const [preferenceBusy, setPreferenceBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -1157,6 +1174,18 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           ? `/delivery/route?orderId=${encodeURIComponent(activeOrderId)}`
           : null
     : null;
+  const actualRole = String(userRole || "").toLowerCase();
+  const canProposeSchedule = ["warehouse", "farmer", "delivery", "admin", "super_admin", "operations"].includes(actualRole);
+  const canRequestReschedule = actualRole === "customer" || canProposeSchedule;
+  const canUseOrderIssueWorkflow = Boolean(
+    active &&
+    isOrderLinkedConversation &&
+    activeOrderId &&
+    !active.is_archived &&
+    !active.is_archived_by_me &&
+    active.status !== "archived"
+  );
+  const activeLinkedIssues = active?.linked_issues || [];
   const activeName = active ? participantName(active, userId) : "";
   const activeRole = active ? participantRole(active, userId) : "";
   const activeParticipant = active?.participant || active?.participants?.find((participant) => participant.id !== userId);
@@ -1167,6 +1196,87 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     ? Math.max(0, Math.ceil((archiveDate.getTime() - Date.now()) / 86400000))
     : null;
   const visibleMessages = messageFilter === "pinned" ? messages.filter((message) => message.is_pinned_by_me) : messages;
+
+
+  const submitOrderIssue = async () => {
+    if (!activeId || !activeOrderId || !orderIssueDialog || orderIssueBusy) return;
+
+    const description = orderIssueDescription.trim();
+    if (description.length < 5) {
+      setOrderIssueNotice("Please describe the problem in at least 5 characters.");
+      return;
+    }
+    if (orderIssueDialog === "reschedule" && !requestedDeliveryDate) {
+      setOrderIssueNotice("Choose a requested delivery date.");
+      return;
+    }
+
+    setOrderIssueBusy(true);
+    setOrderIssueNotice(null);
+    try {
+      const isReschedule = orderIssueDialog === "reschedule";
+      const issueType = isReschedule ? "delivery_delay" : orderIssueType;
+      const created: any = await api.post("/official/issues", {
+        order_id: activeOrderId,
+        issue_type: issueType,
+        description,
+        proposed_date: isReschedule ? requestedDeliveryDate : null,
+        proposed_time_slot: isReschedule ? (requestedDeliverySlot || null) : null,
+      });
+      const issue = created?.data?.data || created?.data || created;
+      const issueId = String(issue?.id || issue?._id || "");
+      const issueNumber = String(issue?.issue_number || issue?.number || "");
+      if (!issueId) {
+        throw new Error("The issue was saved, but its reference number was not returned.");
+      }
+
+      // Staff proposals use the existing official workflow. Customer requests
+      // stay in the reported state until the order team proposes a new date.
+      if (isReschedule && canProposeSchedule) {
+        await api.post("/official/issues/" + encodeURIComponent(issueId) + "/proposal", {
+          proposed_date: requestedDeliveryDate,
+          proposed_time_slot: requestedDeliverySlot || null,
+          resolution_note: description,
+        });
+      }
+
+      setOrderIssueDialog(null);
+      setOrderIssueDescription("");
+      setRequestedDeliveryDate("");
+      setRequestedDeliverySlot("");
+      setOrderIssueNotice(
+        (isReschedule ? "Rescheduling request " : "Issue ") +
+        (issueNumber ? issueNumber + " " : "") +
+        "was submitted successfully."
+      );
+
+      const inboxRefresh: any = await api.get("/chat/conversations", { timeoutMs: 30000 });
+      const refreshedInbox = Array.isArray(inboxRefresh?.data)
+        ? inboxRefresh.data
+        : Array.isArray(inboxRefresh?.conversations)
+          ? inboxRefresh.conversations
+          : [];
+      if (refreshedInbox.length) setConversations(refreshedInbox);
+
+      const messagesRefresh: any = await api.get(
+        "/chat/conversations/" + encodeURIComponent(activeId) + "/messages"
+      );
+      const refreshedMessages = Array.isArray(messagesRefresh?.data)
+        ? messagesRefresh.data
+        : Array.isArray(messagesRefresh?.messages)
+          ? messagesRefresh.messages
+          : [];
+      setMessages((current) => mergeMessages(current, refreshedMessages as ChatMsg[]));
+    } catch (error: any) {
+      setOrderIssueNotice(
+        error?.response?.data?.detail ||
+        error?.message ||
+        "The request could not be submitted. Please try again."
+      );
+    } finally {
+      setOrderIssueBusy(false);
+    }
+  };
 
   const updateConversationPreference = async (
     conversationId: string,
