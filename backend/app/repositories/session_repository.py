@@ -58,6 +58,15 @@ class SessionRepository(BaseRepository):
             logger.error(f"Session revoke error: {e}")
             return False
 
+    async def get_by_refresh_jti(self, refresh_jti: str) -> Optional[Dict[str, Any]]:
+        if not refresh_jti:
+            return None
+        try:
+            return await self.find_one({"refreshJti": refresh_jti, "deletedAt": None})
+        except Exception as exc:
+            logger.error("Refresh session lookup error: %s", exc)
+            return None
+
     async def revoke_by_refresh_jti(self, refresh_jti: str, reason: str = "logout") -> bool:
         """Revoke the session identified by its refresh-token jti."""
         if not refresh_jti:
