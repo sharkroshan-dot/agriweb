@@ -838,14 +838,17 @@ async def _ensure_product_conversation(product_id: str) -> Optional[str]:
 
 _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "orderNumber": "Order Number", "order_number": "Order Number",
+    "orderDate": "Order Date", "order_date": "Order Date",
     "orderStatus": "Order Status", "order_status": "Order Status",
     "status": "Status", "stage": "Workflow Stage",
     "productName": "Product", "product_name": "Product",
-    "quantity": "Quantity", "unit": "Unit",
-    "paymentStatus": "Payment Status", "payment_status": "Payment Status",
-    "paymentMethod": "Payment Method", "payment_method": "Payment Method",
-    "settlementStatus": "Settlement Status", "withdrawalStatus": "Withdrawal Status",
-    "refundStatus": "Refund Status", "deliveryStatus": "Delivery Status",
+    "quantity": "Quantity", "totalQuantity": "Total Quantity", "unit": "Unit",
+    "itemCount": "Item Count", "totalItems": "Total Items",
+    "deliveryType": "Delivery Type", "delivery_type": "Delivery Type",
+    "deliveryStatus": "Delivery Status", "delivery_status": "Delivery Status",
+    "dispatchStatus": "Dispatch Status", "shipmentStatus": "Shipment Status",
+    "pickupStatus": "Pickup Status", "pickupDate": "Pickup Date",
+    "pickupTime": "Pickup Time", "handoverStatus": "Handover Status",
     "deliveryPartnerName": "Delivery Partner", "warehouseName": "Warehouse",
     "hubName": "Local Hub", "routeNumber": "Route", "tripNumber": "Trip",
     "transferNumber": "Transfer", "incomingNumber": "Incoming Stock",
@@ -853,13 +856,15 @@ _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "proposed_date": "Proposed Date", "proposedTimeSlot": "Proposed Time",
     "proposed_time_slot": "Proposed Time", "timeSlot": "Time Slot",
     "issueNumber": "Issue Number", "issueType": "Issue Type",
-    "expectedDate": "Expected Date", "deliveryDate": "Delivery Date",
-    "estimatedDelivery": "Estimated Delivery", "deliveredAt": "Delivered At",
-    "trackingStatus": "Tracking Status", "productStatus": "Product Status",
-    "stockStatus": "Stock Status", "availableStock": "Available Stock",
-    "availableQuantity": "Available Quantity", "reservedStock": "Reserved Stock",
-    "receivedQuantity": "Received Quantity", "expectedQuantity": "Expected Quantity",
-    "resolutionNote": "Resolution", "issueReason": "Issue Reason",
+    "expectedDate": "Expected Date", "expectedDeliveryDate": "Expected Delivery Date",
+    "deliveryDate": "Delivery Date", "estimatedDelivery": "Estimated Delivery",
+    "estimatedArrival": "Estimated Arrival", "estimatedArrivalTime": "Estimated Arrival Time",
+    "deliveredAt": "Delivered At", "trackingStatus": "Tracking Status",
+    "productStatus": "Product Status", "stockStatus": "Stock Status",
+    "availableStock": "Available Stock", "availableQuantity": "Available Quantity",
+    "reservedStock": "Reserved Stock", "receivedQuantity": "Received Quantity",
+    "expectedQuantity": "Expected Quantity", "resolutionNote": "Resolution",
+    "issueReason": "Issue Reason",
 }
 
 
@@ -882,7 +887,11 @@ def _notification_details(data: Dict[str, Any]) -> Dict[str, str]:
                 continue
             details.setdefault(label, rendered[:240])
 
-        items = source.get("items")
+        items = next((
+            source.get(key)
+            for key in ("items", "orderItems", "order_items", "products")
+            if isinstance(source.get(key), list)
+        ), None)
         if isinstance(items, list) and "Items" not in details:
             summary = []
             for item in items[:5]:
@@ -929,6 +938,31 @@ def _event_key(
         )
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return f"notification-event:{conversation_id}:{digest}"
+
+
+def _is_delivery_notification(
+    notification_type: str,
+    title: str,
+    message: str,
+    data: Dict[str, Any],
+) -> bool:
+    """Recognize delivery updates even when legacy producers use type=order."""
+    event_kind = str(data.get("type") or data.get("kind") or "").lower()
+    statuses = " ".join(
+        str(data.get(key) or "")
+        for key in (
+            "status", "orderStatus", "order_status", "deliveryStatus",
+            "delivery_status", "dispatchStatus", "shipmentStatus", "trackingStatus",
+        )
+    ).lower()
+    searchable = " ".join((notification_type, event_kind, title, message, statuses)).lower()
+    searchable = searchable.replace("_", " ").replace("-", " ")
+    terms = (
+        "delivery", "dispatch", "shipment", "shipped", "in transit",
+        "out for delivery", "delivered", "pickup", "pick up", "handover",
+        "hand over", "tracking", "courier", "estimated arrival",
+    )
+    return any(term in searchable for term in terms)
 
 
 async def publish_notification_event(
@@ -1020,17 +1054,34 @@ async def publish_notification_event(
         elif data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"):
             transfer_id = _id(data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
-        elif data.get("orderId") or data.get("order_id"):
-            # Order-scoped events take precedence over a warehouseId in the
-            # same payload: packing, receipt and dispatch updates belong to
-            # that order, not a generic facility conversation.
-            order_id = _id(data.get("orderId") or data.get("order_id"))
-            is_delivery = (
-                kind == "delivery"
-                or "delivery" in event_kind
-                or "dispatch" in event_kind
+        elif (
+            data.get("orderId") or data.get("order_id")
+            or data.get("orderNumber") or data.get("order_number")
+            or (isinstance(data.get("order"), dict) and (
+                data["order"].get("_id") or data["order"].get("id")
+                or data["order"].get("orderNumber") or data["order"].get("order_number")
+            ))
+            or (isinstance(data.get("details"), dict) and (
+                data["details"].get("orderId") or data["details"].get("order_id")
+                or data["details"].get("orderNumber") or data["details"].get("order_number")
+            ))
+        ):
+            # Older producers may store only the human order number or nest it
+            # inside an "order"/"details" object.
+            nested_order = data.get("order") if isinstance(data.get("order"), dict) else {}
+            nested_details = data.get("details") if isinstance(data.get("details"), dict) else {}
+            order_reference = (
+                data.get("orderId") or data.get("order_id")
+                or data.get("orderNumber") or data.get("order_number")
+                or nested_order.get("_id") or nested_order.get("id")
+                or nested_order.get("orderNumber") or nested_order.get("order_number")
+                or nested_details.get("orderId") or nested_details.get("order_id")
+                or nested_details.get("orderNumber") or nested_details.get("order_number")
             )
-            conversation_id = await _ensure_order_conversation(order_id, delivery=is_delivery)
+            conversation_id = await _ensure_order_conversation(
+                _id(order_reference),
+                delivery=_is_delivery_notification(kind, title, message, data),
+            )
         elif data.get("productId") or data.get("product_id"):
             product_id = _id(data.get("productId") or data.get("product_id"))
             product = None
@@ -1074,6 +1125,46 @@ async def publish_notification_event(
         if not conversation_id:
             return False
 
+        # Notification cards show useful operational details only. Never copy
+        # recipient-specific dashboard links or arbitrary payloads into shared chats.
+        category = (
+            "payment" if payment_event
+            else "delivery" if conversation_id.startswith("delivery-chat-") or event_kind == "delivery"
+            else "order" if conversation_id.startswith("order-chat-")
+            else "incoming_stock" if conversation_id.startswith("incoming-stock-chat-")
+            else "transfer" if conversation_id.startswith("transfer-chat-")
+            else "operations" if conversation_id.startswith(("pickup-route-chat-", "facility-chat-"))
+            else "product" if conversation_id.startswith("product-chat-")
+            else "cooperative" if conversation_id.startswith("cooperative-chat-")
+            else "support" if conversation_id.startswith("support-")
+            else "official"
+        )
+        nested_order = data.get("order") if isinstance(data.get("order"), dict) else {}
+        notification_card = {
+            "title": title,
+            "category": category,
+            "priority": priority,
+            "resourceId": (
+                data.get("orderId") or data.get("order_id")
+                or data.get("orderNumber") or data.get("order_number")
+                or nested_order.get("_id") or nested_order.get("id")
+                or data.get("productId") or data.get("product_id")
+                or data.get("tripId") or data.get("trip_id")
+                or data.get("incomingId") or data.get("incoming_id")
+                or data.get("incomingStockId") or data.get("incoming_stock_id")
+                or data.get("routeId") or data.get("route_id")
+                or data.get("transferId") or data.get("transfer_id")
+                or data.get("warehouseId") or data.get("warehouse_id")
+                or data.get("hubId") or data.get("hub_id")
+                or data.get("settlementId") or data.get("withdrawalId")
+            ),
+            "details": _notification_details(data),
+            "sourceNotificationId": source_notification_id,
+            "originalCreatedAt": event_created_at,
+            "wasReadInNotificationCentre": is_read,
+            "sourceStatus": notification_status,
+            "sourceType": kind,
+        }
         event_key = _event_key(title, message, data, conversation_id, source_notification_id)
         legacy_event_key = _event_key(title, message, data, conversation_id) if source_notification_id else None
 
@@ -1082,10 +1173,20 @@ async def publish_notification_event(
             "event_key": event_key,
         })
         if existing:
+            existing_id = existing.get("_id")
+            if existing_id is not None:
+                await chat_message_repository.collection.update_one(
+                    {"_id": existing_id},
+                    {"$set": {
+                        "content": message or title,
+                        "message_type": "notification_event",
+                        "notification": notification_card,
+                        "created_at": event_created_at,
+                    }},
+                )
             return True
 
-        # Adopt events mirrored by the earlier live-only integration instead
-        # of creating a second copy when their original notification is backfilled.
+        # Adopt earlier live-only events and upgrade them to the full safe card.
         if legacy_event_key:
             legacy = await chat_message_repository.find_one({
                 "conversation_id": conversation_id,
@@ -1099,10 +1200,9 @@ async def publish_notification_event(
                         {"$set": {
                             "event_key": event_key,
                             "created_at": event_created_at,
-                            "notification.sourceNotificationId": source_notification_id,
-                            "notification.originalCreatedAt": event_created_at,
-                            "notification.wasReadInNotificationCentre": is_read,
-                            "notification.sourceStatus": notification_status,
+                            "content": message or title,
+                            "message_type": "notification_event",
+                            "notification": notification_card,
                         }},
                     )
                 await chat_repository.update_last_message(conversation_id, {
@@ -1114,21 +1214,6 @@ async def publish_notification_event(
                 })
                 return True
 
-        now = event_created_at
-        # Recipient-specific destinations stay in the private notification record.
-        # A shared conversation must not expose one role's private dashboard URL.
-        category = (
-            "payment" if payment_event
-            else "delivery" if conversation_id.startswith("delivery-chat-") or event_kind == "delivery"
-            else "order" if conversation_id.startswith("order-chat-")
-            else "incoming_stock" if conversation_id.startswith("incoming-stock-chat-")
-            else "transfer" if conversation_id.startswith("transfer-chat-")
-            else "operations" if conversation_id.startswith(("pickup-route-chat-", "facility-chat-"))
-            else "product" if conversation_id.startswith("product-chat-")
-            else "cooperative" if conversation_id.startswith("cooperative-chat-")
-            else "support" if conversation_id.startswith("support-")
-            else "official"
-        )
         saved = await chat_message_repository.upsert_notification_event({
             "conversation_id": conversation_id,
             "sender_id": "agriconnect-system",
@@ -1136,31 +1221,9 @@ async def publish_notification_event(
             "sender_role": "official",
             "content": message or title,
             "message_type": "notification_event",
-            "notification": {
-                "title": title,
-                "category": category,
-                "priority": priority,
-                "resourceId": (
-                    data.get("orderId") or data.get("order_id")
-                    or data.get("productId") or data.get("product_id")
-                    or data.get("tripId") or data.get("trip_id")
-                    or data.get("incomingId") or data.get("incoming_id")
-                    or data.get("incomingStockId") or data.get("incoming_stock_id")
-                    or data.get("routeId") or data.get("route_id")
-                    or data.get("transferId") or data.get("transfer_id")
-                    or data.get("warehouseId") or data.get("warehouse_id")
-                    or data.get("hubId") or data.get("hub_id")
-                    or data.get("settlementId") or data.get("withdrawalId")
-                ),
-                "details": _notification_details(data),
-                "sourceNotificationId": source_notification_id,
-                "originalCreatedAt": now,
-                "wasReadInNotificationCentre": is_read,
-                "sourceStatus": notification_status,
-                "sourceType": kind,
-            },
+            "notification": notification_card,
             "event_key": event_key,
-            "created_at": now,
+            "created_at": event_created_at,
         })
         if not saved:
             return False
@@ -1238,7 +1301,7 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
     if not uid:
         return {"status": "skipped", "synced": 0, "failed": 0}
 
-    marker_collection = BaseRepository("chat_notification_backfills").collection
+    marker_collection = BaseRepository("chat_notification_backfills_v2").collection
     now = datetime.utcnow()
 
     existing_marker = await marker_collection.find_one({"_id": uid})
