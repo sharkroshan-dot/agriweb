@@ -374,7 +374,11 @@ async def _ensure_pickup_route_conversation(route_id: str) -> Optional[str]:
 
 
 async def _ensure_facility_conversation(facility_id: str) -> Optional[str]:
-    """Build a shared Main Warehouse <-> Local Hub conversation from facility links."""
+    """Build one canonical Main Warehouse <-> its Local Hubs coordination thread.
+
+    Both a warehouse manager and each child-hub manager resolve to the same
+    parent-warehouse conversation, preventing duplicate parent/hub threads.
+    """
     from app.repositories.base_repository import BaseRepository
 
     refs = _refs(facility_id)
@@ -387,30 +391,39 @@ async def _ensure_facility_conversation(facility_id: str) -> Optional[str]:
     if not facility:
         return None
 
-    participants: list = []
-    facility_type = str(facility.get("facilityType") or "warehouse").lower()
-    await _add_warehouse_manager(participants, facility.get("_id") or facility_id)
-
-    facility_refs = _refs(facility.get("_id") or facility_id)
-    if facility_type == "local_hub":
-        parent_id = facility.get("parentWarehouseId")
-        if parent_id:
-            await _add_warehouse_manager(participants, parent_id)
-    else:
-        child_hubs = await warehouses.find_many({
-            "parentWarehouseId": {"$in": facility_refs},
-            "facilityType": "local_hub",
-            "deletedAt": None,
-        }, limit=200)
-        for hub in child_hubs or []:
-            await _add_warehouse_manager(participants, hub.get("_id"))
-
-    if not participants:
-        return None
+    # A Local Hub always resolves to its parent Main Warehouse as the thread key.
+    if str(facility.get("facilityType") or "").lower() == "local_hub" and facility.get("parentWarehouseId"):
+        parent_refs = _refs(facility.get("parentWarehouseId"))
+        parent = await warehouses.find_one({"_id": parent_refs[-1], "deletedAt": None}) if parent_refs else None
+        if parent:
+            facility = parent
 
     facility_ref = _id(facility.get("_id") or facility_id)
+    facility_refs = _refs(facility.get("_id") or facility_id)
+    participants: list = []
+    await _add_warehouse_manager(participants, facility.get("_id") or facility_id)
+
+    child_hubs = await warehouses.find_many({
+        "parentWarehouseId": {"$in": facility_refs},
+        "facilityType": "local_hub",
+        "deletedAt": None,
+    }, limit=200)
+    for hub in child_hubs or []:
+        await _add_warehouse_manager(participants, hub.get("_id"))
+
+    if len(participants) < 2:
+        # There is no distinct Main Warehouse/Local Hub counterpart to coordinate.
+        return None
+
+    hub_names = [str(hub.get("name") or "").strip() for hub in (child_hubs or []) if hub.get("name")]
+    hub_summary = ", ".join(hub_names[:3])
+    if len(hub_names) > 3:
+        hub_summary += f" +{len(hub_names) - 3} more"
+    subject = f"Main Warehouse Coordination — {facility.get('name') or facility_ref[-8:]}"
+    if hub_summary:
+        subject += f" · {hub_summary}"
+
     conv_id = f"facility-chat-{facility_ref}"
-    subject = f"{'Local Hub' if facility_type == 'local_hub' else 'Main Warehouse'} Coordination — {facility.get('name') or facility_ref[-8:]}"
     now = datetime.utcnow()
     existing = await chat_repository.get_conversation(conv_id)
     if existing:
@@ -418,8 +431,8 @@ async def _ensure_facility_conversation(facility_id: str) -> Optional[str]:
             "participants": participants,
             "conversation_type": "facility",
             "facility_id": facility_ref,
-            "facility_type": facility_type,
-            "parent_warehouse_id": _id(facility.get("parentWarehouseId")) or None,
+            "facility_type": "warehouse",
+            "child_hub_ids": [_id(hub.get("_id")) for hub in (child_hubs or []) if hub.get("_id")],
             "subject": subject,
             "status": existing.get("status") or "active",
         })
@@ -430,8 +443,8 @@ async def _ensure_facility_conversation(facility_id: str) -> Optional[str]:
             "conversation_type": "facility",
             "participants": participants,
             "facility_id": facility_ref,
-            "facility_type": facility_type,
-            "parent_warehouse_id": _id(facility.get("parentWarehouseId")) or None,
+            "facility_type": "warehouse",
+            "child_hub_ids": [_id(hub.get("_id")) for hub in (child_hubs or []) if hub.get("_id")],
             "subject": subject,
             "status": "active",
             "last_message": None,
