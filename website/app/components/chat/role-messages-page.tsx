@@ -609,6 +609,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [requestedDeliveryDate, setRequestedDeliveryDate] = useState("");
   const [requestedDeliverySlot, setRequestedDeliverySlot] = useState("");
   const [selectedIssueId, setSelectedIssueId] = useState("");
+  const [issueDecisionDialog, setIssueDecisionDialog] = useState<{
+    issueId: string;
+    decision: "request_another_date" | "cancel_request";
+  } | null>(null);
+  const [issueDecisionDate, setIssueDecisionDate] = useState("");
+  const [issueDecisionNote, setIssueDecisionNote] = useState("");
+  const [issueDecisionBusy, setIssueDecisionBusy] = useState(false);
+  const [issueDecisionNotice, setIssueDecisionNotice] = useState<string | null>(null);
   const [orderIssueBusy, setOrderIssueBusy] = useState(false);
   const [orderIssueNotice, setOrderIssueNotice] = useState<string | null>(null);
   const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
@@ -1184,6 +1192,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     ["admin", "super_admin", "operations"].includes(actualRole)
   ) && !["support", "finance", "finance_admin"].includes(actualRole);
   const canRequestReschedule = actualRole === "customer" || canProposeSchedule;
+  const canDecideIssue = actualRole === "customer" || ["admin", "super_admin", "operations"].includes(actualRole);
   const canUseOrderIssueWorkflow = Boolean(
     active &&
     isOrderLinkedConversation &&
@@ -1298,6 +1307,62 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       );
     } finally {
       setOrderIssueBusy(false);
+    }
+  };
+
+
+  const respondToIssueProposal = async (
+    issueId: string,
+    decision: "accept" | "request_another_date" | "cancel_request",
+  ) => {
+    if (!issueId || issueDecisionBusy) return;
+    if (decision === "request_another_date" && !issueDecisionDate) {
+      setIssueDecisionNotice("Choose the date you would prefer.");
+      return;
+    }
+    setIssueDecisionBusy(true);
+    setIssueDecisionNotice(null);
+    try {
+      await api.post("/official/issues/" + encodeURIComponent(issueId) + "/decision", {
+        decision,
+        requested_date: decision === "request_another_date" ? issueDecisionDate : null,
+        note: issueDecisionNote.trim() || null,
+      });
+      setIssueDecisionDialog(null);
+      setIssueDecisionDate("");
+      setIssueDecisionNote("");
+      setIssueDecisionNotice(
+        decision === "accept"
+          ? "The proposed delivery date was accepted and the order schedule was updated."
+          : decision === "request_another_date"
+            ? "Your preferred date was sent to the order team."
+            : "The cancellation request was submitted for review."
+      );
+
+      const [inboxRefresh, messagesRefresh]: any[] = await Promise.all([
+        api.get("/chat/conversations", { timeoutMs: 30000 }),
+        api.get("/chat/conversations/" + encodeURIComponent(activeId || "") + "/messages"),
+      ]);
+      const refreshedInbox = Array.isArray(inboxRefresh?.data)
+        ? inboxRefresh.data
+        : Array.isArray(inboxRefresh?.conversations)
+          ? inboxRefresh.conversations
+          : [];
+      if (refreshedInbox.length) setConversations(refreshedInbox);
+      const refreshedMessages = Array.isArray(messagesRefresh?.data)
+        ? messagesRefresh.data
+        : Array.isArray(messagesRefresh?.messages)
+          ? messagesRefresh.messages
+          : [];
+      setMessages((current) => mergeMessages(current, refreshedMessages as ChatMsg[]));
+    } catch (error: any) {
+      setIssueDecisionNotice(
+        error?.response?.data?.detail ||
+        error?.message ||
+        "The schedule response could not be submitted. Please try again."
+      );
+    } finally {
+      setIssueDecisionBusy(false);
     }
   };
 
@@ -1854,14 +1919,54 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                           </div>
                         </div>
                         {activeLinkedIssues.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1.5">
+                          <div className="mt-2 grid gap-2">
                             {activeLinkedIssues.map((issue) => (
-                              <span key={issue.id} className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-800">
-                                <AlertCircle className="h-3 w-3 shrink-0" />
-                                {issue.number || "Issue"} · {String(issue.status || "open").replace(/_/g, " ")}
-                              </span>
+                              <div key={issue.id} className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-900">
+                                    <AlertCircle className="h-3 w-3 shrink-0" />
+                                    {issue.number || "Order issue"}
+                                  </span>
+                                  <Badge variant="outline" className="text-[10px]">{String(issue.status || "open").replace(/_/g, " ")}</Badge>
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-600">{String(issue.category || "Issue").replace(/_/g, " ")}</p>
+                                {issue.proposed_date && (
+                                  <p className="mt-1 text-[11px] font-medium text-emerald-800">
+                                    {String(issue.status || "").toLowerCase() === "awaiting_customer" ? "Proposed delivery date" : "Requested delivery date"}:
+                                    {" "}{issue.proposed_date}{issue.proposed_time_slot ? " · " + issue.proposed_time_slot : ""}
+                                  </p>
+                                )}
+                                {canDecideIssue && String(issue.status || "").toLowerCase() === "awaiting_customer" && (
+                                  <div className="mt-2 flex flex-wrap gap-1.5">
+                                    <Button type="button" size="sm" className="h-7 px-2 text-[10px]"
+                                      disabled={issueDecisionBusy}
+                                      onClick={() => void respondToIssueProposal(issue.id, "accept")}>
+                                      Accept date
+                                    </Button>
+                                    <Button type="button" size="sm" variant="outline" className="h-7 bg-white px-2 text-[10px]"
+                                      disabled={issueDecisionBusy}
+                                      onClick={() => {
+                                        setIssueDecisionDialog({ issueId: issue.id, decision: "request_another_date" });
+                                        setIssueDecisionNotice(null);
+                                      }}>
+                                      Request another date
+                                    </Button>
+                                    <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[10px] text-rose-700"
+                                      disabled={issueDecisionBusy}
+                                      onClick={() => {
+                                        setIssueDecisionDialog({ issueId: issue.id, decision: "cancel_request" });
+                                        setIssueDecisionNotice(null);
+                                      }}>
+                                      Request cancellation
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
                             ))}
                           </div>
+                        )}
+                        {issueDecisionNotice && !issueDecisionDialog && (
+                          <p className="mt-2 text-xs text-emerald-700" role="status">{issueDecisionNotice}</p>
                         )}
                         {orderIssueNotice && !orderIssueDialog && (
                           <p className="mt-2 text-xs text-emerald-700" role="status">{orderIssueNotice}</p>
@@ -1893,6 +1998,44 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     )}
                   </div>
                 ) : null}
+                {issueDecisionDialog && canUseOrderIssueWorkflow && (
+                  <div className="fixed inset-0 z-[1201] flex items-center justify-center bg-slate-950/40 p-4">
+                    <div role="dialog" aria-modal="true" aria-labelledby="issue-decision-title"
+                      className="w-full max-w-lg rounded-2xl border bg-white p-5 shadow-2xl">
+                      <h2 id="issue-decision-title" className="text-base font-bold text-slate-900">
+                        {issueDecisionDialog.decision === "request_another_date" ? "Request another delivery date" : "Request order cancellation"}
+                      </h2>
+                      <p className="mt-1 text-xs text-slate-500">
+                        This response will be added to the existing issue record and shown in Order #{active?.order_number || activeOrderId}.
+                      </p>
+                      {issueDecisionDialog.decision === "request_another_date" && (
+                        <label className="mt-4 block text-xs font-semibold text-slate-700">
+                          Your preferred delivery date
+                          <input type="date" min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                            value={issueDecisionDate} onChange={(event) => setIssueDecisionDate(event.target.value)}
+                            className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal" />
+                        </label>
+                      )}
+                      <label className="mt-4 block text-xs font-semibold text-slate-700">
+                        {issueDecisionDialog.decision === "request_another_date" ? "Additional note (optional)" : "Cancellation reason (optional)"}
+                        <textarea value={issueDecisionNote} onChange={(event) => setIssueDecisionNote(event.target.value)}
+                          rows={3} maxLength={1000}
+                          className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 p-3 text-sm font-normal" />
+                      </label>
+                      {issueDecisionNotice && issueDecisionDialog && (
+                        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800" role="alert">{issueDecisionNotice}</p>
+                      )}
+                      <div className="mt-4 flex justify-end gap-2">
+                        <Button type="button" variant="outline" disabled={issueDecisionBusy} onClick={() => setIssueDecisionDialog(null)}>Back</Button>
+                        <Button type="button" disabled={issueDecisionBusy || (issueDecisionDialog.decision === "request_another_date" && !issueDecisionDate)}
+                          onClick={() => void respondToIssueProposal(issueDecisionDialog.issueId, issueDecisionDialog.decision)}>
+                          {issueDecisionBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                          Submit response
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {orderIssueDialog && canUseOrderIssueWorkflow && (
                   <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-950/40 p-4">
                     <div role="dialog" aria-modal="true" aria-labelledby="order-issue-title"
