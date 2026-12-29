@@ -1191,8 +1191,12 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     ["warehouse", "farmer", "delivery"].includes(currentRole) ||
     ["admin", "super_admin", "operations"].includes(actualRole)
   ) && !["support", "finance", "finance_admin"].includes(actualRole);
-  const canRequestReschedule = actualRole === "customer" || canProposeSchedule;
-  const canDecideIssue = actualRole === "customer" || ["admin", "super_admin", "operations"].includes(actualRole);
+  const canRequestReschedule = ["customer", "business"].includes(actualRole) || canProposeSchedule;
+  const canDecideIssue = ["customer", "business", "admin", "super_admin", "operations"].includes(actualRole);
+  const canReportOrderIssue = [
+    "customer", "farmer", "warehouse", "delivery", "business",
+    "admin", "super_admin", "operations",
+  ].includes(actualRole) || ["customer", "farmer", "warehouse", "delivery", "business"].includes(currentRole);
   const canUseOrderIssueWorkflow = Boolean(
     active &&
     isOrderLinkedConversation &&
@@ -1898,11 +1902,13 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                             <p className="mt-0.5 text-[11px] text-slate-500">Keep complaints, delivery questions and schedule changes in this order conversation.</p>
                           </div>
                           <div className="flex flex-wrap gap-2">
-                            <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
-                              disabled={Boolean(blocked) || orderIssueBusy}
-                              onClick={() => { setOrderIssueDialog("report"); setOrderIssueNotice(null); }}>
-                              <AlertCircle className="mr-1.5 h-3.5 w-3.5" /> Report issue
-                            </Button>
+                            {canReportOrderIssue && (
+                              <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
+                                disabled={Boolean(blocked) || orderIssueBusy}
+                                onClick={() => { setOrderIssueDialog("report"); setOrderIssueNotice(null); }}>
+                                <AlertCircle className="mr-1.5 h-3.5 w-3.5" /> Report issue
+                              </Button>
+                            )}
                             <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
                               disabled={Boolean(blocked) || orderIssueBusy || !canRequestReschedule}
                               onClick={() => {
