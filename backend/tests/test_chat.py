@@ -456,3 +456,62 @@ async def test_websocket_send_does_not_hide_unexpected_server_errors():
         await chat_mod._safe_websocket_send_text(
             BrokenSocket(), '{"type":"connected"}'
         )
+
+
+
+# ============ Inbox pins, priority, unread and actions ============
+
+def test_contextual_quick_actions_cover_requested_workflows():
+    assert {"accept_order", "reject_order", "report_problem"}.issubset(
+        {action["key"] for action in chat_mod.QUICK_ACTIONS["order"]}
+    )
+    assert {"confirm_pickup", "report_problem", "approve_schedule"}.issubset(
+        {action["key"] for action in chat_mod.QUICK_ACTIONS["pickup_route"]}
+    )
+    assert {"accept_offer", "reject_offer", "report_problem"}.issubset(
+        {action["key"] for action in chat_mod.QUICK_ACTIONS["b2b"]}
+    )
+    assert {"payment_issue", "order_issue", "delivery_issue"}.issubset(
+        {action["key"] for action in chat_mod.QUICK_ACTIONS["support"]}
+    )
+
+
+@pytest.mark.asyncio
+async def test_unread_count_uses_per_user_receipts(monkeypatch):
+    captured = {}
+
+    async def fake_count(query):
+        captured["query"] = query
+        return 3
+
+    monkeypatch.setattr(chat_message_repository, "count", fake_count)
+    result = await chat_message_repository.count_unread_for_user(
+        f"order-chat-{ORDER_OID}", OID2
+    )
+
+    assert result == 3
+    query = captured["query"]
+    assert query["conversation_id"] == f"order-chat-{ORDER_OID}"
+    assert query["sender_id"] == {"$ne": OID2}
+    assert query["$or"] == [
+        {"read_by": {"$exists": True, "$ne": OID2}},
+        {"read_by": {"$exists": False}, "read_at": None},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unread_count_applies_this_users_last_read_timestamp(monkeypatch):
+    captured = {}
+    last_read = datetime(2026, 12, 29, 10, 0, 0)
+
+    async def fake_count(query):
+        captured["query"] = query
+        return 1
+
+    monkeypatch.setattr(chat_message_repository, "count", fake_count)
+    result = await chat_message_repository.count_unread_for_user(
+        f"order-chat-{ORDER_OID}", OID2, last_read
+    )
+
+    assert result == 1
+    assert captured["query"]["created_at"] == {"$gt": last_read}
