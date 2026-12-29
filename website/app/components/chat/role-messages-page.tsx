@@ -960,14 +960,23 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   }, [filtered]);
 
   const active = filtered.find((c) => c.id === activeId);
+  const isOrderLinkedConversation = Boolean(
+    active?.id.startsWith("order-chat-") || active?.id.startsWith("delivery-chat-")
+  );
   const activeOrderId = active?.order_id
-    || (active?.id.startsWith("order-chat-") ? active.id.slice("order-chat-".length) : "");
-  const activeOrderUrl = activeOrderId && active?.id.startsWith("order-chat-")
+    || (active?.id.startsWith("order-chat-")
+      ? active.id.slice("order-chat-".length)
+      : active?.id.startsWith("delivery-chat-")
+        ? active.id.slice("delivery-chat-".length)
+        : "");
+  const activeOrderUrl = activeOrderId && isOrderLinkedConversation
     ? currentRole === "customer"
       ? `/orders/${encodeURIComponent(activeOrderId)}`
       : currentRole === "farmer"
         ? `/farmer/orders/${encodeURIComponent(activeOrderId)}`
-        : null
+        : currentRole === "delivery"
+          ? `/delivery/deliveries?orderId=${encodeURIComponent(activeOrderId)}`
+          : null
     : null;
   const activeName = active ? participantName(active, userId) : "";
   const activeRole = active ? participantRole(active, userId) : "";
