@@ -893,9 +893,7 @@ async def _ensure_issue_conversation(
         # Preserve per-user read markers and the latest preview when the old
         # issue thread contains newer activity than the order conversation.
         merged_read_markers = dict(canonical.get("last_read_by") or {})
-        for reader_id, read_at in (legacy_issue.get("last_read_by") or {}).items():
-            current = merged_read_markers.get(reader_id)
-            def marker_rank(value: Any) -> float:
+        def marker_rank(value: Any) -> float:
                 if isinstance(value, datetime):
                     try:
                         return value.timestamp()
@@ -910,6 +908,8 @@ async def _ensure_issue_conversation(
                     except (TypeError, ValueError, OverflowError, OSError):
                         return 0
                 return 0
+        for reader_id, read_at in (legacy_issue.get("last_read_by") or {}).items():
+            current = merged_read_markers.get(reader_id)
             if current is None or marker_rank(read_at) > marker_rank(current):
                 merged_read_markers[reader_id] = read_at
         canonical["last_read_by"] = merged_read_markers
