@@ -210,7 +210,7 @@ const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   cooperative: ["official", "support", "cooperative", "products", "farm_collection"],
   warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection"],
   local_hub: ["official", "support", "facility", "incoming_stock", "transfers", "delivery", "orders"],
-  delivery: ["official", "support", "facility", "farm_collection", "delivery", "orders"],
+  delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders"],
   business: ["official", "support", "requests", "orders"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
   finance: ["official"],
@@ -791,7 +791,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     } : {}),
     ...(currentRole === "delivery" ? {
       all: "All Chats", official: "AgriConnect Official · Trip Payments", support: "Delivery Partner Support",
-      facility: "Main Warehouse / Assigned Local Hub", incoming_stock: "Assigned Pickup Team",
+      facility: "Main Warehouse / Assigned Local Hub", incoming_stock: "Assigned Pickup Team & Incoming Stock",
       farm_collection: "Assigned Pickup Trips", delivery: "Assigned Deliveries", orders: "Order Details",
     } : {}),
     ...(currentRole === "business" ? {
