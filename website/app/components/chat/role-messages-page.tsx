@@ -2329,7 +2329,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                         <>
                           <p className="text-sm font-semibold text-amber-800">Conversation history could not be loaded</p>
                           <p className="text-xs leading-5 text-slate-500">{messageLoadError}</p>
-                          <p className="text-xs text-slate-500">The Messages panel retries automatically. You can also check the original alert in Notifications.</p>
+                          <p className="text-xs text-slate-500">The Messages panel retries automatically. Please try again in this conversation.</p>
                         </>
                       ) : (
                         <>
@@ -2337,9 +2337,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                           <p className="text-xs leading-5 text-slate-500">
                             Order, delivery, pickup, transfer and support notifications linked to this conversation appear here in time order.
                           </p>
-                          <a href="/notifications" className="text-xs font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-900">
-                            Open Notifications
-                          </a>
                         </>
                       )}
                     </div>
@@ -2449,13 +2446,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                     {m.notification.originalCreatedAt && (
                                       <span>{formatTime(m.notification.originalCreatedAt)}</span>
                                     )}
-                                    {m.notification.wasReadInNotificationCentre !== undefined && (
-                                      <span>
-                                        {m.notification.wasReadInNotificationCentre
-                                          ? "Already read in Notifications"
-                                          : "Unread in Notifications"}
-                                      </span>
-                                    )}
                                     {m.notification.sourceStatus && (
                                       <span>Status: {m.notification.sourceStatus}</span>
                                     )}
@@ -2467,15 +2457,6 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                     >
                                       <ExternalLink className="h-3.5 w-3.5" />
                                       {m.notification.actionLabel || "Open linked workflow"}
-                                    </a>
-                                  )}
-                                  {m.notification.sourceNotificationId && (
-                                    <a
-                                      href={`/notifications?notificationId=${encodeURIComponent(m.notification.sourceNotificationId)}`}
-                                      className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-950"
-                                    >
-                                      <Bell className="h-3.5 w-3.5" />
-                                      View full notification
                                     </a>
                                   )}
                                   {m.notification.details && Object.keys(m.notification.details).length > 0 && (
