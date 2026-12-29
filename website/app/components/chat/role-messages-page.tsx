@@ -717,15 +717,27 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         // Notification links can open their exact authorized thread once.
         if (!hasAppliedRequestedConversation) {
           hasAppliedRequestedConversation = true;
-          const rawRequestedId = new URLSearchParams(window.location.search).get("conversationId");
+          const searchParams = new URLSearchParams(window.location.search);
+          const rawRequestedId = searchParams.get("conversationId");
+          const requestedOrderReference = String(
+            searchParams.get("orderReference") || searchParams.get("order_reference") || ""
+          ).trim().toLowerCase();
           const requestedId = rawRequestedId?.startsWith("delivery-chat-")
             ? rawRequestedId.replace("delivery-chat-", "order-chat-")
             : rawRequestedId;
-          setActiveId((prev) => (
-            requestedId && list.some((item: Conversation) => item.id === requestedId)
-              ? requestedId
-              : prev ?? list[0]?.id ?? null
-          ));
+          const requestedConversation = requestedId
+            ? list.find((item: Conversation) => item.id === requestedId)
+            : requestedOrderReference
+              ? list.find((item: Conversation) => {
+                  const orderNumber = String(item.order_number || "").trim().toLowerCase();
+                  const orderId = String(item.order_id || "").trim().toLowerCase();
+                  const conversationId = String(item.id || "").toLowerCase();
+                  return orderNumber === requestedOrderReference
+                    || orderId === requestedOrderReference
+                    || conversationId === `order-chat-${requestedOrderReference}`;
+                })
+              : undefined;
+          setActiveId((prev) => requestedConversation?.id || prev || list[0]?.id || null);
         } else if (list.length > 0) {
           setActiveId((prev) => prev ?? list[0]?.id ?? null);
         }
