@@ -392,6 +392,10 @@ class ChatRepository(BaseRepository):
             operational_ids = await self._operational_chat_ids_for_user(user_id)
             support_ids = [f"support-{user_id}"]
             official_ids = [f"official-{user_id}"]
+            privileged_context_ids: List[str] = []
+            # Admin/Super Admin/Operations/Finance can audit contextual business
+            # conversations. Support roles remain limited to support cases.
+            # The chat API revalidates every thread before returning it.
             # Staff inboxes can review all user-specific official/payment
             # conversations. Each thread remains owned by one user and access
             # is checked again by the chat API before metadata is returned.
@@ -416,9 +420,26 @@ class ChatRepository(BaseRepository):
                         limit=500,
                     )
                     product_ids.extend(str(item.get("id")) for item in product_threads if item.get("id"))
+                    audit_threads = await self.find_many(
+                        {
+                            "conversation_type": {"$in": [
+                                "order", "customer", "delivery", "product", "cooperative",
+                                "b2b", "rfq", "pickup_route", "transfer", "facility",
+                            ]},
+                            "status": {"$ne": "archived"},
+                        },
+                        limit=2000,
+                    )
+                    privileged_context_ids.extend(
+                        str(item.get("id")) for item in audit_threads if item.get("id")
+                    )
             except Exception as e:
                 logger.warning(f"Unable to expand authorized operations inbox for {user_id}: {e}")
-            linked_ids = list(dict.fromkeys(delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids + warehouse_ids + operational_ids + support_ids + official_ids))
+            linked_ids = list(dict.fromkeys(
+                delivery_ids + order_ids + rfq_ids + cooperative_ids + product_ids
+                + warehouse_ids + operational_ids + support_ids + official_ids
+                + privileged_context_ids
+            ))
             pipeline = [
                 {
                     "$match": {
