@@ -563,10 +563,13 @@ class ChatMessageRepository(BaseRepository):
         query: Dict[str, Any] = {
             "conversation_id": conversation_id,
             "sender_id": {"$ne": user_id},
+            # New messages use per-user receipts. Legacy rows that predate
+            # read_by are counted only while their old global read_at is empty.
+            "$or": [
+                {"read_by": {"$exists": True, "$ne": user_id}},
+                {"read_by": {"$exists": False}, "read_at": None},
+            ],
         }
-        # Use per-user receipts. A participant opening a conversation must
-        # never mark messages as read for the other participant.
-        query["read_by"] = {"$ne": user_id}
         if last_read_at:
             query["created_at"] = {"$gt": last_read_at}
         return await self.count(query)
