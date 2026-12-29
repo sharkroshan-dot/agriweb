@@ -840,7 +840,8 @@ _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "orderNumber": "Order Number", "order_number": "Order Number",
     "orderDate": "Order Date", "order_date": "Order Date",
     "orderStatus": "Order Status", "order_status": "Order Status",
-    "status": "Status", "stage": "Workflow Stage",
+    "orderTotal": "Order Total", "totalAmount": "Order Total",
+    "subtotal": "Subtotal", "status": "Status", "stage": "Workflow Stage",
     "productName": "Product", "product_name": "Product",
     "quantity": "Quantity", "totalQuantity": "Total Quantity", "unit": "Unit",
     "itemCount": "Item Count", "totalItems": "Total Items",
@@ -903,7 +904,20 @@ def _notification_details(data: Dict[str, Any]) -> Dict[str, str]:
                 line = name
                 if quantity is not None:
                     line += f" × {quantity}{(' ' + unit) if unit else ''}"
-                summary.append(line[:120])
+                line_total = item.get("totalPrice")
+                if line_total is None:
+                    line_total = item.get("itemTotal")
+                if line_total is None and item.get("unitPrice") is not None and quantity is not None:
+                    try:
+                        line_total = float(item["unitPrice"]) * float(quantity)
+                    except (TypeError, ValueError):
+                        line_total = None
+                if line_total is not None:
+                    try:
+                        line += f" · ₹{float(line_total):,.2f}".rstrip("0").rstrip(".")
+                    except (TypeError, ValueError):
+                        pass
+                summary.append(line[:160])
             if summary:
                 details["Items"] = "; ".join(summary)[:480]
     return details
