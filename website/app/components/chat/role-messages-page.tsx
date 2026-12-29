@@ -131,6 +131,7 @@ function conversationContextLabel(conv: Conversation): string {
   if (id.startsWith("pickup-route-chat-") || type === "pickup_route") return "Farm Collection Trip";
   if (id.startsWith("transfer-chat-") || type === "transfer") return "Warehouse / Hub Transfer";
   if (id.startsWith("facility-chat-") || type === "facility") return "Facility Coordination";
+  if (id.startsWith("incoming-stock-chat-") || type === "incoming_stock") return "Incoming Stock";
   if (id.startsWith("delivery-chat-") || type === "delivery" || type === "trip") return "Delivery";
   if (id.startsWith("order-chat-") || type === "order" || conv.order_id) return "Order";
   if (id.startsWith("product-chat-") || type === "product" || conv.product_id) return "Product";
@@ -191,9 +192,10 @@ function conversationCategory(conv: Conversation): ConversationCategory {
   if (type === "issue" || id.startsWith("issue-chat-")) return "issues";
   if (
     type === "delivery" || type === "trip" || type === "pickup_route"
-    || type === "transfer" || type === "facility"
+    || type === "transfer" || type === "facility" || type === "incoming_stock"
     || id.startsWith("delivery-chat-") || id.startsWith("pickup-route-chat-")
     || id.startsWith("transfer-chat-") || id.startsWith("facility-chat-")
+    || id.startsWith("incoming-stock-chat-")
   ) return "operations";
   if (type === "customer" || type === "order" || id.startsWith("order-chat-") || conv.order_id) return "orders";
   return "all";
@@ -1133,11 +1135,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                     )}
                                   </div>
                                   <p className="text-sm font-semibold">{m.notification.title || "AgriConnect Update"}</p>
-                                  {m.notification.actionUrl && m.notification.actionUrl.startsWith("/") && !m.notification.actionUrl.startsWith("//") && (
-                                    <a href={m.notification.actionUrl} className="mt-2 inline-flex text-xs font-semibold text-emerald-800 underline">
-                                      {m.notification.actionLabel || "View Details"}
-                                    </a>
-                                  )}
+                                  <p className="mt-1 whitespace-pre-line text-sm leading-5 text-slate-700">{m.content}</p>
                                 </div>
                               )}
                               {isImageAttachment(m) && messageAttachmentUrl(m) && (
