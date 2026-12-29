@@ -451,12 +451,9 @@ async def _ensure_transfer_conversation(transfer_id: str) -> Optional[str]:
         return None
     transfer = None
     source_collection = None
-    for collection_name in (
-        "warehouse_order_transfers",
-        "farmer_fulfillment_transfer_legs",
-        "farmer_fulfillment_hub_transfers",
-        "warehouse_farmer_transfers",
-    ):
+    # This is the canonical persisted collection used by warehouse and
+    # local-hub transfer APIs.
+    for collection_name in ("warehouse_order_transfers",):
         repository = BaseRepository(collection_name)
         transfer = await repository.find_one({"_id": refs[-1], "deletedAt": None})
         if not transfer:
@@ -492,9 +489,26 @@ async def _ensure_transfer_conversation(transfer_id: str) -> Optional[str]:
             logger.debug("Transfer linked order lookup skipped", exc_info=True)
 
     await _add_user_participant(participants, transfer.get("farmerId"), "Farmer", "farmer")
+    # Transfer records persist both the delivery profile ID and the
+    # linked account user ID. Resolve the real user for chat authorization.
+    transfer_partner_user_id = (
+        transfer.get("transferTeamUserId")
+        or transfer.get("assignedPartnerUserId")
+    )
+    if transfer_partner_user_id:
+        await _add_user_participant(
+            participants,
+            transfer_partner_user_id,
+            transfer.get("transferTeamName") or transfer.get("assignedPartnerName") or "Delivery Partner",
+            "delivery",
+        )
     await _add_delivery_profile_participant(
         participants,
-        transfer.get("deliveryPartnerId") or transfer.get("assignedPartnerId") or transfer.get("pickupTeamId"),
+        transfer.get("transferTeamId")
+        or transfer.get("assignedDeliveryPartnerId")
+        or transfer.get("deliveryPartnerId")
+        or transfer.get("assignedPartnerId")
+        or transfer.get("pickupTeamId"),
     )
     for key in ("createdBy", "assignedBy", "dispatchedBy", "receivedBy", "requestedBy"):
         await _add_user_participant(participants, transfer.get(key), "Operations", "warehouse")
