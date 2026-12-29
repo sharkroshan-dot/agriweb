@@ -564,11 +564,11 @@ class ChatMessageRepository(BaseRepository):
             "conversation_id": conversation_id,
             "sender_id": {"$ne": user_id},
         }
+        # Use per-user receipts. A participant opening a conversation must
+        # never mark messages as read for the other participant.
+        query["read_by"] = {"$ne": user_id}
         if last_read_at:
             query["created_at"] = {"$gt": last_read_at}
-        else:
-            # Existing conversations may not yet have per-user read markers.
-            query["read_at"] = None
         return await self.count(query)
 
     async def add_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
