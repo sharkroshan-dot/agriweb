@@ -684,7 +684,17 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       window.clearTimeout(pollTimer);
 
       try {
-        const res: any = await api.get("/chat/conversations", { timeoutMs: 30000 });
+        const searchParams = new URLSearchParams(window.location.search);
+        const requestedOrderReference = String(
+          searchParams.get("orderReference") || searchParams.get("order_reference") || ""
+        ).trim();
+        const params = !backgroundRefresh && requestedOrderReference
+          ? { order_reference: requestedOrderReference }
+          : undefined;
+        const res: any = await api.get("/chat/conversations", {
+          timeoutMs: params ? 15000 : 30000,
+          ...(params ? { params } : {}),
+        });
         if (cancelled) return;
 
         const list = Array.isArray(res?.data)
