@@ -87,6 +87,7 @@ async def lifespan(app: FastAPI):
     workflow_task = None
     recurring_supply_task = None
     basket_task = None
+    chat_archive_task = None
     try:
         await MongoDB.connect()
         await RedisClient.connect()
@@ -123,6 +124,27 @@ async def lifespan(app: FastAPI):
                     logger.exception("Recurring supply order generation failed")
                 await asyncio.sleep(3600)
         recurring_supply_task = asyncio.create_task(recurring_supply_scheduler_loop())
+
+        async def completed_chat_archive_loop():
+            # Run once at startup, then hourly. The database update is
+            # idempotent, so multiple API workers cannot duplicate audit events.
+            while True:
+                try:
+                    from app.api.v1.chat import archive_expired_completed_conversations
+                    result = await archive_expired_completed_conversations()
+                    if result.get("archived"):
+                        logger.info(
+                            "Chat retention sweep archived %s conversation(s) after checking %s",
+                            result["archived"],
+                            result.get("checked", 0),
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Completed chat retention sweep failed")
+                await asyncio.sleep(3600)
+
+        chat_archive_task = asyncio.create_task(completed_chat_archive_loop())
         logger.info("✅ Database connections established")
     except Exception as exc:
         logger.error(f"❌ Database startup failed: {exc}")
@@ -139,6 +161,8 @@ async def lifespan(app: FastAPI):
         recurring_supply_task.cancel()
     if basket_task:
         basket_task.cancel()
+    if chat_archive_task:
+        chat_archive_task.cancel()
     try:
         await MongoDB.close()
         await RedisClient.close()
