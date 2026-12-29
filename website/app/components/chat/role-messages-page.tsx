@@ -1541,7 +1541,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     } : {}),
     ...(currentRole === "admin" ? {
       all: "All Authorized Chats", official: "AgriConnect Official Management · Payments",
-      support: "Customer & Farmer Support Escalations", orders: "Order & Delivery Issues",
+      support: "Customer & Farmer Support Escalations", orders: "Order & Delivery Operations",
       products: "Product & Stock Issues", cooperative: "Cooperative Coordination",
       requests: "Business Requests", incoming_stock: "Incoming Stock",
       transfers: "Warehouse & Hub Transfers", facility: "Warehouse & Local Hub Coordination",
