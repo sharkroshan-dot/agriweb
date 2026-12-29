@@ -849,11 +849,8 @@ async def publish_notification_event(
             return True
 
         now = datetime.utcnow()
-        action_url = data.get("actionUrl") or data.get("url")
-        if isinstance(action_url, dict):
-            action_url = action_url.get("url") or action_url.get("path")
-        if not isinstance(action_url, str):
-            action_url = None
+        # Recipient-specific destinations stay in the private notification record.
+        # A shared conversation must not expose one role's private dashboard URL.
         category = (
             "payment" if payment_event
             else "delivery" if conversation_id.startswith("delivery-chat-") or event_kind == "delivery"
@@ -877,8 +874,6 @@ async def publish_notification_event(
                 "title": title,
                 "category": category,
                 "priority": priority,
-                "actionUrl": action_url,
-                "actionLabel": data.get("actionLabel") or "View Details",
                 "resourceId": (
                     data.get("orderId") or data.get("productId") or data.get("tripId")
                     or data.get("incomingId") or data.get("incomingStockId")
