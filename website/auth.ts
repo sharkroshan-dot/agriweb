@@ -3,20 +3,15 @@ import Credentials from "next-auth/providers/credentials";
 type AppRole = "customer" | "farmer" | "warehouse" | "delivery" | "admin" | "business";
 
 function normalizeRole(role?: string): AppRole {
-  switch (role?.toLowerCase()) {
-    case "farmer":
-      return "farmer";
-    case "warehouse":
-      return "warehouse";
-    case "delivery":
-      return "delivery";
-    case "admin":
-      return "admin";
-    case "business":
-      return "business";
-    default:
-      return "customer";
-  }
+  const value = String(role || "customer").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+  // The website exposes six account roles. Legacy staff categories are
+  // presented under Admin; the backend retains their narrower permissions.
+  if (["farmer", "producer", "cooperative"].includes(value)) return "farmer";
+  if (["warehouse", "warehouse_manager", "warehouse_admin", "warehouse_staff", "main_warehouse", "local_hub", "localhub", "hub", "hub_manager", "local_hub_manager"].includes(value)) return "warehouse";
+  if (["delivery", "delivery_partner", "delivery_agent", "delivery_manager", "driver", "partner", "pickup_team", "pickup"].includes(value)) return "delivery";
+  if (["business", "buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
+  if (["admin", "super_admin", "finance", "finance_admin", "support", "operations", "security"].includes(value)) return "admin";
+  return "customer";
 }
 
 async function authenticateWithBackend(identifier: string, password: string, isDelivery: boolean = false) {
