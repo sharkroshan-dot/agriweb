@@ -28,8 +28,13 @@ const roleLabels: Record<string, string> = {
 };
 
 function normalizeRole(role?: string): string {
-  const normalized = (role || "").toLowerCase();
-  return ["farmer", "warehouse", "delivery", "admin", "customer", "business"].includes(normalized) ? normalized : "customer";
+  const normalized = String(role || "customer").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (["farmer", "producer", "cooperative"].includes(normalized)) return "farmer";
+  if (["warehouse", "warehouse_manager", "warehouse_admin", "warehouse_staff", "main_warehouse", "local_hub", "localhub", "hub", "hub_manager", "local_hub_manager"].includes(normalized)) return "warehouse";
+  if (["delivery", "delivery_partner", "delivery_agent", "delivery_manager", "driver", "partner", "pickup_team", "pickup"].includes(normalized)) return "delivery";
+  if (["business", "buyer", "wholesaler", "business_buyer"].includes(normalized)) return "business";
+  if (["admin", "super_admin", "finance", "finance_admin", "support", "operations", "security"].includes(normalized)) return "admin";
+  return "customer";
 }
 
 export default function LoginPage() {
