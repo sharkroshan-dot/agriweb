@@ -58,6 +58,23 @@ class SessionRepository(BaseRepository):
             logger.error(f"Session revoke error: {e}")
             return False
 
+    async def revoke_by_refresh_jti(self, refresh_jti: str, reason: str = "logout") -> bool:
+        """Revoke the session identified by its refresh-token jti."""
+        if not refresh_jti:
+            return False
+        try:
+            return await self.update(
+                {"refreshJti": refresh_jti, "revoked": False},
+                {
+                    "revoked": True,
+                    "revokedAt": datetime.utcnow(),
+                    "revokeReason": reason,
+                },
+            )
+        except Exception as exc:
+            logger.error("Refresh session revoke error: %s", exc)
+            return False
+
     async def revoke_all_for_user(self, user_id: str, except_jti: Optional[str] = None) -> int:
         """Revoke all active sessions for a user (optionally keeping one)."""
         try:
