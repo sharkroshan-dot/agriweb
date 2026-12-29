@@ -88,7 +88,11 @@ async function refreshBackendAccessToken(refreshToken: string) {
 const authSecret =
   process.env.NEXTAUTH_SECRET ||
   process.env.AUTH_SECRET ||
-  "agriconnect-build-secret-change-in-production";
+  (process.env.NODE_ENV === "production" ? "" : "agriconnect-local-build-secret-only");
+
+if (process.env.NODE_ENV === "production" && authSecret.length < 32) {
+  throw new Error("NEXTAUTH_SECRET must be configured with at least 32 characters in production.");
+}
 
 export const authOptions = {
   secret: authSecret,
