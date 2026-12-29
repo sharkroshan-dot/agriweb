@@ -1,85 +1,151 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
-import { Bell, ShieldCheck, AlertTriangle, MessageSquare } from "lucide-react";
+import { Bell, ShieldCheck, AlertTriangle, RefreshCw, MessageSquare, Megaphone, ClipboardList } from "lucide-react";
 import RoleMessagesPage from "../components/chat/role-messages-page";
-import { NotificationsCenter } from "../components/notifications/notifications-center";
 import { OfficialIssuesPanel } from "./official-issues-panel";
+import { api } from "../lib/api/client";
+
+type Notice = {
+  id: string;
+  title: string;
+  message: string;
+  createdAt?: string;
+  isRead?: boolean;
+  data?: Record<string, any>;
+};
 
 const roleMap: Record<string, string> = {
   customer: "customer",
   farmer: "farmer",
-  cooperative: "cooperative",
   warehouse: "warehouse",
-  warehouse_manager: "warehouse",
-  main_warehouse: "warehouse",
-  local_hub: "local_hub",
-  hub: "local_hub",
-  hub_manager: "local_hub",
   delivery: "delivery",
   delivery_partner: "delivery",
-  delivery_agent: "delivery",
   business: "business",
-  buyer: "business",
-  wholesaler: "business",
   admin: "admin",
   super_admin: "admin",
   operations: "admin",
   support: "admin",
 };
 
-type MessageView = "conversations" | "notifications" | "issues";
-
 export default function MessagesPage() {
   const { data: session, status } = useSession();
   const role = String((session?.user as any)?.role || "customer").toLowerCase();
-  const [view, setView] = useState<MessageView>("conversations");
+  const [view, setView] = useState<"conversations" | "issues">("conversations");
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [unread, setUnread] = useState(0);
+  const [loadingNotices, setLoadingNotices] = useState(false);
+
+  const loadNotices = useCallback(async () => {
+    if (status !== "authenticated") return;
+    setLoadingNotices(true);
+    try {
+      const response: any = await api.get("/notifications/", { params: { limit: 12 } });
+      const payload = response?.data || response;
+      const list = payload?.notifications || payload?.data?.notifications || [];
+      setNotices(Array.isArray(list) ? list : []);
+      setUnread(Number(payload?.unreadCount ?? payload?.data?.unreadCount ?? 0));
+    } catch {
+      // The conversation inbox remains usable if the notification service is unavailable.
+    } finally {
+      setLoadingNotices(false);
+    }
+  }, [status]);
+
+  useEffect(() => {
+    void loadNotices();
+    const timer = window.setInterval(() => void loadNotices(), 15000);
+    return () => window.clearInterval(timer);
+  }, [loadNotices]);
 
   if (status === "loading") {
-    return <div className="flex min-h-[50vh] items-center justify-center text-sm text-slate-500">Loading AgriConnect Messages…</div>;
+    return <div className="flex min-h-[50vh] items-center justify-center text-sm text-slate-500">Loading AgriConnect Official…</div>;
   }
-
-  const tabs: { id: MessageView; label: string; icon: typeof MessageSquare }[] = [
-    { id: "conversations", label: "Conversations", icon: MessageSquare },
-    { id: "notifications", label: "Notifications", icon: Bell },
-    { id: "issues", label: "Issues & Rescheduling", icon: AlertTriangle },
-  ];
 
   return (
     <main className="mx-auto w-full max-w-[1800px] space-y-3 px-2 py-3 sm:px-4 lg:px-5">
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white p-3 shadow-sm">
         <div className="flex items-center gap-3">
           <span className="rounded-xl bg-emerald-100 p-2.5 text-emerald-700"><ShieldCheck className="h-6 w-6" /></span>
           <div>
-            <h1 className="text-xl font-bold text-slate-900">AgriConnect Messages</h1>
-            <p className="text-sm text-slate-500">Conversations, notifications, order updates and support in one place.</p>
+            <h1 className="text-xl font-bold text-slate-900">AgriConnect Official</h1>
+            <p className="text-sm text-slate-500">Conversations, official updates and order-related issues in one place.</p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-          <ShieldCheck className="h-4 w-4" /> Role-secured communication
-        </span>
+        <button onClick={() => void loadNotices()} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" disabled={loadingNotices}>
+          <RefreshCw className={`h-4 w-4 ${loadingNotices ? "animate-spin" : ""}`} /> Refresh updates
+        </button>
       </header>
 
-      <nav aria-label="Message centre sections" className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-        {tabs.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setView(id)}
-            aria-current={view === id ? "page" : undefined}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${view === id ? "bg-emerald-700 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-50 hover:text-emerald-800"}`}
-          >
-            <Icon className="h-4 w-4" /> {label}
-          </button>
-        ))}
-      </nav>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={() => setView("conversations")} className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold ${view === "conversations" ? "bg-emerald-700 text-white" : "border bg-white text-slate-600"}`}>
+          <MessageSquare className="h-4 w-4" /> Conversations
+        </button>
+        <button onClick={() => setView("issues")} className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold ${view === "issues" ? "bg-emerald-700 text-white" : "border bg-white text-slate-600"}`}>
+          <AlertTriangle className="h-4 w-4" /> Issues & Rescheduling
+        </button>
+      </div>
 
-      <section className="min-w-0">
-        {view === "conversations" && <RoleMessagesPage role={roleMap[role] || role} />}
-        {view === "notifications" && <NotificationsCenter />}
-        {view === "issues" && <OfficialIssuesPanel />}
-      </section>
+      <div className={`grid min-w-0 gap-3 ${view === "conversations" ? "grid-cols-1" : "xl:grid-cols-[minmax(0,1fr)_320px]"}`}>
+        <section className="min-w-0">
+          {view === "conversations" ? (
+            <RoleMessagesPage role={roleMap[role] || "customer"} />
+          ) : (
+            <OfficialIssuesPanel />
+          )}
+        </section>
+
+        <aside className={`space-y-4 ${view === "conversations" ? "hidden" : ""}`}>
+          <section className="overflow-hidden rounded-2xl border bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b bg-slate-50 px-4 py-3">
+              <div className="flex items-center gap-2 font-semibold text-slate-800"><Bell className="h-4 w-4 text-emerald-700" /> Official notifications</div>
+              {unread > 0 && <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white">{unread}</span>}
+            </div>
+            <div className="divide-y">
+              {notices.length === 0 && <p className="p-5 text-sm text-slate-500">No notifications available yet.</p>}
+              {notices.slice(0, 8).map((notice) => (
+                <button key={notice.id} onClick={() => {
+                  void api.put(`/notifications/${notice.id}/read`).catch(() => {});
+                  const rawTarget = notice.data?.actionUrl || notice.data?.url;
+                  const target = typeof rawTarget === "string"
+                    ? rawTarget
+                    : rawTarget?.url || rawTarget?.path || (notice.data?.orderId ? `/orders/${notice.data.orderId}` : "/messages");
+                  window.location.assign(target);
+                }} className="block w-full p-3 text-left hover:bg-emerald-50/50">
+                  <div className="flex items-start gap-2">
+                    <span className="mt-0.5 rounded-lg bg-emerald-50 p-1.5 text-emerald-700"><Bell className="h-4 w-4" /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-800">{notice.title}</span>
+                        {!notice.isRead && <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-600" />}
+                      </span>
+                      <span className="mt-1 block text-xs text-slate-600 line-clamp-2">{notice.message}</span>
+                      <span className="mt-1 block text-[11px] text-slate-400">{notice.createdAt ? new Date(notice.createdAt).toLocaleString() : ""}</span>
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+            <a href="/notifications" className="block border-t px-4 py-3 text-center text-sm font-semibold text-emerald-700 hover:bg-emerald-50">View all notifications</a>
+          </section>
+
+          <section className="rounded-2xl border bg-white p-4 shadow-sm">
+            <h2 className="flex items-center gap-2 font-semibold text-slate-900"><ClipboardList className="h-5 w-5 text-emerald-700" /> Communication workflow</h2>
+            <ol className="mt-3 space-y-3 text-sm text-slate-600">
+              <li><b className="text-emerald-700">1.</b> Open the relevant order or support conversation.</li>
+              <li><b className="text-emerald-700">2.</b> Read messages and official notifications in time order.</li>
+              <li><b className="text-emerald-700">3.</b> Report an issue if an operational step is blocked.</li>
+              <li><b className="text-emerald-700">4.</b> Review proposed actions and confirm only when authorized.</li>
+            </ol>
+          </section>
+
+          <section className="rounded-2xl border bg-emerald-50 p-4">
+            <h2 className="flex items-center gap-2 font-semibold text-emerald-900"><Megaphone className="h-5 w-5" /> Official channel</h2>
+            <p className="mt-1 text-sm text-emerald-800">Order messages, operational notices and support actions belong inside AgriConnect. Access is controlled by your signed-in role and the underlying transaction.</p>
+          </section>
+        </aside>
+      </div>
     </main>
   );
 }
