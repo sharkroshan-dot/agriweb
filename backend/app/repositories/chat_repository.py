@@ -1,5 +1,6 @@
 from typing import Optional, Dict, Any, List
 from datetime import datetime
+import asyncio
 from bson import ObjectId
 from app.repositories.base_repository import BaseRepository
 import logging
@@ -435,13 +436,28 @@ class ChatRepository(BaseRepository):
             # them, so include the user's own order/RFQ threads even when they
             # are not yet a recorded participant — but never threads that don't
             # involve this user.
-            delivery_ids = await self._delivery_chat_ids_for_user(user_id)
-            order_ids = await self._order_chat_ids_for_user(user_id)
-            rfq_ids = await self._rfq_chat_ids_for_user(user_id)
-            cooperative_ids = await self._cooperative_chat_ids_for_user(user_id)
-            product_ids = await self._product_chat_ids_for_user(user_id)
-            warehouse_ids = await self._warehouse_chat_ids_for_user(user_id)
-            operational_ids = await self._operational_chat_ids_for_user(user_id)
+            # These independent data sources used to be queried one after
+            # another. On accounts with many orders, routes and facilities that
+            # made the inbox request exceed the browser/API timeout. Run the
+            # discovery queries concurrently while preserving their ACL filters.
+            (
+                delivery_ids,
+                order_ids,
+                rfq_ids,
+                cooperative_ids,
+                product_ids,
+                warehouse_ids,
+                operational_ids,
+            ) = await asyncio.gather(
+                self._delivery_chat_ids_for_user(user_id),
+                self._order_chat_ids_for_user(user_id),
+                self._rfq_chat_ids_for_user(user_id),
+                self._cooperative_chat_ids_for_user(user_id),
+                self._product_chat_ids_for_user(user_id),
+                self._warehouse_chat_ids_for_user(user_id),
+                self._operational_chat_ids_for_user(user_id),
+                return_exceptions=False,
+            )
             support_ids = [f"support-{user_id}"]
             official_ids = [f"official-{user_id}"]
             privileged_context_ids: List[str] = []
