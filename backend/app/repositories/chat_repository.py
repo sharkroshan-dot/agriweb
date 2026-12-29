@@ -220,7 +220,11 @@ class ChatRepository(BaseRepository):
             from app.repositories.delivery_repository import delivery_repository
 
             route_ids = set()
-            profile = await delivery_repository.get_by_user_id(user_id)
+            profile = None
+            try:
+                profile = await delivery_repository.get_by_user_id(user_id)
+            except Exception:
+                logger.debug("Delivery profile lookup skipped during operational chat discovery", exc_info=True)
             if profile and profile.get("_id"):
                 partner_id = str(profile["_id"])
                 if ObjectId.is_valid(partner_id):
@@ -335,11 +339,7 @@ class ChatRepository(BaseRepository):
                 transfer_filters.append({"orderId": {"$in": list(dict.fromkeys(transfer_refs))}})
             if transfer_filters:
                 from app.services.chat_event_service import _ensure_transfer_conversation
-                for collection_name in (
-                    "warehouse_order_transfers",
-                    "farmer_fulfillment_transfer_legs",
-                    "farmer_fulfillment_hub_transfers",
-                ):
+                for collection_name in ("warehouse_order_transfers",):
                     try:
                         transfer_repo = BaseRepository(collection_name)
                         transfer_rows = await transfer_repo.find_many(
