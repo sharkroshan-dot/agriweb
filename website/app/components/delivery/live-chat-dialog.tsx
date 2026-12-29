@@ -24,7 +24,7 @@ export function LiveChatDialog({
   const [connected, setConnected] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const conversationId = `delivery-chat-${orderId}`;
+  const conversationId = `order-chat-${orderId}`;
   const userId = String((session?.user as any)?.id || "delivery-partner");
   const userName = (session?.user as any)?.name || "Delivery partner";
   const userRole = (session?.user as any)?.role || "delivery";
