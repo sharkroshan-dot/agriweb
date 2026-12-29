@@ -25,6 +25,13 @@ import {
   Info,
   ShieldCheck,
   ClipboardList,
+  Pin,
+  Star,
+  Archive,
+  ArchiveRestore,
+  FileText,
+  ExternalLink,
+  CheckCircle2,
 } from "lucide-react";
 import { api } from "../../lib/api/client";
 import { cn, formatTime } from "../../lib/utils";
@@ -52,12 +59,25 @@ interface Conversation {
   status?: string;
   order_id?: string;
   product_id?: string;
+  is_pinned?: boolean;
+  is_priority?: boolean;
+  is_archived?: boolean;
+  is_archived_by_me?: boolean;
+  archive_at?: string;
 }
 
 interface ChatAttachment {
   type?: string;
   url?: string;
   name?: string;
+}
+
+interface QuickAction {
+  key: string;
+  label: string;
+  message: string;
+  kind?: string;
+  share_kind?: string;
 }
 
 interface ChatLocation {
@@ -96,8 +116,11 @@ interface ChatMsg {
   content: string;
   created_at: string;
   message_type?: string;
+  action?: string | null;
   attachments?: ChatAttachment[];
   location?: ChatLocation;
+  pinned_by?: string[];
+  is_pinned_by_me?: boolean;
   read_at?: string | null;
   delivered_at?: string | null;
   notification?: {
@@ -215,7 +238,7 @@ const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = 
 function conversationCategory(conv: Conversation): ConversationCategory {
   const type = String(conv.conversation_type || "").toLowerCase();
   const id = String(conv.id || "").toLowerCase();
-  if (conv.status === "archived") return "archived";
+  if (conv.status === "archived" || conv.is_archived || conv.is_archived_by_me) return "archived";
   if (type === "official" || id.startsWith("official-")) return "official";
   if (type === "support" || id.startsWith("support-")) return "support";
   if (type === "product" || id.startsWith("product-chat-")) return "products";
@@ -368,6 +391,16 @@ function isImageAttachment(m: ChatMsg): boolean {
   return /\.(jpg|jpeg|png|webp|gif)$/i.test(att.url);
 }
 
+function isVideoAttachment(m: ChatMsg): boolean {
+  const att = m.attachments?.[0];
+  return Boolean(att?.url && (att.type === "video" || /\.(mp4|webm|mov)$/i.test(att.url)));
+}
+
+function isDocumentAttachment(m: ChatMsg): boolean {
+  const att = m.attachments?.[0];
+  return Boolean(att?.url && !isImageAttachment(m) && !isVideoAttachment(m));
+}
+
 function mapsLink(location: ChatLocation): string {
   const lat = location.latitude ?? 0;
   const lng = location.longitude ?? 0;
@@ -393,6 +426,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const [sending, setSending] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [categoryFilter, setCategoryFilter] = useState<ConversationCategory>("all");
+  const [inboxFilter, setInboxFilter] = useState<"all" | "unread" | "priority" | "pinned">("all");
+  const [quickActions, setQuickActions] = useState<QuickAction[]>([]);
+  const [quickActionBusy, setQuickActionBusy] = useState<string | null>(null);
+  const [preferenceBusy, setPreferenceBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sharingLocation, setSharingLocation] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
@@ -776,7 +813,16 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const q = search.trim().toLowerCase();
     const matching = conversations.filter((c) => {
       if (!isConversationForRole(c, currentRole, userId)) return false;
-      if (categoryFilter !== "all" && conversationCategory(c) !== categoryFilter) return false;
+      const archived = Boolean(c.status === "archived" || c.is_archived || c.is_archived_by_me);
+      if (categoryFilter === "archived") {
+        if (!archived) return false;
+      } else {
+        if (archived) return false;
+        if (categoryFilter !== "all" && conversationCategory(c) !== categoryFilter) return false;
+      }
+      if (inboxFilter === "unread" && !(c.unread_count || 0)) return false;
+      if (inboxFilter === "priority" && !c.is_priority) return false;
+      if (inboxFilter === "pinned" && !c.is_pinned) return false;
       if (!q) return true;
       return (
         participantName(c, userId).toLowerCase().includes(q) ||
@@ -785,7 +831,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       );
     });
     return matching;
-  }, [conversations, search, userId, categoryFilter, currentRole]);
+  }, [conversations, search, userId, categoryFilter, currentRole, inboxFilter]);
 
   useEffect(() => {
     if (filtered.length === 0) {
@@ -861,7 +907,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     } : {}),
   };
   const visibleCategories = CONVERSATION_CATEGORIES
-    .filter(({ key }) => key === "all" || visibleCategoryKeys.includes(key))
+    .filter(({ key }) => key === "all" || key === "archived" || visibleCategoryKeys.includes(key))
     .map((item) => ({ ...item, label: roleCategoryLabels[item.key] || item.label }));
   const categoryFilters = (
     <div className="flex flex-wrap gap-1.5 border-b bg-white px-3 py-2">
