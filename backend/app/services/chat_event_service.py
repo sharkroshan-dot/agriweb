@@ -942,6 +942,7 @@ async def _ensure_issue_conversation(
         "status": str(issue.get("status") or "open"),
         "proposed_date": issue.get("proposed_date"),
         "proposed_time_slot": issue.get("proposed_time_slot"),
+        "customer_requested_date": issue.get("customer_requested_date"),
         "resolution_note": issue.get("resolution_note"),
         "created_at": issue.get("createdAt") or issue.get("created_at"),
         "updated_at": issue.get("updatedAt") or issue.get("updated_at"),
