@@ -4,7 +4,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timedelta
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -143,6 +143,18 @@ CONVERSATION_TYPES = {"customer", "delivery", "b2b", "support", "cooperative"}
 
 # Quick-action registry: these are structured messages (not free text), so the
 # UI renders them as buttons and the backend validates the key.
+ACTION_RESPONSE_REQUIRED_KEYS = {
+    "accept_order", "reject_order", "confirm_quantity",
+    "offer_submitted", "accept_offer", "reject_offer",
+    "confirm_pickup", "approve_schedule", "confirm_received",
+    "accept_transfer", "reject_transfer",
+    "report_problem", "payment_issue", "order_issue", "delivery_issue",
+    "quality_dispute", "technical_issue",
+}
+URGENT_ACTION_KEYS = {
+    "report_problem", "payment_issue", "order_issue", "delivery_issue",
+    "quality_dispute", "technical_issue",
+}
 QUICK_ACTIONS = {
     "delivery": [
         {"key": "arriving", "label": "I'm Arriving", "message": "I'm arriving at the location."},
@@ -1100,6 +1112,10 @@ async def get_conversations(
         logger.exception("Could not sync historical notifications for %s", user_id)
 
     convs = await chat_repository.get_conversations(user_id)
+    attention_by_conversation = await chat_message_repository.get_attention_counts(
+        [str(item.get("id") or "") for item in convs],
+        user_id,
+    )
     prefs = await chat_user_preferences_repository.get_for_user(user_id)
     pinned_ids = set(prefs["pinned_conversations"])
     priority_ids = set(prefs["priority_conversations"])
@@ -1131,6 +1147,10 @@ async def get_conversations(
         c["is_priority"] = conversation_id in priority_ids
         c["is_archived_by_me"] = conversation_id in archived_ids
         c["is_archived"] = c.get("status") == "archived" or conversation_id in archived_ids
+        attention = attention_by_conversation.get(conversation_id, {})
+        c["action_required_count"] = int(attention.get("action_required_count") or 0)
+        c["urgent_count"] = int(attention.get("urgent_count") or 0)
+        c["needs_attention"] = bool(c["action_required_count"] or c["urgent_count"] or c["unread_count"])
         # Never show a self-only/stale conversation as a direct chat.
         if not participant.get("id") or str(participant.get("id")) == str(user_id):
             continue
@@ -1185,6 +1205,15 @@ class ConversationPreferencesRequest(BaseModel):
 
 class MessagePinRequest(BaseModel):
     pinned: bool = True
+
+
+class MessagePriorityRequest(BaseModel):
+    priority: Literal["normal", "high"] = "high"
+
+
+class MessageActionResponseRequest(BaseModel):
+    response: Literal["accepted", "rejected", "confirmed", "problem_reported"]
+    note: Optional[str] = Field(default=None, max_length=1000)
 
 
 async def _write_chat_audit_event(
@@ -1285,6 +1314,121 @@ async def pin_message(
         message_id=message_id,
     )
     return {"status": "success", "data": {"message_id": message_id, "pinned": body.pinned}}
+
+
+@router.post("/messages/{message_id}/priority")
+async def set_message_priority(
+    message_id: str,
+    body: MessagePriorityRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    message = await chat_message_repository.find_one({"id": message_id})
+    if not message and len(message_id) == 24:
+        try:
+            from bson import ObjectId
+            message = await chat_message_repository.find_one({"_id": ObjectId(message_id)})
+        except Exception:
+            message = None
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found")
+    conversation_id = str(message.get("conversation_id") or "")
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this message")
+
+    priority = body.priority
+    await chat_message_repository.collection.update_one(
+        {"_id": message.get("_id")},
+        {"$set": {
+            "priority": priority,
+            "priority_set_by": user_id,
+            "priority_set_at": datetime.utcnow(),
+        }},
+    )
+    await _write_chat_audit_event(
+        "message_priority_updated", conversation_id, user_id,
+        message_id=message_id, priority=priority,
+    )
+    updated = await chat_message_repository.find_one({"_id": message.get("_id")})
+    if updated:
+        updated["id"] = str(updated.get("id") or updated.get("_id"))
+        updated["is_pinned_by_me"] = user_id in (updated.get("pinned_by") or [])
+        await _broadcast(conversation_id, {
+            "type": "message_updated", "data": updated, "conversation_id": conversation_id,
+        })
+    return {"status": "success", "data": {"message_id": message_id, "priority": priority}}
+
+
+@router.post("/messages/{message_id}/action-response")
+async def respond_to_quick_action(
+    message_id: str,
+    body: MessageActionResponseRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record one participant's response to a structured chat action."""
+    user_id = str(current_user["_id"])
+    message = await chat_message_repository.find_one({"id": message_id})
+    if not message and len(message_id) == 24:
+        try:
+            from bson import ObjectId
+            message = await chat_message_repository.find_one({"_id": ObjectId(message_id)})
+        except Exception:
+            message = None
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    conversation_id = str(message.get("conversation_id") or "")
+    if not await _can_access_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=403, detail="You don't have access to this action")
+    if message.get("message_type") != "quick_action" or message.get("action") not in ACTION_RESPONSE_REQUIRED_KEYS:
+        raise HTTPException(status_code=400, detail="This message does not require an interactive response")
+    if str(message.get("sender_id")) == user_id:
+        raise HTTPException(status_code=403, detail="The action sender cannot respond to their own request")
+    if message.get("action_status") != "pending":
+        raise HTTPException(status_code=409, detail="This action has already been answered")
+
+    response_labels = {
+        "accepted": "Accepted", "rejected": "Rejected",
+        "confirmed": "Confirmed", "problem_reported": "Problem reported",
+    }
+    response_at = datetime.utcnow()
+    result = await chat_message_repository.collection.update_one(
+        {
+            "_id": message.get("_id"),
+            "sender_id": {"$ne": user_id},
+            "action_status": "pending",
+        },
+        {"$set": {
+            "action_status": body.response,
+            "action_response_by": user_id,
+            "action_response_name": _display_name(current_user),
+            "action_response_at": response_at,
+            "action_response_note": (body.note or "").strip() or None,
+        }},
+    )
+    if not getattr(result, "modified_count", 0):
+        raise HTTPException(status_code=409, detail="This action has already been answered")
+
+    updated = await chat_message_repository.find_one({"_id": message.get("_id")})
+    if not updated:
+        raise HTTPException(status_code=500, detail="Could not reload the action response")
+    updated["id"] = str(updated.get("id") or updated.get("_id"))
+    updated["is_pinned_by_me"] = user_id in (updated.get("pinned_by") or [])
+    await _write_chat_audit_event(
+        "quick_action_responded", conversation_id, user_id,
+        message_id=message_id, action=message.get("action"), response=body.response,
+    )
+    response_message = f'{response_labels[body.response]} {str(message.get("action") or "request").replace("_", " ")}'
+    if body.note and body.note.strip():
+        response_message += f": {body.note.strip()[:1000]}"
+    await _notify_recipients(
+        conversation_id, user_id, _display_name(current_user),
+        response_message, "quick_action_response",
+    )
+    await _broadcast(conversation_id, {
+        "type": "message_updated", "data": updated, "conversation_id": conversation_id,
+    })
+    return {"status": "success", "data": updated}
 
 
 class BlockRequest(BaseModel):
@@ -1498,6 +1642,8 @@ async def send_quick_action(
         raise HTTPException(status_code=403, detail="Messaging access is temporarily restricted pending safety review")
     moderation = await _assert_chat_safety(conv_id, sender_id, action_def["message"])
 
+    requires_response = action_def["key"] in ACTION_RESPONSE_REQUIRED_KEYS
+    action_priority = "high" if action_def["key"] in URGENT_ACTION_KEYS else "normal"
     saved = await chat_message_repository.add_message({
         "conversation_id": conv_id,
         "sender_id": sender_id,
@@ -1506,6 +1652,8 @@ async def send_quick_action(
         "content": action_def["message"],
         "message_type": "quick_action",
         "action": action_def["key"],
+        "action_status": "pending" if requires_response else None,
+        "priority": action_priority,
         "attachments": [],
         "location": None,
         "created_at": now,
