@@ -855,15 +855,23 @@ async def publish_notification_event(
     try:
         # The platform/admin team handles every payment, refund and settlement conversation.
         event_kind = str(data.get("type") or data.get("kind") or "").lower()
+        payment_terms = (
+            "payment", "payout", "settlement", "withdrawal", "refund",
+            "remittance", "cash handover", "cash collection", "farmer withdrawal",
+        )
         payment_event = (
             kind == "payment"
-            or any(data.get(key) for key in (
-                "paymentId", "settlementId", "withdrawalId", "payoutId",
-                "cashSettlementId", "refundId", "tripSettlementId",
+            or any(data.get(key) is not None for key in (
+                "paymentId", "payment_id", "paymentStatus", "payment_status",
+                "paymentMethod", "payment_method", "paymentIntentId", "transactionId",
+                "settlementId", "settlement_id", "settlementStatus", "withdrawalId",
+                "withdrawal_id", "withdrawalStatus", "payoutId", "payout_id",
+                "cashSettlementId", "refundId", "refund_id", "refundStatus",
+                "tripSettlementId", "trip_settlement_id", "amountPaid",
+                "amountRequested", "requestedAmount", "approvedAmount", "refundAmount",
             ))
-            or any(token in event_kind for token in (
-                "payment", "payout", "settlement", "withdrawal", "refund", "remittance",
-            ))
+            or any(token in event_kind for token in payment_terms)
+            or any(token in f"{title} {message}".lower() for token in payment_terms)
         )
         if payment_event:
             conversation_id = await ensure_official_conversation(user_id)
@@ -967,6 +975,40 @@ async def publish_notification_event(
             "message_type": "notification_event",
             "created_at": now,
         })
+
+        # Alert the authorized officials when a user-facing payment event arrives.
+        # The alert points to that user's private Official conversation so staff
+        # can respond in the same audited thread; it never exposes the account
+        # to other customers or farmers.
+        if payment_event:
+            try:
+                from app.schemas.notification import NotificationType, NotificationPriority
+                from app.services.notification_service import NotificationService
+                for staff_role in OFFICIAL_STAFF_ROLES:
+                    staff_users = await user_repository.get_users_by_role(
+                        staff_role, limit=500, is_active=True
+                    )
+                    for staff in staff_users or []:
+                        staff_id = _id(staff.get("_id"))
+                        if not staff_id or staff_id == str(user_id):
+                            continue
+                        await NotificationService.create_in_app_notification(
+                            user_id=staff_id,
+                            type=NotificationType.CHAT,
+                            title=f"Official payment conversation: {title or 'Payment update'}",
+                            message=message or title,
+                            data={
+                                "conversationId": conversation_id,
+                                "senderId": str(user_id),
+                                "messageType": "notification_event",
+                                "targetType": "conversation",
+                                "targetId": conversation_id,
+                                "actionUrl": f"/messages?conversationId={conversation_id}",
+                            },
+                            priority=NotificationPriority.MEDIUM,
+                        )
+            except Exception:
+                logger.exception("Could not alert official staff about payment event for %s", conversation_id)
         return True
     except Exception:
         logger.exception("Could not mirror notification into AgriConnect Messages for %s", user_id)
