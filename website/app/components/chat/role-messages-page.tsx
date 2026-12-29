@@ -1603,8 +1603,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
 
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl bg-emerald-900 px-4 py-3 text-white">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 bg-emerald-900 px-4 py-3 text-white">
         <div className="flex items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15"><ShieldCheck className="h-6 w-6" /></span>
           <div><h1 className="text-lg font-bold">AgriConnect Official</h1><p className="text-xs text-emerald-100">Private order and support messaging</p></div>
@@ -1612,8 +1612,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         <div className="rounded-full bg-white/10 px-3 py-1 text-xs text-emerald-50">{roleName} conversations</div>
       </div>
 
-      <Card className="overflow-hidden rounded-b-2xl rounded-t-none border-0 shadow-sm">
-        <CardContent className="flex h-[calc(100dvh-390px)] min-h-[320px] max-h-[720px] w-full p-0">
+      <Card className="flex min-h-0 flex-1 overflow-hidden rounded-none border-0 shadow-none">
+        <CardContent className="flex min-h-0 flex-1 w-full p-0">
           {/* Conversation list */}
           <div
             className={cn(
