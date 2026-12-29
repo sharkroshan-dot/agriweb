@@ -213,6 +213,7 @@ const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   delivery: ["official", "support", "facility", "farm_collection", "delivery", "orders"],
   business: ["official", "support", "requests", "orders"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
+  finance: ["official"],
   support: ["support", "issues"],
 };
 
@@ -221,7 +222,8 @@ function normalizeRole(role?: string): string {
   if (["delivery_partner", "delivery_agent", "partner", "driver"].includes(value)) return "delivery";
   if (["hub", "hub_manager", "localhub", "local_hub_manager"].includes(value)) return "local_hub";
   if (["warehouse_manager", "main_warehouse", "warehouse_admin"].includes(value)) return "warehouse";
-  if (["super_admin", "operations", "agent", "finance", "finance_admin"].includes(value)) return "admin";
+  if (["finance", "finance_admin"].includes(value)) return "finance";
+  if (["super_admin", "operations", "agent"].includes(value)) return "admin";
   if (["buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
   return value;
 }
@@ -235,7 +237,8 @@ const ROLE_COUNTERPARTS: Record<string, string[]> = {
   delivery: ["official", "support", "admin", "warehouse", "local_hub", "customer", "farmer"],
   business: ["official", "support", "admin", "farmer"],
   admin: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business", "operations", "finance"],
-  support: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
+  finance: ["official"],
+  support: ["support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
 };
 
 function isConversationForRole(conv: Conversation, role: string, userId: string): boolean {
@@ -858,9 +861,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       farm_collection: "Farm Collection Trips", delivery: "Delivery Partner Issues",
       issues: "All Authorized Issues",
     } : {}),
+    ...(currentRole === "finance" ? {
+      all: "Payment Conversations", official: "AgriConnect Official · Payments & Settlements",
+    } : {}),
     ...(currentRole === "support" ? {
-      all: "Assigned Chats", official: "Official Coordination", support: "Support Cases",
-      issues: "Open Issues & Escalations",
+      all: "Assigned Chats", support: "Support Cases", issues: "Open Issues & Escalations",
     } : {}),
   };
   const visibleCategories = CONVERSATION_CATEGORIES
