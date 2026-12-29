@@ -2082,6 +2082,48 @@ async def mark_conversation_read(
             "$set": {"read_at": read_at},
         },
     )
+
+    # Keep the legacy notification record's read state aligned with Messages.
+    # Only private notification IDs stored on this user's mirrored chat events
+    # are updated; shared workflow events intentionally have no recipient ID.
+    try:
+        from bson import ObjectId
+        from app.repositories.notification_repository import notification_repository
+        from app.schemas.notification import NotificationStatus
+
+        source_ids = await chat_message_repository.collection.distinct(
+            "notification.sourceNotificationId",
+            {"conversation_id": conversation_id},
+        )
+        notification_ids = [
+            ObjectId(str(value))
+            for value in source_ids
+            if value and ObjectId.is_valid(str(value))
+        ]
+        if notification_ids:
+            await notification_repository.collection.update_many(
+                {
+                    "_id": {"$in": notification_ids},
+                    "userId": ObjectId(user_id),
+                    "deletedAt": None,
+                },
+                {
+                    "$set": {
+                        "isRead": True,
+                        "readAt": read_at,
+                        "status": NotificationStatus.READ.value,
+                        "updatedAt": read_at,
+                    }
+                },
+            )
+    except Exception:
+        # Chat reading must still succeed if a legacy notification cannot be
+        # reconciled. The next inbox sync can retry without losing the event.
+        logger.exception(
+            "Could not synchronize notification read state for conversation %s",
+            conversation_id,
+        )
+
     return {"status": "success", "data": {"conversation_id": conversation_id, "unread_count": 0}}
 
 
