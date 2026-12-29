@@ -1400,54 +1400,57 @@ async def get_conversations(
     archived_ids = set(prefs["archived_conversations"])
     deleted_ids = set(prefs["deleted_conversations"])
     muted_ids = set(prefs["muted_conversations"])
-    visible = []
-    for c in convs:
-        # Only business-context conversations are valid in AgriConnect Messages.
-        # Old generic direct-message/demo threads are intentionally excluded.
+    # Validate and enrich independent conversations concurrently. The previous
+    # serial loop performed several MongoDB round-trips per thread; users with
+    # many order and operations chats could exceed the 30-second browser timeout.
+    inbox_semaphore = asyncio.Semaphore(12)
+
+    async def prepare_visible_conversation(c: dict) -> Optional[dict]:
         conversation_id = str(c.get("id") or "")
         if c.get("merged_into") or conversation_id.startswith("delivery-chat-"):
-            # Legacy delivery rows remain as migration tombstones; their
-            # messages now live in order-chat-{orderId}.
-            continue
-        # A user deletion hides only this inbox entry. The shared conversation,
-        # messages, notification mirrors and business records remain untouched.
+            return None
         if conversation_id in deleted_ids:
-            continue
+            return None
         if not conversation_id.startswith((
             "official-", "support-", "order-chat-",
             "product-chat-", "cooperative-chat-", "rfq-chat-",
             "pickup-route-chat-", "transfer-chat-", "facility-chat-", "incoming-stock-chat-",
         )):
-            continue
-        # Repository list membership alone is not authorization: re-check the
-        # live order/RFQ/cooperative/official/support ACL before exposing metadata.
-        if not await _can_access_conversation(conversation_id, user_id):
-            continue
-        c = await _sync_completed_conversation_archive(conversation_id, c) or c
-        participant = await _derive_participant(c, user_id)
-        # Unread state and pinned/priority indicators belong to the current
-        # authenticated account, not the conversation as a whole.
-        last_read_at = (c.get("last_read_by") or {}).get(user_id)
-        c["unread_count"] = await chat_message_repository.count_unread_for_user(
-            conversation_id, user_id, last_read_at
-        )
-        c["is_pinned"] = conversation_id in pinned_ids
-        c["is_priority"] = conversation_id in priority_ids
-        c["is_archived_by_me"] = conversation_id in archived_ids
-        c["is_archived"] = c.get("status") == "archived" or conversation_id in archived_ids
-        c["is_muted_by_me"] = conversation_id in muted_ids
-        attention = attention_by_conversation.get(conversation_id, {})
-        c["action_required_count"] = int(attention.get("action_required_count") or 0)
-        c["urgent_count"] = int(attention.get("urgent_count") or 0)
-        c["needs_attention"] = bool(c["action_required_count"] or c["urgent_count"] or c["unread_count"])
-        # Never show a self-only/stale conversation as a direct chat.
-        if not participant.get("id") or str(participant.get("id")) == str(user_id):
-            continue
-        if participant.get("id") not in {"agriconnect-official", "support"} and await is_blocked(user_id, str(participant["id"])):
-            continue
-        c["participant"] = participant
-        c.setdefault("conversation_type", _conv_type(c.get("id", "")))
-        visible.append(c)
+            return None
+
+        async with inbox_semaphore:
+            if not await _can_access_conversation(conversation_id, user_id):
+                return None
+            current = await _sync_completed_conversation_archive(conversation_id, c) or c
+            participant = await _derive_participant(current, user_id)
+            if not participant.get("id") or str(participant.get("id")) == str(user_id):
+                return None
+            if participant.get("id") not in {"agriconnect-official", "support"}:
+                if await is_blocked(user_id, str(participant["id"])):
+                    return None
+
+            last_read_at = (current.get("last_read_by") or {}).get(user_id)
+            current["unread_count"] = await chat_message_repository.count_unread_for_user(
+                conversation_id, user_id, last_read_at
+            )
+            current["is_pinned"] = conversation_id in pinned_ids
+            current["is_priority"] = conversation_id in priority_ids
+            current["is_archived_by_me"] = conversation_id in archived_ids
+            current["is_archived"] = current.get("status") == "archived" or conversation_id in archived_ids
+            current["is_muted_by_me"] = conversation_id in muted_ids
+            attention = attention_by_conversation.get(conversation_id, {})
+            current["action_required_count"] = int(attention.get("action_required_count") or 0)
+            current["urgent_count"] = int(attention.get("urgent_count") or 0)
+            current["needs_attention"] = bool(
+                current["action_required_count"] or current["urgent_count"] or current["unread_count"]
+            )
+            current["participant"] = participant
+            current.setdefault("conversation_type", _conv_type(conversation_id))
+            return current
+
+    prepared = await asyncio.gather(*(prepare_visible_conversation(item) for item in convs))
+    visible = [item for item in prepared if item is not None]
+    visible.sort(key=lambda item: item.get("updated_at") or datetime.min, reverse=True)
     return {"status": "success", "data": visible}
 
 
