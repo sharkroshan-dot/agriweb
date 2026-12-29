@@ -291,18 +291,12 @@ def _quick_actions_for_role(conversation_type: str, role: Any) -> list:
     normalized_type = str(conversation_type or "").strip().lower()
     normalized_role = _normalize_chat_role(role)
     if normalized_type in {"delivery", "trip", "order", "customer"}:
-        # An order has one conversation for its complete lifecycle. Combine
-        # order-level responses with role-appropriate delivery updates instead
-        # of splitting those actions across a second delivery conversation.
-        delivery_actions = DELIVERY_QUICK_ACTIONS_BY_ROLE.get(normalized_role, [])
-        order_actions = QUICK_ACTIONS.get("order", [])
-        merged = []
-        seen = set()
-        for action in [*delivery_actions, *order_actions]:
-            if action["key"] not in seen:
-                merged.append(action)
-                seen.add(action["key"])
-        return merged
+        # One order thread still exposes only the actions appropriate to the
+        # signed-in role. Customers do not receive farmer/delivery controls;
+        # delivery partners do not receive customer accept/reject controls.
+        if normalized_role in DELIVERY_QUICK_ACTIONS_BY_ROLE:
+            return DELIVERY_QUICK_ACTIONS_BY_ROLE[normalized_role]
+        return QUICK_ACTIONS.get("order", [])
     return QUICK_ACTIONS.get(normalized_type, [])
 
 
@@ -874,20 +868,34 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
 
 
 async def _canonicalize_conversation_id(conversation_id: str) -> str:
-    """Map a legacy delivery-chat alias to the one order conversation."""
+    """Resolve old delivery aliases and ensure all order activity uses one thread."""
     conversation_id = str(conversation_id or "")
-    if not conversation_id.startswith("delivery-chat-"):
+    is_legacy_delivery = conversation_id.startswith("delivery-chat-")
+    if not is_legacy_delivery and not conversation_id.startswith("order-chat-"):
         return conversation_id
-    order_ref = conversation_id[len("delivery-chat-"):]
+
+    prefix = "delivery-chat-" if is_legacy_delivery else "order-chat-"
+    order_ref = conversation_id[len(prefix):]
+    canonical_id = f"order-chat-{order_ref}"
     try:
-        from app.services.chat_event_service import _ensure_order_conversation
-        canonical_id = await _ensure_order_conversation(order_ref, delivery=True)
+        canonical = await chat_repository.get_conversation(canonical_id)
+        legacy = await chat_repository.get_conversation(f"delivery-chat-{order_ref}")
+        # A legacy delivery row is retained as a migration tombstone. Re-run
+        # migration only if it has not yet been merged into this order thread.
+        needs_migration = not canonical or (
+            legacy and legacy.get("merged_into") != canonical_id
+        )
+        if needs_migration:
+            from app.services.chat_event_service import _ensure_order_conversation
+            resolved = await _ensure_order_conversation(order_ref, delivery=True)
+            if not resolved:
+                raise HTTPException(status_code=404, detail="The linked order could not be found")
+        return canonical_id
+    except HTTPException:
+        raise
     except Exception:
-        logger.exception("Could not resolve legacy delivery conversation %s", conversation_id)
+        logger.exception("Could not resolve order conversation %s", conversation_id)
         raise HTTPException(status_code=503, detail="The order conversation is temporarily unavailable")
-    if not canonical_id:
-        raise HTTPException(status_code=404, detail="The linked order could not be found")
-    return canonical_id
 
 
 async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str]:
