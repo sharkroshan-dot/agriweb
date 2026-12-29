@@ -10,6 +10,8 @@ import pytest
 
 from app.api.v1 import chat as chat_mod
 from app.repositories.chat_repository import chat_repository, chat_message_repository
+from fastapi import WebSocketDisconnect
+
 from app.services.chat_event_service import _event_key, _notification_details
 
 OID = "507f1f77bcf86cd799439011"  # farmer
@@ -424,3 +426,33 @@ def test_notification_details_excludes_private_wallet_balance():
     assert "Commission" not in details
     assert "Platform Fee" not in details
     assert "Balance Due" not in details
+
+
+
+# ============ WebSocket disconnect lifecycle ============
+
+def test_websocket_disconnect_is_treated_as_normal_cleanup():
+    assert chat_mod._is_websocket_closed_error(WebSocketDisconnect())
+
+
+@pytest.mark.asyncio
+async def test_websocket_send_returns_false_when_peer_has_disconnected():
+    class DisconnectedSocket:
+        async def send_text(self, message):
+            raise WebSocketDisconnect()
+
+    assert await chat_mod._safe_websocket_send_text(
+        DisconnectedSocket(), '{"type":"connected"}'
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_websocket_send_does_not_hide_unexpected_server_errors():
+    class BrokenSocket:
+        async def send_text(self, message):
+            raise RuntimeError("unexpected internal failure")
+
+    with pytest.raises(RuntimeError, match="unexpected internal failure"):
+        await chat_mod._safe_websocket_send_text(
+            BrokenSocket(), '{"type":"connected"}'
+        )
