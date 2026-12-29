@@ -168,7 +168,7 @@ function conversationTitle(conv: Conversation, userId: string): string {
 }
 
 type RoleFilter = "all" | "customer" | "farmers" | "warehouse" | "hubs" | "partners" | "business" | "support" | "cooperative";
-type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "operations" | "issues" | "archived";
+type ConversationCategory = "all" | "official" | "support" | "orders" | "products" | "cooperative" | "requests" | "incoming_stock" | "transfers" | "facility" | "farm_collection" | "delivery" | "operations" | "issues" | "archived";
 const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = [
   { key: "all", label: "All Chats" },
   { key: "official", label: "Official" },
@@ -177,6 +177,11 @@ const CONVERSATION_CATEGORIES: { key: ConversationCategory; label: string }[] = 
   { key: "products", label: "Products" },
   { key: "cooperative", label: "Cooperative" },
   { key: "requests", label: "Business Requests" },
+  { key: "incoming_stock", label: "Incoming Stock" },
+  { key: "transfers", label: "Transfers" },
+  { key: "facility", label: "Facility Coordination" },
+  { key: "farm_collection", label: "Farm Collection" },
+  { key: "delivery", label: "Delivery" },
   { key: "operations", label: "Operations" },
   { key: "issues", label: "Issues" },
   { key: "archived", label: "Archived" },
@@ -191,27 +196,25 @@ function conversationCategory(conv: Conversation): ConversationCategory {
   if (type === "cooperative" || id.startsWith("cooperative-chat-")) return "cooperative";
   if (type === "b2b" || type === "rfq" || id.startsWith("rfq-chat-")) return "requests";
   if (type === "issue" || id.startsWith("issue-chat-")) return "issues";
-  if (
-    type === "delivery" || type === "trip" || type === "pickup_route"
-    || type === "transfer" || type === "facility" || type === "incoming_stock"
-    || id.startsWith("delivery-chat-") || id.startsWith("pickup-route-chat-")
-    || id.startsWith("transfer-chat-") || id.startsWith("facility-chat-")
-    || id.startsWith("incoming-stock-chat-")
-  ) return "operations";
+  if (type === "incoming_stock" || id.startsWith("incoming-stock-chat-")) return "incoming_stock";
+  if (type === "transfer" || id.startsWith("transfer-chat-")) return "transfers";
+  if (type === "facility" || id.startsWith("facility-chat-")) return "facility";
+  if (type === "pickup_route" || id.startsWith("pickup-route-chat-")) return "farm_collection";
+  if (type === "delivery" || type === "trip" || id.startsWith("delivery-chat-")) return "delivery";
   if (type === "customer" || type === "order" || id.startsWith("order-chat-") || conv.order_id) return "orders";
   return "all";
 }
 
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
-  customer: ["official", "support", "orders", "operations"],
-  farmer: ["official", "support", "cooperative", "products", "orders", "operations"],
-  cooperative: ["official", "support", "cooperative", "products", "operations"],
-  warehouse: ["official", "support", "orders", "operations", "issues"],
-  local_hub: ["official", "support", "orders", "operations", "issues"],
-  delivery: ["official", "support", "orders", "operations"],
+  customer: ["official", "support", "orders", "delivery"],
+  farmer: ["cooperative", "official", "support", "products", "orders", "farm_collection", "delivery"],
+  cooperative: ["official", "support", "cooperative", "products", "farm_collection"],
+  warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection"],
+  local_hub: ["official", "support", "facility", "incoming_stock", "transfers", "delivery", "orders"],
+  delivery: ["official", "support", "facility", "farm_collection", "delivery", "orders"],
   business: ["official", "support", "requests", "orders"],
-  admin: ["official", "support", "orders", "products", "cooperative", "requests", "operations", "issues"],
-  support: ["official", "support", "issues"],
+  admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
+  support: ["support", "issues", "official"],
 };
 
 function normalizeRole(role?: string): string {
