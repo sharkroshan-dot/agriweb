@@ -2,7 +2,6 @@
 
 import { useEffect } from "react";
 import { useSession } from "next-auth/react";
-import { ShieldCheck } from "lucide-react";
 import RoleMessagesPage from "../components/chat/role-messages-page";
 
 const roleMap: Record<string, string> = {
@@ -43,6 +42,9 @@ const roleMap: Record<string, string> = {
 export default function MessagesPage() {
   const { data: session, status } = useSession();
   const role = String((session?.user as any)?.role || "customer").toLowerCase();
+  const normalizedRole = roleMap[role] || "customer";
+  // The fixed site header is 68px for customer accounts and 64px for other roles.
+  const headerHeight = normalizedRole === "customer" ? 68 : 64;
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -57,20 +59,11 @@ export default function MessagesPage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-[1800px] space-y-3 px-2 pb-3 pt-[84px] sm:px-4 lg:px-5 max-md:pt-[78px]">
-      <header className="flex items-center gap-3 rounded-2xl border bg-white p-3 shadow-sm">
-        <span className="rounded-xl bg-emerald-100 p-2.5 text-emerald-700">
-          <ShieldCheck className="h-6 w-6" />
-        </span>
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">AgriConnect Official</h1>
-          <p className="text-sm text-slate-500">
-            Order, delivery, support and official updates in their relevant conversations.
-          </p>
-        </div>
-      </header>
-
-      <RoleMessagesPage role={roleMap[role] || "customer"} />
+    <main
+      className="fixed inset-x-0 bottom-0 z-0 flex w-full min-w-0 flex-col overflow-hidden bg-slate-50"
+      style={{ top: headerHeight, height: `calc(100dvh - ${headerHeight}px)` }}
+    >
+      <RoleMessagesPage role={normalizedRole} />
     </main>
   );
 }
