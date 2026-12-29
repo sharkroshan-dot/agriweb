@@ -1304,20 +1304,25 @@ async def get_conversations(
             )
 
             # Conversation preferences belong to the account, not the shared
-            # thread. Move legacy pin/priority/archive flags to the canonical ID.
+            # thread. Move legacy delivery flags whether or not the old row
+            # still exists in the repository result.
             if canonical_id:
+                legacy_alias_id = f"delivery-chat-{order_ref}"
                 for flag in (
                     "pinned_conversations",
                     "priority_conversations",
                     "archived_conversations",
                 ):
-                    if item_id in prefs_before_migration.get(flag, set()):
+                    source_ids = {item_id, legacy_alias_id}
+                    if source_ids.intersection(prefs_before_migration.get(flag, set())):
                         await chat_user_preferences_repository.set_flag(
                             user_id, canonical_id, flag, True
                         )
-                        await chat_user_preferences_repository.set_flag(
-                            user_id, item_id, flag, False
-                        )
+                        for source_id in source_ids:
+                            if source_id != canonical_id:
+                                await chat_user_preferences_repository.set_flag(
+                                    user_id, source_id, flag, False
+                                )
         convs = await chat_repository.get_conversations(user_id)
     except Exception:
         logger.exception("Could not reconcile order conversations for %s", user_id)
