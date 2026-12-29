@@ -219,7 +219,7 @@ async def test_quick_action_validates_key(monkeypatch):
     with pytest.raises(Exception) as excinfo:
         await chat_mod.send_quick_action(
             chat_mod.QuickActionSend(
-                conversation_id=f"delivery-chat-{ORDER_OID}",
+                conversation_id=f"order-chat-{ORDER_OID}",
                 action="bogus_action",
                 sender_id=OID,
                 sender_name="Kumar Rao",
@@ -240,12 +240,12 @@ async def test_quick_actions_include_location(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_customer_delivery_quick_actions_are_not_delivery_partner_controls(monkeypatch):
-    conversation_id = f"delivery-chat-{ORDER_OID}"
+    conversation_id = f"order-chat-{ORDER_OID}"
 
     async def fake_get_conversation(cid):
         return {
             "id": conversation_id,
-            "conversation_type": "delivery",
+            "conversation_type": "order",
             "participants": [
                 {"id": OID2, "name": "Asha Devi", "role": "customer"},
                 {"id": OID, "name": "Kumar Rao", "role": "farmer"},
@@ -265,10 +265,10 @@ async def test_customer_delivery_quick_actions_are_not_delivery_partner_controls
 
 @pytest.mark.asyncio
 async def test_delivery_partner_keeps_delivery_status_quick_actions(monkeypatch):
-    conversation_id = f"delivery-chat-{ORDER_OID}"
+    conversation_id = f"order-chat-{ORDER_OID}"
 
     async def fake_get_conversation(cid):
-        return {"id": conversation_id, "conversation_type": "delivery"}
+        return {"id": conversation_id, "conversation_type": "order"}
 
     monkeypatch.setattr(chat_mod, "_can_access_conversation", AsyncMock(return_value=True))
     monkeypatch.setattr(chat_repository, "get_conversation", fake_get_conversation)
@@ -282,12 +282,12 @@ async def test_delivery_partner_keeps_delivery_status_quick_actions(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_customer_cannot_send_delivery_partner_only_quick_action(monkeypatch):
-    conversation_id = f"delivery-chat-{ORDER_OID}"
+    conversation_id = f"order-chat-{ORDER_OID}"
 
     async def fake_get_conversation(cid):
         return {
             "id": conversation_id,
-            "conversation_type": "delivery",
+            "conversation_type": "order",
             "participants": [
                 {"id": OID2, "name": "Asha Devi", "role": "customer"},
                 {"id": OID, "name": "Kumar Rao", "role": "farmer"},
@@ -312,6 +312,52 @@ async def test_customer_cannot_send_delivery_partner_only_quick_action(monkeypat
             _customer_user(),
         )
     assert excinfo.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_legacy_delivery_chat_id_resolves_to_single_order_thread(monkeypatch):
+    from app.services import chat_event_service
+
+    canonical_id = f"order-chat-{ORDER_OID}"
+    ensure = AsyncMock(return_value=canonical_id)
+    monkeypatch.setattr(chat_mod, "_can_access_conversation", AsyncMock(return_value=True))
+    monkeypatch.setattr(chat_event_service, "_ensure_order_conversation", ensure)
+
+    resolved = await chat_mod._canonicalize_conversation_id(
+        f"delivery-chat-{ORDER_OID}", OID2
+    )
+
+    assert resolved == canonical_id
+    ensure.assert_awaited_once_with(ORDER_OID, delivery=True)
+
+
+@pytest.mark.asyncio
+async def test_legacy_delivery_chat_cannot_trigger_migration_without_order_access(monkeypatch):
+    from app.services import chat_event_service
+
+    ensure = AsyncMock(return_value=f"order-chat-{ORDER_OID}")
+    monkeypatch.setattr(chat_mod, "_can_access_conversation", AsyncMock(return_value=False))
+    monkeypatch.setattr(chat_event_service, "_ensure_order_conversation", ensure)
+
+    with pytest.raises(Exception) as excinfo:
+        await chat_mod._canonicalize_conversation_id(
+            f"delivery-chat-{ORDER_OID}", "507f1f77bcf86cd799439099"
+        )
+
+    assert excinfo.value.status_code == 403
+    ensure.assert_not_awaited()
+
+
+def test_order_conversation_quick_actions_are_role_specific():
+    customer_keys = {item["key"] for item in chat_mod._quick_actions_for_role("order", "customer")}
+    delivery_keys = {item["key"] for item in chat_mod._quick_actions_for_role("order", "delivery")}
+    farmer_keys = {item["key"] for item in chat_mod._quick_actions_for_role("order", "farmer")}
+
+    assert {"request_eta", "available_to_receive", "request_delivery_time"} <= customer_keys
+    assert not {"arriving", "running_late", "cant_deliver", "ready_for_dispatch"} & customer_keys
+    assert {"arriving", "running_late", "cant_deliver", "on_the_way"} <= delivery_keys
+    assert not {"request_eta", "available_to_receive"} & delivery_keys
+    assert {"ready_for_dispatch", "confirm_handover_details"} <= farmer_keys
 
 
 # ============ Location sharing ============
