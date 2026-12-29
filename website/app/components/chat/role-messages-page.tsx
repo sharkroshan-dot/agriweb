@@ -578,6 +578,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const userRole = (session?.user as any)?.role || role;
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [inboxRefreshNotice, setInboxRefreshNotice] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [messageLoadError, setMessageLoadError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -617,39 +618,103 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   useEffect(() => {
     if (status !== "authenticated" || !userId) return;
     let cancelled = false;
+    let requestInFlight = false;
+    let hasLoadedNonEmptyInbox = false;
     let hasAppliedRequestedConversation = false;
-    const load = async () => {
-      try {
-        const res: any = await api.get("/chat/conversations");
-        if (cancelled) return;
-        const list: Conversation[] = res?.data || res?.conversations || [];
-        setConversations(list);
+    let pollTimer: number | undefined;
 
-        // Notification links may point to a specific order, delivery, payment
-        // or support conversation. Open that exact authorized thread once,
-        // rather than always selecting the first item in the inbox.
+    const scheduleNextRefresh = () => {
+      if (cancelled) return;
+      window.clearTimeout(pollTimer);
+      // The inbox endpoint revalidates every linked conversation. Use a
+      // slower, single-flight refresh so a slow API response cannot overlap
+      // the next poll and erase the already loaded inbox.
+      pollTimer = window.setTimeout(() => {
+        if (document.visibilityState === "visible") {
+          void load();
+        } else {
+          scheduleNextRefresh();
+        }
+      }, 60000);
+    };
+
+    const load = async () => {
+      if (cancelled || requestInFlight) return;
+      requestInFlight = true;
+      window.clearTimeout(pollTimer);
+
+      try {
+        const res: any = await api.get("/chat/conversations", { timeoutMs: 30000 });
+        if (cancelled) return;
+
+        const list = Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.conversations)
+            ? res.conversations
+            : Array.isArray(res?.data?.conversations)
+              ? res.data.conversations
+              : null;
+
+        if (!Array.isArray(list)) {
+          throw new Error("The inbox service returned an invalid conversation list.");
+        }
+
+        // A transient empty result from live ACL/business lookups must not
+        // remove a previously loaded inbox. The message endpoints continue
+        // to enforce authorization when a conversation is opened.
+        if (list.length === 0 && hasLoadedNonEmptyInbox) {
+          setInboxRefreshNotice(
+            "The inbox refresh returned no conversations. Your existing conversations remain visible while we retry."
+          );
+          return;
+        }
+
+        setConversations(list);
+        setInboxRefreshNotice(null);
+        if (list.length > 0) hasLoadedNonEmptyInbox = true;
+
+        // Notification links can open their exact authorized thread once.
         if (!hasAppliedRequestedConversation) {
           hasAppliedRequestedConversation = true;
           const requestedId = new URLSearchParams(window.location.search).get("conversationId");
           setActiveId((prev) => (
-            requestedId && list.some((item) => item.id === requestedId)
+            requestedId && list.some((item: Conversation) => item.id === requestedId)
               ? requestedId
               : prev ?? list[0]?.id ?? null
           ));
-        } else {
+        } else if (list.length > 0) {
           setActiveId((prev) => prev ?? list[0]?.id ?? null);
         }
-      } catch {
-        if (!cancelled) setConversations([]);
+      } catch (error: any) {
+        if (!cancelled) {
+          setInboxRefreshNotice(
+            hasLoadedNonEmptyInbox
+              ? "Could not refresh the inbox. Your existing conversations remain available; retrying automatically."
+              : error?.message || "Conversations could not be loaded. Retrying automatically."
+          );
+        }
       } finally {
-        if (!cancelled) setLoading(false);
+        requestInFlight = false;
+        if (!cancelled) {
+          setLoading(false);
+          scheduleNextRefresh();
+        }
       }
     };
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+
     void load();
-    const pollId = window.setInterval(load, 15000);
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+
     return () => {
       cancelled = true;
-      window.clearInterval(pollId);
+      window.clearTimeout(pollTimer);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [userId, status]);
 
@@ -1352,6 +1417,11 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           >
             <div className="border-b bg-white">
               {categoryFilters}
+              {inboxRefreshNotice && (
+                <div role="status" className="border-t border-amber-100 bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-800">
+                  {inboxRefreshNotice}
+                </div>
+              )}
               <div className="p-3">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
