@@ -1172,6 +1172,8 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   }, [filtered, activeId, inboxFilter, conversations]);
 
   // Open the exact contextual thread when a notification or issue action links to it.
+  // Order notifications may only carry the public order number, so resolve that
+  // against the authorized inbox metadata without weakening the chat ACL.
   useEffect(() => {
     if (typeof window === "undefined" || filtered.length === 0) return;
     const params = new URLSearchParams(window.location.search);
@@ -1179,9 +1181,33 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     const requestedId = rawRequestedId?.startsWith("delivery-chat-")
       ? rawRequestedId.replace("delivery-chat-", "order-chat-")
       : rawRequestedId;
-    if (!requestedId || !filtered.some((item) => item.id === requestedId)) return;
-    setActiveId(requestedId);
-    setMobileView("chat");
+    if (requestedId) {
+      if (!filtered.some((item) => item.id === requestedId)) return;
+      setActiveId(requestedId);
+      setMobileView("chat");
+      return;
+    }
+
+    const orderReference = String(params.get("orderReference") || "").trim().toUpperCase();
+    if (!orderReference) return;
+    const matchingConversation = filtered.find((item) => {
+      const values = [
+        item.order_number,
+        item.order_id,
+        item.subject,
+        item.id.startsWith("order-chat-") ? item.id.slice("order-chat-".length) : "",
+      ].map((value) => String(value || "").trim().toUpperCase());
+      return values.some((value) => value === orderReference || value.includes(orderReference));
+    });
+    if (matchingConversation) {
+      setActiveId(matchingConversation.id);
+      setMobileView("chat");
+      return;
+    }
+
+    // Do not silently open an unrelated first conversation when the order is
+    // not in this user's authorized inbox.
+    setInboxRefreshNotice(`No conversation for order ${orderReference} is available to this account.`);
   }, [filtered]);
 
   const active = conversations.find((c) => c.id === activeId);
