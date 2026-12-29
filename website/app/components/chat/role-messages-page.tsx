@@ -1175,7 +1175,10 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           : null
     : null;
   const actualRole = String(userRole || "").toLowerCase();
-  const canProposeSchedule = ["warehouse", "farmer", "delivery", "admin", "super_admin", "operations"].includes(actualRole);
+  const canProposeSchedule = (
+    ["warehouse", "farmer", "delivery"].includes(currentRole) ||
+    ["admin", "super_admin", "operations"].includes(actualRole)
+  ) && !["support", "finance", "finance_admin"].includes(actualRole);
   const canRequestReschedule = actualRole === "customer" || canProposeSchedule;
   const canUseOrderIssueWorkflow = Boolean(
     active &&
@@ -1800,8 +1803,46 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                       )}
                     </div>
                   </div>
-                ) : quickActions.length > 0 ? (
+                ) : (canUseOrderIssueWorkflow || quickActions.length > 0) ? (
                   <div className="border-b bg-white px-3 py-2">
+                    {canUseOrderIssueWorkflow && (
+                      <div className="mb-2 rounded-xl border border-emerald-100 bg-emerald-50/50 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-semibold text-slate-800">Order help & issue tracking</p>
+                            <p className="mt-0.5 text-[11px] text-slate-500">Keep complaints, delivery questions and schedule changes in this order conversation.</p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
+                              disabled={Boolean(blocked) || orderIssueBusy}
+                              onClick={() => { setOrderIssueDialog("report"); setOrderIssueNotice(null); }}>
+                              <AlertCircle className="mr-1.5 h-3.5 w-3.5" /> Report issue
+                            </Button>
+                            <Button type="button" size="sm" variant="outline" className="h-8 bg-white"
+                              disabled={Boolean(blocked) || orderIssueBusy || !canRequestReschedule}
+                              onClick={() => { setOrderIssueDialog("reschedule"); setOrderIssueType("delivery_delay"); setOrderIssueNotice(null); }}>
+                              <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
+                              {canProposeSchedule ? "Propose new date" : "Request reschedule"}
+                            </Button>
+                          </div>
+                        </div>
+                        {activeLinkedIssues.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {activeLinkedIssues.map((issue) => (
+                              <span key={issue.id} className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-800">
+                                <AlertCircle className="h-3 w-3 shrink-0" />
+                                {issue.number || "Issue"} · {String(issue.status || "open").replace(/_/g, " ")}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {orderIssueNotice && !orderIssueDialog && (
+                          <p className="mt-2 text-xs text-emerald-700" role="status">{orderIssueNotice}</p>
+                        )}
+                      </div>
+                    )}
+                    {quickActions.length > 0 && (
+                      <>
                     <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                       <CheckCircle2 className="h-3 w-3" /> Suggested chat responses
                     </div>
@@ -1821,8 +1862,89 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     <p className="mt-1 text-[10px] text-slate-400">
                       These buttons send a message only. Complete order, pickup, payment or transfer changes in the linked AgriConnect workflow.
                     </p>
+                      </>
+                    )}
                   </div>
                 ) : null}
+                {orderIssueDialog && canUseOrderIssueWorkflow && (
+                  <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-950/40 p-4">
+                    <div role="dialog" aria-modal="true" aria-labelledby="order-issue-title"
+                      className="w-full max-w-lg rounded-2xl border bg-white p-5 shadow-2xl">
+                      <div className="mb-4 flex items-start justify-between gap-3">
+                        <div>
+                          <h2 id="order-issue-title" className="text-base font-bold text-slate-900">
+                            {orderIssueDialog === "report" ? "Report an order issue" : canProposeSchedule ? "Propose a new delivery date" : "Request delivery rescheduling"}
+                          </h2>
+                          <p className="mt-1 text-xs text-slate-500">
+                            Order #{active?.order_number || activeOrderId}. This will be recorded against the order and communicated in this chat.
+                          </p>
+                        </div>
+                        <Button type="button" size="icon" variant="ghost" disabled={orderIssueBusy}
+                          onClick={() => setOrderIssueDialog(null)} aria-label="Close issue form">
+                          <X className="h-4 w-4" />
+                        </Button>
+                      </div>
+
+                      {orderIssueDialog === "report" && (
+                        <label className="mb-3 block text-xs font-semibold text-slate-700">
+                          Issue type
+                          <select value={orderIssueType} onChange={(event) => setOrderIssueType(event.target.value)}
+                            className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal">
+                            <option value="warehouse_delay">Warehouse delay</option>
+                            <option value="packing_delay">Packing delay</option>
+                            <option value="stock_unavailable">Stock unavailable</option>
+                            <option value="quality_issue">Product quality issue</option>
+                            <option value="route_blocked">Route blocked</option>
+                            <option value="vehicle_unavailable">Vehicle unavailable</option>
+                            <option value="delivery_delay">Delivery delay</option>
+                            <option value="customer_unavailable">Customer unavailable</option>
+                            <option value="address_issue">Address issue</option>
+                            <option value="payment_issue">Payment issue</option>
+                            <option value="other">Other</option>
+                          </select>
+                        </label>
+                      )}
+
+                      {orderIssueDialog === "reschedule" && (
+                        <div className="mb-3 grid gap-3 sm:grid-cols-2">
+                          <label className="block text-xs font-semibold text-slate-700">
+                            {canProposeSchedule ? "Proposed delivery date" : "Requested delivery date"}
+                            <input type="date" min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                              value={requestedDeliveryDate} onChange={(event) => setRequestedDeliveryDate(event.target.value)}
+                              className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal" />
+                          </label>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Preferred time slot
+                            <input value={requestedDeliverySlot} onChange={(event) => setRequestedDeliverySlot(event.target.value)}
+                              placeholder="e.g. 9 AM - 12 PM"
+                              className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal" />
+                          </label>
+                        </div>
+                      )}
+
+                      <label className="block text-xs font-semibold text-slate-700">
+                        {orderIssueDialog === "report" ? "Describe the issue" : "Reason for changing the delivery"}
+                        <textarea value={orderIssueDescription} onChange={(event) => setOrderIssueDescription(event.target.value)}
+                          rows={4} maxLength={2000}
+                          placeholder={orderIssueDialog === "report" ? "Describe what happened and what help you need..." : "Explain why the delivery date needs to change..."}
+                          className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 p-3 text-sm font-normal outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" />
+                      </label>
+
+                      {orderIssueNotice && orderIssueDialog && (
+                        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800" role="alert">{orderIssueNotice}</p>
+                      )}
+
+                      <div className="mt-4 flex justify-end gap-2">
+                        <Button type="button" variant="outline" disabled={orderIssueBusy} onClick={() => setOrderIssueDialog(null)}>Cancel</Button>
+                        <Button type="button" disabled={orderIssueBusy || orderIssueDescription.trim().length < 5 || (orderIssueDialog === "reschedule" && !requestedDeliveryDate)}
+                          onClick={() => void submitOrderIssue()}>
+                          {orderIssueBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                          {orderIssueDialog === "report" ? "Submit issue" : canProposeSchedule ? "Submit proposal" : "Request reschedule"}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-4 py-2 text-xs">
                   <span className="font-semibold text-slate-500">Messages</span>
                   <button type="button" onClick={() => setMessageFilter("all")}
@@ -2151,6 +2273,20 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     <p className="text-sm font-medium text-slate-800">{conversationTitle(active, userId)}</p>
                     <p className="mt-1 text-xs text-slate-500">{conversationContextLabel(active)}</p>
                     <p className="mt-2 text-xs text-slate-500">{messages.length} messages in this view</p>
+                    {activeLinkedIssues.length > 0 && (
+                      <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Linked issue records</p>
+                        {activeLinkedIssues.map((issue) => (
+                          <div key={issue.id} className="rounded-lg border border-amber-100 bg-amber-50/60 p-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-800">{issue.number || "Order issue"}</span>
+                              <Badge variant="outline" className="text-[10px]">{String(issue.status || "open").replace(/_/g, " ")}</Badge>
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-600">{String(issue.category || "Issue").replace(/_/g, " ")}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {active.archive_at && active.status !== "archived" && (
                       <p className="mt-2 text-xs text-amber-800">
                         Scheduled archive: {archiveDate?.toLocaleDateString()}
