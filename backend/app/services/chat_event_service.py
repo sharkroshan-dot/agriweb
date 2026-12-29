@@ -1007,9 +1007,9 @@ async def publish_notification_event(
         elif data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"):
             transfer_id = _id(data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
-        elif payment_event:
-            # Sensitive wallet, withdrawal, payout and settlement alerts stay in
-            # the recipient's private Official thread, never a shared order chat.
+        elif payment_event and not (data.get("orderId") or data.get("order_id")):
+            # Wallet, withdrawal, refund-without-order, payout and standalone
+            # settlement alerts stay in the account's private Official thread.
             conversation_id = await ensure_official_conversation(user_id)
         elif data.get("orderId") or data.get("order_id"):
             # Order-scoped events take precedence over a warehouseId in the
@@ -1165,7 +1165,15 @@ async def publish_notification_event(
                 from app.schemas.notification import NotificationType, NotificationPriority
                 from app.services.notification_service import NotificationService
                 staff_by_id: Dict[str, dict] = {}
-                for staff_role in OFFICIAL_STAFF_ROLES:
+                # Legacy Finance/Finance Admin permissions are intentionally
+                # limited to private Official threads. Only Admin can audit
+                # an order-linked conversation, so notify only Admin there.
+                staff_roles = (
+                    OFFICIAL_STAFF_ROLES
+                    if conversation_id.startswith("official-")
+                    else {"admin"}
+                )
+                for staff_role in staff_roles:
                     staff_users = await user_repository.get_users_by_role(
                         staff_role, limit=500, is_active=True
                     )
@@ -1221,10 +1229,11 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
         claim = await marker_collection.update_one(
             {
                 "_id": uid,
+                "status": {"$ne": "completed"},
                 "$or": [
-                    {"status": {"$nin": ["completed", "in_progress"]}},
-                    {"leaseUntil": {"$lt": now}},
+                    {"leaseUntil": {"$lte": now}},
                     {"leaseUntil": {"$exists": False}},
+                    {"leaseUntil": None},
                 ],
             },
             {
@@ -1244,7 +1253,7 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
         marker = await marker_collection.find_one({"_id": uid})
         if marker and marker.get("status") == "completed":
             return {"status": "completed", "synced": 0, "failed": 0}
-        if marker and marker.get("status") == "in_progress" and marker.get("leaseUntil") and marker["leaseUntil"] > now:
+        if marker and marker.get("status") != "completed" and marker.get("leaseUntil") and marker["leaseUntil"] > now:
             return {"status": "in_progress", "synced": 0, "failed": 0}
         logger.exception("Could not claim notification history sync for %s", uid)
         return {"status": "unavailable", "synced": 0, "failed": 0}
