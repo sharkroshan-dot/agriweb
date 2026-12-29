@@ -861,8 +861,8 @@ async def _ensure_issue_conversation(
         "number": issue_number,
         "category": str(issue.get("category") or issue.get("issue_type") or ""),
         "status": str(issue.get("status") or "open"),
-        "created_at": issue.get("created_at"),
-        "updated_at": issue.get("updated_at"),
+        "created_at": issue.get("createdAt") or issue.get("created_at"),
+        "updated_at": issue.get("updatedAt") or issue.get("updated_at"),
     }
     existing_summary_index = next(
         (index for index, item in enumerate(linked_issues)
@@ -1322,14 +1322,23 @@ async def publish_notification_event(
                 or data.get("settlementId") or data.get("withdrawalId")
             ),
             "details": _notification_details(data),
-            "sourceNotificationId": source_notification_id,
+            # Issue updates are shared order-chat events. Per-recipient
+            # notification IDs/read states stay in the notification centre.
+            "sourceNotificationId": None if issue_record_id else source_notification_id,
             "originalCreatedAt": event_created_at,
-            "wasReadInNotificationCentre": is_read,
+            "wasReadInNotificationCentre": None if issue_record_id else is_read,
             "sourceStatus": notification_status,
             "sourceType": kind,
         }
-        event_key = _event_key(title, message, data, conversation_id, source_notification_id)
-        legacy_event_key = _event_key(title, message, data, conversation_id) if source_notification_id else None
+        shared_issue_event_id = (
+            data.get("workflowEventId")
+            or f"issue:{_id(issue_record_id)}:{title}:{message}"
+        ) if issue_record_id else None
+        event_key = _event_key(
+            title, message, data, conversation_id,
+            shared_issue_event_id or source_notification_id,
+        )
+        legacy_event_key = _event_key(title, message, data, conversation_id) if source_notification_id and not issue_record_id else None
 
         existing = await chat_message_repository.find_one({
             "conversation_id": conversation_id,
@@ -1347,15 +1356,21 @@ async def publish_notification_event(
         if existing:
             existing_id = existing.get("_id")
             if existing_id is not None:
+                update_fields = {
+                    "content": message or title,
+                    "message_type": "notification_event",
+                    "event_key": event_key,
+                    "conversation_id": conversation_id,
+                }
+                # A single order issue transition is mirrored once for all
+                # authorized participants. Do not overwrite the shared event
+                # with another recipient's private notification metadata.
+                if not issue_record_id:
+                    update_fields["notification"] = notification_card
+                    update_fields["created_at"] = event_created_at
                 await chat_message_repository.collection.update_one(
                     {"_id": existing_id},
-                    {"$set": {
-                        "content": message or title,
-                        "message_type": "notification_event",
-                        "notification": notification_card,
-                        "created_at": event_created_at,
-                        "conversation_id": conversation_id,
-                    }},
+                    {"$set": update_fields},
                 )
             return True
 
