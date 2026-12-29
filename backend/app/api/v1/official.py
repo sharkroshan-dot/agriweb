@@ -66,15 +66,14 @@ async def _order_role_access(order: dict, user: dict) -> bool:
     if role == "delivery":
         return same(order.get("deliveryPartnerId"))
     if role == "warehouse":
-        if any(same(order.get(k)) for k in (
+        facility_fields = (
             "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
-            "destinationWarehouseId", "currentWarehouseId", "warehouseManagerId"
-        )):
+            "destinationWarehouseId", "currentWarehouseId", "localHubId",
+            "assignedHubId", "sourceHubId", "destinationHubId", "warehouseManagerId",
+        )
+        if any(same(order.get(key)) for key in facility_fields):
             return True
-        warehouse_ids = [order.get(k) for k in (
-            "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
-            "destinationWarehouseId", "currentWarehouseId"
-        ) if order.get(k)]
+        warehouse_ids = [order.get(key) for key in facility_fields if key != "warehouseManagerId" and order.get(key)]
         try:
             from app.services.warehouse_service import WarehouseService
             for warehouse_id in warehouse_ids:
@@ -142,7 +141,8 @@ async def _notify_issue_participants(issue: dict, title: str, message: str):
         from app.services.warehouse_service import WarehouseService
         warehouse_ids = [order.get(k) for k in (
             "warehouseId", "assignedWarehouseId", "sourceWarehouseId",
-            "destinationWarehouseId", "currentWarehouseId"
+            "destinationWarehouseId", "currentWarehouseId", "localHubId",
+            "assignedHubId", "sourceHubId", "destinationHubId",
         ) if order and order.get(k)]
         for warehouse_id in warehouse_ids:
             warehouse = await WarehouseService.get_warehouse(str(warehouse_id))
@@ -202,8 +202,9 @@ async def create_official_issue(body: IssueCreate, current_user: dict = Depends(
     participants = {
         str(order.get(k)) for k in (
             "customerId", "farmerId", "warehouseId", "assignedWarehouseId",
-            "sourceWarehouseId", "destinationWarehouseId", "deliveryPartnerId",
-            "businessUserId"
+            "sourceWarehouseId", "destinationWarehouseId", "currentWarehouseId",
+            "localHubId", "assignedHubId", "sourceHubId", "destinationHubId",
+            "deliveryPartnerId", "businessUserId"
         ) if order.get(k)
     }
     participants.add(uid)
