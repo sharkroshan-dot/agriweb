@@ -1299,7 +1299,7 @@ async def get_conversations(
     from app.services.chat_event_service import sync_user_notification_history
     background_tasks.add_task(sync_user_notification_history, user_id)
 
-    convs = await chat_repository.get_conversations(user_id)
+    convs = await chat_repository.get_conversations(user_id, role=str(current_user.get("role") or "customer"))
     prefs_before_migration = {
         key: set(value)
         for key, value in (await chat_user_preferences_repository.get_for_user(user_id)).items()
