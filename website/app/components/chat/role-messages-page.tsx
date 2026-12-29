@@ -128,7 +128,7 @@ function participantRole(conv: Conversation, userId: string): string {
 }
 
 function roleDisplayName(role?: string): string {
-  const value = String(role || "").toLowerCase().replace(/[\\s-]+/g, "_");
+  const value = String(role || "").toLowerCase().replace(/[\s-]+/g, "_");
   const labels: Record<string, string> = {
     customer: "Customer", buyer_customer: "Customer",
     farmer: "Farmer", producer: "Farmer", cooperative: "Farmer",
