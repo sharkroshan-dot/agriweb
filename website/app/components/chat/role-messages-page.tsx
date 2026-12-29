@@ -381,18 +381,6 @@ function timeAgo(iso: string): string {
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
-function messageAttachmentUrl(m: ChatMsg): string | null {
-  const att = m.attachments?.[0];
-  if (!att?.url) return null;
-  if (att.url.startsWith("/")) {
-    const prefix =
-      process.env.NEXT_PUBLIC_API_URL || process.env.API_URL || "";
-    const origin = prefix.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
-    return origin ? `${origin}${att.url}` : `/api/v1${att.url}`;
-  }
-  return att.url;
-}
-
 function isImageAttachment(m: ChatMsg): boolean {
   const att = m.attachments?.[0];
   if (!att) return false;
@@ -409,6 +397,73 @@ function isVideoAttachment(m: ChatMsg): boolean {
 function isDocumentAttachment(m: ChatMsg): boolean {
   const att = m.attachments?.[0];
   return Boolean(att?.url && !isImageAttachment(m) && !isVideoAttachment(m));
+}
+
+function AuthenticatedChatAttachment({ message }: { message: ChatMsg }) {
+  const attachment = message.attachments?.[0];
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const attachmentPath = attachment?.url || "";
+
+  useEffect(() => {
+    if (!attachmentPath.startsWith("/chat/messages/attachment/")) {
+      setFailed(Boolean(attachmentPath));
+      return;
+    }
+    let cancelled = false;
+    let objectUrlToRevoke: string | null = null;
+    setFailed(false);
+    setObjectUrl(null);
+    void api.blob(attachmentPath)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrlToRevoke = URL.createObjectURL(blob);
+        setObjectUrl(objectUrlToRevoke);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrlToRevoke) URL.revokeObjectURL(objectUrlToRevoke);
+    };
+  }, [attachmentPath]);
+
+  if (!attachmentPath) return null;
+  if (failed) {
+    return (
+      <p className="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+        Attachment unavailable or your account no longer has access.
+      </p>
+    );
+  }
+  if (!objectUrl) {
+    return (
+      <div className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading private attachment…
+      </div>
+    );
+  }
+
+  if (attachment?.type === "image" || isImageAttachment(message)) {
+    return (
+      <a href={objectUrl} target="_blank" rel="noopener noreferrer" className="mb-2 block overflow-hidden rounded-lg">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={objectUrl} alt={attachment?.name || message.content || "Chat attachment"} className="max-h-56 w-full object-contain" />
+      </a>
+    );
+  }
+  if (attachment?.type === "video" || isVideoAttachment(message)) {
+    return <video src={objectUrl} controls preload="metadata" className="mb-2 max-h-56 w-full rounded-lg bg-slate-950" />;
+  }
+  return (
+    <a href={objectUrl} download={attachment?.name || "AgriConnect-attachment"} target="_blank" rel="noopener noreferrer"
+      className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 hover:bg-slate-100">
+      <FileText className="h-5 w-5 shrink-0 text-emerald-700" />
+      <span className="min-w-0 flex-1 truncate">{attachment?.name || "Download attachment"}</span>
+      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+    </a>
+  );
 }
 
 function mapsLink(location: ChatLocation): string {
@@ -1478,41 +1533,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                                   )}
                                 </div>
                               )}
-                              {isImageAttachment(m) && messageAttachmentUrl(m) && (
-                                <a
-                                  href={messageAttachmentUrl(m)!}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="mb-2 block overflow-hidden rounded-lg"
-                                >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
-                                    src={messageAttachmentUrl(m)!}
-                                    alt={m.content || "Attachment"}
-                                    className="max-h-48 w-full object-cover"
-                                  />
-                                </a>
-                              )}
-                              {isVideoAttachment(m) && messageAttachmentUrl(m) && (
-                                <video
-                                  src={messageAttachmentUrl(m)!}
-                                  controls
-                                  preload="metadata"
-                                  className="mb-2 max-h-56 w-full rounded-lg bg-slate-950"
-                                />
-                              )}
-                              {isDocumentAttachment(m) && messageAttachmentUrl(m) && (
-                                <a
-                                  href={messageAttachmentUrl(m)!}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                                >
-                                  <FileText className="h-5 w-5 shrink-0 text-emerald-700" />
-                                  <span className="min-w-0 flex-1 truncate">{m.attachments?.[0]?.name || "Open attachment"}</span>
-                                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                                </a>
-                              )}
+                              {m.attachments?.length ? <AuthenticatedChatAttachment message={m} /> : null}
                               {m.location && (
                                 <a
                                   href={mapsLink(m.location)}
