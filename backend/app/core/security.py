@@ -16,15 +16,57 @@ pwd_context = CryptContext(
     deprecated="auto",
 )
 
-# Roles a user may self-assign at registration. Privileged roles (admin,
-# super_admin, finance, support, operations, security) are granted only via
-# the admin seed/management scripts - never from a client-supplied payload.
+# AgriConnect has six canonical account roles. Admin is privileged and is
+# provisioned by an authorized administrator; it can manage finance, support,
+# operations and platform security. Local Hubs are warehouse facilities, not
+# separate accounts. Legacy account values are normalized at authentication.
 SELF_REGISTRATION_ROLES = frozenset({"customer", "farmer", "delivery", "warehouse", "business"})
 
 ALL_ROLES = frozenset({
-    "customer", "farmer", "delivery", "warehouse", "business",
-    "admin", "super_admin", "finance", "support", "operations", "security",
+    "customer", "farmer", "delivery", "warehouse", "business", "admin",
 })
+
+LEGACY_ROLE_ALIASES = {
+    # Warehouse remains one account type; Local Hub is a facility subtype.
+    "local_hub": "warehouse",
+    "localhub": "warehouse",
+    "hub": "warehouse",
+    "hub_manager": "warehouse",
+    "local_hub_manager": "warehouse",
+    "main_warehouse": "warehouse",
+    "warehouse_manager": "warehouse",
+    "warehouse_admin": "warehouse",
+    "warehouse_staff": "warehouse",
+    # Delivery partner and historical delivery-team labels share one account.
+    "delivery_partner": "delivery",
+    "delivery_agent": "delivery",
+    "delivery_manager": "delivery",
+    "driver": "delivery",
+    "partner": "delivery",
+    "pickup_team": "delivery",
+    "pickup": "delivery",
+    # Buyer labels resolve to the Business account type.
+    "buyer": "business",
+    "wholesaler": "business",
+    "business_buyer": "business",
+    # Cooperative membership is a farmer-group function, not an account role.
+    "cooperative": "farmer",
+    "producer": "farmer",
+    "buyer_customer": "customer",
+    # Platform staff functions are consolidated under Admin.
+    "super_admin": "admin",
+    "finance": "admin",
+    "finance_admin": "admin",
+    "support": "admin",
+    "operations": "admin",
+    "security": "admin",
+}
+
+
+def normalize_account_role(role: Optional[str]) -> str:
+    """Return one of AgriConnect's six canonical account roles."""
+    value = str(role or "customer").strip().lower().replace("-", "_").replace(" ", "_")
+    return LEGACY_ROLE_ALIASES.get(value, value)
 
 class Security:
     """Security utilities for authentication and encryption."""
