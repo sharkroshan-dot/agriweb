@@ -147,36 +147,40 @@ export function NotificationBell() {
 
   useEffect(() => {
     if (!countData) return;
+    const currentIds = new Set(notifications.map((item) => String(item.id)));
     if (previousUnreadCount.current === null) {
       previousUnreadCount.current = unreadCount;
+      previousNotificationIds.current = currentIds;
       return;
     }
-    if (unreadCount > previousUnreadCount.current && notifications.length > 0) {
-      const newest = notifications[0];
-      if (newest?.id && !previousNotificationIds.current.has(String(newest.id))) {
-        toast.custom((toastItem) => (
-          <button
-            type="button"
-            onClick={() => {
-              toast.dismiss(toastItem.id);
-              void openDetail(newest);
-            }}
-            className="w-[min(360px,calc(100vw-32px))] rounded-2xl border border-emerald-100 bg-white p-4 text-left shadow-2xl"
-          >
-            <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-emerald-700">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
-              New AgriConnect notification
-            </span>
-            <span className="mt-2 block text-sm font-bold text-slate-900">{notificationTitle(newest)}</span>
-            <span className="mt-1 block line-clamp-2 text-xs leading-5 text-slate-600">{newest.message}</span>
-            <span className="mt-2 block text-xs font-semibold text-emerald-700">Tap to open conversation</span>
-          </button>
-        ), { duration: 7000, position: "top-right" });
-      }
+    // Compare notification IDs rather than relying only on the count request:
+    // the list and count may finish their polling requests in either order.
+    const newest = notifications.find((item) =>
+      item?.id && !item.isRead && !previousNotificationIds.current.has(String(item.id))
+    );
+    if (newest) {
+      toast.custom((toastItem) => (
+        <button
+          type="button"
+          onClick={() => {
+            toast.dismiss(toastItem.id);
+            void openDetail(newest);
+          }}
+          className="w-[min(360px,calc(100vw-32px))] rounded-2xl border border-emerald-100 bg-white p-4 text-left shadow-2xl"
+        >
+          <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-emerald-700">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+            New AgriConnect notification
+          </span>
+          <span className="mt-2 block text-sm font-bold text-slate-900">{notificationTitle(newest)}</span>
+          <span className="mt-1 block line-clamp-2 text-xs leading-5 text-slate-600">{newest.message}</span>
+          <span className="mt-2 block text-xs font-semibold text-emerald-700">Tap to open conversation</span>
+        </button>
+      ), { duration: 7000, position: "top-right" });
     }
     previousUnreadCount.current = unreadCount;
-    previousNotificationIds.current = new Set(notifications.map((item) => String(item.id)));
-  }, [countData, unreadCount, isWarehouseUser, notifications]);
+    previousNotificationIds.current = currentIds;
+  }, [countData, unreadCount, notifications]);
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: NOTIFICATIONS_QUERY_KEY });
