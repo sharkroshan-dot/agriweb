@@ -631,14 +631,14 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       // the next poll and erase the already loaded inbox.
       pollTimer = window.setTimeout(() => {
         if (document.visibilityState === "visible") {
-          void load();
+          void load(true);
         } else {
           scheduleNextRefresh();
         }
       }, 60000);
     };
 
-    const load = async () => {
+    const load = async (backgroundRefresh = false) => {
       if (cancelled || requestInFlight) return;
       requestInFlight = true;
       window.clearTimeout(pollTimer);
@@ -659,9 +659,17 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
           throw new Error("The inbox service returned an invalid conversation list.");
         }
 
-        // A successful empty array is authoritative (for example, after
-        // access to all linked work has ended). Only failed or malformed
-        // requests preserve the previous inbox.
+        // A background refresh can briefly return an empty list while the
+        // API revalidates linked order and participant records. Preserve the
+        // already-loaded inbox in that case. A full page load still accepts
+        // an authoritative empty result.
+        if (backgroundRefresh && list.length === 0 && hasLoadedNonEmptyInbox) {
+          setInboxRefreshNotice(
+            "The inbox is temporarily unavailable. Your existing conversations remain visible while we retry."
+          );
+          return;
+        }
+
         setConversations(list);
         setInboxRefreshNotice(null);
         if (list.length > 0) hasLoadedNonEmptyInbox = true;
@@ -696,7 +704,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
     };
 
     const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(true);
     };
 
     void load();
