@@ -592,7 +592,7 @@ class ChatMessageRepository(BaseRepository):
     async def get_messages(
         self,
         conversation_id: str,
-        limit: int = 500,
+        limit: int = 5000,
     ) -> List[Dict[str, Any]]:
         messages = await self.find_many(
             {"conversation_id": conversation_id},
