@@ -205,13 +205,13 @@ function conversationCategory(conv: Conversation): ConversationCategory {
 }
 
 const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
-  customer: ["official", "support", "orders", "delivery"],
-  farmer: ["cooperative", "official", "support", "products", "orders", "farm_collection", "delivery"],
+  customer: ["official", "support", "orders", "delivery", "issues"],
+  farmer: ["cooperative", "official", "support", "products", "orders", "farm_collection", "delivery", "issues"],
   cooperative: ["official", "support", "cooperative", "products", "farm_collection"],
-  warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection"],
-  local_hub: ["official", "support", "facility", "incoming_stock", "transfers", "delivery", "orders"],
-  delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders"],
-  business: ["official", "support", "requests", "orders"],
+  warehouse: ["official", "support", "facility", "incoming_stock", "transfers", "orders", "delivery", "farm_collection", "issues"],
+  local_hub: ["official", "support", "facility", "incoming_stock", "transfers", "delivery", "orders", "issues"],
+  delivery: ["official", "support", "facility", "incoming_stock", "farm_collection", "delivery", "orders", "issues"],
+  business: ["official", "support", "requests", "orders", "issues"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
   finance: ["official"],
   support: ["support", "issues"],
@@ -767,12 +767,12 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
     ...(currentRole === "customer" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Customer Support",
-      orders: "My Orders", delivery: "Delivery Updates",
+      orders: "My Orders", delivery: "Delivery Updates", issues: "Delivery Issues",
     } : {}),
     ...(currentRole === "farmer" ? {
       all: "All Chats", official: "AgriConnect Official · Payments", support: "Farmer Support",
       cooperative: "Farmer Cooperative", products: "Product Discussions", orders: "Order Chats",
-      farm_collection: "Farm Collection", delivery: "Customer Delivery",
+      farm_collection: "Farm Collection", delivery: "Customer Delivery", issues: "Order & Delivery Issues",
     } : {}),
     ...(currentRole === "cooperative" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Cooperative Support",
@@ -782,21 +782,21 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
       all: "All Chats", official: "AgriConnect Official · Finance & Settlements", support: "Warehouse Support",
       facility: "Local Hub Coordination", incoming_stock: "Incoming Stock",
       transfers: "Warehouse Transfers", orders: "Order Operations",
-      delivery: "Outgoing Dispatch & Deliveries", farm_collection: "Farm Collection",
+      delivery: "Outgoing Dispatch & Deliveries", farm_collection: "Farm Collection", issues: "Operational Issues",
     } : {}),
     ...(currentRole === "local_hub" ? {
       all: "All Chats", official: "AgriConnect Official · Settlements", support: "Hub Support",
       facility: "Main Warehouse", incoming_stock: "Incoming Stock",
-      transfers: "Warehouse Transfers", delivery: "Customer Delivery & Partners", orders: "Delivery Orders",
+      transfers: "Warehouse Transfers", delivery: "Customer Delivery & Partners", orders: "Delivery Orders", issues: "Delivery Issues",
     } : {}),
     ...(currentRole === "delivery" ? {
       all: "All Chats", official: "AgriConnect Official · Trip Payments", support: "Delivery Partner Support",
       facility: "Main Warehouse / Assigned Local Hub", incoming_stock: "Assigned Pickup Team & Incoming Stock",
-      farm_collection: "Assigned Pickup Trips", delivery: "Assigned Deliveries", orders: "Order Details",
+      farm_collection: "Assigned Pickup Trips", delivery: "Assigned Deliveries", orders: "Order Details", issues: "Delivery Issues",
     } : {}),
     ...(currentRole === "business" ? {
       all: "All Chats", official: "AgriConnect Official", support: "Business Support",
-      requests: "My Business Requests", orders: "Confirmed Orders",
+      requests: "My Business Requests", orders: "Confirmed Orders", issues: "Order Issues",
     } : {}),
     ...(currentRole === "admin" ? {
       all: "All Authorized Chats", official: "AgriConnect Official Management · Payments",
