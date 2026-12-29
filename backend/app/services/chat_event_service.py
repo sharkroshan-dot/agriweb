@@ -7,6 +7,7 @@ order, delivery, product, support and payment updates are not lost in generic ch
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
@@ -1601,8 +1602,8 @@ def _notification_matches_order(
         if isinstance(value, dict):
             sources.append(value)
     for source in sources:
-        for key in ("orderId", "order_id", "relatedOrderId", "related_order_id"):
-            value = source.get(key)
+        for key in ("orderId", "order_id", "relatedOrderId", "related_order_id", "_id", "id"):
+            value = source.get(key) if source is not data or key in {"orderId", "order_id", "relatedOrderId", "related_order_id"} else None
             if value is not None:
                 order_refs.append(_id(value))
         if order_number:
@@ -1613,10 +1614,11 @@ def _notification_matches_order(
     if any(value == str(order_id) for value in order_refs):
         return True
     # Some older order alerts retain the human order number in their text but
-    # omit the machine order id from the data payload.
+    # omit the machine order id from the data payload. Match the full token so
+    # ORD-100 does not accidentally match ORD-1000.
     if order_number:
-        text_value = f"{title} {message}".lower()
-        return str(order_number).strip().lower() in text_value
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(str(order_number).strip())}(?![A-Za-z0-9])"
+        return bool(re.search(pattern, f"{title} {message}", re.IGNORECASE))
     return False
 
 
@@ -1626,9 +1628,9 @@ async def sync_order_notification_history(
 ) -> Dict[str, Any]:
     """Backfill this user's order-related notifications into the one order chat.
 
-    The per-order marker keeps the 4-second message poll inexpensive. Initial
-    history is paged once; subsequent calls only reconcile notifications newer
-    than the last scanned timestamp and any previously failed source records.
+    Only notifications that identify this order are imported. Payment/refund
+    notifications remain in the account's private Official conversation.
+    Deterministic event keys make retries safe.
     """
     from app.repositories.base_repository import BaseRepository
     from app.repositories.notification_repository import notification_repository
@@ -1639,8 +1641,8 @@ async def sync_order_notification_history(
     if not uid or not order_ref:
         return {"status": "skipped", "synced": 0, "failed": 0}
 
-    order = None
     try:
+        order = None
         if ObjectId.is_valid(order_ref):
             order = await order_repository.get_by_id(order_ref)
         if not order:
@@ -1660,41 +1662,67 @@ async def sync_order_notification_history(
 
     marker = await marker_collection.find_one({"_id": marker_id}) or {}
     last_synced_at = marker.get("lastSyncedAt")
+    last_attempt_at = marker.get("updatedAt")
+    if isinstance(last_attempt_at, datetime) and now - last_attempt_at < timedelta(seconds=20):
+        return {"status": "throttled", "synced": 0, "failed": 0}
+
     failed_ids = [
         ObjectId(value)
         for value in (marker.get("failedNotificationIds") or [])
         if ObjectId.is_valid(str(value))
     ]
 
+    order_values: list[Any] = [canonical_order_id]
+    if ObjectId.is_valid(canonical_order_id):
+        order_values.append(ObjectId(canonical_order_id))
+    order_matches: list[Dict[str, Any]] = []
+    for field in (
+        "orderId", "order_id", "relatedOrderId", "related_order_id",
+    ):
+        order_matches.append({f"data.{field}": {"$in": order_values}})
+        order_matches.append({f"data.order.{field}": {"$in": order_values}})
+        order_matches.append({f"data.details.{field}": {"$in": order_values}})
+        order_matches.append({f"data.transfer.{field}": {"$in": order_values}})
+    if order_number:
+        for field in ("orderNumber", "order_number"):
+            order_matches.extend([
+                {f"data.{field}": order_number},
+                {f"data.order.{field}": order_number},
+                {f"data.details.{field}": order_number},
+                {f"data.transfer.{field}": order_number},
+            ])
+        # Older producers sometimes keep only the human-readable order number.
+        text_pattern = rf"(?<![A-Za-z0-9]){re.escape(order_number)}(?![A-Za-z0-9])"
+        order_matches.extend([
+            {"title": {"$regex": text_pattern, "$options": "i"}},
+            {"message": {"$regex": text_pattern, "$options": "i"}},
+        ])
+
+    query: Dict[str, Any] = {
+        "userId": ObjectId(uid),
+        "deletedAt": None,
+        "$and": [{"$or": order_matches}],
+    }
+    if isinstance(last_synced_at, datetime):
+        incremental_matches: list[Dict[str, Any]] = [
+            {"createdAt": {"$gt": last_synced_at}}
+        ]
+        if failed_ids:
+            incremental_matches.append({"_id": {"$in": failed_ids}})
+        query["$and"].append({"$or": incremental_matches})
+
     try:
-        if isinstance(last_synced_at, datetime):
-            query: Dict[str, Any] = {
-                "userId": ObjectId(uid),
-                "deletedAt": None,
-                "$or": [{"createdAt": {"$gt": last_synced_at}}],
-            }
-            if failed_ids:
-                query["$or"].append({"_id": {"$in": failed_ids}})
-            notifications = await notification_repository.collection.find(query).sort(
-                "createdAt", 1
-            ).limit(1000).to_list(length=1000)
-            batches = [notifications]
-        else:
-            batches = []
-            offset = 0
-            batch_size = 200
-            while True:
-                batch = await notification_repository.get_by_user_id(
-                    uid, skip=offset, limit=batch_size
-                )
-                if not batch:
-                    break
-                batches.append(list(reversed(batch)))
-                offset += len(batch)
-                if len(batch) < batch_size:
-                    break
+        limit = 1000 if isinstance(last_synced_at, datetime) else 5000
+        notifications = await notification_repository.collection.find(query).sort(
+            "createdAt", 1
+        ).limit(limit).to_list(length=limit)
     except Exception:
-        logger.exception("Could not read notifications for order %s", canonical_order_id)
+        logger.exception("Could not read order notifications for %s", canonical_order_id)
+        await marker_collection.update_one(
+            {"_id": marker_id},
+            {"$set": {"updatedAt": now, "lastErrorAt": now}},
+            upsert=True,
+        )
         return {"status": "unavailable", "synced": 0, "failed": 0}
 
     synced = 0
@@ -1702,53 +1730,50 @@ async def sync_order_notification_history(
     skipped = 0
     max_scanned_at = last_synced_at if isinstance(last_synced_at, datetime) else None
 
-    for batch in batches:
-        for notification in batch:
-            created_at = notification.get("createdAt") or notification.get("created_at")
-            if isinstance(created_at, datetime) and (
-                max_scanned_at is None or created_at > max_scanned_at
-            ):
-                max_scanned_at = created_at
+    for notification in notifications or []:
+        created_at = notification.get("createdAt") or notification.get("created_at")
+        if isinstance(created_at, datetime) and (
+            max_scanned_at is None or created_at > max_scanned_at
+        ):
+            max_scanned_at = created_at
 
-            data = notification.get("data") if isinstance(notification.get("data"), dict) else {}
-            notification_type = str(notification.get("type") or "").lower()
-            if (
-                notification_type == "chat"
-                or data.get("conversationId")
-                or data.get("conversation_id")
-                or not _notification_matches_order(
-                    data,
-                    canonical_order_id,
-                    order_number,
-                    str(notification.get("title") or ""),
-                    str(notification.get("message") or ""),
-                )
-            ):
-                skipped += 1
-                continue
-
-            notification_id = _id(notification.get("_id") or notification.get("id")) or None
-            ok = await publish_notification_event(
-                user_id=uid,
-                notification_type=notification_type,
-                title=str(notification.get("title") or "AgriConnect Update"),
-                message=str(notification.get("message") or ""),
-                data=data,
-                priority=str(notification.get("priority") or "medium"),
-                notification_id=notification_id,
-                created_at=created_at,
-                is_read=bool(notification.get("isRead", False)),
-                notification_status=str(notification.get("status") or ""),
-                notify_admin=False,
-                order_id=canonical_order_id,
+        data = notification.get("data") if isinstance(notification.get("data"), dict) else {}
+        notification_type = str(notification.get("type") or "").lower()
+        title = str(notification.get("title") or "AgriConnect Update")
+        message = str(notification.get("message") or "")
+        if (
+            notification_type == "chat"
+            or data.get("conversationId")
+            or data.get("conversation_id")
+            or not _notification_matches_order(
+                data, canonical_order_id, order_number, title, message
             )
-            if ok:
-                synced += 1
-            elif notification_id:
-                failed_ids_out.append(notification_id)
+        ):
+            skipped += 1
+            continue
+
+        notification_id = _id(notification.get("_id") or notification.get("id")) or None
+        ok = await publish_notification_event(
+            user_id=uid,
+            notification_type=notification_type,
+            title=title,
+            message=message,
+            data=data,
+            priority=str(notification.get("priority") or "medium"),
+            notification_id=notification_id,
+            created_at=created_at,
+            is_read=bool(notification.get("isRead", False)),
+            notification_status=str(notification.get("status") or ""),
+            notify_admin=False,
+            order_id=canonical_order_id,
+        )
+        if ok:
+            synced += 1
+        elif notification_id:
+            failed_ids_out.append(notification_id)
 
     completed_at = datetime.utcnow()
-    new_last_synced_at = max_scanned_at or completed_at
+    new_last_synced_at = max_scanned_at or last_synced_at or completed_at
     await marker_collection.update_one(
         {"_id": marker_id},
         {
@@ -1772,7 +1797,6 @@ async def sync_order_notification_history(
         "failed": len(failed_ids_out),
         "skipped": skipped,
     }
-
 
 async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
     """Backfill this account's existing notification history into Messages once.
