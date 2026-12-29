@@ -19,7 +19,8 @@ pwd_context = CryptContext(
 # AgriConnect has six canonical account roles. Admin is privileged and is
 # provisioned by an authorized administrator; it can manage finance, support,
 # operations and platform security. Local Hubs are warehouse facilities, not
-# separate accounts. Legacy account values are normalized at authentication.
+# separate accounts. The website maps historical labels to these six display roles;
+# keep legacy backend permission scopes intact until a dedicated RBAC migration.
 SELF_REGISTRATION_ROLES = frozenset({"customer", "farmer", "delivery", "warehouse", "business"})
 
 ALL_ROLES = frozenset({
@@ -64,7 +65,12 @@ LEGACY_ROLE_ALIASES = {
 
 
 def normalize_account_role(role: Optional[str]) -> str:
-    """Return one of AgriConnect's six canonical account roles."""
+    """Return the canonical UI/account label, not an authorization role.
+
+    Do not use this helper for RBAC decisions: callers must preserve and check
+    the stored permission role so finance/support-only legacy accounts are not
+    promoted to full Admin access.
+    """
     value = str(role or "customer").strip().lower().replace("-", "_").replace(" ", "_")
     return LEGACY_ROLE_ALIASES.get(value, value)
 
