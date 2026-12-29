@@ -1477,6 +1477,20 @@ async def get_messages(
     await _sync_completed_conversation_archive(
         conversation_id, await chat_repository.get_conversation(conversation_id)
     )
+    if conversation_id.startswith("order-chat-"):
+        try:
+            from app.services.chat_event_service import sync_order_notification_history
+            order_ref = conversation_id[len("order-chat-"):]
+            await sync_order_notification_history(
+                str(current_user["_id"]),
+                order_ref,
+            )
+        except Exception:
+            # Historical sync is best-effort; existing messages must remain available.
+            logger.exception(
+                "Could not sync order notification history for %s",
+                conversation_id,
+            )
     msgs = await chat_message_repository.get_messages(conversation_id)
     user_id = str(current_user["_id"])
     for message in msgs:
