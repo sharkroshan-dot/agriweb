@@ -213,7 +213,7 @@ const ROLE_CHAT_CATEGORIES: Record<string, ConversationCategory[]> = {
   delivery: ["official", "support", "facility", "farm_collection", "delivery", "orders"],
   business: ["official", "support", "requests", "orders"],
   admin: ["official", "support", "orders", "products", "cooperative", "requests", "incoming_stock", "transfers", "facility", "farm_collection", "delivery", "issues"],
-  finance: ["official", "customer", "farmer", "warehouse", "local_hub", "delivery", "cooperative", "business"],
+  finance: ["official"],
   support: ["support", "issues"],
 };
 
@@ -237,7 +237,7 @@ const ROLE_COUNTERPARTS: Record<string, string[]> = {
   delivery: ["official", "support", "admin", "warehouse", "local_hub", "customer", "farmer"],
   business: ["official", "support", "admin", "farmer"],
   admin: ["official", "support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business", "operations", "finance"],
-  finance: ["official"],
+  finance: ["customer", "farmer", "warehouse", "local_hub", "delivery", "cooperative", "business", "official"],
   support: ["support", "customer", "farmer", "cooperative", "warehouse", "local_hub", "delivery", "business"],
 };
 
