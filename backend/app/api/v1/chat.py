@@ -165,6 +165,8 @@ QUICK_ACTIONS = {
 
 
 def _conv_type(conv_id: str) -> str:
+    if conv_id.startswith("official-"):
+        return "official"
     if conv_id.startswith("product-chat-"):
         return "product"
     if conv_id.startswith("cooperative-chat-"):
@@ -608,13 +610,9 @@ async def _can_access_conversation(conversation_id: str, user_id: str) -> bool:
                 return False
         return False
 
-    conv = await chat_repository.get_conversation(conversation_id)
-    if not conv:
-        return False
-    return any(
-        str(participant.get("id")) == str(user_id)
-        for participant in conv.get("participants", [])
-    )
+    # Legacy person-to-person/demo threads are no longer valid chat targets.
+    # Only the contextual prefixes above may be read or written.
+    return False
 
 
 async def _conversation_other_ids(conversation_id: str, user_id: str) -> set[str]:
@@ -717,7 +715,22 @@ async def _notify_recipients(
         recipients = await _allowed_user_ids(conversation_id)
         recipients.add(str(sender_id))
         recipients.discard("support")
+        recipients.discard("agriconnect-official")
         recipients.discard("")
+        # Official payment/account conversations and support cases are routed
+        # to real staff accounts, never to the pseudo display participants.
+        try:
+            from app.repositories.user_repository import user_repository
+            if conversation_id.startswith("official-"):
+                for staff_role in ("admin", "super_admin", "operations", "finance"):
+                    staff_users = await user_repository.get_users_by_role(staff_role, limit=500, is_active=True)
+                    recipients.update(str(staff.get("_id")) for staff in staff_users or [] if staff.get("_id"))
+            elif conversation_id.startswith("support-"):
+                for staff_role in ("support", "admin", "super_admin", "operations"):
+                    staff_users = await user_repository.get_users_by_role(staff_role, limit=500, is_active=True)
+                    recipients.update(str(staff.get("_id")) for staff in staff_users or [] if staff.get("_id"))
+        except Exception:
+            logger.exception("Could not resolve staff message notification recipients")
         for uid in recipients:
             if uid == sender_id:
                 continue
