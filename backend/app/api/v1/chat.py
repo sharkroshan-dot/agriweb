@@ -870,6 +870,35 @@ async def _sync_completed_conversation_archive(
         return conv
 
 
+async def archive_expired_completed_conversations() -> Dict[str, int]:
+    """Periodically archive completed order/delivery threads after retention.
+
+    This scans the persistent conversation collection, not only the current
+    user's inbox, so archive deadlines are enforced even when nobody opens
+    Messages. The per-conversation update is atomic; multiple API workers may
+    run the sweep safely without writing duplicate archive audit events.
+    """
+    query = {
+        "id": {"$regex": "^(order-chat-|delivery-chat-)"},
+        "status": {"$ne": "archived"},
+    }
+    cursor = chat_repository.collection.find(query).batch_size(200)
+    checked = 0
+    archived = 0
+    async for conversation in cursor:
+        checked += 1
+        conversation_id = str(conversation.get("id") or "")
+        if not conversation_id:
+            continue
+        was_archived = conversation.get("status") == "archived"
+        updated = await _sync_completed_conversation_archive(
+            conversation_id, conversation
+        )
+        if not was_archived and updated and updated.get("status") == "archived":
+            archived += 1
+    return {"checked": checked, "archived": archived}
+
+
 async def _assert_chat_open_for_sending(conversation_id: str) -> None:
     """Keep completed transaction chats writable during retention, then archive."""
     conv = await _sync_completed_conversation_archive(conversation_id)
