@@ -7,7 +7,7 @@ order, delivery, product, support and payment updates are not lost in generic ch
 import hashlib
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 from bson import ObjectId
@@ -894,8 +894,16 @@ def _notification_details(data: Dict[str, Any]) -> Dict[str, str]:
     return details
 
 
-def _event_key(title: str, message: str, data: Dict[str, Any], conversation_id: str) -> str:
-    event_id = data.get("eventId") or data.get("event_id") or data.get("workflowEventId")
+def _event_key(
+    title: str,
+    message: str,
+    data: Dict[str, Any],
+    conversation_id: str,
+    notification_id: Optional[str] = None,
+) -> str:
+    # Every persisted notification has its own identity, even when two alerts
+    # have identical text and refer to the same order/status.
+    event_id = notification_id or data.get("eventId") or data.get("event_id") or data.get("workflowEventId")
     if event_id:
         source = str(event_id)
     else:
@@ -924,6 +932,10 @@ async def publish_notification_event(
     message: str,
     data: Optional[Dict[str, Any]] = None,
     priority: str = "medium",
+    notification_id: Optional[str] = None,
+    created_at: Optional[datetime] = None,
+    is_read: Optional[bool] = None,
+    notification_status: Optional[str] = None,
 ) -> bool:
     """Mirror one persisted in-app alert into its business conversation.
 
@@ -933,10 +945,23 @@ async def publish_notification_event(
     """
     data = data or {}
     kind = str(notification_type or "").lower()
-    if kind == "chat" or data.get("conversationId"):
+    if kind == "chat" or data.get("conversationId") or data.get("conversation_id"):
+        # Chat alerts already point at a saved chat message; mirroring them as
+        # another notification card would create duplicates and recursive loops.
         return False
 
-    conversation_id: Optional[str] = None
+    event_created_at = created_at if isinstance(created_at, datetime) else None
+    if event_created_at is None and isinstance(created_at, str):
+        try:
+            event_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            if event_created_at.tzinfo is not None:
+                event_created_at = event_created_at.replace(tzinfo=None)
+        except ValueError:
+            event_created_at = None
+    event_created_at = event_created_at or datetime.utcnow()
+    source_notification_id = _id(notification_id) or None
+
+    conversation_id: Optional[str]
     try:
         # The platform/admin team handles every payment, refund and settlement conversation.
         event_kind = str(data.get("type") or data.get("kind") or "").lower()
@@ -964,17 +989,28 @@ async def publish_notification_event(
         )
         if issue_record_id:
             conversation_id = await _ensure_issue_conversation(_id(issue_record_id))
-        elif payment_event:
-            conversation_id = await ensure_official_conversation(user_id)
-        elif data.get("incomingId") or data.get("incomingStockId"):
-            incoming_id = _id(data.get("incomingId") or data.get("incomingStockId"))
+        elif data.get("issueId") or data.get("issue_id"):
+            conversation_id = await ensure_support_conversation(user_id)
+        elif data.get("incomingId") or data.get("incoming_id") or data.get("incomingStockId") or data.get("incoming_stock_id"):
+            incoming_id = _id(
+                data.get("incomingId") or data.get("incoming_id")
+                or data.get("incomingStockId") or data.get("incoming_stock_id")
+            )
             conversation_id = await _ensure_incoming_stock_conversation(incoming_id)
-        elif data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"):
-            route_id = _id(data.get("routeId") or data.get("pickupRouteId") or data.get("tripId"))
+        elif data.get("routeId") or data.get("route_id") or data.get("pickupRouteId") or data.get("pickup_route_id") or data.get("tripId") or data.get("trip_id"):
+            route_id = _id(
+                data.get("routeId") or data.get("route_id")
+                or data.get("pickupRouteId") or data.get("pickup_route_id")
+                or data.get("tripId") or data.get("trip_id")
+            )
             conversation_id = await _ensure_pickup_route_conversation(route_id)
-        elif data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"):
-            transfer_id = _id(data.get("transferId") or data.get("warehouseTransferId") or data.get("hubTransferId"))
+        elif data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"):
+            transfer_id = _id(data.get("transferId") or data.get("transfer_id") or data.get("warehouseTransferId") or data.get("hubTransferId"))
             conversation_id = await _ensure_transfer_conversation(transfer_id)
+        elif payment_event:
+            # Sensitive wallet, withdrawal, payout and settlement alerts stay in
+            # the recipient's private Official thread, never a shared order chat.
+            conversation_id = await ensure_official_conversation(user_id)
         elif data.get("orderId") or data.get("order_id"):
             # Order-scoped events take precedence over a warehouseId in the
             # same payload: packing, receipt and dispatch updates belong to
@@ -998,10 +1034,11 @@ async def publish_notification_event(
             recipient = await user_repository.get_by_id(str(user_id))
             recipient_role = str((recipient or {}).get("role") or "").lower()
             if product_owner_id != str(user_id) and recipient_role not in OFFICIAL_STAFF_ROLES and recipient_role != "support":
-                # Customer back-in-stock/price-drop alerts remain in the
-                # notification centre; customers do not get farmer product chats.
-                return False
-            conversation_id = await _ensure_product_conversation(product_id)
+                # A customer-facing product alert has no shared farmer thread.
+                # Keep it visible in that customer's private Official inbox.
+                conversation_id = await ensure_official_conversation(user_id)
+            else:
+                conversation_id = await _ensure_product_conversation(product_id)
         elif data.get("rfqId") or data.get("rfq_id"):
             candidate = f"rfq-chat-{_id(data.get('rfqId') or data.get('rfq_id'))}"
             if await chat_repository.get_conversation(candidate):
@@ -1010,11 +1047,13 @@ async def publish_notification_event(
             candidate = f"cooperative-chat-{_id(data.get('cooperativeId') or data.get('cooperative_id'))}"
             if await chat_repository.get_conversation(candidate):
                 conversation_id = candidate
-        elif data.get("facilityId") or data.get("warehouseId") or data.get("hubId"):
-            facility_id = _id(data.get("facilityId") or data.get("warehouseId") or data.get("hubId"))
+        elif data.get("facilityId") or data.get("facility_id") or data.get("warehouseId") or data.get("warehouse_id") or data.get("hubId") or data.get("hub_id"):
+            facility_id = _id(
+                data.get("facilityId") or data.get("facility_id")
+                or data.get("warehouseId") or data.get("warehouse_id")
+                or data.get("hubId") or data.get("hub_id")
+            )
             conversation_id = await _ensure_facility_conversation(facility_id)
-        elif data.get("issueId") or data.get("issue_id"):
-            conversation_id = await ensure_support_conversation(user_id)
         else:
             # Announcements, rewards, security and other platform updates have
             # no transaction-specific thread; keep them in Official, not in a
@@ -1026,7 +1065,9 @@ async def publish_notification_event(
         if not conversation_id:
             return False
 
-        event_key = _event_key(title, message, data, conversation_id)
+        event_key = _event_key(title, message, data, conversation_id, source_notification_id)
+        legacy_event_key = _event_key(title, message, data, conversation_id) if source_notification_id else None
+
         existing = await chat_message_repository.find_one({
             "conversation_id": conversation_id,
             "event_key": event_key,
@@ -1034,7 +1075,30 @@ async def publish_notification_event(
         if existing:
             return True
 
-        now = datetime.utcnow()
+        # Adopt events mirrored by the earlier live-only integration instead
+        # of creating a second copy when their original notification is backfilled.
+        if legacy_event_key:
+            legacy = await chat_message_repository.find_one({
+                "conversation_id": conversation_id,
+                "event_key": legacy_event_key,
+            })
+            if legacy:
+                legacy_id = legacy.get("_id")
+                if legacy_id is not None:
+                    await chat_message_repository.collection.update_one(
+                        {"_id": legacy_id},
+                        {"$set": {
+                            "event_key": event_key,
+                            "created_at": event_created_at,
+                            "notification.sourceNotificationId": source_notification_id,
+                            "notification.originalCreatedAt": event_created_at,
+                            "notification.wasReadInNotificationCentre": is_read,
+                            "notification.sourceStatus": notification_status,
+                        }},
+                    )
+                return True
+
+        now = event_created_at
         # Recipient-specific destinations stay in the private notification record.
         # A shared conversation must not expose one role's private dashboard URL.
         category = (
@@ -1049,7 +1113,7 @@ async def publish_notification_event(
             else "support" if conversation_id.startswith("support-")
             else "official"
         )
-        saved = await chat_message_repository.add_message({
+        saved = await chat_message_repository.upsert_notification_event({
             "conversation_id": conversation_id,
             "sender_id": "agriconnect-system",
             "sender_name": "AgriConnect Official" if category in {"payment", "official"} else "AgriConnect Updates",
@@ -1061,12 +1125,23 @@ async def publish_notification_event(
                 "category": category,
                 "priority": priority,
                 "resourceId": (
-                    data.get("orderId") or data.get("productId") or data.get("tripId")
-                    or data.get("incomingId") or data.get("incomingStockId")
-                    or data.get("routeId") or data.get("transferId") or data.get("warehouseId")
-                    or data.get("hubId") or data.get("settlementId") or data.get("withdrawalId")
+                    data.get("orderId") or data.get("order_id")
+                    or data.get("productId") or data.get("product_id")
+                    or data.get("tripId") or data.get("trip_id")
+                    or data.get("incomingId") or data.get("incoming_id")
+                    or data.get("incomingStockId") or data.get("incoming_stock_id")
+                    or data.get("routeId") or data.get("route_id")
+                    or data.get("transferId") or data.get("transfer_id")
+                    or data.get("warehouseId") or data.get("warehouse_id")
+                    or data.get("hubId") or data.get("hub_id")
+                    or data.get("settlementId") or data.get("withdrawalId")
                 ),
                 "details": _notification_details(data),
+                "sourceNotificationId": source_notification_id,
+                "originalCreatedAt": now,
+                "wasReadInNotificationCentre": is_read,
+                "sourceStatus": notification_status,
+                "sourceType": kind,
             },
             "event_key": event_key,
             "created_at": now,
@@ -1122,3 +1197,134 @@ async def publish_notification_event(
     except Exception:
         logger.exception("Could not mirror notification into AgriConnect Messages for %s", user_id)
         return False
+
+
+async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
+    """Backfill this account's existing notification history into Messages once.
+
+    Notification documents remain the source of truth. This creates linked,
+    deduplicated chat event cards and never marks, deletes or rewrites a
+    notification. A short lease prevents concurrent tabs from running the
+    same full history migration at the same time.
+    """
+    from app.repositories.base_repository import BaseRepository
+    from app.repositories.notification_repository import notification_repository
+
+    uid = _id(user_id)
+    if not uid:
+        return {"status": "skipped", "synced": 0, "failed": 0}
+
+    marker_collection = BaseRepository("chat_notification_backfills").collection
+    now = datetime.utcnow()
+    lease_until = now + timedelta(minutes=15)
+    try:
+        claim = await marker_collection.update_one(
+            {
+                "_id": uid,
+                "$or": [
+                    {"status": {"$nin": ["completed", "in_progress"]}},
+                    {"leaseUntil": {"$lt": now}},
+                    {"leaseUntil": {"$exists": False}},
+                ],
+            },
+            {
+                "$set": {
+                    "userId": uid,
+                    "status": "in_progress",
+                    "leaseUntil": lease_until,
+                    "updatedAt": now,
+                },
+                "$setOnInsert": {"createdAt": now},
+            },
+            upsert=True,
+        )
+    except Exception:
+        # A duplicate-key upsert means another request already owns this
+        # account's marker, or its migration has completed.
+        marker = await marker_collection.find_one({"_id": uid})
+        if marker and marker.get("status") == "completed":
+            return {"status": "completed", "synced": 0, "failed": 0}
+        if marker and marker.get("status") == "in_progress" and marker.get("leaseUntil") and marker["leaseUntil"] > now:
+            return {"status": "in_progress", "synced": 0, "failed": 0}
+        logger.exception("Could not claim notification history sync for %s", uid)
+        return {"status": "unavailable", "synced": 0, "failed": 0}
+
+    if not (getattr(claim, "matched_count", 0) or getattr(claim, "upserted_id", None)):
+        return {"status": "in_progress", "synced": 0, "failed": 0}
+
+    synced = 0
+    failed = 0
+    skipped = 0
+    offset = 0
+    batch_size = 200
+    try:
+        while True:
+            batch = await notification_repository.get_by_user_id(
+                uid, skip=offset, limit=batch_size
+            )
+            if not batch:
+                break
+
+            # Query order is newest-first for the notification centre. Process
+            # each page oldest-first; update_last_message also guards against an
+            # older page replacing a newer message preview.
+            for notification in reversed(batch):
+                data = notification.get("data") if isinstance(notification.get("data"), dict) else {}
+                notification_type = str(notification.get("type") or "").lower()
+                if notification_type == "chat" or data.get("conversationId") or data.get("conversation_id"):
+                    skipped += 1
+                    continue
+
+                notification_id = _id(notification.get("_id") or notification.get("id")) or None
+                ok = await publish_notification_event(
+                    user_id=uid,
+                    notification_type=notification_type,
+                    title=str(notification.get("title") or "AgriConnect Update"),
+                    message=str(notification.get("message") or ""),
+                    data=data,
+                    priority=str(notification.get("priority") or "medium"),
+                    notification_id=notification_id,
+                    created_at=notification.get("createdAt") or notification.get("created_at"),
+                    is_read=bool(notification.get("isRead", False)),
+                    notification_status=str(notification.get("status") or ""),
+                )
+                if ok:
+                    synced += 1
+                else:
+                    failed += 1
+
+            offset += len(batch)
+            if len(batch) < batch_size:
+                break
+
+        completed_at = datetime.utcnow()
+        final_status = "completed" if failed == 0 else "partial"
+        await marker_collection.update_one(
+            {"_id": uid},
+            {"$set": {
+                "status": final_status,
+                "syncedCount": synced,
+                "failedCount": failed,
+                "skippedChatNotifications": skipped,
+                "completedAt": completed_at if failed == 0 else None,
+                "leaseUntil": completed_at if failed == 0 else completed_at + timedelta(minutes=5),
+                "updatedAt": completed_at,
+            }},
+        )
+        return {"status": final_status, "synced": synced, "failed": failed, "skipped": skipped}
+    except Exception:
+        logger.exception("Notification history sync failed for account %s", uid)
+        failed += 1
+        failed_at = datetime.utcnow()
+        await marker_collection.update_one(
+            {"_id": uid},
+            {"$set": {
+                "status": "partial",
+                "syncedCount": synced,
+                "failedCount": failed,
+                "skippedChatNotifications": skipped,
+                "leaseUntil": failed_at + timedelta(minutes=5),
+                "updatedAt": failed_at,
+            }},
+        )
+        return {"status": "partial", "synced": synced, "failed": failed, "skipped": skipped}
