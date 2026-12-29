@@ -834,6 +834,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   }, [conversations, search, userId, categoryFilter, currentRole, inboxFilter]);
 
   useEffect(() => {
+    if (categoryFilter === "archived" && inboxFilter !== "all") setInboxFilter("all");
     if (filtered.length === 0) {
       if (activeId) setActiveId(null);
       return;
@@ -860,6 +861,83 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const activePresenceAvailable = canCheckParticipantPresence(activeParticipant, userId);
   const activeParticipantId = activeParticipant?.id || "";
 
+  const updateConversationPreference = async (
+    conversationId: string,
+    field: "pinned" | "priority" | "archived",
+    value: boolean,
+  ) => {
+    setPreferenceBusy(true);
+    try {
+      const res: any = await api.post(
+        `/chat/conversations/${encodeURIComponent(conversationId)}/preferences`,
+        { [field]: value },
+      );
+      const updated = res?.data || {};
+      setConversations((current) => current.map((conversation) => (
+        conversation.id !== conversationId ? conversation : {
+          ...conversation,
+          is_pinned: updated.pinned ?? (field === "pinned" ? value : conversation.is_pinned),
+          is_priority: updated.priority ?? (field === "priority" ? value : conversation.is_priority),
+          is_archived_by_me: updated.archived ?? (field === "archived" ? value : conversation.is_archived_by_me),
+          is_archived: updated.archived
+            ? value || conversation.status === "archived"
+            : field === "archived" && !value
+              ? conversation.status === "archived"
+              : conversation.is_archived,
+        }
+      )));
+      setSafetyNotice("");
+      if (field === "archived" && value && conversationId === activeId) {
+        setCategoryFilter("archived");
+        setInboxFilter("all");
+        setMobileView("list");
+      }
+      return true;
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not update conversation preferences.");
+      return false;
+    } finally {
+      setPreferenceBusy(false);
+    }
+  };
+
+  const pinMessage = async (message: ChatMsg) => {
+    if (!message.id) return;
+    const pinned = !message.is_pinned_by_me;
+    try {
+      await api.post(`/chat/messages/${encodeURIComponent(message.id)}/pin`, { pinned });
+      setMessages((current) => current.map((item) => item.id !== message.id ? item : {
+        ...item,
+        is_pinned_by_me: pinned,
+        pinned_by: pinned
+          ? Array.from(new Set([...(item.pinned_by || []), userId]))
+          : (item.pinned_by || []).filter((id) => id !== userId),
+      }));
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not update message pin.");
+    }
+  };
+
+  const sendQuickAction = async (action: QuickAction) => {
+    if (!activeId || quickActionBusy || blocked || active?.is_archived || active?.is_archived_by_me) return;
+    setQuickActionBusy(action.key);
+    try {
+      const res: any = await api.post("/chat/messages/quick-action", {
+        conversation_id: activeId,
+        action: action.key,
+        sender_id: userId,
+        sender_name: userName,
+        sender_role: userRole,
+      });
+      if (res?.data) setMessages((current) => mergeMessages(current, [res.data as ChatMsg]));
+      setSafetyNotice("");
+    } catch (error: any) {
+      setSafetyNotice(error?.response?.data?.detail || "Could not send this quick response.");
+    } finally {
+      setQuickActionBusy(null);
+    }
+  };
+
   const openConversation = (id: string) => {
     setActiveId(id);
     setMobileView("chat");
@@ -869,6 +947,23 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
   const goBackToList = () => {
     setMobileView("list");
   };
+
+  useEffect(() => {
+    if (!activeId || !active) {
+      setQuickActions([]);
+      return;
+    }
+    let cancelled = false;
+    const type = activeId.startsWith("order-chat-")
+      ? "order"
+      : String(active.conversation_type || "").toLowerCase() || "delivery";
+    void api.get(`/chat/quick-actions?conversation_type=${encodeURIComponent(type)}`)
+      .then((res: any) => {
+        if (!cancelled) setQuickActions(Array.isArray(res?.data) ? res.data : []);
+      })
+      .catch(() => { if (!cancelled) setQuickActions([]); });
+    return () => { cancelled = true; };
+  }, [activeId, active?.conversation_type]);
 
   const visibleCategoryKeys = ROLE_CHAT_CATEGORIES[currentRole] || ROLE_CHAT_CATEGORIES.customer;
   const roleCategoryLabels: Partial<Record<ConversationCategory, string>> = {
