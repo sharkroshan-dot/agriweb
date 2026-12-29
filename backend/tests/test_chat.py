@@ -752,3 +752,129 @@ async def test_scheduled_archive_sweep_does_not_count_already_archived_conversat
     result = await chat_mod.archive_expired_completed_conversations()
 
     assert result == {"checked": 2, "archived": 1}
+
+
+@pytest.mark.asyncio
+async def test_order_issue_uses_canonical_order_chat_and_migrates_legacy_messages(monkeypatch):
+    from bson import ObjectId
+    from app.repositories import base_repository
+    from app.repositories.order_repository import order_repository
+    from app.services import chat_event_service
+
+    issue_id = "507f1f77bcf86cd799439044"
+    issue_chat_id = f"issue-chat-{issue_id}"
+    canonical_id = f"order-chat-{ORDER_OID}"
+    issue = {
+        "_id": ObjectId(issue_id),
+        "order_id": ORDER_OID,
+        "issue_number": "ISS-102",
+        "category": "damaged_product",
+        "status": "under_review",
+        "reported_by": OID2,
+        "created_at": datetime.utcnow(),
+    }
+    legacy_preview = {
+        "content": "The product arrived damaged.",
+        "sender_name": "Asha Devi",
+        "created_at": datetime.utcnow(),
+    }
+    legacy = {
+        "id": issue_chat_id,
+        "conversation_type": "issue",
+        "order_id": ORDER_OID,
+        "last_message": legacy_preview,
+        "last_read_by": {OID2: datetime.utcnow()},
+        "participants": [{"id": OID2, "name": "Asha Devi", "role": "customer"}],
+    }
+    canonical = {
+        "id": canonical_id,
+        "conversation_type": "order",
+        "last_message": None,
+        "last_read_by": {},
+        "linked_issue_ids": [],
+        "linked_issues": [],
+    }
+
+    class FakeIssueRepository:
+        async def find_one(self, query):
+            return issue if "_id" in query else None
+
+    monkeypatch.setattr(
+        base_repository,
+        "BaseRepository",
+        lambda collection_name: FakeIssueRepository(),
+    )
+    monkeypatch.setattr(order_repository, "get_by_id", AsyncMock(return_value=_order()))
+    monkeypatch.setattr(
+        chat_event_service,
+        "_ensure_order_conversation",
+        AsyncMock(return_value=canonical_id),
+    )
+    async def fake_get_conversation(conversation_id):
+        if conversation_id == issue_chat_id:
+            return dict(legacy)
+        if conversation_id == canonical_id:
+            return dict(canonical)
+        return None
+
+    upserts = []
+    async def fake_upsert(conversation):
+        upserts.append(dict(conversation))
+
+    migrate_messages = AsyncMock()
+    monkeypatch.setattr(chat_repository, "get_conversation", fake_get_conversation)
+    monkeypatch.setattr(chat_repository, "upsert_conversation", fake_upsert)
+    monkeypatch.setattr(chat_message_repository.collection, "update_many", migrate_messages)
+
+    result = await chat_event_service._ensure_issue_conversation(
+        issue_id,
+        recipient_user_id=OID2,
+    )
+
+    assert result == canonical_id
+    migrate_messages.assert_awaited_once()
+    query, update = migrate_messages.await_args.args
+    assert query == {"conversation_id": issue_chat_id}
+    assert update["$set"]["conversation_id"] == canonical_id
+    assert update["$set"]["source_issue_id"] == issue_id
+
+    canonical_update = next(item for item in upserts if item["id"] == canonical_id)
+    assert issue_id in canonical_update["linked_issue_ids"]
+    assert canonical_update["linked_issues"][0]["number"] == "ISS-102"
+    assert canonical_update["last_message"]["content"] == legacy_preview["content"]
+    assert OID2 in canonical_update["last_read_by"]
+
+    legacy_update = next(item for item in upserts if item["id"] == issue_chat_id)
+    assert legacy_update["merged_into"] == canonical_id
+    assert legacy_update["read_only"] is True
+
+
+@pytest.mark.asyncio
+async def test_issue_without_order_uses_reporters_support_conversation(monkeypatch):
+    from bson import ObjectId
+    from app.repositories import base_repository
+    from app.services import chat_event_service
+
+    issue_id = "507f1f77bcf86cd799439045"
+    issue = {
+        "_id": ObjectId(issue_id),
+        "order_id": None,
+        "reported_by": OID2,
+    }
+
+    class FakeIssueRepository:
+        async def find_one(self, query):
+            return issue if "_id" in query else None
+
+    monkeypatch.setattr(
+        base_repository,
+        "BaseRepository",
+        lambda collection_name: FakeIssueRepository(),
+    )
+    support = AsyncMock(return_value=f"support-{OID2}")
+    monkeypatch.setattr(chat_event_service, "ensure_support_conversation", support)
+
+    result = await chat_event_service._ensure_issue_conversation(issue_id)
+
+    assert result == f"support-{OID2}"
+    support.assert_awaited_once_with(OID2)
