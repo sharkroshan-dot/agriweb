@@ -6,6 +6,7 @@ from bson import ObjectId
 from datetime import datetime
 from app.api.v1.auth import get_current_user
 from app.schemas.notification import (
+    WebPushSubscriptionCreate,
     NotificationResponse,
     NotificationUpdate,
     NotificationPreferencesResponse,
@@ -234,6 +235,58 @@ async def delete_notification(
         "success": True,
         "message": "Notification deleted"
     }
+
+@router.get("/web-push/public-key")
+async def get_web_push_public_key(current_user: dict = Depends(get_current_user)):
+    """Return the public VAPID key to an authenticated browser."""
+    from app.core.config import settings
+    if not settings.WEB_PUSH_VAPID_PUBLIC_KEY:
+        raise HTTPException(status_code=503, detail="Browser push is not configured")
+    return {"success": True, "data": {"publicKey": settings.WEB_PUSH_VAPID_PUBLIC_KEY}}
+
+
+@router.post("/web-push/subscriptions")
+async def save_web_push_subscription(
+    data: WebPushSubscriptionCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Upsert a browser push subscription for the authenticated user."""
+    endpoint = data.endpoint.strip()
+    if not endpoint.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Push endpoint must use HTTPS")
+    user_id = str(current_user["_id"])
+    collection = notification_repository.collection.database["web_push_subscriptions"]
+    now = datetime.utcnow()
+    await collection.update_one(
+        {"endpoint": endpoint},
+        {"$set": {
+            "userId": ObjectId(user_id),
+            "endpoint": endpoint,
+            "expirationTime": data.expirationTime,
+            "keys": data.keys.model_dump(),
+            "platform": "web",
+            "isActive": True,
+            "updatedAt": now,
+            "lastSeenAt": now,
+        }, "$setOnInsert": {"createdAt": now}},
+        upsert=True,
+    )
+    return {"success": True, "message": "Browser notifications enabled"}
+
+
+@router.delete("/web-push/subscriptions")
+async def remove_web_push_subscription(
+    data: WebPushSubscriptionCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Deactivate only the subscription owned by the signed-in user."""
+    collection = notification_repository.collection.database["web_push_subscriptions"]
+    result = await collection.update_one(
+        {"endpoint": data.endpoint, "userId": ObjectId(str(current_user["_id"]))},
+        {"$set": {"isActive": False, "updatedAt": datetime.utcnow()}},
+    )
+    return {"success": True, "data": {"removed": bool(result.modified_count)}}
+
 
 @router.post("/devices", response_model=DeviceTokenResponse)
 async def register_device_token(
