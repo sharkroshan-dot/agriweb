@@ -18,6 +18,12 @@ function safeNotificationUrl(value) {
 }
 
 self.addEventListener("push", (event) => {
+  // If a page is visible, its in-app toast and notification bell already
+  // provide immediate feedback. Use OS-level push only in the background.
+  const foregroundClients = self.clients.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  });
   let payload = {};
   try {
     payload = event.data ? event.data.json() : {};
@@ -41,7 +47,13 @@ self.addEventListener("push", (event) => {
     renotify: false,
     data: { url: safeNotificationUrl(data.url || fallbackUrl) },
   };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil((async () => {
+    const clients = await foregroundClients;
+    const visible = clients.some((client) => client.visibilityState === "visible");
+    if (!visible) {
+      await self.registration.showNotification(title, options);
+    }
+  })());
 });
 
 self.addEventListener("notificationclick", (event) => {
