@@ -713,6 +713,12 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
         )
 
     user_id = payload.get("sub")
+    session_record = await session_repository.get_by_refresh_jti(payload.get("jti") or "")
+    if not session_record or session_record.get("revoked") or str(session_record.get("userId")) != str(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or revoked. Please sign in again.",
+        )
     user = await UserService.get_user_by_id(user_id)
     if not user:
         raise HTTPException(
