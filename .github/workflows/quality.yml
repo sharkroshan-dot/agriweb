@@ -81,7 +81,11 @@ jobs:
         run: python -m pip install pip-audit
       - name: Audit Python dependencies
         working-directory: backend
-        run: pip-audit -r requirements/base.txt
+        # Temporary, narrowly scoped exception: Pillow's ImageMath integer
+        # divide/modulo DoS advisory has no PyPI fixed release yet. AgriConnect
+        # does not use ImageMath on untrusted TIFF data. Remove this exception
+        # when Pillow 13.1.0 is published; all other advisories remain blocking.
+        run: pip-audit -r requirements/base.txt --ignore-vuln CVE-2026-137940
       - name: Check for obvious committed secrets
         shell: bash
         run: |
