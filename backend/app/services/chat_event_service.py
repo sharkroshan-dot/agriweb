@@ -840,7 +840,6 @@ _SAFE_NOTIFICATION_DETAIL_LABELS = {
     "proposed_time_slot": "Proposed Time", "timeSlot": "Time Slot",
     "issueNumber": "Issue Number", "issueType": "Issue Type",
     "referenceNumber": "Reference", "points": "Points Earned",
-    "balance": "Current Balance",
     "paymentDate": "Payment Date", "paidAt": "Paid At", "settledAt": "Settled At",
     "payoutDate": "Payout Date", "requestedAt": "Requested At", "approvedAt": "Approved At",
     "expectedDate": "Expected Date", "deliveryDate": "Delivery Date",
@@ -936,6 +935,7 @@ async def publish_notification_event(
     created_at: Optional[datetime] = None,
     is_read: Optional[bool] = None,
     notification_status: Optional[str] = None,
+    notify_admin: bool = True,
 ) -> bool:
     """Mirror one persisted in-app alert into its business conversation.
 
@@ -1160,7 +1160,7 @@ async def publish_notification_event(
         # The alert points to that user's private Official conversation so staff
         # can respond in the same audited thread; it never exposes the account
         # to other customers or farmers.
-        if payment_event:
+        if payment_event and notify_admin:
             try:
                 from app.schemas.notification import NotificationType, NotificationPriority
                 from app.services.notification_service import NotificationService
@@ -1296,6 +1296,7 @@ async def sync_user_notification_history(user_id: str) -> Dict[str, Any]:
                     created_at=notification.get("createdAt") or notification.get("created_at"),
                     is_read=bool(notification.get("isRead", False)),
                     notification_status=str(notification.get("status") or ""),
+                    notify_admin=False,
                 )
                 if ok:
                     synced += 1
