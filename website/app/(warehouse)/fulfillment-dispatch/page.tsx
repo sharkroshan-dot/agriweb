@@ -562,13 +562,18 @@ export default function FulfillmentDispatchPage() {
     });
   }, [orders, search, activeStage, activeRoute, activeSource]);
 
-  const selectedRows = selectedIds.map((key) => orders.find((row: any) => row.source + ":" + row.id === key) || selectedOrderSnapshots[key]).filter(Boolean);
   const inspectedOrder = inspectedOrderId
     ? orders.find((row: any) => row.source + ":" + row.id === inspectedOrderId) ||
       (inspectedOrderSnapshot && inspectedOrderSnapshot.source + ":" + inspectedOrderSnapshot.id === inspectedOrderId
         ? inspectedOrderSnapshot
         : null)
     : null;
+  // Treat the inspected row as the active single-order selection when no
+  // checkbox selection exists. This keeps the operation panel, route workflow,
+  // selected count and automatic Local Hub resolver on the same source of truth.
+  const selectedRows = selectedIds.length
+    ? selectedIds.map((key) => orders.find((row: any) => row.source + ":" + row.id === key) || selectedOrderSnapshots[key]).filter(Boolean)
+    : inspectedOrder ? [inspectedOrder] : [];
   useEffect(() => {
     if (!inspectedOrderId) return;
     const refreshedOrder = orders.find((row: any) => row.source + ":" + row.id === inspectedOrderId);
