@@ -773,7 +773,15 @@ async def list_local_hubs(current_user: dict = Depends(get_current_user)):
         "deletedAt": {"$in": [None, False, ""]},
     }).sort("createdAt", -1).to_list(length=500)
     output = []
+    parent_id = str(parent["_id"])
     for row in rows:
+        linked_parent_ids = {
+            str(row.get("parentWarehouseId") or ""),
+            str(row.get("sourceWarehouseId") or ""),
+            str(row.get("warehouseId") or ""),
+        }
+        if parent_id not in linked_parent_ids:
+            continue
         if row.get("isActive") is False or str(row.get("status") or "active").strip().lower() not in ("active", "approved", "operational"):
             continue
         manager = await user_repository.get_by_id(str(row.get("managerId") or ""))
