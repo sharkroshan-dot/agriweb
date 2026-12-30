@@ -574,6 +574,16 @@ export default function FulfillmentDispatchPage() {
     const refreshedOrder = orders.find((row: any) => row.source + ":" + row.id === inspectedOrderId);
     if (refreshedOrder) setInspectedOrderSnapshot(refreshedOrder);
   }, [orders, inspectedOrderId]);
+  // Selecting an order for inspection must also activate its workflow in the
+  // Operation Panel. This is especially important for Farmer Fulfillment rows:
+  // the details panel used to show a preview while the route actions remained
+  // disabled until the separate checkbox was clicked.
+  useEffect(() => {
+    if (!inspectedOrderId || !inspectedOrder) return;
+    const key = inspectedOrder.source + ":" + inspectedOrder.id;
+    setSelectedIds((current) => current.includes(key) ? current : [...current, key]);
+    setSelectedOrderSnapshots((current) => current[key] ? current : { ...current, [key]: inspectedOrder });
+  }, [inspectedOrderId]);
   useEffect(() => {
     if (!orders.length || !selectedIds.length) return;
     setSelectedOrderSnapshots((current) => {
