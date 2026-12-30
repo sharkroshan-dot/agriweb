@@ -952,39 +952,65 @@ export default function WarehouseIncomingPage() {
       setTransferReceiptStep("verify_labels");
       return;
     }
+
+    // The dedicated "Received from Other WH" view is built from transfer
+    // manifests, while All Incoming is built from incoming-stock rows. A
+    // manifest can have a display order number but no customer order ID. The
+    // All Incoming flow resolves that ID by matching its incoming row to the
+    // canonical transfer record; do the same here before calling the API.
+    const rawIncoming = incomingData?.data?.incoming;
+    const allIncomingRows: any[] = Array.isArray(rawIncoming)
+      ? rawIncoming
+      : Array.isArray(rawIncoming?.items)
+        ? rawIncoming.items
+        : Array.isArray(rawIncoming?.results)
+          ? rawIncoming.results
+          : [];
+    const collectCustomerOrderIds = (record: any, depth = 0): string[] => {
+      if (!record || typeof record !== "object" || depth > 5) return [];
+      const direct = [
+        record.customerOrderId, record.customer_order_id,
+        record.orderId, record.order_id,
+        record.order?.id, record.order?._id,
+        record.customerOrder?.id, record.customerOrder?._id,
+        record.linkedOrderId, record.linked_order_id,
+        record.sourceOrderId, record.source_order_id,
+      ].map((value: any) => String(value || "").trim()).filter(Boolean);
+      const nested = Array.isArray(record.incomingItems)
+        ? record.incomingItems.flatMap((item: any) => collectCustomerOrderIds(item, depth + 1))
+        : [];
+      return [...direct, ...nested];
+    };
+
     setIsSaving(true);
     let succeeded = 0;
     const failures: string[] = [];
     try {
-      // A destination transfer may be represented by a manifest/group row.
-        // In that shape the canonical customer order ID lives on one of its
-        // incomingItems, not on the manifest itself. Resolve the customer order
-        // reference from both shapes before calling the receipt endpoint.
-        const collectCustomerOrderIds = (record: any, depth = 0): string[] => {
-          if (!record || typeof record !== "object" || depth > 4) return [];
-          const direct = [
-            record.customerOrderId, record.customer_order_id,
-            record.orderId, record.order_id,
-            record.order?.id, record.order?._id,
-            record.customerOrder?.id, record.customerOrder?._id,
-          ].map((value: any) => String(value || "").trim()).filter(Boolean);
-          const nested = Array.isArray(record.incomingItems)
-            ? record.incomingItems.flatMap((item: any) => collectCustomerOrderIds(item, depth + 1))
-            : [];
-          return [...direct, ...nested];
-        };
       for (const transfer of pending) {
-        const orderCandidates = collectCustomerOrderIds(transfer);
-        // Mongo customer-order IDs are the canonical path parameter. Prefer
-        // one over a display number or a transfer/manifest reference.
-        const orderId = orderCandidates.find((value: string) => /^[a-f0-9]{24}$/i.test(value)) || orderCandidates[0] || "";
-        const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || transfer.incomingItems?.[0]?.orderNumber || orderId || "Unknown order");
+        const relatedIncomingRows = [...incomingList, ...allIncomingRows]
+          .filter((item: any) => sameIncomingOrder(item, transfer));
+        const candidateRecords = [
+          transfer,
+          ...(Array.isArray(transfer.incomingItems) ? transfer.incomingItems : []),
+          ...relatedIncomingRows,
+        ];
+        const orderCandidates = candidateRecords.flatMap((record: any) => collectCustomerOrderIds(record));
+        // Prefer a real Mongo customer-order ID. Never send a manifest ID or
+        // human-readable order number to the order receipt endpoint.
+        const orderId = orderCandidates.find((value: string) => /^[a-f0-9]{24}$/i.test(value)) || "";
+        const orderLabel = String(
+          transfer.orderNumber || transfer.displayOrderNumber ||
+          transfer.incomingItems?.[0]?.orderNumber ||
+          relatedIncomingRows[0]?.displayOrderNumber ||
+          relatedIncomingRows[0]?.orderNumber ||
+          "Unknown order"
+        );
         if (!orderId) {
-          failures.push(orderLabel + ": missing transfer order ID");
+          failures.push(orderLabel + ": linked customer order ID was not present in the transfer or matching incoming shipment. Refresh the shipment data and verify its orderId.");
           continue;
         }
         try {
-          const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + orderId + "/receive-at-destination");
+          const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + encodeURIComponent(orderId) + "/receive-at-destination");
           const payload = response?.data?.data || response?.data || {};
           if (response?.data?.success === false || payload?.success === false) {
             throw new Error(response?.data?.message || payload?.message || "Destination receipt was not confirmed");
