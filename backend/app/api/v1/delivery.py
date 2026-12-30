@@ -584,6 +584,7 @@ async def delivery_fee_estimate(
             destination = None
 
     farmer_id = None
+    product_farm_district = ""
     weight_kg = 0.0
     order_amount = None
     product_ids = []
@@ -595,6 +596,11 @@ async def delivery_fee_estimate(
         if not product:
             continue
         farmer_id = farmer_id or product.get("farmerId")
+        product_farm_district = product_farm_district or str(
+            product.get("farmDistrict") or product.get("farmerDistrict")
+            or product.get("district") or product.get("farmCity")
+            or product.get("farmerCity") or ""
+        ).strip()
         product_ids.append(item.productId)
         qty = float(item.quantity or 0)
         weight_kg += qty
@@ -637,6 +643,7 @@ async def delivery_fee_estimate(
         or (farmer_profile or {}).get("district")
         or (farmer_profile or {}).get("farmCity")
         or (farmer_profile or {}).get("city")
+        or product_farm_district
         or ""
     ).strip()
     address_record = address or {}
@@ -707,6 +714,12 @@ async def delivery_fee_estimate(
         if normalized_source_district and normalized_customer_district
         else None
     )
+    logger.info(
+        "Checkout delivery district comparison: farmer_id=%s product_district=%r farmer_profile_district=%r warehouse_district=%r customer_district=%r normalized_source=%r normalized_customer=%r route_type=%r distance_origin_resolved=%s",
+        farmer_id, product_farm_district, farm_district, warehouse_district,
+        customer_district, normalized_source_district, normalized_customer_district,
+        route_type, bool(origin),
+    )
     quote = await delivery_fee_service.calculate_delivery_fee(
         from_location=origin,
         to_location=destination,
@@ -730,6 +743,11 @@ async def delivery_fee_estimate(
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
             "routeType": quote.get("routeType"),
+            "districtComparison": {
+                "sourceDistrict": source_district or None,
+                "customerDistrict": customer_district or None,
+                "routeType": route_type,
+            },
             "pricingBand": quote.get("pricingBand"),
             **(await get_delivery_service_availability(destination=destination)),
             **estimate_fastest_eligibility(distance_km=quote.get("distanceKm")),
