@@ -809,7 +809,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictSelectionKey =
     selectedRouteKey === "same_district" &&
     selectedStages.length === 1 &&
-    !["to_receive", "delivered"].includes(selectedStages[0]) &&
+    selectedStages[0] === "to_route" &&
     selectedRows.length > 0
       ? selectedRows.map((row: any) => String(row.source) + ":" + String(row.id)).sort().join("|")
       : "";
