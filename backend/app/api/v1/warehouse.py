@@ -16647,8 +16647,8 @@ async def resolve_same_district_local_hub_selection(
                     "deliveryLatitude": latitude,
                     "deliveryLongitude": longitude,
                 })
-            if delivery_address_id and customer_id and ObjectId.is_valid(str(delivery_address_id)) and ObjectId.is_valid(str(customer_id)):
-                await address_repository.update_address(str(delivery_address_id), str(customer_id), address_update)
+            if address_ref and address_owner and ObjectId.is_valid(str(address_ref)) and ObjectId.is_valid(str(address_owner)):
+                await address_repository.update_address(str(address_ref), str(address_owner), address_update)
             await MongoDB.get_collection("orders").update_one(
                 {"_id": ObjectId(order_id)},
                 {"$set": order_location_update},
