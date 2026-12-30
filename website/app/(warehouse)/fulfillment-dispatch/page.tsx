@@ -583,7 +583,7 @@ export default function FulfillmentDispatchPage() {
     const key = inspectedOrder.source + ":" + inspectedOrder.id;
     setSelectedIds((current) => current.includes(key) ? current : [...current, key]);
     setSelectedOrderSnapshots((current) => current[key] ? current : { ...current, [key]: inspectedOrder });
-  }, [inspectedOrderId]);
+  }, [inspectedOrderId, inspectedOrder]);
   useEffect(() => {
     if (!orders.length || !selectedIds.length) return;
     setSelectedOrderSnapshots((current) => {
@@ -750,6 +750,12 @@ export default function FulfillmentDispatchPage() {
   const selectedRouteKeys = [...new Set(selectedRows.map((row: any) => row.route))] as RouteKey[];
   const selectedSources = [...new Set(selectedRows.map((row: any) => row.source))] as Source[];
   const selectedRouteKey = selectedRouteKeys.length === 1 ? selectedRouteKeys[0] : null;
+  // The inspected row is a valid single-order workflow context while checkbox selection hydrates.
+  const operationRows = selectedRows.length ? selectedRows : inspectedOrder ? [inspectedOrder] : [];
+  const operationRouteKeys = [...new Set(operationRows.map((row: any) => row.route))] as RouteKey[];
+  const operationSources = [...new Set(operationRows.map((row: any) => row.source))] as Source[];
+  const operationStages = [...new Set(operationRows.map((row: any) => row.stage))] as Stage[];
+  const operationRouteKey = operationRouteKeys.length === 1 ? operationRouteKeys[0] : null;
   const selectedSource = selectedSources.length === 1 ? selectedSources[0] : null;
   const selectedRouteConfig = selectedRouteKey ? routeOperations[selectedRouteKey] : null;
   const selectedDestinations = [...new Set(selectedRows.map((row: any) => row.destinationGroup).filter((value: string) => value && value !== "Destination not assigned"))];
@@ -818,11 +824,11 @@ export default function FulfillmentDispatchPage() {
   // as a Same-District order is selected. The warehouse user should not need
   // to click a separate process button just to see the automatic/manual hub UI.
   const sameDistrictSelectionKey =
-    selectedRouteKey === "same_district" &&
-    selectedStages.length === 1 &&
-    ["to_route", "to_dispatch"].includes(selectedStages[0]) &&
-    selectedRows.length > 0
-      ? selectedRows.map((row: any) => String(row.source) + ":" + String(row.id)).sort().join("|")
+    operationRouteKey === "same_district" &&
+    operationStages.length === 1 &&
+    ["to_route", "to_dispatch"].includes(operationStages[0]) &&
+    operationRows.length > 0
+      ? operationRows.map((row: any) => String(row.source) + ":" + String(row.id)).sort().join("|")
       : "";
   useEffect(() => {
     if (!sameDistrictSelectionKey) {
@@ -832,8 +838,8 @@ export default function FulfillmentDispatchPage() {
     }
     if (sameDistrictSelectionKey === sameDistrictAutoResolveKey || sameDistrictResolving) return;
     setSameDistrictAutoResolveKey(sameDistrictSelectionKey);
-    void openSameDistrictTransfer(selectedRows);
-  }, [sameDistrictSelectionKey, sameDistrictAutoResolveKey, sameDistrictResolving]);
+    void openSameDistrictTransfer(operationRows);
+  }, [sameDistrictSelectionKey, sameDistrictAutoResolveKey, sameDistrictResolving, operationRows]);
 
   const processSelectedOrders = () => {
     if (!canProcessSelection || !selectedRouteKey || !selectedRouteConfig) return;
@@ -1370,7 +1376,7 @@ export default function FulfillmentDispatchPage() {
                   </section>
                   {(selectedRouteKeys.length > 1 || selectedSources.length > 1 || selectedStages.length > 1) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Select orders with the same route, source and workflow stage to continue them together.</div>}
                   {blockedSelection && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Processing is blocked because at least one selected order needs location or route review.</div>}
-                  {sameDistrictWorkflowOpen && selectedRouteKey === "same_district" && selectedSources.length > 0 && selectedSources.every((source: Source) => source === "warehouse" || source === "farmer") && <>
+                  {sameDistrictWorkflowOpen && operationRouteKey === "same_district" && operationSources.length > 0 && operationSources.every((source: Source) => source === "warehouse" || source === "farmer") && <>
                     <section className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
                       <div className="border-b border-emerald-100 bg-emerald-50 px-3.5 py-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
