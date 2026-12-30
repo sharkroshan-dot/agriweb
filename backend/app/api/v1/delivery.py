@@ -639,12 +639,29 @@ async def delivery_fee_estimate(
         or (farmer_profile or {}).get("city")
         or ""
     ).strip()
+    address_record = address or {}
     customer_district = str(
-        (address or {}).get("deliveryDistrict")
-        or (address or {}).get("district")
-        or (address or {}).get("city")
+        address_record.get("deliveryDistrict")
+        or address_record.get("district")
+        or address_record.get("districtName")
         or ""
     ).strip()
+    # Saved addresses often store the village in city and the district in
+    # address_line2 (e.g. "Chettikulam, Perambalur"). Resolve an exact known
+    # district from all address text before falling back to the locality.
+    if not customer_district:
+        address_text = " ".join(str(address_record.get(key) or "") for key in (
+            "address_line1", "addressLine1", "address_line2", "addressLine2",
+            "city", "town", "locality",
+        )).casefold()
+        state_name = str(address_record.get("state") or "").strip()
+        known_districts = INDIAN_DISTRICTS.get(state_name, [])
+        for known_district in known_districts:
+            if re.search(rf"(?<![a-z]){re.escape(known_district.casefold())}(?![a-z])", address_text):
+                customer_district = known_district
+                break
+    if not customer_district:
+        customer_district = str(address_record.get("city") or address_record.get("town") or "").strip()
 
     def normalize_district(value: str) -> str:
         normalized = re.sub(r"\\s+district$", "", str(value or "").strip().casefold())
