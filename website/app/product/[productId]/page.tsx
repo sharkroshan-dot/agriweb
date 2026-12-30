@@ -477,7 +477,7 @@ export default function ProductDetailPage() {
   ] as const;
 
   return (
-    <div className="role-workspace role-customer mx-auto w-full max-w-[1720px] space-y-4 px-3 py-4 sm:px-5 lg:px-6 2xl:px-8">
+    <div className="role-workspace role-customer mx-auto mt-4 w-full max-w-[1720px] space-y-4 px-3 py-4 sm:px-5 lg:px-6 2xl:px-8">
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-slate-500">
         <Link href="/" className="font-medium hover:text-emerald-700">Home</Link>
         <span>›</span>
