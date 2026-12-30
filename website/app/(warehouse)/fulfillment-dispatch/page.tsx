@@ -1145,12 +1145,20 @@ export default function FulfillmentDispatchPage() {
                           aria-selected={checked}
                           aria-label={`View details for order ${row.orderNumber}`}
                           data-inspected={inspected ? "true" : undefined}
-                          onClick={() => { setInspectedOrderId(key); setInspectedOrderSnapshot(row); }}
+                          onClick={() => {
+                            setInspectedOrderId(key);
+                            setInspectedOrderSnapshot(row);
+                            // Opening an order row also selects it for the Operation Panel.
+                            // This ensures route-specific actions (including automatic Local Hub
+                            // resolution) are available without requiring a separate checkbox click.
+                            toggleOrder(key, true, row);
+                          }}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
                               setInspectedOrderId(key);
                               setInspectedOrderSnapshot(row);
+                              toggleOrder(key, true, row);
                             }
                           }}
                           className={`cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${checked ? "bg-emerald-50/70" : inspected ? "bg-sky-50/80" : "bg-white hover:bg-slate-50"}`}
