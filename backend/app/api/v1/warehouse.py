@@ -16090,9 +16090,14 @@ def _normalize_local_hub_area(value: Any) -> str:
     """Normalize Taluk/service-area labels and common legacy spelling variants."""
     raw = str(value or "").strip().casefold()
     raw = re.sub(r"\b(taluk|taluka|tehsil|sub[ -]?district)\b", " ", raw)
+    raw = re.sub(r"\b(local[ -]?hub|hub)\b", " ", raw)
     normalized = re.sub(r"[^a-z0-9]+", "", raw)
-    # Preserve a single canonical key for common Manachanallur spellings.
-    if normalized in {"manachanalur", "manachanalloor"}:
+    # Preserve one canonical key for common spelling variants used for
+    # Manachanallur in older customer addresses and Local Hub records.
+    if normalized in {
+        "manachanalur", "manachanalloor", "manchanallur",
+        "manachanallur",
+    }:
         return "manachanallur"
     return normalized
 
@@ -16164,25 +16169,25 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
         for value in (
             hub.get("district"), hub.get("districtName"), hub.get("district_name"),
             address.get("district"), address.get("districtName"), address.get("district_name"),
-            nested_address.get("district"), nested_address.get("districtName"),
-            location.get("district"), location.get("districtName"),
-        )
-        if value is not None and str(value).strip()
-    ), ""))
-
-
-def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
-    """Return configured Taluk/service-area aliases from current and legacy hub profiles."""
+            nested_address.get("district"), ndef _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
+    """Return configured Taluk values and administrative locality aliases for a hub."""
     values: List[str] = []
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
     location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
-    sources = (hub, address, nested_address, location)
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    sources = (hub, address, nested_address, location, nested_location)
     keys = (
         "serviceAreas", "serviceAreaTaluks", "coveredTaluks", "taluks",
         "assignedTaluks", "talukMappings", "taluk", "talukName",
         "assignedTaluk", "serviceArea", "coverageAreas", "subDistrict",
         "subDistrictName", "sub_district", "tehsil", "mandal",
+        # Hub-management records also store the registered locality under
+        # these address keys rather than under the explicit Taluk key.
+        "locality", "localityName", "locality_name", "area", "areaName",
+        "town", "townName", "village", "villageName", "city", "cityName",
+        "municipality", "name", "hubName",
+        "addressLine1", "address_line1", "street",
     )
     for source in sources:
         for key in keys:
@@ -16195,16 +16200,26 @@ def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
                     name = (
                         item.get("name") or item.get("taluk") or item.get("talukName")
                         or item.get("label") or item.get("value") or item.get("subDistrict")
+                        or item.get("locality") or item.get("town") or item.get("village")
+                        or item.get("city")
                     )
                     if name:
                         values.append(str(name))
-                elif str(item).strip():
-                    values.append(str(item))
+                elif isinstance(item, (str, int, float)) and str(item).strip():
+                    text_value = str(item).strip()
+                    values.append(text_value)
+                    # Addresses are often stored as comma-separated text in
+                    # legacy profiles. Extract locality-sized components so
+                    # "Manachanallur, Tiruchirappalli" matches the Taluk.
+                    values.extend(
+                        part.strip()
+                        for part in re.split(r"[,;/|]", text_value)
+                        if part.strip()
+                    )
     return {
         _normalize_local_hub_area(value)
         for value in values if _normalize_local_hub_area(value)
     }
-
 
 def _local_hub_location(hub: Dict[str, Any]) -> Any:
     """Return Local Hub GPS data across current and legacy profile schemas."""
