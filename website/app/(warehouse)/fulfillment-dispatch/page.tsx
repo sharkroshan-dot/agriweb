@@ -979,7 +979,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictPartnersQuery = useQuery({
     queryKey: ["sameDistrictTransferPartners"],
     queryFn: () => api.get("/warehouse/me/warehouse-fulfillment-transfers/available-partners"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
+    enabled: sameDistrictWorkflowOpen && operationRouteKey === "same_district",
     staleTime: 15000,
   });
   const sameDistrictPartners = (sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [])
@@ -987,7 +987,7 @@ export default function FulfillmentDispatchPage() {
   const sameDistrictLocalHubsQuery = useQuery({
     queryKey: ["sameDistrictManualLocalHubs"],
     queryFn: () => api.get("/warehouse/me/local-hubs"),
-    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
+    enabled: sameDistrictWorkflowOpen && operationRouteKey === "same_district",
     staleTime: 15000,
   });
   const sameDistrictLocalHubsPayload = sameDistrictLocalHubsQuery.data?.data?.data || sameDistrictLocalHubsQuery.data?.data || {};
@@ -998,7 +998,7 @@ export default function FulfillmentDispatchPage() {
     queryKey: ["warehouseLocalHubTransfers"],
     queryFn: () => api.get("/warehouse/me/local-hub-transfers"),
     enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
-    refetchInterval: sameDistrictWorkflowOpen ? 5000 : false,
+    refetchInterval: sameDistrictWorkflowOpen && operationRouteKey === "same_district" ? 5000 : false,
     staleTime: 0,
   });
   const sameDistrictTransfers = sameDistrictTransfersQuery.data?.data?.data?.transfers ||
@@ -1164,17 +1164,19 @@ export default function FulfillmentDispatchPage() {
                           onClick={() => {
                             setInspectedOrderId(key);
                             setInspectedOrderSnapshot(row);
-                            // Opening an order row also selects it for the Operation Panel.
-                            // This ensures route-specific actions (including automatic Local Hub
-                            // resolution) are available without requiring a separate checkbox click.
-                            toggleOrder(key, true, row);
+                            // A row click is the primary single-order workflow action.
+                            // Commit the selected ID and snapshot together so the
+                            // operation panel never remains in preview-only state.
+                            setSelectedIds((current) => current.includes(key) ? current : [...current, key]);
+                            setSelectedOrderSnapshots((current) => ({ ...current, [key]: row }));
                           }}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
                               setInspectedOrderId(key);
                               setInspectedOrderSnapshot(row);
-                              toggleOrder(key, true, row);
+                              setSelectedIds((current) => current.includes(key) ? current : [...current, key]);
+                              setSelectedOrderSnapshots((current) => ({ ...current, [key]: row }));
                             }
                           }}
                           className={`cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${checked ? "bg-emerald-50/70" : inspected ? "bg-sky-50/80" : "bg-white hover:bg-slate-50"}`}
@@ -1236,7 +1238,7 @@ export default function FulfillmentDispatchPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge className="border-sky-200 bg-white text-sky-800">Preview only</Badge>
+                      <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Selected for dispatch</Badge>
                       {selectedIds.includes(inspectedOrder.source + ":" + inspectedOrder.id) && (
                         <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Selected</Badge>
                       )}
