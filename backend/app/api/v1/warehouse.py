@@ -16171,7 +16171,7 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
             hub.get("district"), hub.get("districtName"), hub.get("district_name"),
             address.get("district"), address.get("districtName"), address.get("district_name"),
             nested_address.get("district"), ndef _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
-    """Return configured Taluk values and administrative locality aliases for a hub."""
+    """Return configured Taluk values and locality aliases, excluding the district."""
     values: List[str] = []
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
@@ -16183,12 +16183,11 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
         "assignedTaluks", "talukMappings", "taluk", "talukName",
         "assignedTaluk", "serviceArea", "coverageAreas", "subDistrict",
         "subDistrictName", "sub_district", "tehsil", "mandal",
-        # Hub-management records also store the registered locality under
-        # these address keys rather than under the explicit Taluk key.
         "locality", "localityName", "locality_name", "area", "areaName",
-        "town", "townName", "village", "villageName", "city", "cityName",
-        "municipality", "name", "hubName",
-        "addressLine1", "address_line1", "street",
+        "town", "townName", "village", "villageName", "municipality",
+        "name", "hubName", "address", "fullAddress", "formattedAddress",
+        "completeAddress", "addressLine1", "address_line1", "street",
+        "city", "cityName",
     )
     for source in sources:
         for key in keys:
@@ -16202,25 +16201,59 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
                         item.get("name") or item.get("taluk") or item.get("talukName")
                         or item.get("label") or item.get("value") or item.get("subDistrict")
                         or item.get("locality") or item.get("town") or item.get("village")
-                        or item.get("city")
+                        or item.get("address") or item.get("fullAddress")
                     )
                     if name:
                         values.append(str(name))
                 elif isinstance(item, (str, int, float)) and str(item).strip():
                     text_value = str(item).strip()
                     values.append(text_value)
-                    # Addresses are often stored as comma-separated text in
-                    # legacy profiles. Extract locality-sized components so
-                    # "Manachanallur, Tiruchirappalli" matches the Taluk.
                     values.extend(
                         part.strip()
                         for part in re.split(r"[,;/|]", text_value)
                         if part.strip()
                     )
+    district_key = _normalize_local_hub_area(_local_hub_district(hub))
     return {
-        _normalize_local_hub_area(value)
-        for value in values if _normalize_local_hub_area(value)
+        key for value in values
+        if (key := _normalize_local_hub_area(value)) and key != district_key
     }
+
+
+def _infer_local_hub_taluk_from_address(
+    address_sources: List[Dict[str, Any]],
+    delivery_district: str,
+    hubs: List[Dict[str, Any]],
+) -> str:
+    """Infer a missing Taluk only from one unambiguous same-district hub alias."""
+    normalized_district = normalize_collection_district(delivery_district)
+    normalized_address_text = _normalize_local_hub_area(" ".join(
+        str(value).strip()
+        for source in address_sources
+        if isinstance(source, dict)
+        for key, value in source.items()
+        if key in {
+            "address", "addressLine1", "addressLine2", "address_line1",
+            "address_line2", "street", "fullAddress", "formattedAddress",
+            "completeAddress", "deliveryAddress", "shippingAddress",
+            "locality", "area", "town", "village", "city",
+        }
+        and isinstance(value, str) and value.strip()
+    ))
+    if not normalized_address_text:
+        return ""
+    district_key = _normalize_local_hub_area(delivery_district)
+    matching_taluks = set()
+    for candidate_hub in hubs:
+        if _local_hub_district(candidate_hub) != normalized_district:
+            continue
+        for alias in _local_hub_taluk_values(candidate_hub):
+            if alias == district_key or len(alias) < 4:
+                continue
+            if alias in normalized_address_text:
+                matching_taluks.add(alias)
+    return next(iter(matching_taluks)) if len(matching_taluks) == 1 else ""
+
 
 def _local_hub_location(hub: Dict[str, Any]) -> Any:
     """Return Local Hub GPS data across current and legacy profile schemas."""
@@ -16601,39 +16634,15 @@ async def resolve_same_district_local_hub_selection(
         ):
             delivery_taluk = locality
 
-        # Some saved address documents contain only a free-text address line,
-        # e.g. "Manchanallur, Tiruchirappalli", while locality/city contains
-        # only "Tiruchirappalli". Resolve the locality against known Taluk
-        # names of this warehouse's own hubs. A match is accepted only when
-        # exactly one Taluk alias is found in the address text and it belongs
-        # to a hub in the same customer district.
+        # If Taluk is absent from structured fields, infer it only when the
+        # free-text delivery address contains exactly one registered same-district
+        # hub locality/Taluk alias. City/district names are excluded by the helper.
         if not delivery_taluk and delivery_district:
-            address_text = " ".join(
-                str(value).strip()
-                for source in (
-                    delivery_address, nested_address, delivery_location,
-                    order, customer,
-                )
-                if isinstance(source, dict)
-                for key, value in source.items()
-                if key in {
-                    "address", "addressLine1", "addressLine2", "address_line1",
-                    "address_line2", "street", "fullAddress", "formattedAddress",
-                    "completeAddress", "deliveryAddress", "shippingAddress",
-                    "locality", "area", "town", "village", "city",
-                }
-                and isinstance(value, str) and value.strip()
+            delivery_taluk = _infer_local_hub_taluk_from_address(
+                [delivery_address, nested_address, delivery_location, order, customer],
+                delivery_district,
+                hubs,
             )
-            normalized_address_text = _normalize_local_hub_area(address_text)
-            matching_taluks = set()
-            for candidate_hub in hubs:
-                if _local_hub_district(candidate_hub) != normalized_address_district:
-                    continue
-                for alias in _local_hub_taluk_values(candidate_hub):
-                    if len(alias) >= 4 and alias in normalized_address_text:
-                        matching_taluks.add(alias)
-            if len(matching_taluks) == 1:
-                delivery_taluk = next(iter(matching_taluks))
         pincode = _first_value(
             order.get("deliveryPincode"), order.get("deliveryPinCode"),
             order.get("deliveryPostalCode"), order.get("postalCode"),
