@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { PrefetchLink as Link } from "../shared/prefetch-link";
 import {
-  LayoutDashboard, Package, PackageCheck, ArrowDown, ArrowUp, Truck, Warehouse,
+  LayoutDashboard, PackageCheck, ArrowDown, Truck, Warehouse,
   Snowflake, ArrowLeftRight, BarChart, CreditCard, AlertTriangle, Gauge,
   ClipboardCheck, MessageSquare, Boxes, Route, Users, Wallet, ChevronDown, ChevronRight,
 } from "lucide-react";
@@ -57,8 +57,6 @@ const navSections = [
     items: [
       { name: "Fulfillment & Dispatch", href: "/warehouse/fulfillment-dispatch", icon: Truck },
       { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
-      { name: "Multi-Warehouse Consolidation", href: "/warehouse/multi-warehouse-consolidation", icon: Boxes },
-      { name: "Outgoing / Dispatch", href: "/outgoing", icon: ArrowUp },
       { name: "Hub Transfers", href: "/transfers", icon: ArrowLeftRight },
     ],
   },
@@ -66,7 +64,6 @@ const navSections = [
     title: "Storage & Inventory",
     items: [
       { name: "Cold Storage", href: "/cold-storage", icon: Snowflake },
-      { name: "Stock", href: "/stock", icon: Package },
     ],
   },
   {
@@ -78,14 +75,6 @@ const navSections = [
       { name: "Delivery Partner Settlements", href: "/warehouse/delivery-partner-settlements", icon: Wallet },
       { name: "Local Hub Finance", href: "/warehouse/local-hub-finance", icon: Wallet },
       { name: "Reports & Analytics", href: "/warehouse/analytics", icon: BarChart },
-    ],
-  },
-  {
-    title: "Account & Settings",
-    items: [
-      { name: "Profile", href: "/warehouse/profile", icon: Users },
-      { name: "Settings", href: "/warehouse/settings", icon: Gauge },
-      { name: "Workflow Guide", href: "/warehouse/workflow", icon: ClipboardCheck },
     ],
   },
 ];
