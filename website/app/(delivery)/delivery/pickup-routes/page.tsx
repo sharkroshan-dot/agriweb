@@ -1061,46 +1061,26 @@ export default function DeliveryPickupRoutesPage() {
   const activeLegPoints = activeLegInTransit
     ? [getMapPointForWarehouse(activeLegOrigin,"source"),getMapPointForWarehouse(activeLegDestination,"destination")].filter(Boolean) as {lat:number;lng:number}[]
     : [];
-  // Before collection, route from the partner's live GPS position to the
-  // source warehouse and then through each ordered destination. Once a leg is
-  // in transit, route from the current GPS position to only that active stop.
+  // Partner GPS is prepended to the complete warehouse itinerary when fresh;
+  // the map retains source and all ordered destination stops at every stage.
   const mapPartnerPosition = partnerLiveLocation || partnerApproximateLocation;
   const livePartnerRoutePoint = mapPartnerPosition && isPlausibleWarehousePoint(mapPartnerPosition)
     ? {lat:Number(mapPartnerPosition.lat),lng:Number(mapPartnerPosition.lng)}
     : null;
   const sourceWarehouseRoutePoint = fullWarehouseRouteDisplayPoints[0] || null;
   const firstDestinationRoutePoint = fullWarehouseRouteDisplayPoints[1] || null;
-  // Before source collection is complete, the only actionable journey is
-  // partner GPS -> source warehouse. Do not draw future destination legs yet;
-  // that makes the map look like multiple competing routes while the partner
-  // is still travelling to the pickup point.
-  const plannedNextLegPoints = activeOperationStop
-    ? [getMapPointForWarehouse(previousCompletedStop?.stop || selectedSourceWarehouse,"source"),
-       getMapPointForWarehouse(activeOperationStop.stop,"destination")].filter(Boolean) as {lat:number;lng:number}[]
-    : [];
-  const selectedWarehouseRouteDisplayPoints = activeLegInTransit
-    ? (livePartnerRoutePoint && activeLegPoints.length === 2
-        ? [livePartnerRoutePoint, activeLegPoints[1]]
-        : activeLegPoints)
-    : sourceCollectionPending
-      ? (livePartnerRoutePoint && sourceWarehouseRoutePoint
-          ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
-          : sourceWarehouseRoutePoint ? [sourceWarehouseRoutePoint] : [])
-      : activeOperationCollected.length > 0
-        ? (livePartnerRoutePoint && activeLegPoints.length === 2
-            ? [livePartnerRoutePoint, activeLegPoints[1]]
-            : plannedNextLegPoints.length === 2
-              ? plannedNextLegPoints
-              : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean))
-        : activeOperationStop?.arrived?.length > 0
-          // The partner has already reached this stop. Keep the current live
-          // marker and destination visible without drawing a misleading route.
-          ? [livePartnerRoutePoint, getMapPointForWarehouse(activeOperationStop.stop, "destination")].filter(Boolean) as {lat:number;lng:number}[]
-          : (plannedNextLegPoints.length === 2
-              ? plannedNextLegPoints
-              : fullWarehouseRouteDisplayPoints.length > 1
-                ? fullWarehouseRouteDisplayPoints
-                : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean));
+  // Show the complete planned journey in one continuous route:
+  // current partner location (when fresh GPS is available) -> source warehouse
+  // -> nearest destination warehouse -> next nearest destination warehouse.
+  // If GPS permission/location is unavailable, keep the warehouse itinerary
+  // visible instead of hiding the entire route or drawing only a single pin.
+  const selectedWarehouseRouteDisplayPoints = [
+    ...(livePartnerRoutePoint ? [livePartnerRoutePoint] : []),
+    ...fullWarehouseRouteDisplayPoints,
+  ].filter((point:any, index:number, all:any[]) =>
+    index === 0 || Math.abs(Number(point.lat) - Number(all[index - 1].lat)) > 0.000001 ||
+      Math.abs(Number(point.lng) - Number(all[index - 1].lng)) > 0.000001
+  );
   const locationMarker = partnerLiveLocation
     ? {
         id:"warehouse-partner-live",
