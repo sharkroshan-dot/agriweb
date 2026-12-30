@@ -2079,11 +2079,12 @@ class OrderService:
                 return FulfillmentMethod.WAREHOUSE.value
             if raw in {"farmer", "farm", "farm_direct", "farmer_fulfillment", "direct_from_farmer", "farmer_direct"}:
                 return FulfillmentMethod.FARM_DIRECT.value
+            # A warehouse assignment alone does not mean the order selected
+            # Warehouse Fulfillment: many farmer-direct orders also carry a
+            # warehouse ID for stock ownership/routing. Only persisted pickup
+            # workflow state is strong enough to infer a legacy warehouse route.
             warehouse_signals = (
-                order.get("warehouseId")
-                or order.get("sourceWarehouseId")
-                or order.get("warehouseSelection")
-                or order.get("warehouseFulfillmentStage")
+                order.get("warehouseFulfillmentStage")
                 or order.get("warehouseCollectionStatus")
                 or order.get("warehousePickup")
             )
