@@ -350,38 +350,77 @@ export default function WarehousePackingPage() {
       const esc = (v: unknown) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c] as string));
       const order = t.order || {};
       const orderId = String(t.orderId || order.id || order._id || "");
-      const orderNumber = t.orderNumber || order.orderNumber || orderId || "";
-      const packageId = t.packageId || t.labelId || (t.id || t._id || orderNumber ? "PKG-" + String(t.id || t._id || orderNumber).slice(-8) : "");
+      const orderNumber = String(t.orderNumber || order.orderNumber || orderId || "ORDER");
+      const packageId = String(t.packageId || t.labelId || (t.id || t._id ? "PKG-" + String(t.id || t._id).slice(-8) : "PKG-" + orderNumber.slice(-8)));
       const customer = [t.customer?.name, t.customerName, order.customer?.name, order.customerName].find((v) => typeof v === "string" && v.trim()) || "";
       const phone = [t.customer?.phone, t.customerPhone, order.customer?.phone, order.customerPhone].find((v) => typeof v === "string" && v.trim()) || "";
       const address = t.deliveryAddress || t.shippingAddress || order.deliveryAddress || order.shippingAddress || order.address || t.customer?.address || order.customer?.address || {};
       const addressText = typeof address === "string" ? address.trim() : [address.formattedAddress,address.fullAddress,address.addressLine1,address.addressLine2,address.line1,address.line2,address.streetAddress,address.street,address.area,address.locality,address.village,address.district,address.city,address.state,address.pinCode || address.pincode || address.postalCode || address.zipCode].filter((v) => v !== undefined && v !== null && String(v).trim()).map((v) => String(v).trim()).join(", ");
-      const farmName = [t.farmName, t.sourceFarmName, t.farmerName, order.farmName, t.farm?.name, t.sourceFarm?.name].find((v) => typeof v === "string" && v.trim()) || "";
-      const warehouseName = "";
+      const farmName = [t.farmName, t.sourceFarmName, t.farmerName, order.farmName, t.farm?.name, t.sourceFarm?.name].find((v) => typeof v === "string" && v.trim()) || "AgriConnect Farm";
+      const farmAddress = [t.farmAddress, t.sourceFarmAddress, t.farm?.address, t.sourceFarm?.address].find((v) => typeof v === "string" && v.trim()) || "";
       const items = (t.packingItems?.length ? t.packingItems : t.items || []);
-      const rows = items.filter((i: any) => i.productName || i.name || i.packedQuantity != null || i.actualPackedQuantity != null || i.quantity != null || i.quantityRequired != null).map((i: any) => {
-        const name = i.productName || i.name || i.product?.name || "";
-        const quantity = i.packedQuantity ?? i.actualPackedQuantity ?? i.quantity ?? i.quantityRequired;
-        const unit = i.unit || i.product?.unit || "";
-        const description = i.description || i.productDescription || i.product?.description || "";
-        return "<tr><td><div class='item-name'>" + esc(name) + "</div><div class='muted'>" + esc(description || "Fresh produce") + "</div></td><td class='qty'>" + esc(quantity ?? "") + (unit ? " " + esc(unit) : "") + "</td></tr>";
+      const itemRows = items.filter((i: any) => i.productName || i.name || i.packedQuantity != null || i.actualPackedQuantity != null || i.quantity != null || i.quantityRequired != null).map((i: any, index: number) => {
+        const name = i.productName || i.name || i.product?.name || "Product";
+        const quantity = i.packedQuantity ?? i.actualPackedQuantity ?? i.quantity ?? i.quantityRequired ?? 0;
+        const unit = i.unit || i.product?.unit || "kg";
+        const description = i.description || i.productDescription || i.product?.description || "Fresh produce";
+        return "<tr><td class='index'>" + (index + 1) + "</td><td><b>" + esc(name) + "</b><small>" + esc(description) + "</small></td><td class='qty'>" + esc(quantity) + "</td><td class='qty'>" + esc(unit) + "</td></tr>";
       }).join("");
+      const totalWeight = items.reduce((sum: number, i: any) => sum + Number(i.packedQuantity ?? i.actualPackedQuantity ?? i.quantity ?? i.quantityRequired ?? 0), 0);
       const paymentRaw = String(t.paymentMethod || t.payment_method || t.paymentMode || t.paymentType || t.payment?.method || t.payment?.paymentMethod || order.paymentMethod || order.payment_method || order.paymentMode || order.paymentType || order.payment?.method || order.payment?.paymentMethod || (t.cashOnDelivery || order.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_");
       const isCod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(paymentRaw);
       const isOnline = ["online", "online_payment", "razorpay", "upi", "card", "netbanking", "net_banking", "wallet", "stripe"].includes(paymentRaw);
-      const payment = isCod ? "COD" : isOnline ? "ONLINE" : "";
+      const rawStatus = String(t.paymentStatus || t.payment_status || t.payment?.status || order.paymentStatus || order.payment_status || order.payment?.status || "").trim().toLowerCase();
+      const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus);
       const rawAmount = t.finalPayableAmount ?? t.totalAmount ?? t.grandTotal ?? t.payableAmount ?? t.total ?? order.finalPayableAmount ?? order.totalAmount ?? order.grandTotal ?? order.payableAmount ?? order.total;
       const amount = Number(rawAmount);
+      const paymentHtml = isCod
+        ? "<b>COD · PAYABLE ON DELIVERY</b>" + (rawAmount != null && Number.isFinite(amount) ? "<strong class='amount'>₹" + amount.toFixed(2) + "</strong>" : "")
+        : isOnline && paid
+          ? "<b>ONLINE PAYMENT · PAID</b>" + (rawAmount != null && Number.isFinite(amount) ? "<strong class='amount'>₹" + amount.toFixed(2) + "</strong>" : "")
+          : isOnline ? "<b>ONLINE PAYMENT · VERIFY STATUS</b>" : "<b>PAYMENT METHOD UNAVAILABLE · VERIFY BEFORE HANDOVER</b>";
+      const barcodePatterns: Record<string, string> = { "0":"nnnwwnwnn","1":"wnnwnnnnw","2":"nnwwnnnnw","3":"wnwwnnnnn","4":"nnnwwnnnw","5":"wnnwwnnnn","6":"nnwwwnnnn","7":"nnnwnnwnw","8":"wnnwnnwnn","9":"nnwwnnwnn","A":"wnnnnwnnw","B":"nnwnnwnnw","C":"wnwnnwnnn","D":"nnnnwwnnw","E":"wnnnwwnnn","F":"nnwnwwnnn","G":"nnnnnwwnw","H":"wnnnnwwnnn","I":"nnwnnwwnnn","J":"nnnnwwwnn","K":"wnnnnnnww","L":"nnwnnnnww","M":"wnwnnnnwn","N":"nnnnwnnww","O":"wnnnwnnwn","P":"nnwnwnnwn","Q":"nnnnnnwww","R":"wnnnnnwwn","S":"nnwnnnwwn","T":"nnnnwnwwn","U":"wwnnnnnnw","V":"nwwnnnnnw","W":"wwwnnnnnn","X":"nwnnwnnnw","Y":"wwnnwnnnn","Z":"nwwnwnnnn","-":"nwnnnnwnw",".":"wwnnnnwnn"," ":"nwwnnnwnn","$":"nwnwnwnnn","/":"nwnwnnnwn","+":"nwnnnwnwn","%":"nnnwnwnwn","*":"nwnnwnwnn" };
+      const barcodeValue = orderNumber.toUpperCase().replace(/[^0-9A-Z. $/+%-]/g, "-");
+      const encoded = "*" + barcodeValue + "*";
+      let barX = 0;
+      const barRects: string[] = [];
+      for (const char of encoded) {
+        const pattern = barcodePatterns[char] || barcodePatterns["-"];
+        for (let i = 0; i < pattern.length; i += 1) {
+          const width = pattern[i] === "w" ? 3 : 1;
+          if (i % 2 === 0) barRects.push("<rect x='" + barX + "' y='0' width='" + width + "' height='42' fill='#111'/>");
+          barX += width;
+        }
+        barX += 1;
+      }
+      const barcodeSvg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 " + barX + " 44' role='img' aria-label='Code 39 order barcode' style='display:block;width:100%;height:44px'><rect width='" + barX + "' height='44' fill='white'/>" + barRects.join("") + "</svg>";
       const qr = printQrRef.current?.querySelector("svg")?.outerHTML || "";
       const win = window.open("", "_blank", "width=720,height=900");
       if (!win) { toast.error("Please allow pop-ups to print the package label"); setPrintLabelData(null); return; }
-      win.document.write(`<!doctype html><html><head><meta charset="utf-8"/><title>AgriConnect Delivery Label ${esc(orderNumber)}</title><style>*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#111;padding:12px;margin:0}.label{max-width:384px;margin:0 auto;border:1px solid #ddd;border-radius:4px;padding:8px 9px 7px}.brand{text-align:center;font-size:16px;font-weight:800;letter-spacing:.2px}.subtitle{text-align:center;font-size:7px;color:#444}.rule{border-top:1px solid #d5d5d5;margin:9px 0}.heading{font-size:7px;font-weight:500;color:#777;letter-spacing:.25px;margin:9px 0 4px}.value{font-size:9px;line-height:1.45;overflow-wrap:anywhere}.order{font-size:11px;font-weight:700}.muted{font-size:7px;color:#666;line-height:1.4;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:5px}.origin{min-width:0}.item-name{font-size:9px}.qty{text-align:right;font-size:9px;font-weight:700;white-space:nowrap}table{width:100%;border-collapse:collapse;font-size:9px}td{padding:7px 0;border-bottom:1px solid #e5e5e5;vertical-align:top}.qr{text-align:center;margin-top:10px;border-top:1px solid #ddd;padding-top:8px}.qr svg{width:40px;height:40px}.qr .muted{font-size:6.5px}@media print{body{padding:0}.label{max-width:384px;width:100%;margin:0 auto;border:1px solid #ddd}}</style></head><body><main class="label"><div class="brand">AGRICONNECT</div><div class="subtitle">FARM-TO-HOME · DELIVERY LABEL</div><div class="rule"></div>
-      ${orderNumber ? '<div class="heading">ORDER NUMBER</div><div class="order">' + esc(orderNumber) + '</div>' : ""}<div class="muted">${packageId ? "Package / Label ID: " + esc(packageId) + " · " : ""}Printed: ${esc(new Date().toLocaleString())}</div>
-       ${farmName ? '<div class="heading">SOURCE FARM</div><div class="value">' + esc(farmName) + '</div>' + ([t.farmAddress, t.sourceFarmAddress, t.farm?.address, t.sourceFarm?.address].find((v) => typeof v === "string" && v.trim()) ? '<div class="muted">' + esc([t.farmAddress, t.sourceFarmAddress, t.farm?.address, t.sourceFarm?.address].find((v) => typeof v === "string" && v.trim())) + '</div>' : '') : ""}
-      ${(customer || phone || addressText) ? '<div class="heading">DELIVER TO</div>' + (customer ? '<div class="value"><b>' + esc(customer) + '</b></div>' : "") + (phone ? '<div class="value">' + esc(phone) + '</div>' : "") + (addressText ? '<div class="value">' + esc(addressText) + '</div>' : "") : ""}
-      ${rows ? '<div class="heading">PACKED ITEMS · ACTUAL QUANTITY</div><table>' + rows + '</table>' : ""}
-        ${'<div class="heading">PAYMENT</div>' + (payment === "COD" ? '<div class="value">COD · Payable on delivery</div>' + (rawAmount !== undefined && rawAmount !== null && Number.isFinite(amount) ? '<div class="value">₹' + amount.toFixed(2) + '</div>' : '') : payment === "ONLINE" ? '<div class="value">ONLINE PAYMENT · PAID</div>' : '<div class="value">PAYMENT DETAILS UNCONFIRMED · Do not dispatch until verified</div>')}
-      <div class="qr">${qr}<div class="muted"><b>DELIVERY PARTNER QR</b></div><div class="muted">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</div><div class="muted verify">Verify the order reference before handover.</div></div></main><script>window.onload=()=>window.print();</script></body></html>`);
+      win.document.write(`<!doctype html><html><head><meta charset="utf-8"/><title>AgriConnect Delivery Label ${esc(orderNumber)}</title><style>
+        *{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#101810;margin:0;padding:8px;background:#fff}
+        .label{width:100%;max-width:520px;margin:0 auto;border:1.5px solid #17251a;border-radius:8px;padding:12px}
+        .brand{display:flex;align-items:center;justify-content:center;gap:8px;color:#08783b;font-size:21px;font-weight:900;letter-spacing:.2px}.leaf{font-size:24px}
+        .subtitle{text-align:center;font-size:8px;color:#4b5563;font-weight:700;letter-spacing:.7px;margin-top:1px}
+        .rule{border-top:1px solid #9ca3af;margin:9px 0}.heading{font-size:8px;font-weight:800;color:#52605a;letter-spacing:.35px;margin:8px 0 3px}
+        .value{font-size:10px;line-height:1.35;overflow-wrap:anywhere}.order{font-size:15px;font-weight:900;letter-spacing:.2px}.muted{font-size:7px;color:#647067;line-height:1.35;overflow-wrap:anywhere}
+        .topline{display:flex;justify-content:space-between;align-items:center;gap:8px}.package{background:#e9f7e9;border:1px solid #b9dfb9;border-radius:8px;padding:7px 9px;font-size:9px;font-weight:800;color:#14532d;white-space:nowrap}
+        .parties{display:grid;grid-template-columns:1fr 1fr;gap:12px}.party{min-width:0}.party+.party{border-left:1px solid #aab4aa;padding-left:12px}
+        table{width:100%;border-collapse:collapse;font-size:9px;margin-top:4px}th{background:#e7f5e5;text-align:left;padding:6px 5px;border:1px solid #b8d1b8}td{padding:7px 5px;border:1px solid #d5dfd5;vertical-align:middle}
+        td small{display:block;font-size:7px;color:#66736a;margin-top:2px}.index,.qty{text-align:center;white-space:nowrap}.total{display:flex;justify-content:space-between;background:#e7f5e5;padding:7px 8px;font-size:10px;font-weight:800}
+        .payment{display:flex;justify-content:space-between;align-items:center;gap:8px}.amount{font-size:16px;color:#14532d;background:#e7f5e5;border-radius:7px;padding:7px 12px}
+        .codes{display:grid;grid-template-columns:1.5fr .8fr;gap:12px;align-items:center}.barcode{text-align:center;min-width:0}.barcode svg{width:100%;height:44px}.barcode b{font-size:8px;letter-spacing:1px}.qr{text-align:center;border-left:1px solid #aab4aa;padding-left:10px}.qr svg{width:76px;height:76px}.qr b{display:block;font-size:7px;margin-top:2px}
+        .note{font-size:8px;line-height:1.35;margin-top:8px;border-top:1px solid #aab4aa;padding-top:7px}.verify{background:#e7f5e5;border-radius:6px;padding:6px;font-weight:800;color:#14532d;margin-top:5px}
+        @page{size:4in 6in;margin:3mm}@media print{body{padding:0}.label{width:100%;max-width:none;border:1.2px solid #17251a;border-radius:5px;padding:9px}.rule{margin:7px 0}.heading{margin:6px 0 2px}.codes{gap:8px}.qr svg{width:65px;height:65px}}
+      </style></head><body><main class="label">
+        <header><div class="brand"><span class="leaf">🌿</span> AGRICONNECT</div><div class="subtitle">FARM TO HOME · DELIVERY LABEL</div></header><div class="rule"></div>
+        <div class="topline"><div><div class="heading">ORDER NUMBER</div><div class="order">${esc(orderNumber)}</div><div class="muted">Package / Label ID: ${esc(packageId)} · Printed: ${esc(new Date().toLocaleString())}</div></div><div class="package">FARMER / WAREHOUSE<br/>1 OF 1 PACKAGE</div></div>
+        <div class="rule"></div><section class="parties"><div class="party"><div class="heading">SOURCE FARM</div><div class="value"><b>${esc(farmName)}</b></div><div class="muted">${esc(farmAddress)}</div></div><div class="party"><div class="heading">DELIVER TO</div><div class="value"><b>${esc(customer || "Customer")}</b></div><div class="value">${esc(phone)}</div><div class="value">${esc(addressText)}</div></div></section>
+        <div class="rule"></div><div class="heading">PACKED ITEMS · ACTUAL QUANTITY</div><table><thead><tr><th>#</th><th>Product</th><th>Qty</th><th>Unit</th></tr></thead><tbody>${itemRows || "<tr><td colspan='4'>Packed item details unavailable</td></tr>"}</tbody></table><div class="total"><span>Total items: ${items.length}</span><span>Total weight: ${esc(totalWeight)} kg</span></div>
+        <div class="rule"></div><div class="payment"><div><div class="heading">PAYMENT</div><div class="value">${paymentHtml}</div></div></div>
+        <div class="rule"></div><section class="codes"><div class="barcode"><div class="heading">UNIQUE ORDER BARCODE · CODE 39</div>${barcodeSvg}<b>${esc(orderNumber)}</b></div><div class="qr">${qr}<b>DELIVERY PARTNER QR</b></div></section>
+        <div class="note">Scan the QR code to open the delivery workspace. Login and assignment authorization are required for delivery actions and proof of delivery.</div><div class="verify">✓ Verify the order reference before handover.</div>
+      </main><script>window.onload=()=>window.print();</script></body></html>`);
       win.document.close();
       setPrintLabelData(null);
     }, 100);
