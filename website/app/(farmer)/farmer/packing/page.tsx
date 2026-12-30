@@ -715,8 +715,8 @@ export default function FarmerPackingPage() {
               </div>;
             })()}
             <div className="mt-3 border-t border-gray-300 pt-3">
-              <p className="mb-2 text-center text-[7px] font-bold tracking-[0.2em]">ORDER BARCODE · CODE 39</p>
-              <Code39Barcode value={String(selectedOrder?.orderNumber || selectedOrder?.id || selectedOrder?._id || "ORDER")} />
+              <p className="mb-2 text-center text-[7px] font-bold tracking-[0.2em]">UNIQUE ORDER BARCODE · CODE 39</p>
+              <Code39Barcode value={String(selectedOrder?.id || selectedOrder?._id || selectedOrder?.orderNumber || "")} />
             </div>
             {includeLabelQr && <div className="mt-2 flex flex-col items-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={72} level="M" /><p className="mt-0.5 text-center text-[6px] font-bold">DELIVERY PARTNER QR · SCAN TO VIEW ORDER</p></div>}
             <p className="mt-1 text-center text-[6px] text-gray-600">Verify order reference before handover.</p>
