@@ -16180,13 +16180,18 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
 
 
 def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
-    """Return configured Taluk values and locality aliases, excluding the district."""
+    """Return Taluk and configured village/locality aliases for a Local Hub."""
     values: List[str] = []
-    address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+    raw_address = hub.get("address")
+    address = raw_address if isinstance(raw_address, dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
     location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
     nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
     sources = (hub, address, nested_address, location, nested_location)
+    # Legacy hub records sometimes store address as one formatted string,
+    # while newer records store it as an object.
+    if isinstance(raw_address, str):
+        values.append(raw_address)
     keys = (
         "serviceAreas", "serviceAreaTaluks", "coveredTaluks", "taluks",
         "assignedTaluks", "talukMappings", "taluk", "talukName",
@@ -16196,7 +16201,7 @@ def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
         "town", "townName", "village", "villageName", "municipality",
         "name", "hubName", "address", "fullAddress", "formattedAddress",
         "completeAddress", "addressLine1", "address_line1", "street",
-        "city", "cityName",
+        "geocodedAddress",
     )
     for source in sources:
         for key in keys:
@@ -16228,6 +16233,43 @@ def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
         if (key := _normalize_local_hub_area(value)) and key != district_key
     }
 
+
+def _local_hub_matches_delivery_area(
+    hub: Dict[str, Any],
+    delivery_taluk: str,
+    delivery_locality: str,
+    address_sources: List[Dict[str, Any]],
+    delivery_district: str,
+) -> bool:
+    """Match an order by Taluk or a configured village/locality inside that Taluk."""
+    hub_aliases = _local_hub_taluk_values(hub)
+    district_key = _normalize_local_hub_area(delivery_district)
+    taluk_key = _normalize_local_hub_area(delivery_taluk)
+    locality_key = _normalize_local_hub_area(delivery_locality)
+    if taluk_key and taluk_key != district_key and taluk_key in hub_aliases:
+        return True
+    if locality_key and locality_key != district_key and locality_key in hub_aliases:
+        return True
+
+    address_text = _normalize_local_hub_area(" ".join(
+        str(value).strip()
+        for source in address_sources
+        if isinstance(source, dict)
+        for key, value in source.items()
+        if key in {
+            "address", "addressLine1", "addressLine2", "address_line1",
+            "address_line2", "street", "fullAddress", "formattedAddress",
+            "completeAddress", "deliveryAddress", "shippingAddress",
+            "locality", "area", "town", "village", "city",
+        }
+        and isinstance(value, str) and value.strip()
+    ))
+    if address_text:
+        return any(
+            len(alias) >= 4 and alias != district_key and alias in address_text
+            for alias in hub_aliases
+        )
+    return False
 
 def _infer_local_hub_taluk_from_address(
     address_sources: List[Dict[str, Any]],
@@ -16755,7 +16797,13 @@ async def resolve_same_district_local_hub_selection(
             hub_district = _local_hub_district(hub)
             district_match = bool(hub_district and hub_district == normalized_district)
             normalized_areas = _local_hub_taluk_values(hub)
-            taluk_match = bool(taluk_key and taluk_key in normalized_areas)
+            taluk_match = _local_hub_matches_delivery_area(
+                hub,
+                delivery_taluk,
+                locality,
+                [delivery_address, nested_address, delivery_location, order, customer],
+                delivery_district,
+            )
             if taluk_match:
                 candidate_diagnostics["talukMappedHubs"] += 1
                 if not district_match:
@@ -16772,7 +16820,7 @@ async def resolve_same_district_local_hub_selection(
                 candidate_diagnostics["insufficientCapacity"] += 1
                 continue
             locality_key = _normalize_local_hub_area(locality)
-            locality_match = bool(locality_key and locality_key in normalized_areas)
+            locality_match = bool(locality_key and locality_key != _normalize_local_hub_area(delivery_district) and locality_key in normalized_areas)
             candidates.append({
                 "hub": hub,
                 "hubDistrict": hub_district,
@@ -16858,7 +16906,7 @@ async def resolve_same_district_local_hub_selection(
             "hubName": hub.get("name") or hub.get("warehouseName") or hub.get("hubName") or "Local Hub",
             "hubDistrict": _local_hub_district(hub) or delivery_district,
             "hubTaluks": sorted(_local_hub_taluk_values(hub)),
-            "matchedTaluk": delivery_taluk,
+            "matchedTaluk": delivery_taluk or next(iter(_local_hub_taluk_values(hub)), "Not configured"),
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
             "availableCapacityBeforeSelection": max(0.0, _local_hub_available_capacity(hub) - reserved_capacity_by_hub.get(hub_id, 0.0)),
@@ -16896,7 +16944,7 @@ async def resolve_same_district_local_hub_selection(
                 "distanceKm": None,
                 "availableCapacity": round(float(candidate["availableCapacity"]), 3),
                 "talukMatch": bool(candidate["talukMatch"]),
-            } for candidate in sorted(candidates, key=lambda item: item["distanceKm"])],
+            } for candidate in sorted(candidates, key=lambda item: str(item["hub"].get("name") or "").casefold())],
         })
         group["totalQuantity"] += quantity
 
