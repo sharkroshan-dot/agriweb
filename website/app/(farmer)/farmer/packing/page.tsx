@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../../lib/api/client";
@@ -74,6 +74,7 @@ export default function FarmerPackingPage() {
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [pickupSubmittingOrderId, setPickupSubmittingOrderId] = useState<string | null>(null);
   const [labelPreviewOpen, setLabelPreviewOpen] = useState(false);
+  const [printRequested, setPrintRequested] = useState(false);
   const [labelSize, setLabelSize] = useState<"a6" | "4x6" | "thermal">("a6");
   const [labelCopies, setLabelCopies] = useState(1);
   const [includeLabelQr, setIncludeLabelQr] = useState(true);
@@ -83,6 +84,20 @@ export default function FarmerPackingPage() {
     queryKey: ["farmer-packing-orders"],
     queryFn: () => api.get("/farmers/me/orders", { params: { limit: 500 } }),
   });
+
+  useEffect(() => {
+    if (!printRequested || !selectedOrder) return;
+    const handleAfterPrint = () => {
+      setPrintRequested(false);
+      setSelectedOrder(null);
+    };
+    window.addEventListener("afterprint", handleAfterPrint);
+    const timer = window.setTimeout(() => window.print(), 150);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("afterprint", handleAfterPrint);
+    };
+  }, [printRequested, selectedOrder]);
 
   const orders = useMemo(() => {
     return extractOrders(ordersQuery.data)
@@ -263,7 +278,8 @@ export default function FarmerPackingPage() {
       setLabelCopies(1);
       setIncludeLabelQr(true);
       setIncludeLabelDetails(true);
-      setLabelPreviewOpen(true);
+      setLabelPreviewOpen(false);
+      setPrintRequested(true);
     } catch (error: any) {
       toast.error(error?.message || "Delivery label is not ready. Confirm packing first.");
     }
@@ -591,7 +607,7 @@ export default function FarmerPackingPage() {
           </div>
         )}
 
-        {selectedOrder && !labelPreviewOpen && (
+        {selectedOrder && !labelPreviewOpen && !printRequested && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
             <Card className="max-h-[90vh] w-full max-w-2xl overflow-auto shadow-2xl">
               <CardHeader className="border-b">
