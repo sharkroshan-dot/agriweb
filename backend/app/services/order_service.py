@@ -2106,11 +2106,16 @@ class OrderService:
             # made a visibly Pending order look Processing/Completed to this workflow.
             status = value(order.get("status") or order.get("orderStatus") or "pending")
             route = normalize_route(order)
-            if status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"} and not route:
-                # The checkout-selected fulfillment route is authoritative.
-                # Only legacy Pending orders with no route at all may inherit
-                # the route explicitly selected by this bulk action. Never
-                # overwrite an existing Farmer/Warehouse choice.
+            if status in {
+                OrderStatus.PENDING.value,
+                OrderStatus.CONFIRMED.value,
+                OrderStatus.PROCESSING.value,
+            } and action in {"farmer_fulfillment", "warehouse_fulfillment"} and not route:
+                # A bulk workflow button is an explicit route choice for legacy
+                # active orders whose route was never persisted. Apply it at
+                # Pending, Confirmed, or Processing so existing orders do not
+                # become stranded merely because their route flag is missing.
+                # Never overwrite a recognized Farmer/Warehouse choice.
                 selected_route = (
                     FulfillmentMethod.FARM_DIRECT.value
                     if action == "farmer_fulfillment"
