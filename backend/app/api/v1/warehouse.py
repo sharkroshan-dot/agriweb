@@ -16608,80 +16608,9 @@ async def resolve_same_district_local_hub_selection(
             })
             continue
 
-        customer_point = (
-            delivery_location or delivery_address.get("coordinates")
-            or delivery_address.get("geo") or order.get("customerLocation")
-            or order.get("deliveryLocation") or order.get("deliveryCoordinates")
-            or order.get("customerCoordinates")
-        )
-        if isinstance(customer_point, (list, tuple)) and len(customer_point) >= 2:
-            customer_point = {"type": "Point", "coordinates": list(customer_point[:2])}
-        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
-            lat = delivery_address.get("lat", delivery_address.get("latitude"))
-            lng = delivery_address.get("lng", delivery_address.get("lon", delivery_address.get("longitude")))
-            if lat is None:
-                lat = nested_address.get("lat", nested_address.get("latitude"))
-            if lng is None:
-                lng = nested_address.get("lng", nested_address.get("lon", nested_address.get("longitude")))
-            if lat is None:
-                lat = order.get("deliveryLatitude", order.get("customerLatitude"))
-            if lng is None:
-                lng = order.get("deliveryLongitude", order.get("customerLongitude"))
-            if lat is not None and lng is not None:
-                customer_point = {"lat": lat, "lng": lng}
-        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
-            geocode_input = dict(delivery_address)
-            geocode_input.update({
-                "locality": locality, "district": delivery_district,
-                "taluk": delivery_taluk, "postalCode": pincode,
-                "state": _first_value(order.get("deliveryState"), delivery_address.get("state"), "Tamil Nadu"),
-            })
-            customer_point = await geocode_address_location(geocode_input)
-        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
-            unresolved.append({
-                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
-                "taluk": delivery_taluk or "Not available", "district": delivery_district,
-                "locality": locality or "Not available", "pincode": pincode or "Not available",
-                "reason": f"GPS coordinates could not be resolved for {delivery_taluk or locality or delivery_district}, {delivery_district}. Add customer latitude/longitude or correct the locality and PIN code before distance-based Local Hub selection.",
-            })
-            continue
-
-        # Preserve the readable postal address and store its resolved GPS point
-        # beside it. Future dispatch and routing operations can reuse these
-        # coordinates instead of geocoding the same customer address repeatedly.
-        try:
-            customer_location = _make_json_safe(customer_point)
-            delivery_address["location"] = customer_location
-            delivery_address["coordinates"] = customer_location
-            point_coordinates = customer_location.get("coordinates") if isinstance(customer_location, dict) else None
-            address_update = {
-                "location": customer_location,
-                "coordinates": customer_location,
-                "geocodedAt": datetime.utcnow(),
-                "geocodeSource": "delivery_address",
-            }
-            order_location_update = {
-                "deliveryLocation": customer_location,
-                "deliveryCoordinates": customer_location,
-                "updatedAt": datetime.utcnow(),
-            }
-            if isinstance(point_coordinates, (list, tuple)) and len(point_coordinates) >= 2:
-                longitude, latitude = float(point_coordinates[0]), float(point_coordinates[1])
-                delivery_address["longitude"] = longitude
-                delivery_address["latitude"] = latitude
-                address_update.update({"longitude": longitude, "latitude": latitude})
-                order_location_update.update({
-                    "deliveryLatitude": latitude,
-                    "deliveryLongitude": longitude,
-                })
-            if address_ref and address_owner and ObjectId.is_valid(str(address_ref)) and ObjectId.is_valid(str(address_owner)):
-                await address_repository.update_address(str(address_ref), str(address_owner), address_update)
-            await MongoDB.get_collection("orders").update_one(
-                {"_id": ObjectId(order_id)},
-                {"$set": order_location_update},
-            )
-        except Exception:
-            logger.exception("Could not persist geocoded customer delivery coordinates for order %s", order_id)
+        # Local Hub routing is administrative, not geographic: the customer's
+        # Taluk identifies its assigned Local Hub. GPS, road distance, and
+        # service-radius checks are deliberately not part of this decision.
 
         try:
             quantity = float(farmer_receipt.get("quantity") or 0) if farmer_receipt_ready else _local_hub_order_quantity(order)
@@ -16710,8 +16639,6 @@ async def resolve_same_district_local_hub_selection(
         ]
         candidates = []
         candidate_diagnostics = {
-            "missingCoordinates": 0,
-            "outsideServiceRadius": 0,
             "insufficientCapacity": 0,
             "notTalukMapped": 0,
             "talukMappedHubs": 0,
@@ -16727,75 +16654,9 @@ async def resolve_same_district_local_hub_selection(
                 candidate_diagnostics["talukMappedHubs"] += 1
                 if not district_match:
                     candidate_diagnostics["talukMappedOutsideWarehouseDistrict"] += 1
-            # Same-District Warehouse Route is strictly district-bound.
-            # A Taluk mapping is preferred only among hubs in the same district;
-            # never route a same-district order to a hub in another district.
-            # If no mapped Taluk hub qualifies, the nearest eligible hub in this
-            # same district is the distance-based fallback.
-            # Same-district routing is Taluk-bound: a hub must explicitly
-            # cover the customer's resolved Taluk. District-only distance fallback
-            # is intentionally prohibited to prevent cross-Taluk misrouting.
+            # An order can only be assigned to the active Local Hub registered
+            # for its own Taluk in the same district. No GPS/distance fallback.
             if not district_match or not taluk_match:
-                continue
-            hub_point = _local_hub_location(hub)
-            # Local Hub profiles may contain a complete postal address but no
-            # saved GPS point. Geocode that address before distance comparison,
-            # then persist the resolved coordinates for later dispatches.
-            if distance_km(hub_point, {"lat": 1, "lng": 1}) is None:
-                hub_address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
-                hub_nested = hub_address.get("address") if isinstance(hub_address.get("address"), dict) else {}
-                hub_location_data = hub.get("location") if isinstance(hub.get("location"), dict) else {}
-                hub_geocode_input = dict(hub_address)
-                hub_geocode_input.update({
-                    "locality": _first_value(
-                        hub.get("locality"), hub.get("taluk"), hub.get("talukName"),
-                        hub_location_data.get("locality"), hub_location_data.get("taluk"),
-                        hub_address.get("locality"), hub_address.get("taluk"), hub_nested.get("locality")
-                    ),
-                    "taluk": _first_value(
-                        hub.get("taluk"), hub.get("talukName"), hub_location_data.get("taluk"),
-                        hub_address.get("taluk"), hub_address.get("talukName"), hub_nested.get("taluk")
-                    ),
-                    "district": _local_hub_district(hub),
-                    "state": _first_value(hub.get("state"), hub_address.get("state"), hub_location_data.get("state"), "Tamil Nadu"),
-                    "postalCode": _first_value(hub.get("pincode"), hub.get("postalCode"), hub_address.get("pincode"), hub_address.get("postalCode"), hub_nested.get("pincode")),
-                })
-                hub_point = await geocode_address_location(hub_geocode_input)
-                if distance_km(hub_point, {"lat": 1, "lng": 1}) is not None:
-                    try:
-                        await hubs_collection.update_one(
-                            {"_id": hub["_id"]},
-                            {"$set": {
-                                "location": hub_point,
-                                "coordinates": hub_point,
-                                "latitude": float(hub_point.get("coordinates", [0, 0])[1]) if isinstance(hub_point.get("coordinates"), (list, tuple)) else hub_point.get("lat"),
-                                "longitude": float(hub_point.get("coordinates", [0, 0])[0]) if isinstance(hub_point.get("coordinates"), (list, tuple)) else hub_point.get("lng"),
-                                "geocodedAt": datetime.utcnow(),
-                                "geocodeSource": "local_hub_address",
-                            }},
-                        )
-                        hub["location"] = hub_point
-                        hub["coordinates"] = hub_point
-                    except Exception:
-                        logger.exception("Could not persist geocoded Local Hub coordinates for %s", hub.get("_id"))
-            distance = distance_km(customer_point, hub_point)
-            if distance is None:
-                candidate_diagnostics["missingCoordinates"] += 1
-                continue
-            try:
-                service_radius = float(next((
-                    hub.get(key) for key in (
-                        "serviceRadiusKm", "service_radius_km", "pickupRadiusKm",
-                        "deliveryRadiusKm", "coverageRadiusKm", "serviceRadius",
-                        "pickupRadius", "deliveryRadius", "radiusKm",
-                    ) if hub.get(key) not in (None, "")
-                ), 15))
-            except (TypeError, ValueError):
-                service_radius = 15.0
-            if service_radius <= 0:
-                service_radius = 15.0
-            if distance > service_radius:
-                candidate_diagnostics["outsideServiceRadius"] += 1
                 continue
             capacity = _local_hub_available_capacity(hub)
             hub_id = str(hub["_id"])
@@ -16806,16 +16667,12 @@ async def resolve_same_district_local_hub_selection(
                 continue
             locality_key = _normalize_local_hub_area(locality)
             locality_match = bool(locality_key and locality_key in normalized_areas)
-            if not taluk_match:
-                candidate_diagnostics["notTalukMapped"] += 1
             candidates.append({
                 "hub": hub,
                 "hubDistrict": hub_district,
-                "distanceKm": distance,
-                "serviceRadiusKm": service_radius,
                 "availableCapacity": remaining_capacity,
-                "talukMatch": taluk_match,
-                "districtMatch": district_match,
+                "talukMatch": True,
+                "districtMatch": True,
                 "localityMatch": locality_match,
             })
 
@@ -16838,13 +16695,13 @@ async def resolve_same_district_local_hub_selection(
                     "taluk": delivery_taluk or "Not available",
                     "locality": locality or "Not available",
                     "district": delivery_district,
-                    "reason": "The manually selected Local Hub is not eligible for this order. It must be approved, active, in the same district, within service radius and have sufficient capacity.",
+                    "reason": "The manually selected Local Hub is not eligible for this order. It must be approved, active, registered for the same Taluk and have sufficient capacity.",
                 })
                 continue
         elif taluk_candidates:
-            chosen = min(taluk_candidates, key=lambda candidate: candidate["distanceKm"])
-            match_method = "taluk_service_area_nearest_coordinates"
-            match_label = f"Nearest eligible Local Hub in {delivery_taluk} Taluk by customer/hub coordinates"
+            chosen = max(taluk_candidates, key=lambda candidate: candidate["availableCapacity"])
+            match_method = "taluk_service_area"
+            match_label = f"Assigned to the registered Local Hub for {delivery_taluk} Taluk"
         else:
             area_label = delivery_taluk or locality or "this area"
             if not district_hub_records:
@@ -16858,28 +16715,15 @@ async def resolve_same_district_local_hub_selection(
                     f"Local Hub records exist in {delivery_district}, but none is currently approved "
                     "and active under this warehouse. Approve/reactivate a hub before assignment."
                 )
-            elif candidate_diagnostics["notTalukMapped"] or candidate_diagnostics["talukMappedHubs"] == 0:
+            elif candidate_diagnostics["talukMappedHubs"] == 0:
                 reason = (
-                    f"Approved Local Hubs exist in {delivery_district}, but none is configured "
-                    f"to serve {delivery_taluk} Taluk. Add this Taluk to the Local Hub's service-area mapping."
+                    f"No approved active Local Hub is registered for {delivery_taluk} Taluk "
+                    f"in {delivery_district}. Configure the Taluk on its designated Local Hub."
                 )
-            elif candidate_diagnostics["missingCoordinates"] and not (
-                candidate_diagnostics["outsideServiceRadius"] or candidate_diagnostics["insufficientCapacity"]
-            ):
+            elif candidate_diagnostics["insufficientCapacity"]:
                 reason = (
-                    f"Local Hubs exist in {delivery_district}, but their GPS coordinates are missing. "
-                    "Add hub latitude/longitude before distance-based assignment."
-                )
-            elif candidate_diagnostics["insufficientCapacity"] and not candidate_diagnostics["outsideServiceRadius"]:
-                reason = (
-                    f"Local Hubs exist in {delivery_district}, but none has enough available capacity "
-                    f"for {quantity:g} kg after existing reservations."
-                )
-            elif candidate_diagnostics["outsideServiceRadius"]:
-                reason = (
-                    f"No approved active Local Hub in {delivery_district} is within its configured "
-                    f"service radius of {delivery_taluk or locality or 'the customer address'}. "
-                    "Manual review is required; do not assign a hub outside its service area."
+                    f"The Local Hub registered for {delivery_taluk} Taluk does not have enough "
+                    f"available capacity for {quantity:g} kg after existing reservations."
                 )
             else:
                 reason = (
@@ -16908,7 +16752,6 @@ async def resolve_same_district_local_hub_selection(
             "hubDistrict": _local_hub_district(hub) or delivery_district,
             "hubTaluks": sorted(_local_hub_taluk_values(hub)),
             "matchedTaluk": delivery_taluk,
-            "hubCoordinates": _make_json_safe(hub_point),
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
             "serviceRadiusKm": chosen["serviceRadiusKm"],
@@ -16936,16 +16779,15 @@ async def resolve_same_district_local_hub_selection(
             "district": delivery_district,
             "pincode": pincode or "Not provided",
             "coordinates": _make_json_safe(customer_point),
-            "distanceKm": chosen["distanceKm"],
-            "distanceMethod": "straight_line_estimate",
+            "distanceKm": None,
+            "distanceMethod": "taluk_mapping",
             "matchMethod": match_method,
             "matchLabel": match_label,
             "eligibleHubs": [{
                 "hubId": str(candidate["hub"].get("_id")),
                 "hubName": candidate["hub"].get("name") or candidate["hub"].get("warehouseName") or candidate["hub"].get("hubName") or "Local Hub",
                 "hubDistrict": candidate["hubDistrict"],
-                "distanceKm": round(float(candidate["distanceKm"]), 2),
-                "serviceRadiusKm": candidate["serviceRadiusKm"],
+                "distanceKm": None,
                 "availableCapacity": round(float(candidate["availableCapacity"]), 3),
                 "talukMatch": bool(candidate["talukMatch"]),
             } for candidate in sorted(candidates, key=lambda item: item["distanceKm"])],
