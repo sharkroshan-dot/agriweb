@@ -16089,6 +16089,7 @@ async def dispatch_ordinary_inter_district_order(
 def _normalize_local_hub_area(value: Any) -> str:
     """Normalize Taluk/service-area labels and common legacy spelling variants."""
     raw = str(value or "").strip().casefold()
+    raw = re.sub(r"\b(manchanallur|manachanalur|manachanalloor)\b", "manachanallur", raw)
     raw = re.sub(r"\b(taluk|taluka|tehsil|sub[ -]?district)\b", " ", raw)
     raw = re.sub(r"\b(local[ -]?hub|hub)\b", " ", raw)
     normalized = re.sub(r"[^a-z0-9]+", "", raw)
@@ -16586,12 +16587,54 @@ async def resolve_same_district_local_hub_selection(
             delivery_location.get("town"), delivery_location.get("city"),
             order.get("deliveryLocality"), order.get("deliveryCity"),
         )
-        # Older checkout/address records sometimes keep the Taluk only in the
-        # locality/city field. Use that locality as a Taluk alias only when no
-        # explicit administrative Taluk value exists. This makes an address
-        # such as "Manachanallur, Tiruchirappalli" match a hub registered for
-        # Manachanallur without weakening the district check below.
-        delivery_taluk = explicit_delivery_taluk or locality
+        # Prefer the explicit administrative Taluk. Some older checkout
+        # records store it only as locality/town/village; use that value only
+        # when it is not merely the district/city repeated in the address.
+        delivery_taluk = explicit_delivery_taluk
+        normalized_address_district = normalize_collection_district(delivery_district)
+        normalized_locality = _normalize_local_hub_area(locality)
+        normalized_district_label = _normalize_local_hub_area(delivery_district)
+        if (
+            not delivery_taluk
+            and locality
+            and normalized_locality
+            and normalized_locality != normalized_district_label
+        ):
+            delivery_taluk = locality
+
+        # Some saved address documents contain only a free-text address line,
+        # e.g. "Manchanallur, Tiruchirappalli", while locality/city contains
+        # only "Tiruchirappalli". Resolve the locality against known Taluk
+        # names of this warehouse's own hubs. A match is accepted only when
+        # exactly one Taluk alias is found in the address text and it belongs
+        # to a hub in the same customer district.
+        if not delivery_taluk and delivery_district:
+            address_text = " ".join(
+                str(value).strip()
+                for source in (
+                    delivery_address, nested_address, delivery_location,
+                    order, customer,
+                )
+                if isinstance(source, dict)
+                for key, value in source.items()
+                if key in {
+                    "address", "addressLine1", "addressLine2", "address_line1",
+                    "address_line2", "street", "fullAddress", "formattedAddress",
+                    "completeAddress", "deliveryAddress", "shippingAddress",
+                    "locality", "area", "town", "village", "city",
+                }
+                and isinstance(value, str) and value.strip()
+            )
+            normalized_address_text = _normalize_local_hub_area(address_text)
+            matching_taluks = set()
+            for candidate_hub in hubs:
+                if _local_hub_district(candidate_hub) != normalized_address_district:
+                    continue
+                for alias in _local_hub_taluk_values(candidate_hub):
+                    if len(alias) >= 4 and alias in normalized_address_text:
+                        matching_taluks.add(alias)
+            if len(matching_taluks) == 1:
+                delivery_taluk = next(iter(matching_taluks))
         pincode = _first_value(
             order.get("deliveryPincode"), order.get("deliveryPinCode"),
             order.get("deliveryPostalCode"), order.get("postalCode"),
@@ -16616,7 +16659,7 @@ async def resolve_same_district_local_hub_selection(
                 "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
                 "taluk": "Not available", "district": delivery_district,
                 "locality": locality or "Not available", "pincode": pincode or "Not available",
-                "reason": "Customer delivery Taluk is missing. Add the Taluk to the saved delivery address before automatic Local Hub matching.",
+                "reason": "Customer delivery Taluk could not be identified from its Taluk/locality fields or the registered Local Hub Taluk names in the address. Update the delivery address before automatic Local Hub matching.",
             })
             continue
 
