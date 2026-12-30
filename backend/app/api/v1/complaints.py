@@ -7,6 +7,7 @@ import logging
 from app.database.mongodb import MongoDB
 from app.api.v1.auth import get_current_user
 from app.core.security import require_role
+from app.services.notification_service import NotificationService
 from app.schemas.complaint import (
     ComplaintCreate, ComplaintResponse, ComplaintUpdate, ComplaintListResponse, ComplaintStatus
 )
@@ -37,6 +38,14 @@ async def create_complaint(data: ComplaintCreate, current_user: dict = Depends(g
     }
     result = await collection.insert_one(complaint)
     complaint["id"] = str(result.inserted_id)
+    # Email the reporter that the issue was received.
+    user_id = str(current_user["_id"])
+    await NotificationService.send_user_email(
+        user_id,
+        f"AgriConnect support request received: {data.subject}",
+        f"We received your {data.type.value} report. Our team will review it and update you when its status changes.",
+        {"Request ID": complaint["id"], "Subject": data.subject, "Status": "Pending"},
+    )
     return complaint
 
 @router.get("/", response_model=ComplaintListResponse)
@@ -97,4 +106,16 @@ async def update_complaint(complaint_id: str, data: ComplaintUpdate, current_use
     if not result:
         raise HTTPException(404, "Complaint not found")
     result["id"] = str(result["_id"])
+    # Notify the original reporter when support changes the case status or replies.
+    await NotificationService.send_user_email(
+        str(result.get("userId") or ""),
+        f"AgriConnect support update: {result.get('subject') or complaint_id}",
+        data.adminResponse or f"Your support request status is now {result.get('status', 'updated')}.",
+        {
+            "Request ID": complaint_id,
+            "Subject": result.get("subject"),
+            "Status": result.get("status"),
+            "Support response": data.adminResponse,
+        },
+    )
     return result

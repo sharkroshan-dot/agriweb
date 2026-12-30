@@ -68,7 +68,19 @@ export function CustomerChatNotifications() {
     void connect();
     return () => {
       cancelled = true;
-      sockets.forEach((socket) => socket.close());
+      sockets.forEach((socket) => {
+        // Closing a CONNECTING socket during React Strict Mode remounts emits
+        // noisy browser errors. Close open sockets, or close once they open.
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.close(1000, "Customer chat notifications unmounted");
+        } else if (socket.readyState === WebSocket.CONNECTING) {
+          socket.addEventListener("open", () => {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.close(1000, "Customer chat notifications unmounted");
+            }
+          }, { once: true });
+        }
+      });
     };
   }, [status, userId, session]);
 
