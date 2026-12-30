@@ -16619,6 +16619,43 @@ async def resolve_same_district_local_hub_selection(
             })
             continue
 
+        # Preserve the readable postal address and store its resolved GPS point
+        # beside it. Future dispatch and routing operations can reuse these
+        # coordinates instead of geocoding the same customer address repeatedly.
+        try:
+            customer_location = _make_json_safe(customer_point)
+            delivery_address["location"] = customer_location
+            delivery_address["coordinates"] = customer_location
+            point_coordinates = customer_location.get("coordinates") if isinstance(customer_location, dict) else None
+            address_update = {
+                "location": customer_location,
+                "coordinates": customer_location,
+                "geocodedAt": datetime.utcnow(),
+                "geocodeSource": "delivery_address",
+            }
+            order_location_update = {
+                "deliveryLocation": customer_location,
+                "deliveryCoordinates": customer_location,
+                "updatedAt": datetime.utcnow(),
+            }
+            if isinstance(point_coordinates, (list, tuple)) and len(point_coordinates) >= 2:
+                longitude, latitude = float(point_coordinates[0]), float(point_coordinates[1])
+                delivery_address["longitude"] = longitude
+                delivery_address["latitude"] = latitude
+                address_update.update({"longitude": longitude, "latitude": latitude})
+                order_location_update.update({
+                    "deliveryLatitude": latitude,
+                    "deliveryLongitude": longitude,
+                })
+            if delivery_address_id and customer_id and ObjectId.is_valid(str(delivery_address_id)) and ObjectId.is_valid(str(customer_id)):
+                await address_repository.update_address(str(delivery_address_id), str(customer_id), address_update)
+            await MongoDB.get_collection("orders").update_one(
+                {"_id": ObjectId(order_id)},
+                {"$set": order_location_update},
+            )
+        except Exception:
+            logger.exception("Could not persist geocoded customer delivery coordinates for order %s", order_id)
+
         try:
             quantity = float(farmer_receipt.get("quantity") or 0) if farmer_receipt_ready else _local_hub_order_quantity(order)
         except Exception:
