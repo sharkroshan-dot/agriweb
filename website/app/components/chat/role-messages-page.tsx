@@ -688,13 +688,32 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         const requestedOrderReference = String(
           searchParams.get("orderReference") || searchParams.get("order_reference") || ""
         ).trim();
-        const params = !backgroundRefresh && requestedOrderReference
-          ? { order_reference: requestedOrderReference }
-          : undefined;
-        const res: any = await api.get("/chat/conversations", {
-          timeoutMs: params ? 15000 : 30000,
-          ...(params ? { params } : {}),
-        });
+
+        // The inbox request must always return the complete left-hand list.
+        // Resolve a notification's selected order in parallel, then merge that
+        // one thread into the current list without replacing other chats.
+        if (!backgroundRefresh && requestedOrderReference && !hasAppliedRequestedConversation) {
+          void api.get("/chat/conversations", {
+            timeoutMs: 15000,
+            params: { order_reference: requestedOrderReference },
+          }).then((selectedResponse: any) => {
+            if (cancelled) return;
+            const selectedList = Array.isArray(selectedResponse?.data) ? selectedResponse.data : [];
+            const selected = selectedList[0] as Conversation | undefined;
+            if (!selected?.id) return;
+            setConversations((current) => {
+              const exists = current.some((item) => item.id === selected.id);
+              return exists ? current : [selected, ...current];
+            });
+            setActiveId(selected.id);
+          }).catch((error: any) => {
+            if (!cancelled) {
+              setInboxRefreshNotice(error?.message || "The selected order conversation could not be opened.");
+            }
+          });
+        }
+
+        const res: any = await api.get("/chat/conversations", { timeoutMs: 60000 });
         if (cancelled) return;
 
         const list = Array.isArray(res?.data)
@@ -747,6 +766,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
                     || conversationId === `order-chat-${requestedOrderReference}`;
                 })
               : undefined;
+          // Prefer the requested order, but keep every other inbox item.
           setActiveId((prev) => requestedConversation?.id || prev || list[0]?.id || null);
         } else if (list.length > 0) {
           setActiveId((prev) => prev ?? list[0]?.id ?? null);
@@ -763,10 +783,7 @@ export default function RoleMessagesPage({ role = "farmer" }: { role?: string })
         requestInFlight = false;
         if (!cancelled) {
           setLoading(false);
-          scheduleNextRefresh(!backgroundRefresh && Boolean(
-            new URLSearchParams(window.location.search).get("orderReference")
-            || new URLSearchParams(window.location.search).get("order_reference")
-          ) ? 1200 : 60000);
+          scheduleNextRefresh(60000);
         }
       }
     };
