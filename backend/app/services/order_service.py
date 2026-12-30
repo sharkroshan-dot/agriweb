@@ -708,7 +708,7 @@ class OrderService:
             except Exception as exc:
                 logger.warning("Could not resolve warehouse district for order delivery tariff: %s", exc)
 
-            source_district = warehouse_district or farm_district
+            source_district = farm_district or warehouse_district
             normalized_source = normalize_district(source_district)
             normalized_customer = normalize_district(customer_district)
             route_type = (
