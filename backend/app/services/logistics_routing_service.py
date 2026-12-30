@@ -94,10 +94,14 @@ async def geocode_address_location(address: Any) -> Optional[Dict[str, Any]]:
                 if value is not None and str(value).strip():
                     return str(value).strip()
         return ""
-    locality = pick("locality", "city", "town", "village")
+    # Taluk is the key service-area locality for Local Hub routing. Include
+    # it explicitly in the geocoding query so a district-centre coordinate is
+    # not returned when the customer/hub is actually in a different Taluk.
+    taluk = pick("taluk", "talukName", "taluk_name", "taluka", "subDistrict", "sub_district", "tehsil", "mandal")
+    locality = pick("locality", "city", "town", "village", "area") or taluk
     district = pick("district", "districtName", "district_name")
     city_parts = []
-    for value in (locality, district):
+    for value in (locality, taluk, district):
         if value and value.casefold() not in {part.casefold() for part in city_parts}:
             city_parts.append(value)
     city_query = ", ".join(city_parts)
