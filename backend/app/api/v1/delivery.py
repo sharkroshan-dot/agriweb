@@ -696,7 +696,7 @@ async def delivery_fee_estimate(
     except Exception as exc:
         logger.warning("Could not resolve fulfilment warehouse district for delivery quote: %s", exc)
 
-    source_district = warehouse_district or farm_district
+    source_district = farm_district or warehouse_district
     normalized_source_district = normalize_district(source_district)
     normalized_customer_district = normalize_district(customer_district)
     route_type = (
