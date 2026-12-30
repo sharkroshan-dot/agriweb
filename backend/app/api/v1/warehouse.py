@@ -16168,27 +16168,34 @@ def _local_hub_district(hub: Dict[str, Any]) -> str:
 
 
 def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
-    """Return every configured Taluk/service-area alias on a Local Hub."""
+    """Return configured Taluk/service-area aliases from current and legacy hub profiles."""
     values: List[str] = []
-    for key in (
+    address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    sources = (hub, address, nested_address, location)
+    keys = (
         "serviceAreas", "serviceAreaTaluks", "coveredTaluks", "taluks",
         "assignedTaluks", "talukMappings", "taluk", "talukName",
-        "assignedTaluk", "serviceArea", "coverageAreas",
-    ):
-        raw = hub.get(key)
-        if raw is None:
-            continue
-        items = raw if isinstance(raw, list) else [raw]
-        for item in items:
-            if isinstance(item, dict):
-                name = (
-                    item.get("name") or item.get("taluk") or item.get("talukName")
-                    or item.get("label") or item.get("value")
-                )
-                if name:
-                    values.append(str(name))
-            elif str(item).strip():
-                values.append(str(item))
+        "assignedTaluk", "serviceArea", "coverageAreas", "subDistrict",
+        "subDistrictName", "sub_district", "tehsil", "mandal",
+    )
+    for source in sources:
+        for key in keys:
+            raw = source.get(key)
+            if raw is None:
+                continue
+            items = raw if isinstance(raw, list) else [raw]
+            for item in items:
+                if isinstance(item, dict):
+                    name = (
+                        item.get("name") or item.get("taluk") or item.get("talukName")
+                        or item.get("label") or item.get("value") or item.get("subDistrict")
+                    )
+                    if name:
+                        values.append(str(name))
+                elif str(item).strip():
+                    values.append(str(item))
     return {
         _normalize_local_hub_area(value)
         for value in values if _normalize_local_hub_area(value)
@@ -16558,6 +16565,14 @@ async def resolve_same_district_local_hub_selection(
                 "reason": "Customer delivery district is missing. Correct the delivery address before automatic Local Hub matching.",
             })
             continue
+        if not delivery_taluk:
+            unresolved.append({
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+                "taluk": "Not available", "district": delivery_district,
+                "locality": locality or "Not available", "pincode": pincode or "Not available",
+                "reason": "Customer delivery Taluk is missing. Add the Taluk to the saved delivery address before automatic Local Hub matching.",
+            })
+            continue
 
         parent_address = parent.get("address") if isinstance(parent.get("address"), dict) else {}
         parent_location = parent.get("location") if isinstance(parent.get("location"), dict) else {}
@@ -16717,7 +16732,10 @@ async def resolve_same_district_local_hub_selection(
             # never route a same-district order to a hub in another district.
             # If no mapped Taluk hub qualifies, the nearest eligible hub in this
             # same district is the distance-based fallback.
-            if not district_match:
+            # Same-district routing is Taluk-bound: a hub must explicitly
+            # cover the customer's resolved Taluk. District-only distance fallback
+            # is intentionally prohibited to prevent cross-Taluk misrouting.
+            if not district_match or not taluk_match:
                 continue
             hub_point = _local_hub_location(hub)
             distance = distance_km(customer_point, hub_point)
@@ -16763,11 +16781,12 @@ async def resolve_same_district_local_hub_selection(
 
         # Automatic matching is the default. A warehouse-user override is
         # accepted only when it remains an eligible same-district candidate.
+        # Only same-Taluk candidates reach this point. Both automatic selection
+        # and a warehouse user's manual override use this identical eligibility set.
         taluk_candidates = [candidate for candidate in candidates if candidate["talukMatch"]]
-        distance_fallback_candidates = [candidate for candidate in candidates if candidate["districtMatch"]]
         requested_hub_id = hub_overrides.get(order_id)
         if requested_hub_id:
-            chosen = next((candidate for candidate in candidates
+            chosen = next((candidate for candidate in taluk_candidates
                            if str(candidate["hub"].get("_id")) == requested_hub_id), None)
             if chosen:
                 match_method = "manual_warehouse_selection"
@@ -16784,28 +16803,25 @@ async def resolve_same_district_local_hub_selection(
                 continue
         elif taluk_candidates:
             chosen = min(taluk_candidates, key=lambda candidate: candidate["distanceKm"])
-            match_method = "taluk_service_area"
-            match_label = f"Assigned Taluk hub · {delivery_taluk}"
-        elif distance_fallback_candidates:
-            chosen = min(distance_fallback_candidates, key=lambda candidate: candidate["distanceKm"])
-            match_method = "nearest_same_district_fallback"
-            match_label = (
-                f"No eligible hub mapped to {delivery_taluk or 'this Taluk'}; "
-                "nearest approved Local Hub in same district by distance"
-            )
+            match_method = "taluk_service_area_nearest_coordinates"
+            match_label = f"Nearest eligible Local Hub in {delivery_taluk} Taluk by customer/hub coordinates"
         else:
             area_label = delivery_taluk or locality or "this area"
             if not district_hub_records:
                 reason = (
                     f"No Local Hub is configured in {delivery_district} district "
-                    f"for {area_label}. No same-district distance fallback is available. "
-                    "Configure a Local Hub with this district, Taluk coverage, GPS and service radius, "
-                    "or send this order for manual review."
+                    f"for {area_label}. Configure an approved Local Hub with this district, "
+                    "the customer's Taluk mapping, GPS coordinates and service radius."
                 )
             elif not district_hubs:
                 reason = (
                     f"Local Hub records exist in {delivery_district}, but none is currently approved "
                     "and active under this warehouse. Approve/reactivate a hub before assignment."
+                )
+            elif candidate_diagnostics["notTalukMapped"] or candidate_diagnostics["talukMappedHubs"] == 0:
+                reason = (
+                    f"Approved Local Hubs exist in {delivery_district}, but none is configured "
+                    f"to serve {delivery_taluk} Taluk. Add this Taluk to the Local Hub's service-area mapping."
                 )
             elif candidate_diagnostics["missingCoordinates"] and not (
                 candidate_diagnostics["outsideServiceRadius"] or candidate_diagnostics["insufficientCapacity"]
@@ -16850,6 +16866,8 @@ async def resolve_same_district_local_hub_selection(
             "hubId": hub_id,
             "hubName": hub.get("name") or hub.get("warehouseName") or hub.get("hubName") or "Local Hub",
             "hubDistrict": _local_hub_district(hub) or delivery_district,
+            "hubTaluks": sorted(_local_hub_taluk_values(hub)),
+            "matchedTaluk": delivery_taluk,
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
             "serviceRadiusKm": chosen["serviceRadiusKm"],
