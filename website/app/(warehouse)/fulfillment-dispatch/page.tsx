@@ -1462,7 +1462,7 @@ export default function FulfillmentDispatchPage() {
                         {sameDistrictError&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">{sameDistrictError}</p>}
                         {sameDistrictSuccess&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">{sameDistrictSuccess}</p>}
                         <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={sameDistrictResolving} onClick={()=>void openSameDistrictTransfer(selectedRows)}>Recalculate Local Hubs</Button><Button type="button" variant="outline" onClick={()=>setSameDistrictWorkflowOpen(false)}>Close</Button></div>
-                        <p className="text-[11px] leading-4 text-slate-500">The destination is selected automatically using Taluk service-area matching, then same-district distance fallback. Distances shown are straight-line estimates, not road-route distance or ETA. Partner vehicle capacity and Local Hub capacity are rechecked by the backend before transfer records are saved. Each order keeps its own transfer record and status.</p>
+                        <p className="text-[11px] leading-4 text-slate-500">The destination is selected from the registered Local Hub for the customer's Taluk in the same district. Distance and GPS radius are not used for Local Hub selection. Partner vehicle capacity and Local Hub capacity are rechecked by the backend before transfer records are saved. Each order keeps its own transfer record and status.</p>
                       </div>
                     </section>
                   </>}
