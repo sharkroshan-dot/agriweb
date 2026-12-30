@@ -486,6 +486,7 @@ export default function FulfillmentDispatchPage() {
   const [sameDistrictGroups, setSameDistrictGroups] = useState<any[]>([]);
   const [sameDistrictUnresolved, setSameDistrictUnresolved] = useState<any[]>([]);
   const [sameDistrictHubOverrides, setSameDistrictHubOverrides] = useState<Record<string, string>>({});
+  const [sameDistrictManualHubId, setSameDistrictManualHubId] = useState("");
   const [sameDistrictPartnerByHubId, setSameDistrictPartnerByHubId] = useState<Record<string, string>>({});
   const [sameDistrictSubmittingHubId, setSameDistrictSubmittingHubId] = useState<string | null>(null);
   const [sameDistrictAssignedHubIds, setSameDistrictAssignedHubIds] = useState<string[]>([]);
@@ -967,6 +968,16 @@ export default function FulfillmentDispatchPage() {
   });
   const sameDistrictPartners = (sameDistrictPartnersQuery.data?.data?.data || sameDistrictPartnersQuery.data?.data || [])
     .filter((partner: any) => partner.isAvailable !== false);
+  const sameDistrictLocalHubsQuery = useQuery({
+    queryKey: ["sameDistrictManualLocalHubs"],
+    queryFn: () => api.get("/warehouse/me/local-hubs"),
+    enabled: sameDistrictWorkflowOpen && selectedRouteKey === "same_district",
+    staleTime: 15000,
+  });
+  const sameDistrictLocalHubsPayload = sameDistrictLocalHubsQuery.data?.data?.data || sameDistrictLocalHubsQuery.data?.data || {};
+  const sameDistrictLocalHubs = Array.isArray(sameDistrictLocalHubsPayload.hubs)
+    ? sameDistrictLocalHubsPayload.hubs
+    : Array.isArray(sameDistrictLocalHubsPayload) ? sameDistrictLocalHubsPayload : [];
   const sameDistrictTransfersQuery = useQuery({
     queryKey: ["warehouseLocalHubTransfers"],
     queryFn: () => api.get("/warehouse/me/local-hub-transfers"),
@@ -1405,6 +1416,17 @@ export default function FulfillmentDispatchPage() {
                           </div>;
                         })}
                         {!sameDistrictResolving && sameDistrictUnresolved.length > 0 && <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3"><p className="text-sm font-bold text-amber-950">Orders requiring address or hub review ({sameDistrictUnresolved.length})</p><p className="text-xs text-amber-900">These orders were not assigned to a Local Hub. Correct the Taluk, district, delivery coordinates, service coverage or hub capacity, then refresh the matching preview.</p>{sameDistrictUnresolved.map((order:any)=><div key={String(order.orderId)} className="rounded-lg border border-amber-200 bg-white p-2 text-xs"><p className="font-semibold text-slate-900">{order.orderNumber}</p><p className="mt-1 text-amber-900">{order.reason}</p>{order.taluk&&<p className="mt-1 text-slate-600">Taluk: {order.taluk} · District: {order.district||"Not available"}</p>}</div>)}</div>}
+                        {!sameDistrictResolving && sameDistrictUnresolved.length > 0 && <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+                          <div><p className="text-sm font-bold text-emerald-950">Manually Select Local Hub</p><p className="mt-1 text-xs leading-5 text-slate-700">Choose a Local Hub managed by this warehouse. The server will validate its approval, district, service radius, GPS location and remaining capacity before creating any transfer.</p></div>
+                          {sameDistrictLocalHubsQuery.isLoading ? <p className="text-xs text-slate-600">Loading warehouse Local Hubs…</p> : sameDistrictLocalHubsQuery.isError ? <p role="alert" className="text-xs text-rose-800">Could not load Local Hubs. Refresh and try again.</p> : <>
+                            <label className="block text-xs font-semibold text-slate-700" htmlFor="manual-same-district-hub">Destination Local Hub</label>
+                            <select id="manual-same-district-hub" value={sameDistrictManualHubId} onChange={(event)=>setSameDistrictManualHubId(event.target.value)} className="h-10 w-full rounded-lg border border-emerald-300 bg-white px-3 text-sm">
+                              <option value="">Choose an active Local Hub</option>
+                              {sameDistrictLocalHubs.map((hub:any)=><option key={String(hub.id||hub._id)} value={String(hub.id||hub._id)}>{hub.name||hub.warehouseName||"Local Hub"} · {hub.district||hub.address?.district||"District not set"} · {String(hub.status||"active")}</option>)}
+                            </select>
+                            <Button type="button" className="w-full" disabled={!sameDistrictManualHubId||sameDistrictResolving||sameDistrictLocalHubsQuery.isLoading} onClick={()=>{const overrides:Record<string,string>={...sameDistrictHubOverrides};for(const row of selectedRows){const id=String(row.orderId||"");if(id)overrides[id]=sameDistrictManualHubId;}void openSameDistrictTransfer(selectedRows,overrides);}}>Validate Local Hub &amp; Continue</Button>
+                          </>}
+                        </div>}
                         {!sameDistrictResolving && sameDistrictGroups.length===0 && sameDistrictUnresolved.length===0 && <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">Select an eligible Same-District order to begin automatic Local Hub matching.</p>}
                         {sameDistrictError&&<p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">{sameDistrictError}</p>}
                         {sameDistrictSuccess&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">{sameDistrictSuccess}</p>}
