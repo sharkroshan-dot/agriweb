@@ -73,6 +73,11 @@ export default function FarmerPackingPage() {
   const [completedOrder, setCompletedOrder] = useState<any | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [pickupSubmittingOrderId, setPickupSubmittingOrderId] = useState<string | null>(null);
+  const [labelPreviewOpen, setLabelPreviewOpen] = useState(false);
+  const [labelSize, setLabelSize] = useState<"a6" | "4x6" | "thermal">("a6");
+  const [labelCopies, setLabelCopies] = useState(1);
+  const [includeLabelQr, setIncludeLabelQr] = useState(true);
+  const [includeLabelDetails, setIncludeLabelDetails] = useState(true);
 
   const ordersQuery = useQuery({
     queryKey: ["farmer-packing-orders"],
@@ -255,7 +260,10 @@ export default function FarmerPackingPage() {
       const response = await api.post("/orders/" + orderId + "/farmer-delivery-label");
       const labelOrder = response?.data || response;
       setSelectedOrder(labelOrder);
-      window.setTimeout(() => window.print(), 50);
+      setLabelCopies(1);
+      setIncludeLabelQr(true);
+      setIncludeLabelDetails(true);
+      setLabelPreviewOpen(true);
     } catch (error: any) {
       toast.error(error?.message || "Delivery label is not ready. Confirm packing first.");
     }
@@ -541,7 +549,49 @@ export default function FarmerPackingPage() {
           </div>
         )}
 
-        {selectedOrder && (
+        {labelPreviewOpen && selectedOrder && (
+          <div className="fixed inset-0 z-[70] overflow-y-auto bg-slate-950/50 p-3 sm:p-6 print:hidden">
+            <div className="mx-auto flex min-h-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+              <header className="flex items-center justify-between border-b px-5 py-4">
+                <div><h2 className="text-lg font-bold text-slate-950">Print Packing Label</h2><p className="text-sm text-slate-500">Review the shipping label before printing.</p></div>
+                <Button variant="ghost" onClick={() => { setLabelPreviewOpen(false); setSelectedOrder(null); }}>Close</Button>
+              </header>
+              <div className="grid flex-1 gap-5 bg-slate-50 p-4 lg:grid-cols-[minmax(300px,0.85fr)_minmax(420px,1.15fr)] lg:p-6">
+                <div className="space-y-4">
+                  <Card><CardHeader className="pb-2"><CardTitle className="text-base">Order Information</CardTitle></CardHeader><CardContent className="space-y-2 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2"><b>{selectedOrder.orderNumber || selectedOrder.id || selectedOrder._id}</b><Badge className="bg-emerald-100 text-emerald-800">Ready for Packing</Badge></div>
+                    <p><span className="text-slate-500">Customer:</span> {selectedOrder.customerName || selectedOrder.customer?.name || "Customer"}</p>
+                    <p><span className="text-slate-500">Delivery:</span> {formatAddress(selectedOrder)}</p>
+                    <p><span className="text-slate-500">Fulfillment:</span> Farmer Fulfillment</p>
+                  </CardContent></Card>
+                  <Card><CardHeader className="pb-2"><CardTitle className="text-base">Packing Details</CardTitle></CardHeader><CardContent className="space-y-2">
+                    <div className="grid grid-cols-[1fr_55px_65px] border-b pb-2 text-xs font-semibold text-slate-500"><span>Product</span><span>Qty</span><span>Unit</span></div>
+                    {(Array.isArray(selectedOrder.items) ? selectedOrder.items : []).map((item: any, index: number) => <div key={index} className="grid grid-cols-[1fr_55px_65px] gap-2 border-b border-slate-100 py-2 text-sm"><span>{item.productName || item.name || "Product"}</span><b>{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity}</b><span>{item.unit || "kg"}</span></div>)}
+                  </CardContent></Card>
+                  <Card><CardHeader className="pb-2"><CardTitle className="text-base">Label Options</CardTitle></CardHeader><CardContent className="space-y-3">
+                    <label className="block text-xs font-medium text-slate-600">Label size<select value={labelSize} onChange={(e) => setLabelSize(e.target.value as "a6" | "4x6" | "thermal")} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"><option value="a6">A6 · 105 × 148 mm</option><option value="4x6">4 × 6 inch shipping label</option><option value="thermal">100 × 150 mm thermal</option></select></label>
+                    <label className="block text-xs font-medium text-slate-600">Copies<input type="number" min={1} max={20} value={labelCopies} onChange={(e) => setLabelCopies(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"/></label>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeLabelQr} onChange={(e) => setIncludeLabelQr(e.target.checked)} className="accent-emerald-700"/> Include QR code for order tracking</label>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeLabelDetails} onChange={(e) => setIncludeLabelDetails(e.target.checked)} className="accent-emerald-700"/> Include product and packing details</label>
+                  </CardContent></Card>
+                </div>
+                <div className="flex items-start justify-center overflow-auto rounded-xl border bg-white p-4 shadow-sm">
+                  <div className="w-full max-w-[520px] rounded-xl border-2 border-slate-900 bg-white p-5 text-slate-950" style={{fontFamily:"Arial,sans-serif"}}>
+                    <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3"><div><p className="text-xl font-black text-emerald-800">🌿 AgriConnect</p><p className="text-xs">Farm to Home</p></div><span className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-bold text-white">Packing Label</span></div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b py-3"><b className="text-lg">{selectedOrder.orderNumber || selectedOrder.id || selectedOrder._id}</b><Badge className="bg-emerald-100 text-emerald-900">Farmer Fulfillment</Badge></div>
+                    <div className="grid gap-4 border-b py-4 sm:grid-cols-[1fr_auto]"><div className="space-y-2 text-sm"><p className="font-bold">TO (CUSTOMER)</p><p className="text-base font-bold">{selectedOrder.customerName || selectedOrder.customer?.name || "Customer"}</p>{(selectedOrder.customerPhone || selectedOrder.customer?.phone) && <p>{selectedOrder.customerPhone || selectedOrder.customer?.phone}</p>}<p className="leading-5">{formatAddress(selectedOrder)}</p></div>{includeLabelQr && <div className="flex flex-col items-center justify-center border-l pl-4"><QRCodeSVG value={typeof window !== "undefined" ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={112} level="M"/><span className="mt-1 text-[10px] font-semibold">SCAN FOR ORDER DETAILS</span></div>}</div>
+                    {includeLabelDetails && <div className="mt-3 overflow-hidden rounded-lg border border-slate-400"><div className="grid grid-cols-[1fr_55px_65px] bg-slate-100 px-3 py-2 text-xs font-bold"><span>Product</span><span>Qty</span><span>Unit</span></div>{(Array.isArray(selectedOrder.items) ? selectedOrder.items : []).map((item: any,index:number)=><div key={index} className="grid grid-cols-[1fr_55px_65px] gap-2 border-t px-3 py-3 text-sm"><b>{item.productName || item.name || "Product"}</b><span>{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity}</span><span>{item.unit || "kg"}</span></div>)}</div>}
+                    <div className="mt-3 grid grid-cols-3 divide-x rounded-lg border py-3 text-center text-xs"><div><p className="text-slate-500">Total items</p><b className="text-base">{(Array.isArray(selectedOrder.items)?selectedOrder.items:[]).length}</b></div><div><p className="text-slate-500">Total quantity</p><b className="text-base">{(Array.isArray(selectedOrder.items)?selectedOrder.items:[]).reduce((sum:number,item:any)=>sum+Number(item.packedQuantity??item.actualPackedQuantity??item.quantity??0),0)}</b></div><div><p className="text-slate-500">Package</p><b className="text-base">1 of 1</b></div></div>
+                    <div className="mt-4 border-t-2 border-slate-900 pt-3 text-center"><div className="mx-auto h-12 w-4/5" style={{background:"repeating-linear-gradient(90deg,#111 0,#111 2px,transparent 2px,transparent 4px,#111 4px,#111 5px,transparent 5px,transparent 8px)"}}/><p className="mt-1 text-sm font-bold tracking-widest">{selectedOrder.orderNumber || selectedOrder.id || selectedOrder._id}</p></div>
+                  </div>
+                </div>
+              </div>
+              <footer className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-4"><Button variant="outline" onClick={()=>{setLabelPreviewOpen(false);setSelectedOrder(null);}}>Cancel</Button><Button className="bg-emerald-700 hover:bg-emerald-800" onClick={()=>window.print()}><Printer className="mr-2 h-4 w-4"/>Print {labelCopies} {labelCopies===1?"copy":"copies"}</Button></footer>
+            </div>
+          </div>
+        )}
+
+        {selectedOrder && !labelPreviewOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
             <Card className="max-h-[90vh] w-full max-w-2xl overflow-auto shadow-2xl">
               <CardHeader className="border-b">
@@ -583,8 +633,8 @@ export default function FarmerPackingPage() {
           </div>
         )}
 
-        <div className="hidden print:block">
-          <div className="mx-auto w-full max-w-[384px] rounded border border-slate-300 px-[9px] pb-[7px] pt-2 text-black" style={{ fontFamily: "Arial, sans-serif" }}>
+        <div id="agri-print-label" className="hidden print:block">
+          {Array.from({ length: labelCopies }).map((_, copyIndex) => <div key={copyIndex} className={`mx-auto mb-4 rounded border border-slate-300 px-[9px] pb-[7px] pt-2 text-black ${labelSize === "a6" ? "w-[397px] min-h-[560px]" : labelSize === "4x6" ? "w-[384px] min-h-[576px]" : "w-[378px] min-h-[567px]"}`} style={{ fontFamily: "Arial, sans-serif" }}>
             <div className="text-center"><p className="text-base font-extrabold tracking-[0.2px]">AGRICONNECT</p><p className="text-[7px] text-gray-600">FARM-TO-HOME · DELIVERY LABEL</p></div>
             <div className="my-[9px] border-t border-gray-300" />
             <p className="text-[7px] font-medium tracking-[0.25px] text-gray-500">ORDER NUMBER</p>
@@ -602,14 +652,12 @@ export default function FarmerPackingPage() {
             {(Array.isArray(selectedOrder?.items) ? selectedOrder.items : []).map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-200 py-[7px] text-[9px]"><span className="break-words">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
             <p className="mb-1 mt-[9px] border-t border-gray-200 pt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PAYMENT</p>
             {(() => { const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_"); const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod); const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod); const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || "").trim().toLowerCase().replace(/[ -]+/g, "_"); const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus); const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total; return <>{cod ? <><p className="text-[9px]">COD · Payable on delivery</p>{amount != null && <p className="text-[9px] font-semibold">₹{Number(amount).toFixed(2)}</p>}</> : online && paid ? <><p className="text-[9px]">ONLINE PAYMENT · PAID</p>{amount != null && <p className="text-[9px]">Order total: ₹{Number(amount).toFixed(2)}</p>}</> : <p className="text-[9px]">PAYMENT DETAILS UNCONFIRMED · Do not dispatch until verified</p>}</>; })()}
-            <div className="mt-[10px] flex justify-center border-t border-gray-300 pt-2">
-              <QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={40} level="M" />
-            </div>
-            <p className="text-center text-[6.5px] font-bold">DELIVERY PARTNER QR</p>
-            <p className="text-center text-[6.5px] leading-[1.4]">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p>
+            {includeLabelQr && <div className="mt-[10px] flex justify-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={40} level="M" /></div>}
+            {includeLabelQr && <><p className="text-center text-[6.5px] font-bold">DELIVERY PARTNER QR</p><p className="text-center text-[6.5px] leading-[1.4]">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p></>}
             <p className="mt-2 text-center text-[6.5px] text-gray-600">Verify the order reference before handover.</p>
-          </div>
+          </div>)}
         </div>
+        <style jsx global>{`@media print { @page { size: auto; margin: 8mm; } body * { visibility: hidden !important; } #agri-print-label, #agri-print-label * { visibility: visible !important; } #agri-print-label { display: block !important; position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; } #agri-print-label > div { page-break-after: always; break-after: page; } #agri-print-label > div:last-child { page-break-after: auto; break-after: auto; } }`}</style>
     </div>
   );
 }
