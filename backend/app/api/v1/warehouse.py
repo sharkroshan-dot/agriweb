@@ -16738,6 +16738,46 @@ async def resolve_same_district_local_hub_selection(
             if not district_match or not taluk_match:
                 continue
             hub_point = _local_hub_location(hub)
+            # Local Hub profiles may contain a complete postal address but no
+            # saved GPS point. Geocode that address before distance comparison,
+            # then persist the resolved coordinates for later dispatches.
+            if distance_km(hub_point, {"lat": 1, "lng": 1}) is None:
+                hub_address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
+                hub_nested = hub_address.get("address") if isinstance(hub_address.get("address"), dict) else {}
+                hub_location_data = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+                hub_geocode_input = dict(hub_address)
+                hub_geocode_input.update({
+                    "locality": _first_value(
+                        hub.get("locality"), hub.get("taluk"), hub.get("talukName"),
+                        hub_location_data.get("locality"), hub_location_data.get("taluk"),
+                        hub_address.get("locality"), hub_address.get("taluk"), hub_nested.get("locality")
+                    ),
+                    "taluk": _first_value(
+                        hub.get("taluk"), hub.get("talukName"), hub_location_data.get("taluk"),
+                        hub_address.get("taluk"), hub_address.get("talukName"), hub_nested.get("taluk")
+                    ),
+                    "district": _local_hub_district(hub),
+                    "state": _first_value(hub.get("state"), hub_address.get("state"), hub_location_data.get("state"), "Tamil Nadu"),
+                    "postalCode": _first_value(hub.get("pincode"), hub.get("postalCode"), hub_address.get("pincode"), hub_address.get("postalCode"), hub_nested.get("pincode")),
+                })
+                hub_point = await geocode_address_location(hub_geocode_input)
+                if distance_km(hub_point, {"lat": 1, "lng": 1}) is not None:
+                    try:
+                        await hubs_collection.update_one(
+                            {"_id": hub["_id"]},
+                            {"$set": {
+                                "location": hub_point,
+                                "coordinates": hub_point,
+                                "latitude": float(hub_point.get("coordinates", [0, 0])[1]) if isinstance(hub_point.get("coordinates"), (list, tuple)) else hub_point.get("lat"),
+                                "longitude": float(hub_point.get("coordinates", [0, 0])[0]) if isinstance(hub_point.get("coordinates"), (list, tuple)) else hub_point.get("lng"),
+                                "geocodedAt": datetime.utcnow(),
+                                "geocodeSource": "local_hub_address",
+                            }},
+                        )
+                        hub["location"] = hub_point
+                        hub["coordinates"] = hub_point
+                    except Exception:
+                        logger.exception("Could not persist geocoded Local Hub coordinates for %s", hub.get("_id"))
             distance = distance_km(customer_point, hub_point)
             if distance is None:
                 candidate_diagnostics["missingCoordinates"] += 1
@@ -16868,6 +16908,7 @@ async def resolve_same_district_local_hub_selection(
             "hubDistrict": _local_hub_district(hub) or delivery_district,
             "hubTaluks": sorted(_local_hub_taluk_values(hub)),
             "matchedTaluk": delivery_taluk,
+            "hubCoordinates": _make_json_safe(hub_point),
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
             "serviceRadiusKm": chosen["serviceRadiusKm"],
