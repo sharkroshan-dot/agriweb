@@ -250,14 +250,12 @@ export function Map({
     const effectRequestId = ++routeRequestIdRef.current;
 
     const clearRouteLine = () => {
-      if (routeLineRef.current) {
-        try {
-          routeLineRef.current.setMap(null);
-        } catch {
-          // ignore
-        }
-        routeLineRef.current = null;
-      }
+      const current = routeLineRef.current;
+      const lines = Array.isArray(current) ? current : current ? [current] : [];
+      lines.forEach((line:any) => {
+        try { line.setMap(null); } catch { /* ignore stale map objects */ }
+      });
+      routeLineRef.current = null;
     };
 
     // Clear existing markers, directions and the auto-route.
@@ -330,60 +328,85 @@ export function Map({
       }));
 
       const drawRoadRoute = async () => {
-        const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
-        // Try two OSRM-compatible public driving routers. Never draw a
-        // straight-line polyline as if it were a navigable road route.
-        const endpoints = [
-          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
-          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
-        ];
-        for (const endpoint of endpoints) {
-          try {
-            const response = await fetch(endpoint);
-            if (!response.ok) throw new Error("Driving router returned " + response.status);
-            const data = await response.json();
-            if (cancelled || requestId !== routeRequestIdRef.current) return;
-            const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
-            const validGeometry = Array.isArray(geom) && geom.length > 1 &&
-              geom.every((coordinate: any) => Array.isArray(coordinate) &&
-                Number.isFinite(Number(coordinate[0])) && Number.isFinite(Number(coordinate[1])));
-            if (!validGeometry) throw new Error("Driving router returned no road geometry");
-            const path = geom.map((coordinate: number[]) => ({ lat: Number(coordinate[1]), lng: Number(coordinate[0]) }));
-            clearRouteLine();
-            const line = new _maps.Polyline({
-              path,
-              geodesic: false,
-              strokeColor: "#2563EB",
-              strokeWeight: 6,
-              strokeOpacity: 1,
-              zIndex: 1000,
-              map: inst,
-            });
-            routeLineRef.current = line;
-            originDrawnRef.current = origin;
-            const bounds = new _maps.LatLngBounds();
-            // Fit the complete ordered itinerary, including every requested stop.
-            path.forEach((point:any) => bounds.extend(point));
-            points.forEach((point:any) => bounds.extend({lat:Number(point.lat),lng:Number(point.lng)}));
-            // Include the partner marker in the viewport as well as the route.
-            // Coarse GPS may be some distance from the warehouse route; without
-            // this bound the marker exists but can be outside the visible map.
-            markers
-              .filter((marker:any) => marker.markerType === "partner" &&
-                Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
-              .forEach((marker:any) => bounds.extend({
-                lat: Number(marker.lat),
-                lng: Number(marker.lng),
+        const routeLegs = points.slice(0, -1).map((point, index) => ({
+          from: point,
+          to: points[index + 1],
+        }));
+        const renderedLines:any[] = [];
+        const bounds = new _maps.LatLngBounds();
+        points.forEach((point:any) => bounds.extend(point));
+
+        // Request each consecutive leg independently. A single multi-stop
+        // request can return an incomplete geometry when one distant stop is
+        // not routable; separate legs ensure later destinations are still
+        // drawn even if one segment fails.
+        for (const leg of routeLegs) {
+          if (cancelled || requestId !== routeRequestIdRef.current) return;
+          const coords = [
+            leg.from.lng + "," + leg.from.lat,
+            leg.to.lng + "," + leg.to.lat,
+          ].join(";");
+          const endpoints = [
+            "https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=false&alternatives=false",
+            "https://routing.openstreetmap.de/routed-car/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=false&alternatives=false",
+          ];
+          let path:any[] = [];
+          for (const endpoint of endpoints) {
+            try {
+              const response = await fetch(endpoint);
+              if (!response.ok) throw new Error("Driving router returned " + response.status);
+              const data = await response.json();
+              const geometry = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
+              if (!Array.isArray(geometry) || geometry.length < 2) throw new Error("No road geometry");
+              path = geometry.map((coordinate:number[]) => ({
+                lat:Number(coordinate[1]),
+                lng:Number(coordinate[0]),
               }));
-            inst.fitBounds(bounds, 88);
-            return;
-          } catch (error) {
-            if (cancelled || requestId !== routeRequestIdRef.current) return;
-            // Try the second road router before reporting that no route exists.
+              break;
+            } catch {
+              if (cancelled || requestId !== routeRequestIdRef.current) return;
+            }
           }
+
+          // If both road routers fail for this one leg, keep that connection
+          // visible as a dashed fallback rather than silently cutting off all
+          // remaining stops. The route panel still labels distance/ETA only
+          // when a real driving result is available.
+          const isRoadPath = path.length > 1;
+          if (!isRoadPath) path = [leg.from, leg.to];
+          const line = new _maps.Polyline({
+            path,
+            geodesic:false,
+            strokeColor:isRoadPath ? "#2563EB" : "#64748B",
+            strokeWeight:isRoadPath ? 6 : 4,
+            strokeOpacity:isRoadPath ? 1 : 0.85,
+            zIndex:1000,
+            map:inst,
+            ...(isRoadPath ? {} : { icons:[{
+              icon:{path:"M 0,-1 0,1",strokeOpacity:1,scale:3,strokeColor:"#64748B"},
+              offset:"0",
+              repeat:"12px",
+            }] }),
+          });
+          renderedLines.push(line);
+          path.forEach((point:any)=>bounds.extend(point));
         }
-        // Preserve the last verified road route if both providers are
-        // temporarily unavailable; never replace it with a straight line.
+
+        if (cancelled || requestId !== routeRequestIdRef.current) {
+          renderedLines.forEach((line:any)=>line.setMap(null));
+          return;
+        }
+        clearRouteLine();
+        routeLineRef.current = renderedLines;
+        markers
+          .filter((marker:any) => marker.markerType === "partner" &&
+            Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
+          .forEach((marker:any) => bounds.extend({
+            lat:Number(marker.lat),
+            lng:Number(marker.lng),
+          }));
+        inst.fitBounds(bounds,88);
+        originDrawnRef.current = origin;
       };
       void drawRoadRoute();
     };
