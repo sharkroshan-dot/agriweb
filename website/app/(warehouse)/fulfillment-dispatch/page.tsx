@@ -481,6 +481,7 @@ export default function FulfillmentDispatchPage() {
   const [transferAssignmentSubmitting, setTransferAssignmentSubmitting] = useState(false);
   const [transferAssignmentError, setTransferAssignmentError] = useState("");
   const [sameDistrictWorkflowOpen, setSameDistrictWorkflowOpen] = useState(false);
+  const [sameDistrictAutoResolveKey, setSameDistrictAutoResolveKey] = useState("");
   const [sameDistrictResolving, setSameDistrictResolving] = useState(false);
   const [sameDistrictGroups, setSameDistrictGroups] = useState<any[]>([]);
   const [sameDistrictUnresolved, setSameDistrictUnresolved] = useState<any[]>([]);
@@ -802,6 +803,27 @@ export default function FulfillmentDispatchPage() {
       setSameDistrictResolving(false);
     }
   };
+  // Open the Local Hub workflow directly in the right Operation Panel as soon
+  // as a Same-District order is selected. The warehouse user should not need
+  // to click a separate process button just to see the automatic/manual hub UI.
+  const sameDistrictSelectionKey =
+    selectedRouteKey === "same_district" &&
+    selectedStages.length === 1 &&
+    selectedStages[0] === "to_route" &&
+    selectedRows.length > 0
+      ? selectedRows.map((row: any) => String(row.source) + ":" + String(row.id)).sort().join("|")
+      : "";
+  useEffect(() => {
+    if (!sameDistrictSelectionKey) {
+      setSameDistrictAutoResolveKey("");
+      if (sameDistrictWorkflowOpen) setSameDistrictWorkflowOpen(false);
+      return;
+    }
+    if (sameDistrictSelectionKey === sameDistrictAutoResolveKey || sameDistrictResolving) return;
+    setSameDistrictAutoResolveKey(sameDistrictSelectionKey);
+    void openSameDistrictTransfer(selectedRows);
+  }, [sameDistrictSelectionKey, sameDistrictAutoResolveKey, sameDistrictResolving]);
+
   const processSelectedOrders = () => {
     if (!canProcessSelection || !selectedRouteKey || !selectedRouteConfig) return;
     if (selectedRouteKey === "nearby") {
