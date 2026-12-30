@@ -686,41 +686,61 @@ export default function FarmerPackingPage() {
         )}
 
         <div id="agri-print-label" className="hidden print:block">
-          {Array.from({ length: labelCopies }).map((_, copyIndex) => <div key={copyIndex} className="agri-print-label-sheet mx-auto box-border flex min-h-full w-full flex-col rounded border-2 border-slate-900 px-5 py-5 text-black" style={{ fontFamily: "Arial, sans-serif" }}>
-            <div className="text-center"><p className="text-base font-extrabold tracking-[0.2px]">AGRICONNECT</p><p className="text-[7px] text-gray-600">FARM-TO-HOME · DELIVERY LABEL</p></div>
-            <div className="my-[9px] border-t border-gray-300" />
-            <p className="text-[7px] font-medium tracking-[0.25px] text-gray-500">ORDER NUMBER</p>
-            <p className="text-[11px] font-bold">{selectedOrder?.orderNumber || selectedOrder?.id || selectedOrder?._id || "Order number unavailable"}</p>
-            <p className="text-[7px] leading-[1.4] text-gray-600">Package / Label ID: PKG-{String(selectedOrder?.id || selectedOrder?._id || selectedOrder?.orderNumber || "").slice(-8)} · Printed: {new Date().toLocaleString()}</p>
-            <div className="mt-[5px] grid grid-cols-2 gap-[14px]">
-              {(selectedOrder?.farmName || selectedOrder?.farmerName || selectedOrder?.farm?.name) && <div className="min-w-0"><p className="mb-1 mt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">SOURCE FARM</p><p className="break-words text-[9px] leading-[1.45]">{selectedOrder?.farmName || selectedOrder?.farmerName || selectedOrder?.farm?.name}</p></div>}
-              
-            </div>
-            <p className="mb-1 mt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">DELIVER TO</p>
-            {(selectedOrder?.customerName || selectedOrder?.customer?.name) && <p className="break-words text-[9px] font-semibold leading-[1.45]">{selectedOrder?.customerName || selectedOrder?.customer?.name}</p>}
-            {(selectedOrder?.customerPhone || selectedOrder?.customer?.phone) && <p className="break-words text-xs">{selectedOrder?.customerPhone || selectedOrder?.customer?.phone}</p>}
-            {selectedOrder && formatAddress(selectedOrder) && <p className="break-words text-[9px] leading-[1.45]">{formatAddress(selectedOrder)}</p>}
-            <p className="mb-1 mt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PACKED ITEMS · ACTUAL QUANTITY</p>
-            {(Array.isArray(selectedOrder?.items) ? selectedOrder.items : []).map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-200 py-[7px] text-[9px]"><span className="break-words">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
-            <p className="mb-1 mt-[9px] border-t border-gray-200 pt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PAYMENT</p>
-            {(() => {
-              const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.isCOD || selectedOrder?.is_cod || selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_");
-              const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod);
-              const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod);
-              const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || selectedOrder?.payment?.paymentStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
-              const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus);
-              const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total;
-              return <div className="text-[9px] leading-[1.35]">
-                {cod ? <><p className="font-bold">PAYMENT METHOD: CASH ON DELIVERY (COD)</p><p>Collect from customer at delivery{amount != null ? ` · ₹${Number(amount).toFixed(2)}` : ""}</p></> : online && paid ? <><p className="font-bold">PAYMENT METHOD: ONLINE · PAID</p>{amount != null && <p>Paid amount: ₹{Number(amount).toFixed(2)}</p>}</> : online ? <><p className="font-bold">PAYMENT METHOD: ONLINE · PAYMENT NOT CONFIRMED</p><p>Verify payment status before handover.</p></> : <p className="font-bold">PAYMENT METHOD: NOT AVAILABLE · VERIFY BEFORE HANDOVER</p>}
-              </div>;
-            })()}
-            <div className="mt-3 border-t border-gray-300 pt-3">
-              <p className="mb-2 text-center text-[7px] font-bold tracking-[0.2em]">UNIQUE ORDER BARCODE · CODE 39</p>
-              <Code39Barcode value={String(selectedOrder?.id || selectedOrder?._id || selectedOrder?.orderNumber || "")} />
-            </div>
-            {includeLabelQr && <div className="mt-2 flex flex-col items-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={72} level="M" /><p className="mt-0.5 text-center text-[6px] font-bold">DELIVERY PARTNER QR · SCAN TO VIEW ORDER</p></div>}
-            <p className="mt-1 text-center text-[6px] text-gray-600">Verify order reference before handover.</p>
-          </div>)}
+          {Array.from({ length: labelCopies }).map((_, copyIndex) => {
+            const orderRef = String(selectedOrder?.orderNumber || selectedOrder?.order_number || selectedOrder?.id || selectedOrder?._id || "ORDER");
+            const farm = selectedOrder?.farm || selectedOrder?.farmerProfile || selectedOrder?.sourceFarm || {};
+            const farmName = selectedOrder?.farmName || selectedOrder?.farmerName || farm?.name || farm?.farmName || "Farmer";
+            const farmAddressValue = selectedOrder?.farmAddress || selectedOrder?.farmLocation?.formattedAddress || selectedOrder?.farmLocation?.address || farm?.address || farm?.farmAddress?.formattedAddress || farm?.farmAddress?.address || [farm?.village, farm?.taluk, farm?.district, farm?.state].filter(Boolean).join(", ");
+            const customerName = selectedOrder?.customerName || selectedOrder?.customer?.name || selectedOrder?.shippingAddress?.name || "Customer";
+            const customerPhone = selectedOrder?.customerPhone || selectedOrder?.customer?.phone || selectedOrder?.shippingAddress?.phone || "";
+            const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.isCOD || selectedOrder?.is_cod || selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_");
+            const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod);
+            const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod);
+            const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || selectedOrder?.payment?.paymentStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+            const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus);
+            const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total;
+            const labelItems = Array.isArray(selectedOrder?.items) ? selectedOrder.items : [];
+            const qrValue = typeof window !== "undefined" ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder?.id || selectedOrder?._id || orderRef)) : "";
+            return <div key={copyIndex} className="agri-print-label-sheet mx-auto box-border flex w-full flex-col border-2 border-slate-900 px-4 py-3 text-black" style={{ fontFamily: "Arial, sans-serif" }}>
+              <header className="border-b border-gray-300 pb-2 text-center">
+                <p className="text-lg font-extrabold tracking-wide">AGRICONNECT</p>
+                <p className="text-[7px] text-gray-600">FARM-TO-HOME · DELIVERY LABEL</p>
+              </header>
+              <section className="border-b border-gray-300 py-2">
+                <p className="text-[7px] font-semibold tracking-wider text-gray-500">ORDER NUMBER</p>
+                <p className="text-sm font-extrabold">{orderRef}</p>
+                <p className="text-[7px] text-gray-600">Package / Label ID: PKG-{String(selectedOrder?.id || selectedOrder?._id || orderRef).slice(-8)} · Printed: {new Date().toLocaleString()}</p>
+              </section>
+              <section className="grid grid-cols-2 gap-3 border-b border-gray-300 py-2">
+                <div className="min-w-0">
+                  <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">SOURCE FARM</p>
+                  <p className="break-words text-[9px] font-bold">{farmName}</p>
+                  {farmAddressValue && <p className="break-words text-[8px] leading-snug">{typeof farmAddressValue === "string" ? farmAddressValue : [farmAddressValue?.line1, farmAddressValue?.line2, farmAddressValue?.village, farmAddressValue?.district, farmAddressValue?.state, farmAddressValue?.pincode].filter(Boolean).join(", ")}</p>}
+                </div>
+                <div className="min-w-0">
+                  <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">DELIVER TO</p>
+                  <p className="break-words text-[9px] font-bold">{customerName}</p>
+                  {customerPhone && <p className="break-words text-[8px]">Phone: {customerPhone}</p>}
+                  <p className="break-words text-[8px] leading-snug">{formatAddress(selectedOrder)}</p>
+                </div>
+              </section>
+              <section className="border-b border-gray-300 py-2">
+                <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">PACKED ITEMS · ACTUAL QUANTITY</p>
+                {labelItems.map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-100 py-1 text-[9px] last:border-0"><span className="min-w-0 break-words font-medium">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
+                {labelItems.length === 0 && <p className="text-[8px]">Packed item details unavailable</p>}
+              </section>
+              <section className="border-b border-gray-300 py-2">
+                <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">PAYMENT</p>
+                {cod ? <><p className="text-[9px] font-extrabold">COD · PAYABLE ON DELIVERY</p>{amount != null && <p className="text-[9px] font-bold">₹{Number(amount).toFixed(2)}</p>}</> : online && paid ? <><p className="text-[9px] font-extrabold">ONLINE PAYMENT · PAID</p>{amount != null && <p className="text-[9px]">Paid amount: ₹{Number(amount).toFixed(2)}</p>}</> : online ? <p className="text-[9px] font-extrabold">ONLINE PAYMENT · VERIFY PAYMENT STATUS</p> : <p className="text-[9px] font-extrabold">PAYMENT METHOD NOT AVAILABLE · VERIFY BEFORE HANDOVER</p>}
+              </section>
+              <section className="flex flex-col items-center pt-2">
+                <p className="mb-1 text-center text-[7px] font-extrabold tracking-widest">ORDER BARCODE · CODE 39</p>
+                <Code39Barcode value={orderRef} />
+                {includeLabelQr && <div className="mt-2 flex flex-col items-center border-t border-gray-200 pt-2"><QRCodeSVG value={qrValue} size={76} level="M" /><p className="mt-1 text-center text-[6px] font-bold">DELIVERY PARTNER QR · SCAN TO VIEW ORDER</p></div>}
+                <p className="mt-1 text-center text-[6px] text-gray-600">Verify the order reference before handover.</p>
+              </section>
+            </div>;
+          })}
         </div>
         <style jsx global>{`@media print {
           @page { size: ${labelSize === "a6" ? "105mm 148mm" : labelSize === "4x6" ? "4in 6in" : "100mm 150mm"}; margin: 3mm; }
@@ -728,7 +748,7 @@ export default function FarmerPackingPage() {
           body * { visibility: hidden !important; }
           #agri-print-label, #agri-print-label * { visibility: visible !important; }
           #agri-print-label { display: block !important; position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
-          #agri-print-label .agri-print-label-sheet { width: 100% !important; height: 100% !important; min-height: 0 !important; max-height: 100% !important; overflow: hidden !important; margin: 0 !important; padding: 4mm !important; border: 1.25pt solid #111 !important; border-radius: 0 !important; box-sizing: border-box !important; page-break-after: always; break-after: page; }
+          #agri-print-label .agri-print-label-sheet { width: 100% !important; height: 100% !important; min-height: 0 !important; max-height: 100% !important; overflow: hidden !important; margin: 0 !important; padding: 3mm !important; border: 1.25pt solid #111 !important; border-radius: 0 !important; box-sizing: border-box !important; page-break-after: always; break-after: page; }
           #agri-print-label .agri-print-label-sheet:last-child { page-break-after: auto; break-after: auto; }
           #agri-print-label .agri-print-label-sheet > * { flex-shrink: 0; }
           #agri-print-label .agri-print-label-sheet .mt-3 { margin-top: 2mm !important; }
