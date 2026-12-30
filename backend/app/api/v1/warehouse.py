@@ -16196,17 +16196,29 @@ def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
 
 
 def _local_hub_location(hub: Dict[str, Any]) -> Any:
+    """Return Local Hub GPS data across current and legacy profile schemas."""
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
-    return (
-        hub.get("location") or hub.get("coordinates") or hub.get("geo")
-        or address.get("location") or address.get("coordinates")
-        or nested_address.get("location") or nested_address.get("coordinates")
-        or (
-            {"lat": hub.get("latitude"), "lng": hub.get("longitude")}
-            if hub.get("latitude") is not None and hub.get("longitude") is not None else None
-        )
-    )
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    address_location = address.get("location") if isinstance(address.get("location"), dict) else {}
+    nested_location = nested_address.get("location") if isinstance(nested_address.get("location"), dict) else {}
+    for candidate in (
+        hub.get("location"), hub.get("coordinates"), hub.get("geo"),
+        address.get("location"), address.get("coordinates"),
+        nested_address.get("location"), nested_address.get("coordinates"),
+        location, address_location, nested_location,
+    ):
+        if candidate and distance_km(candidate, {"lat": 1, "lng": 1}) is not None:
+            return candidate
+    # Some Local Hub profiles store coordinates directly on the address object.
+    for source in (hub, address, nested_address, location, address_location, nested_location):
+        lat = source.get("lat", source.get("latitude")) if isinstance(source, dict) else None
+        lng = source.get("lng", source.get("lon", source.get("longitude"))) if isinstance(source, dict) else None
+        if lat is not None and lng is not None:
+            point = {"lat": lat, "lng": lng}
+            if distance_km(point, {"lat": 1, "lng": 1}) is not None:
+                return point
+    return None
 
 
 def _local_hub_available_capacity(hub: Dict[str, Any]) -> float:
@@ -16842,7 +16854,7 @@ async def resolve_same_district_local_hub_selection(
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
             "serviceRadiusKm": chosen["serviceRadiusKm"],
             "availableCapacityBeforeSelection": max(0.0, _local_hub_available_capacity(hub) - reserved_capacity_by_hub.get(hub_id, 0.0)),
-            "matchReason": chosen["matchLabel"],
+            "matchReason": match_label,
             "matchMethod": match_method,
             "matchLabel": match_label,
             "orders": [],
