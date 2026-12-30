@@ -682,7 +682,7 @@ class OrderService:
             customer_district = str((delivery_address or {}).get("district") or (delivery_address or {}).get("city") or "").strip()
 
             def normalize_district(value: str) -> str:
-                normalized = re.sub(r"\\s+district$", "", str(value or "").strip().casefold())
+                normalized = re.sub(r"\s+district$", "", str(value or "").strip().casefold())
                 normalized = re.sub(r"[^a-z0-9]", "", normalized)
                 return {"trichy": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}.get(normalized, normalized)
 
