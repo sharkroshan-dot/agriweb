@@ -41,14 +41,12 @@ const navSections = [
   {
     title: "B2B Operations",
     items: [
-      { name: "B2B Pickup & Fulfillment", href: "/warehouse/b2b-fulfillment", icon: Truck },
       { name: "B2B Fulfillment Workspace", href: "/warehouse/b2b-fulfillment-workspace", icon: PackageCheck },
     ],
   },
   {
     title: "Farmer & Customer Orders",
     items: [
-      { name: "Farmer Fulfillment Orders", href: "/warehouse/farmer-fulfillment", icon: Route },
       { name: "Customer Orders", href: "/warehouse/orders", icon: PackageCheck },
       { name: "Quality Inspection", href: "/warehouse/quality-inspection", icon: ClipboardCheck },
       { name: "Packing & Quality Check", href: "/packing", icon: PackageCheck },
