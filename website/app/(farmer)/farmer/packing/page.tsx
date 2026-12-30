@@ -650,7 +650,7 @@ export default function FarmerPackingPage() {
         )}
 
         <div id="agri-print-label" className="hidden print:block">
-          {Array.from({ length: labelCopies }).map((_, copyIndex) => <div key={copyIndex} className={`mx-auto mb-4 rounded border border-slate-300 px-[9px] pb-[7px] pt-2 text-black ${labelSize === "a6" ? "w-[397px] min-h-[560px]" : labelSize === "4x6" ? "w-[384px] min-h-[576px]" : "w-[378px] min-h-[567px]"}`} style={{ fontFamily: "Arial, sans-serif" }}>
+          {Array.from({ length: labelCopies }).map((_, copyIndex) => <div key={copyIndex} className="agri-print-label-sheet mx-auto box-border flex min-h-full w-full flex-col rounded border-2 border-slate-900 px-5 py-5 text-black" style={{ fontFamily: "Arial, sans-serif" }}>
             <div className="text-center"><p className="text-base font-extrabold tracking-[0.2px]">AGRICONNECT</p><p className="text-[7px] text-gray-600">FARM-TO-HOME · DELIVERY LABEL</p></div>
             <div className="my-[9px] border-t border-gray-300" />
             <p className="text-[7px] font-medium tracking-[0.25px] text-gray-500">ORDER NUMBER</p>
@@ -668,12 +668,22 @@ export default function FarmerPackingPage() {
             {(Array.isArray(selectedOrder?.items) ? selectedOrder.items : []).map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-200 py-[7px] text-[9px]"><span className="break-words">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
             <p className="mb-1 mt-[9px] border-t border-gray-200 pt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PAYMENT</p>
             {(() => { const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_"); const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod); const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod); const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || "").trim().toLowerCase().replace(/[ -]+/g, "_"); const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus); const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total; return <>{cod ? <><p className="text-[9px]">COD · Payable on delivery</p>{amount != null && <p className="text-[9px] font-semibold">₹{Number(amount).toFixed(2)}</p>}</> : online && paid ? <><p className="text-[9px]">ONLINE PAYMENT · PAID</p>{amount != null && <p className="text-[9px]">Order total: ₹{Number(amount).toFixed(2)}</p>}</> : <p className="text-[9px]">PAYMENT DETAILS UNCONFIRMED · Do not dispatch until verified</p>}</>; })()}
-            {includeLabelQr && <div className="mt-[10px] flex justify-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={40} level="M" /></div>}
+            {includeLabelQr && <div className="mt-[10px] flex justify-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={104} level="M" /></div>}
             {includeLabelQr && <><p className="text-center text-[6.5px] font-bold">DELIVERY PARTNER QR</p><p className="text-center text-[6.5px] leading-[1.4]">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p></>}
             <p className="mt-2 text-center text-[6.5px] text-gray-600">Verify the order reference before handover.</p>
           </div>)}
         </div>
-        <style jsx global>{`@media print { @page { size: auto; margin: 8mm; } body * { visibility: hidden !important; } #agri-print-label, #agri-print-label * { visibility: visible !important; } #agri-print-label { display: block !important; position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; } #agri-print-label > div { page-break-after: always; break-after: page; } #agri-print-label > div:last-child { page-break-after: auto; break-after: auto; } }`}</style>
+        <style jsx global>{`@media print {
+          @page { size: ${labelSize === "a6" ? "105mm 148mm" : labelSize === "4x6" ? "4in 6in" : "100mm 150mm"}; margin: 3mm; }
+          html, body { width: auto !important; height: auto !important; margin: 0 !important; padding: 0 !important; background: #fff !important; }
+          body * { visibility: hidden !important; }
+          #agri-print-label, #agri-print-label * { visibility: visible !important; }
+          #agri-print-label { display: block !important; position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+          #agri-print-label .agri-print-label-sheet { width: 100% !important; min-height: calc(100vh - 6mm) !important; height: auto !important; margin: 0 !important; padding: 6mm !important; border: 1.5pt solid #111 !important; border-radius: 0 !important; box-sizing: border-box !important; page-break-after: always; break-after: page; }
+          #agri-print-label .agri-print-label-sheet:last-child { page-break-after: auto; break-after: auto; }
+          #agri-print-label p { overflow-wrap: anywhere; }
+          #agri-print-label svg { max-width: 100% !important; height: auto !important; }
+        }`}</style>
     </div>
   );
 }
