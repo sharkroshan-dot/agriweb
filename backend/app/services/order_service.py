@@ -918,8 +918,6 @@ class OrderService:
 
         order_id = await order_repository.create_order(order_data)
         if not order_id:
-            import logging
-            logger = logging.getLogger(__name__)
             logger.error(f"Failed to create order in database. order_data keys: {list(order_data.keys())}")
             for product_id, quantity, inventory_id in reserved_items:
                 try:
