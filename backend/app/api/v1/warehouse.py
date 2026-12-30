@@ -16331,13 +16331,12 @@ async def resolve_same_district_local_hub_selection(
     seen_hub_ids = set()
     for candidate in linked_hubs:
         candidate_id = str(candidate.get("_id") or "")
-        candidate_parent = str(
-            candidate.get("parentWarehouseId")
-            or candidate.get("sourceWarehouseId")
-            or candidate.get("warehouseId")
-            or ""
-        )
-        if candidate_id and candidate_parent == parent_id and candidate_id not in seen_hub_ids:
+        candidate_parent_ids = {
+            str(candidate.get("parentWarehouseId") or ""),
+            str(candidate.get("sourceWarehouseId") or ""),
+            str(candidate.get("warehouseId") or ""),
+        }
+        if candidate_id and parent_id in candidate_parent_ids and candidate_id not in seen_hub_ids:
             hub_docs.append(candidate)
             seen_hub_ids.add(candidate_id)
     hubs = [hub for hub in hub_docs if _local_hub_is_eligible(hub)]
@@ -16796,8 +16795,8 @@ async def resolve_same_district_local_hub_selection(
             if not district_hub_records:
                 reason = (
                     f"No Local Hub is configured in {delivery_district} district "
-                    f"for {area_label}. Configure an approved Local Hub with this district, "
-                    "the customer's Taluk mapping, GPS coordinates and service radius."
+                    f"for {area_label}. Configure an approved, active Local Hub with this district "
+                    "and the customer's Taluk in its service-area mapping."
                 )
             elif not district_hubs:
                 reason = (
@@ -16844,7 +16843,6 @@ async def resolve_same_district_local_hub_selection(
             "matchedTaluk": delivery_taluk,
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
-            "serviceRadiusKm": chosen["serviceRadiusKm"],
             "availableCapacityBeforeSelection": max(0.0, _local_hub_available_capacity(hub) - reserved_capacity_by_hub.get(hub_id, 0.0)),
             "matchReason": match_label,
             "matchMethod": match_method,
@@ -16975,7 +16973,7 @@ async def assign_same_district_local_hub_partner(
 
     # Re-run the automatic resolver at assignment time. The hub shown in the
     # UI is only a preview; it must still be the selected order's valid
-    # Taluk/distance/capacity destination when the partner is assigned.
+    # same-district Taluk/capacity destination when the partner is assigned.
     resolution = await resolve_same_district_local_hub_selection({"orderIds": order_ids}, current_user)
     resolution_data = resolution.get("data") or {}
     unresolved_rows = resolution_data.get("unresolvedOrders") or []
