@@ -328,6 +328,8 @@ export default function CheckoutPage() {
       return;
     }
     let cancelled = false;
+    // Invalidate any previous quote when the selected address/cart changes.
+    setDeliveryQuote(null);
     setIsEstimatingFee(true);
     api
       .post("/delivery/fee-estimate", {
@@ -623,7 +625,8 @@ export default function CheckoutPage() {
     setAgriPointsError("");
   };
 
-  const deliveryFeeValue = deliveryQuote?.fee ?? 0;
+  const deliveryQuoteReady = Boolean(deliveryQuote) && !isEstimatingFee && Boolean(estimatedDeliveryAddressId);
+  const deliveryFeeValue = deliveryQuoteReady ? Number(deliveryQuote?.fee ?? 0) : 0;
   const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
@@ -639,6 +642,10 @@ export default function CheckoutPage() {
 
 
   const handlePlaceOrder = async () => {
+    if (!deliveryQuoteReady) {
+      toast.error(isEstimatingFee ? "Please wait while we calculate your delivery charge." : "Delivery charge is not available yet. Please reselect your delivery address and try again.");
+      return;
+    }
     if (minimumEligibleSubtotal < minimumOrderAmount) {
       toast.error(`Minimum product purchase is ₹75. Add ₹${minimumOrderShortfall.toFixed(2)} more to continue.`);
       return;
@@ -1646,13 +1653,15 @@ if (!cartHydrated) {
                                   className="w-full"
                                   size="lg"
                                   onClick={() => handlePlaceOrder()}
-                                  disabled={isPlacing}
+                                  disabled={isPlacing || !deliveryQuoteReady || minimumOrderShortfall > 0}
                                 >
                                   {isPlacing ? (
                                     <>
                                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                                       Opening secure checkout…
                                     </>
+                                  ) : !deliveryQuoteReady ? (
+                                    <>{isEstimatingFee ? "Calculating delivery charge…" : "Calculate delivery charge to continue"}</>
                                   ) : (
                                     <>Pay {formatPrice(estimatedTotal)} with {selectedUpiAppLabel}</>
                                   )}
@@ -1920,7 +1929,7 @@ if (!cartHydrated) {
                 )}
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
                   <span>Estimated total</span>
-                  <span>{formatPrice(estimatedTotal)}</span>
+                  <span>{deliveryQuoteReady ? formatPrice(estimatedTotal) : isEstimatingFee ? "Calculating…" : "Awaiting delivery quote"}</span>
                 </div>
 
               <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
@@ -1946,13 +1955,15 @@ if (!cartHydrated) {
                     className="mt-4 h-12 w-full bg-emerald-800 text-base font-bold text-white shadow-sm hover:bg-emerald-900"
                     size="lg"
                     onClick={() => handlePlaceOrder()}
-                    disabled={isPlacing || minimumOrderShortfall > 0 || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
+                    disabled={isPlacing || !deliveryQuoteReady || minimumOrderShortfall > 0 || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
                   >
                     {isPlacing ? (
                       <>
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                         {paymentMethod === "cash" ? "Placing order..." : "Processing payment..."}
                       </>
+                    ) : !deliveryQuoteReady ? (
+                      isEstimatingFee ? "Calculating delivery charge…" : "Calculate delivery charge to continue"
                     ) : paymentMethod === "cash" ? (
                       `Place Order (${formatPrice(estimatedTotal)})`
                     ) : paymentMethod === "wallet" ? (
