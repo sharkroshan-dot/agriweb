@@ -762,9 +762,20 @@ async def list_local_hubs(current_user: dict = Depends(get_current_user)):
     parent = await warehouse_repository.get_by_manager(str(current_user["_id"]))
     if not parent:
         raise HTTPException(status_code=404, detail="Parent warehouse not found")
-    rows = await MongoDB.get_collection("warehouses").find({"parentWarehouseId": parent["_id"], "facilityType": "local_hub", "deletedAt": None}).sort("createdAt", -1).to_list(length=200)
+    parent_values = [parent["_id"], str(parent["_id"])]
+    rows = await MongoDB.get_collection("warehouses").find({
+        "$or": [
+            {"parentWarehouseId": {"$in": parent_values}},
+            {"sourceWarehouseId": {"$in": parent_values}},
+            {"warehouseId": {"$in": parent_values}},
+        ],
+        "facilityType": {"$in": ["local_hub", "localhub"]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("createdAt", -1).to_list(length=500)
     output = []
     for row in rows:
+        if row.get("isActive") is False or str(row.get("status") or "active").strip().lower() not in ("active", "approved", "operational"):
+            continue
         manager = await user_repository.get_by_id(str(row.get("managerId") or ""))
         item = _safe(row)
         item["manager"] = {"name": (manager or {}).get("name"), "username": (manager or {}).get("username"), "email": (manager or {}).get("email"), "isActive": (manager or {}).get("isActive", False)}
