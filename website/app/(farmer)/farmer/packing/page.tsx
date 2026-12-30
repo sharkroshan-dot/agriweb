@@ -64,6 +64,42 @@ function formatAddress(order: any) {
   ].filter(Boolean).join(", ") || "Delivery address not available";
 }
 
+const CODE39_PATTERNS: Record<string, string> = {
+  "0":"nnnwwnwnn","1":"wnnwnnnnw","2":"nnwwnnnnw","3":"wnwwnnnnn","4":"nnnwwnnnw",
+  "5":"wnnwwnnnn","6":"nnwwwnnnn","7":"nnnwnnwnw","8":"wnnwnnwnn","9":"nnwwnnwnn",
+  "A":"wnnnnwnnw","B":"nnwnnwnnw","C":"wnwnnwnnn","D":"nnnnwwnnw","E":"wnnnwwnnn",
+  "F":"nnwnwwnnn","G":"nnnnnwwnw","H":"wnnnnwwnnn","I":"nnwnnwwnnn","J":"nnnnwwwnn",
+  "K":"wnnnnnnww","L":"nnwnnnnww","M":"wnwnnnnwn","N":"nnnnwnnww","O":"wnnnwnnwn",
+  "P":"nnwnwnnwn","Q":"nnnnnnwww","R":"wnnnnnwwn","S":"nnwnnnwwn","T":"nnnnwnwwn",
+  "U":"wwnnnnnnw","V":"nwwnnnnnw","W":"wwwnnnnnn","X":"nwnnwnnnw","Y":"wwnnwnnnn",
+  "Z":"nwwnwnnnn","-":"nwnnnnwnw",".":"wwnnnnwnn"," ":"nwwnnnwnn","$":"nwnwnwnnn",
+  "/":"nwnwnnnwn","+":"nwnnnwnwn","%":"nnnwnwnwn","*":"nwnnwnwnn",
+};
+
+function Code39Barcode({ value }: { value: string }) {
+  const encoded = `*${String(value || "").toUpperCase().replace(/[^0-9A-Z. $/+%-]/g, "-")}*`;
+  let x = 0;
+  const bars: Array<{ x: number; width: number }> = [];
+  for (const char of encoded) {
+    const pattern = CODE39_PATTERNS[char] || CODE39_PATTERNS["-"];
+    for (let index = 0; index < pattern.length; index += 1) {
+      const width = pattern[index] === "w" ? 3 : 1;
+      if (index % 2 === 0) bars.push({ x, width });
+      x += width;
+    }
+    x += 1;
+  }
+  return (
+    <div className="flex w-full flex-col items-center gap-1" aria-label={`Code 39 barcode for ${value}`}>
+      <svg role="img" aria-label={`Barcode ${value}`} viewBox={`0 0 ${x} 54`} className="h-[54px] w-full max-w-[340px]" preserveAspectRatio="none">
+        <rect x="0" y="0" width={x} height="54" fill="#fff" />
+        {bars.map((bar, index) => <rect key={index} x={bar.x} y="0" width={bar.width} height="43" fill="#000" />)}
+      </svg>
+      <span className="text-[10px] font-bold tracking-[0.18em]">{value}</span>
+    </div>
+  );
+}
+
 export default function FarmerPackingPage() {
   const [tab, setTab] = useState<Tab>("to_pack");
   const [dateView, setDateView] = useState<DateView>("all");
@@ -668,8 +704,11 @@ export default function FarmerPackingPage() {
             {(Array.isArray(selectedOrder?.items) ? selectedOrder.items : []).map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-200 py-[7px] text-[9px]"><span className="break-words">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
             <p className="mb-1 mt-[9px] border-t border-gray-200 pt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PAYMENT</p>
             {(() => { const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_"); const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod); const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod); const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || "").trim().toLowerCase().replace(/[ -]+/g, "_"); const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus); const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total; return <>{cod ? <><p className="text-[9px]">COD · Payable on delivery</p>{amount != null && <p className="text-[9px] font-semibold">₹{Number(amount).toFixed(2)}</p>}</> : online && paid ? <><p className="text-[9px]">ONLINE PAYMENT · PAID</p>{amount != null && <p className="text-[9px]">Order total: ₹{Number(amount).toFixed(2)}</p>}</> : <p className="text-[9px]">PAYMENT DETAILS UNCONFIRMED · Do not dispatch until verified</p>}</>; })()}
-            {includeLabelQr && <div className="mt-[10px] flex justify-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={104} level="M" /></div>}
-            {includeLabelQr && <><p className="text-center text-[6.5px] font-bold">DELIVERY PARTNER QR</p><p className="text-center text-[6.5px] leading-[1.4]">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p></>}
+            <div className="mt-3 border-t border-gray-300 pt-3">
+              <p className="mb-2 text-center text-[7px] font-bold tracking-[0.2em]">ORDER BARCODE · CODE 39</p>
+              <Code39Barcode value={String(selectedOrder?.orderNumber || selectedOrder?.id || selectedOrder?._id || "ORDER")} />
+            </div>
+            {includeLabelQr && <div className="mt-[10px] flex flex-col items-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={104} level="M" /><p className="mt-1 text-center text-[6.5px] font-bold">DELIVERY PARTNER QR</p><p className="text-center text-[6.5px] leading-[1.4]">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p></div>}
             <p className="mt-2 text-center text-[6.5px] text-gray-600">Verify the order reference before handover.</p>
           </div>)}
         </div>
