@@ -66,3 +66,44 @@ def test_free_text_customer_address_does_not_treat_district_as_taluk():
     )
 
     assert result == ""
+
+
+
+def test_hub_matches_customer_village_from_configured_service_areas():
+    from app.api.v1.warehouse import _local_hub_matches_delivery_area
+
+    hub = {
+        "name": "Manachanallur Local Hub",
+        "facilityType": "local_hub",
+        "district": "Tiruchirappalli",
+        "address": "Manachanallur, Tiruchirappalli",
+        "serviceAreas": ["Manachanallur", "Samayapuram", "Sirugambur"],
+    }
+
+    assert _local_hub_matches_delivery_area(
+        hub,
+        "",
+        "Samayapuram",
+        [{"addressLine1": "Samayapuram, Tiruchirappalli", "city": "Tiruchirappalli"}],
+        "Tiruchirappalli",
+    )
+
+
+def test_hub_matches_taluk_from_legacy_string_address():
+    from app.api.v1.warehouse import _local_hub_matches_delivery_area
+
+    hub = {
+        "name": "Manachanallur Local Hub",
+        "facilityType": "local_hub",
+        "district": "Tiruchirappalli",
+        "address": "Manachanallur, Tiruchirappalli, Tamil Nadu",
+        "serviceAreas": [],
+    }
+
+    assert _local_hub_matches_delivery_area(
+        hub,
+        "Manchanallur",
+        "Tiruchirappalli",
+        [{"addressLine1": "Manchanallur, Trichy, Tamil Nadu, 621104"}],
+        "Tiruchirappalli",
+    )
