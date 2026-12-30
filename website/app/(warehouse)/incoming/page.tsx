@@ -956,9 +956,29 @@ export default function WarehouseIncomingPage() {
     let succeeded = 0;
     const failures: string[] = [];
     try {
+      // A destination transfer may be represented by a manifest/group row.
+        // In that shape the canonical customer order ID lives on one of its
+        // incomingItems, not on the manifest itself. Resolve the customer order
+        // reference from both shapes before calling the receipt endpoint.
+        const collectCustomerOrderIds = (record: any, depth = 0): string[] => {
+          if (!record || typeof record !== "object" || depth > 4) return [];
+          const direct = [
+            record.customerOrderId, record.customer_order_id,
+            record.orderId, record.order_id,
+            record.order?.id, record.order?._id,
+            record.customerOrder?.id, record.customerOrder?._id,
+          ].map((value: any) => String(value || "").trim()).filter(Boolean);
+          const nested = Array.isArray(record.incomingItems)
+            ? record.incomingItems.flatMap((item: any) => collectCustomerOrderIds(item, depth + 1))
+            : [];
+          return [...direct, ...nested];
+        };
       for (const transfer of pending) {
-        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "").trim();
-        const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || orderId || "Unknown order");
+        const orderCandidates = collectCustomerOrderIds(transfer);
+        // Mongo customer-order IDs are the canonical path parameter. Prefer
+        // one over a display number or a transfer/manifest reference.
+        const orderId = orderCandidates.find((value: string) => /^[a-f0-9]{24}$/i.test(value)) || orderCandidates[0] || "";
+        const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || transfer.incomingItems?.[0]?.orderNumber || orderId || "Unknown order");
         if (!orderId) {
           failures.push(orderLabel + ": missing transfer order ID");
           continue;
