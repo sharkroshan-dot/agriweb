@@ -262,7 +262,12 @@ export default function FarmerOrdersPage() {
           { duration: 6000 },
         );
       } else if (processed === 0 && alreadyProcessed > 0 && skipped === 0) {
-        toast("No new orders needed processing. " + alreadyProcessed + " matching order(s) were already at or beyond the next stage." + (ignored ? " " + ignored + " order(s) belonged to the other fulfillment route and were left unchanged." : ""), { duration: 8000 });
+        const nextStepMessage = action === "farmer_fulfillment"
+          ? " Open Packing & Checking to complete manual packing for orders already in Processing."
+          : action === "warehouse_fulfillment"
+            ? " Check Warehouse Pickup / Incoming Stock for collection requests already created."
+            : "";
+        toast(alreadyProcessed + " matching order(s) were already at or beyond the next stage." + nextStepMessage + (ignored ? " " + ignored + " order(s) had a different explicitly selected fulfillment route and were left unchanged." : ""), { duration: 9000 });
       } else if (processed > 0 && ignored > 0) {
         toast(ignored + " unrelated, cancelled or non-actionable order(s) were left unchanged.", { duration: 6000 });
       }
