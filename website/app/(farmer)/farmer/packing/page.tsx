@@ -695,50 +695,59 @@ export default function FarmerPackingPage() {
             const customerPhone = selectedOrder?.customerPhone || selectedOrder?.customer?.phone || selectedOrder?.shippingAddress?.phone || "";
             const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.isCOD || selectedOrder?.is_cod || selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_");
             const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod);
-            const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod);
+            const online = ["online", "online_payment", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod);
             const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || selectedOrder?.payment?.paymentStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
             const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus);
-            const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total;
+            const amount = selectedOrder?.finalPayableAmount ?? selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total;
             const labelItems = Array.isArray(selectedOrder?.items) ? selectedOrder.items : [];
+            const totalWeight = labelItems.reduce((sum: number, item: any) => sum + Number(item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity ?? 0), 0);
             const qrValue = typeof window !== "undefined" ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder?.id || selectedOrder?._id || orderRef)) : "";
             return <div key={copyIndex} className="agri-print-label-sheet mx-auto box-border flex w-full flex-col border-2 border-slate-900 px-4 py-3 text-black" style={{ fontFamily: "Arial, sans-serif" }}>
-              <header className="border-b border-gray-300 pb-2 text-center">
-                <p className="text-lg font-extrabold tracking-wide">AGRICONNECT</p>
-                <p className="text-[7px] text-gray-600">FARM-TO-HOME · DELIVERY LABEL</p>
+              <header className="border-b border-gray-400 pb-2 text-center">
+                <p className="text-2xl font-black tracking-tight text-emerald-800">🌿 AgriConnect</p>
+                <p className="text-[8px] font-bold tracking-widest text-gray-600">FARM TO HOME&nbsp; | &nbsp;DELIVERY LABEL</p>
               </header>
-              <section className="border-b border-gray-300 py-2">
-                <p className="text-[7px] font-semibold tracking-wider text-gray-500">ORDER NUMBER</p>
-                <p className="text-sm font-extrabold">{orderRef}</p>
-                <p className="text-[7px] text-gray-600">Package / Label ID: PKG-{String(selectedOrder?.id || selectedOrder?._id || orderRef).slice(-8)} · Printed: {new Date().toLocaleString()}</p>
-              </section>
-              <section className="grid grid-cols-2 gap-3 border-b border-gray-300 py-2">
+              <section className="flex items-center justify-between gap-3 border-b border-gray-400 py-2">
                 <div className="min-w-0">
-                  <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">SOURCE FARM</p>
-                  <p className="break-words text-[9px] font-bold">{farmName}</p>
-                  {farmAddressValue && <p className="break-words text-[8px] leading-snug">{typeof farmAddressValue === "string" ? farmAddressValue : [farmAddressValue?.line1, farmAddressValue?.line2, farmAddressValue?.village, farmAddressValue?.district, farmAddressValue?.state, farmAddressValue?.pincode].filter(Boolean).join(", ")}</p>}
+                  <p className="text-[8px] font-extrabold tracking-wider text-gray-600">ORDER NUMBER</p>
+                  <p className="break-all text-lg font-black">{orderRef}</p>
+                  <p className="text-[7px] text-gray-600">Package / Label ID: PKG-{String(selectedOrder?.id || selectedOrder?._id || orderRef).slice(-8)} &nbsp;|&nbsp; Printed: {new Date().toLocaleString()}</p>
                 </div>
-                <div className="min-w-0">
-                  <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">DELIVER TO</p>
-                  <p className="break-words text-[9px] font-bold">{customerName}</p>
-                  {customerPhone && <p className="break-words text-[8px]">Phone: {customerPhone}</p>}
-                  <p className="break-words text-[8px] leading-snug">{formatAddress(selectedOrder)}</p>
+                <div className="shrink-0 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-center text-emerald-900">
+                  <Package className="mx-auto mb-1 h-6 w-6"/>
+                  <p className="text-[9px] font-extrabold">Farmer Packing</p><p className="text-[8px]">1 of 1 Package</p>
                 </div>
               </section>
-              <section className="border-b border-gray-300 py-2">
-                <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">PACKED ITEMS · ACTUAL QUANTITY</p>
-                {labelItems.map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-100 py-1 text-[9px] last:border-0"><span className="min-w-0 break-words font-medium">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
-                {labelItems.length === 0 && <p className="text-[8px]">Packed item details unavailable</p>}
+              <section className="grid grid-cols-2 gap-3 border-b border-gray-400 py-3">
+                <div className="min-w-0 border-r border-gray-300 pr-2">
+                  <p className="mb-1 text-[9px] font-extrabold tracking-wide text-gray-600">SOURCE FARM</p>
+                  <p className="break-words text-[12px] font-black">{farmName}</p>
+                  <p className="break-words text-[10px] leading-snug">{typeof farmAddressValue === "string" ? farmAddressValue : [farmAddressValue?.line1, farmAddressValue?.line2, farmAddressValue?.village, farmAddressValue?.district, farmAddressValue?.state, farmAddressValue?.pincode].filter(Boolean).join(", ")}</p>
+                </div>
+                <div className="min-w-0 pl-1">
+                  <p className="mb-1 text-[9px] font-extrabold tracking-wide text-gray-600">DELIVER TO</p>
+                  <p className="break-words text-[12px] font-black">{customerName}</p>
+                  {customerPhone && <p className="break-words text-[10px]">☎ {customerPhone}</p>}
+                  <p className="break-words text-[10px] leading-snug">⌖ {formatAddress(selectedOrder)}</p>
+                </div>
               </section>
-              <section className="border-b border-gray-300 py-2">
-                <p className="mb-1 text-[7px] font-semibold tracking-wider text-gray-500">PAYMENT</p>
-                {cod ? <><p className="text-[9px] font-extrabold">COD · PAYABLE ON DELIVERY</p>{amount != null && <p className="text-[9px] font-bold">₹{Number(amount).toFixed(2)}</p>}</> : online && paid ? <><p className="text-[9px] font-extrabold">ONLINE PAYMENT · PAID</p>{amount != null && <p className="text-[9px]">Paid amount: ₹{Number(amount).toFixed(2)}</p>}</> : online ? <p className="text-[9px] font-extrabold">ONLINE PAYMENT · VERIFY PAYMENT STATUS</p> : <p className="text-[9px] font-extrabold">PAYMENT METHOD NOT AVAILABLE · VERIFY BEFORE HANDOVER</p>}
+              <section className="border-b border-gray-400 py-2">
+                <p className="mb-1 text-[9px] font-extrabold tracking-wide text-gray-600">PACKED ITEMS – ACTUAL QUANTITY</p>
+                <table className="w-full border-collapse text-[9px]">
+                  <thead><tr className="bg-emerald-50"><th className="border border-emerald-200 px-2 py-1 text-left">#</th><th className="border border-emerald-200 px-2 py-1 text-left">Product</th><th className="border border-emerald-200 px-2 py-1 text-center">Qty</th><th className="border border-emerald-200 px-2 py-1 text-center">Weight</th></tr></thead>
+                  <tbody>{labelItems.map((item: any, index: number) => <tr key={index}><td className="border border-gray-200 px-2 py-2">{index + 1}</td><td className="border border-gray-200 px-2 py-2"><b>{item.productName || item.name || "Product"}</b><span className="block text-[7px] text-gray-500">Fresh produce</span></td><td className="border border-gray-200 px-2 py-2 text-center">{item.quantity ?? 1}</td><td className="border border-gray-200 px-2 py-2 text-center font-bold">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity ?? "—"} {item.unit || "kg"}</td></tr>)}</tbody>
+                </table>
+                <div className="flex justify-between bg-emerald-50 px-2 py-2 text-[10px] font-extrabold"><span>Total Items: {labelItems.length}</span><span>Total Weight: {totalWeight} kg</span></div>
               </section>
-              <section className="flex flex-col items-center pt-2">
-                <p className="mb-1 text-center text-[7px] font-extrabold tracking-widest">ORDER BARCODE · CODE 39</p>
-                <Code39Barcode value={orderRef} />
-                {includeLabelQr && <div className="mt-2 flex flex-col items-center border-t border-gray-200 pt-2"><QRCodeSVG value={qrValue} size={76} level="M" /><p className="mt-1 text-center text-[6px] font-bold">DELIVERY PARTNER QR · SCAN TO VIEW ORDER</p></div>}
-                <p className="mt-1 text-center text-[6px] text-gray-600">Verify the order reference before handover.</p>
+              <section className="flex items-center justify-between gap-3 border-b border-gray-400 py-2">
+                <div className="min-w-0"><p className="mb-1 text-[9px] font-extrabold tracking-wide text-gray-600">PAYMENT</p>{cod ? <p className="text-[11px] font-extrabold">COD – Payable on delivery</p> : online && paid ? <p className="text-[11px] font-extrabold">ONLINE PAYMENT – PAID</p> : online ? <p className="text-[10px] font-extrabold">ONLINE PAYMENT – VERIFY PAYMENT STATUS</p> : <p className="text-[10px] font-extrabold">PAYMENT METHOD NOT AVAILABLE – VERIFY</p>}</div>
+                {amount != null && Number.isFinite(Number(amount)) && <p className="shrink-0 rounded-lg bg-emerald-50 px-4 py-2 text-lg font-black text-emerald-900">₹{Number(amount).toFixed(2)}</p>}
               </section>
+              <section className="grid grid-cols-[1.5fr_0.8fr] items-center gap-3 border-b border-gray-400 py-3">
+                <div className="min-w-0 text-center"><p className="mb-2 text-[8px] font-extrabold tracking-widest">UNIQUE ORDER BARCODE · CODE 39</p><Code39Barcode value={orderRef}/></div>
+                {includeLabelQr && <div className="flex flex-col items-center border-l border-gray-300 pl-2"><QRCodeSVG value={qrValue} size={82} level="M"/><p className="mt-1 text-center text-[7px] font-extrabold">DELIVERY PARTNER QR</p></div>}
+              </section>
+              <section className="pt-2"><p className="text-[8px] leading-snug">ⓘ Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p><p className="mt-2 rounded-lg bg-emerald-50 px-2 py-2 text-[9px] font-extrabold text-emerald-900">✓ Verify the order reference before handover.</p></section>
             </div>;
           })}
         </div>
