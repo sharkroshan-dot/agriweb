@@ -16263,6 +16263,13 @@ async def resolve_same_district_local_hub_selection(
     if len(order_ids) > 100:
         raise HTTPException(status_code=400, detail="A maximum of 100 orders can be matched at one time")
 
+    raw_overrides = data.get("hubOverrides") or {}
+    hub_overrides = {
+        str(order_id): str(hub_id).strip()
+        for order_id, hub_id in raw_overrides.items()
+        if str(order_id).strip() and str(hub_id).strip()
+    } if isinstance(raw_overrides, dict) else {}
+
     parent_id = str(parent["_id"])
     hubs_collection = MongoDB.get_collection("warehouses")
     hub_docs = await hubs_collection.find({
@@ -16705,12 +16712,28 @@ async def resolve_same_district_local_hub_selection(
                 "localityMatch": locality_match,
             })
 
-        # Prefer the approved Local Hub explicitly assigned to the customer's
-        # Taluk. If no mapped hub passes distance/radius/capacity checks, fall
-        # back to the nearest eligible hub physically in this same district.
+        # Automatic matching is the default. A warehouse-user override is
+        # accepted only when it remains an eligible same-district candidate.
         taluk_candidates = [candidate for candidate in candidates if candidate["talukMatch"]]
         distance_fallback_candidates = [candidate for candidate in candidates if candidate["districtMatch"]]
-        if taluk_candidates:
+        requested_hub_id = hub_overrides.get(order_id)
+        if requested_hub_id:
+            chosen = next((candidate for candidate in candidates
+                           if str(candidate["hub"].get("_id")) == requested_hub_id), None)
+            if chosen:
+                match_method = "manual_warehouse_selection"
+                match_label = "Manually selected by warehouse user · eligibility verified"
+            else:
+                unresolved.append({
+                    "orderId": order_id,
+                    "orderNumber": order.get("orderNumber") or order_id,
+                    "taluk": delivery_taluk or "Not available",
+                    "locality": locality or "Not available",
+                    "district": delivery_district,
+                    "reason": "The manually selected Local Hub is not eligible for this order. It must be approved, active, in the same district, within service radius and have sufficient capacity.",
+                })
+                continue
+        elif taluk_candidates:
             chosen = min(taluk_candidates, key=lambda candidate: candidate["distanceKm"])
             match_method = "taluk_service_area"
             match_label = f"Assigned Taluk hub · {delivery_taluk}"
@@ -16809,6 +16832,15 @@ async def resolve_same_district_local_hub_selection(
             "distanceMethod": "straight_line_estimate",
             "matchMethod": match_method,
             "matchLabel": match_label,
+            "eligibleHubs": [{
+                "hubId": str(candidate["hub"].get("_id")),
+                "hubName": candidate["hub"].get("name") or candidate["hub"].get("warehouseName") or candidate["hub"].get("hubName") or "Local Hub",
+                "hubDistrict": candidate["hubDistrict"],
+                "distanceKm": round(float(candidate["distanceKm"]), 2),
+                "serviceRadiusKm": candidate["serviceRadiusKm"],
+                "availableCapacity": round(float(candidate["availableCapacity"]), 3),
+                "talukMatch": bool(candidate["talukMatch"]),
+            } for candidate in sorted(candidates, key=lambda item: item["distanceKm"])],
         })
         group["totalQuantity"] += quantity
 
