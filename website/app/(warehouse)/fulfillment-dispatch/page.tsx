@@ -484,6 +484,7 @@ export default function FulfillmentDispatchPage() {
   const [sameDistrictResolving, setSameDistrictResolving] = useState(false);
   const [sameDistrictGroups, setSameDistrictGroups] = useState<any[]>([]);
   const [sameDistrictUnresolved, setSameDistrictUnresolved] = useState<any[]>([]);
+  const [sameDistrictHubOverrides, setSameDistrictHubOverrides] = useState<Record<string, string>>({});
   const [sameDistrictPartnerByHubId, setSameDistrictPartnerByHubId] = useState<Record<string, string>>({});
   const [sameDistrictSubmittingHubId, setSameDistrictSubmittingHubId] = useState<string | null>(null);
   const [sameDistrictAssignedHubIds, setSameDistrictAssignedHubIds] = useState<string[]>([]);
@@ -755,7 +756,7 @@ export default function FulfillmentDispatchPage() {
   // after receipt, so mixed source types are valid in a same-district batch.
   const sourceCompatible = selectedSources.length === 1 || selectedRouteKey === "same_district" || selectedRouteKey === "inter_district";
   const canProcessSelection = selectedRows.length > 0 && selectedRouteKeys.length === 1 && sourceCompatible && selectedStages.length === 1 && !blockedSelection && !completedSelection && !pendingReceiptSelection;
-  const openSameDistrictTransfer = async (selection: any | any[]) => {
+  const openSameDistrictTransfer = async (selection: any | any[], hubOverrides: Record<string, string> = {}) => {
     const rows = (Array.isArray(selection) ? selection : [selection]).filter(Boolean);
     const uniqueRows = Array.from(new Map(rows.map((row: any) => [String(row.source) + ":" + String(row.id), row])).values());
     const orderIds = uniqueRows.map((row: any) => String(row.orderId || "").trim());
@@ -771,6 +772,7 @@ export default function FulfillmentDispatchPage() {
     setSameDistrictResolving(true);
     setSameDistrictGroups([]);
     setSameDistrictUnresolved([]);
+    setSameDistrictHubOverrides(hubOverrides);
     setSameDistrictPartnerByHubId({});
     setSameDistrictAssignedHubIds([]);
     setSameDistrictAssignmentResults({});
@@ -780,7 +782,7 @@ export default function FulfillmentDispatchPage() {
     setSameDistrictError("");
     setSameDistrictSuccess("");
     try {
-      const response = await api.post("/warehouse/me/local-hubs/resolve-selection", { orderIds });
+      const response = await api.post("/warehouse/me/local-hubs/resolve-selection", { orderIds, hubOverrides });
       if (response?.data?.success === false) throw new Error(response?.data?.message || "Automatic Local Hub matching failed.");
       const payload = response?.data?.data || response?.data || {};
       setSameDistrictGroups(Array.isArray(payload.groups) ? payload.groups : []);
@@ -1355,8 +1357,8 @@ export default function FulfillmentDispatchPage() {
                             </div>
                             <div className="overflow-x-auto rounded-lg border border-slate-200">
                               <table className="w-full min-w-[520px] text-left text-xs">
-                                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-2.5 py-2">Order</th><th className="px-2.5 py-2">Customer Taluk</th><th className="px-2.5 py-2">Locality / District</th><th className="px-2.5 py-2">Customer → Hub (straight-line)</th><th className="px-2.5 py-2">Match</th></tr></thead>
-                                <tbody className="divide-y">{(group.orders||[]).map((order:any)=><tr key={order.orderId}><td className="px-2.5 py-2"><p className="font-semibold text-slate-800">{order.orderNumber}</p><p className="text-[10px] text-slate-500">{order.productSummary} · {order.quantity}</p></td><td className="px-2.5 py-2">{order.taluk}</td><td className="px-2.5 py-2">{order.locality} / {order.district}</td><td className="px-2.5 py-2 font-semibold">{Number(order.distanceKm).toFixed(2)} km</td><td className="px-2.5 py-2">{order.matchLabel}</td></tr>)}</tbody>
+                                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-2.5 py-2">Order</th><th className="px-2.5 py-2">Customer Taluk</th><th className="px-2.5 py-2">Locality / District</th><th className="px-2.5 py-2">Customer → Hub (straight-line)</th><th className="px-2.5 py-2">Destination Local Hub</th><th className="px-2.5 py-2">Match</th></tr></thead>
+                                <tbody className="divide-y">{(group.orders||[]).map((order:any)=><tr key={order.orderId}><td className="px-2.5 py-2"><p className="font-semibold text-slate-800">{order.orderNumber}</p><p className="text-[10px] text-slate-500">{order.productSummary} · {order.quantity}</p></td><td className="px-2.5 py-2">{order.taluk}</td><td className="px-2.5 py-2">{order.locality} / {order.district}</td><td className="px-2.5 py-2 font-semibold">{Number(order.distanceKm).toFixed(2)} km</td><td className="min-w-[220px] px-2.5 py-2"><label className="sr-only" htmlFor={"hub-"+String(order.orderId)}>Destination Local Hub for {order.orderNumber}</label><select id={"hub-"+String(order.orderId)} value={String(group.hubId)} disabled={isAssigned||sameDistrictResolving||!Array.isArray(order.eligibleHubs)||order.eligibleHubs.length===0} onChange={(event)=>{const next={...sameDistrictHubOverrides,[String(order.orderId)]:event.target.value};void openSameDistrictTransfer(selectedRows,next);}} className="h-9 w-full rounded-lg border border-emerald-300 bg-white px-2 text-xs font-semibold text-slate-800"><option value={String(group.hubId)}>Auto: {group.hubName} · {Number(order.distanceKm).toFixed(2)} km</option>{(order.eligibleHubs||[]).filter((hub:any)=>String(hub.hubId)!==String(group.hubId)).map((hub:any)=><option key={String(hub.hubId)} value={String(hub.hubId)}>{hub.hubName} · {Number(hub.distanceKm).toFixed(2)} km</option>)}</select><p className="mt-1 text-[10px] text-slate-500">Nearest eligible hub selected automatically. You can change it.</p></td><td className="px-2.5 py-2">{order.matchLabel}</td></tr>)}</tbody>
                               </table>
                             </div>
                             {sameDistrictPartnersQuery.isLoading ? <p className="text-xs text-slate-500">Loading approved pickup partners…</p> : sameDistrictPartnersQuery.isError ? <p className="rounded-lg bg-rose-50 p-2 text-xs text-rose-800">Could not load approved pickup partners. Refresh and retry.</p> : sameDistrictPartners.length === 0 ? <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">No approved pickup partner is available for this source warehouse.</p> : <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
