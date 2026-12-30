@@ -703,13 +703,23 @@ export default function FarmerPackingPage() {
             <p className="mb-1 mt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PACKED ITEMS · ACTUAL QUANTITY</p>
             {(Array.isArray(selectedOrder?.items) ? selectedOrder.items : []).map((item: any, index: number) => <div key={index} className="flex justify-between gap-3 border-b border-gray-200 py-[7px] text-[9px]"><span className="break-words">{item.productName || item.name || "Product"}</span><b className="shrink-0">{item.packedQuantity ?? item.actualPackedQuantity ?? item.quantity} {item.unit || "kg"}</b></div>)}
             <p className="mb-1 mt-[9px] border-t border-gray-200 pt-[9px] text-[7px] font-medium tracking-[0.25px] text-gray-500">PAYMENT</p>
-            {(() => { const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_"); const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod); const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod); const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || "").trim().toLowerCase().replace(/[ -]+/g, "_"); const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus); const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total; return <>{cod ? <><p className="text-[9px]">COD · Payable on delivery</p>{amount != null && <p className="text-[9px] font-semibold">₹{Number(amount).toFixed(2)}</p>}</> : online && paid ? <><p className="text-[9px]">ONLINE PAYMENT · PAID</p>{amount != null && <p className="text-[9px]">Order total: ₹{Number(amount).toFixed(2)}</p>}</> : <p className="text-[9px]">PAYMENT DETAILS UNCONFIRMED · Do not dispatch until verified</p>}</>; })()}
+            {(() => {
+              const rawMethod = String(selectedOrder?.paymentMethod || selectedOrder?.payment_method || selectedOrder?.paymentMode || selectedOrder?.paymentType || selectedOrder?.payment?.method || (selectedOrder?.isCOD || selectedOrder?.is_cod || selectedOrder?.cashOnDelivery ? "cash" : "")).trim().toLowerCase().replace(/[ -]+/g, "_");
+              const cod = ["cash", "cod", "cash_on_delivery", "cashondelivery", "pay_on_delivery", "pay_later"].includes(rawMethod);
+              const online = ["online", "razorpay", "upi", "card", "netbanking", "wallet", "net_banking"].includes(rawMethod);
+              const rawStatus = String(selectedOrder?.paymentStatus || selectedOrder?.payment_status || selectedOrder?.payment?.status || selectedOrder?.payment?.paymentStatus || "").trim().toLowerCase().replace(/[ -]+/g, "_");
+              const paid = ["paid", "success", "successful", "captured", "completed"].includes(rawStatus);
+              const amount = selectedOrder?.totalAmount ?? selectedOrder?.grandTotal ?? selectedOrder?.payableAmount ?? selectedOrder?.total;
+              return <div className="text-[9px] leading-[1.35]">
+                {cod ? <><p className="font-bold">PAYMENT METHOD: CASH ON DELIVERY (COD)</p><p>Collect from customer at delivery{amount != null ? ` · ₹${Number(amount).toFixed(2)}` : ""}</p></> : online && paid ? <><p className="font-bold">PAYMENT METHOD: ONLINE · PAID</p>{amount != null && <p>Paid amount: ₹{Number(amount).toFixed(2)}</p>}</> : online ? <><p className="font-bold">PAYMENT METHOD: ONLINE · PAYMENT NOT CONFIRMED</p><p>Verify payment status before handover.</p></> : <p className="font-bold">PAYMENT METHOD: NOT AVAILABLE · VERIFY BEFORE HANDOVER</p>}
+              </div>;
+            })()}
             <div className="mt-3 border-t border-gray-300 pt-3">
               <p className="mb-2 text-center text-[7px] font-bold tracking-[0.2em]">ORDER BARCODE · CODE 39</p>
               <Code39Barcode value={String(selectedOrder?.orderNumber || selectedOrder?.id || selectedOrder?._id || "ORDER")} />
             </div>
-            {includeLabelQr && <div className="mt-[10px] flex flex-col items-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={104} level="M" /><p className="mt-1 text-center text-[6.5px] font-bold">DELIVERY PARTNER QR</p><p className="text-center text-[6.5px] leading-[1.4]">Scan to open the delivery workspace. Login and assignment management authorization are required to access delivery actions and POD.</p></div>}
-            <p className="mt-2 text-center text-[6.5px] text-gray-600">Verify the order reference before handover.</p>
+            {includeLabelQr && <div className="mt-2 flex flex-col items-center border-t border-gray-300 pt-2"><QRCodeSVG value={typeof window !== "undefined" && selectedOrder ? window.location.origin + "/delivery/deliveries?orderId=" + encodeURIComponent(String(selectedOrder.id || selectedOrder._id || selectedOrder.orderNumber || "")) : ""} size={72} level="M" /><p className="mt-0.5 text-center text-[6px] font-bold">DELIVERY PARTNER QR · SCAN TO VIEW ORDER</p></div>}
+            <p className="mt-1 text-center text-[6px] text-gray-600">Verify order reference before handover.</p>
           </div>)}
         </div>
         <style jsx global>{`@media print {
@@ -718,8 +728,12 @@ export default function FarmerPackingPage() {
           body * { visibility: hidden !important; }
           #agri-print-label, #agri-print-label * { visibility: visible !important; }
           #agri-print-label { display: block !important; position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
-          #agri-print-label .agri-print-label-sheet { width: 100% !important; min-height: calc(100vh - 6mm) !important; height: auto !important; margin: 0 !important; padding: 6mm !important; border: 1.5pt solid #111 !important; border-radius: 0 !important; box-sizing: border-box !important; page-break-after: always; break-after: page; }
+          #agri-print-label .agri-print-label-sheet { width: 100% !important; height: 100% !important; min-height: 0 !important; max-height: 100% !important; overflow: hidden !important; margin: 0 !important; padding: 4mm !important; border: 1.25pt solid #111 !important; border-radius: 0 !important; box-sizing: border-box !important; page-break-after: always; break-after: page; }
           #agri-print-label .agri-print-label-sheet:last-child { page-break-after: auto; break-after: auto; }
+          #agri-print-label .agri-print-label-sheet > * { flex-shrink: 0; }
+          #agri-print-label .agri-print-label-sheet .mt-3 { margin-top: 2mm !important; }
+          #agri-print-label .agri-print-label-sheet .mt-2 { margin-top: 1mm !important; }
+          #agri-print-label .agri-print-label-sheet .py-\\[7px\\] { padding-top: 1.2mm !important; padding-bottom: 1.2mm !important; }
           #agri-print-label p { overflow-wrap: anywhere; }
           #agri-print-label svg { max-width: 100% !important; height: auto !important; }
         }`}</style>
