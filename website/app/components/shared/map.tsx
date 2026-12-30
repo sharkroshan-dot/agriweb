@@ -333,7 +333,7 @@ export function Map({
           to: points[index + 1],
         }));
         const renderedLines:any[] = [];
-        const bounds = new _maps.LatLngBounds();
+        const bounds = new libsRef.current.core.LatLngBounds();
         points.forEach((point:any) => bounds.extend(point));
 
         // Request each consecutive leg independently. A single multi-stop
