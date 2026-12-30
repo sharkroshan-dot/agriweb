@@ -161,7 +161,8 @@ export default function ProductDetailPage() {
         ...apiProduct,
         rating: apiProduct.ratings?.average || apiProduct.rating || 0,
         image: apiProduct.images?.[0] || apiProduct.image || "/images/placeholder-product.jpg",
-        pickupAvailable: apiProduct.pickupAvailable ?? false,
+        // Farm pickup has been retired from the customer ordering workflow.
+        pickupAvailable: false,
         farmAddress: apiProduct.farmAddress || "",
         farmDistanceKm: distance,
         pickupInstructions: apiProduct.pickupInstructions || "",
@@ -589,10 +590,9 @@ export default function ProductDetailPage() {
                   </div>
                 </div>
 
-                {(product.pickupAvailable || product.minBulkQty > 0) && (
+                {product.minBulkQty > 0 && (
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {product.pickupAvailable && <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-800">Farm pickup available</Badge>}
-                    {product.minBulkQty > 0 && <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-800">Bulk pricing available</Badge>}
+                    <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-800">Bulk pricing available</Badge>
                   </div>
                 )}
               </section>
@@ -762,7 +762,7 @@ export default function ProductDetailPage() {
                           <div><p className="text-sm font-bold text-slate-800">{label}</p><p className="mt-1 text-sm leading-5 text-slate-600">{value}</p></div>
                         </div>
                       ))}
-                      {product.pickupAvailable && <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800"><p className="font-bold"><Store className="mr-1 inline h-4 w-4" />Farm Pickup Available</p><p className="mt-1">{product.pickupInstructions || "Contact the farmer to confirm pickup arrangements."}</p></div>}
+
                     </div>
                   </section>
                   <section className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
@@ -905,7 +905,7 @@ export default function ProductDetailPage() {
                 <p className="mt-2 text-xs text-slate-500">Order total: <span className="font-semibold text-slate-800">{formatPrice(effectivePrice * quantity)}</span></p>
               </div>
 
-              {product.pickupAvailable && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"><p className="font-semibold"><Store className="mr-1 inline h-4 w-4" />Farm pickup available</p><p className="mt-1 text-xs">{product.pickupInstructions || "Collect directly from the farm, subject to confirmation."}</p></div>}
+
 
               {!stockIsReady ? (
                 <div className="space-y-2">
