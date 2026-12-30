@@ -31,7 +31,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
-# Roles that are required to use TOTP once enabled.
+# Admin is the public privileged account type. These legacy staff scopes are
+# retained temporarily for existing accounts so their MFA and API permissions
+# remain least-privilege until a scoped Admin-permissions migration is applied.
 PRIVILEGED_ROLES = {"admin", "super_admin", "finance", "support", "operations", "security"}
 
 
@@ -58,16 +60,23 @@ def _device_label(ua: str) -> str:
     return f"{kind} / {os}"
 
 
-async def _register_session(user_id: str, jti: str, ip: Optional[str], ua: str) -> None:
-    """Record a login session with the same expiry as the access token."""
+async def _register_session(
+    user_id: str,
+    jti: str,
+    ip: Optional[str],
+    ua: str,
+    refresh_jti: Optional[str] = None,
+) -> None:
+    """Record access and refresh identifiers for explicit session revocation."""
     try:
         await session_repository.create_session({
             "userId": ObjectId(user_id),
             "jti": jti,
+            "refreshJti": refresh_jti,
             "ip": ip,
             "userAgent": ua,
             "device": _device_label(ua),
-            "expiresAt": datetime.utcnow() + timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES),
+            "expiresAt": datetime.utcnow() + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS),
         })
     except Exception as exc:
         logger.error(f"Session registration failed: {exc}")
@@ -225,7 +234,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
             detail="User not found",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
     if not user.get("isActive"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -480,7 +489,7 @@ async def login(form_data: LoginForm = Depends(), request: Request = None):
     await UserService.update_last_login(str(user["_id"]))
 
     # Record the session and evaluate login risk.
-    await _register_session(str(user["_id"]), _jti_from_token(access_token) or "", ip, ua)
+    await _register_session(str(user["_id"]), _jti_from_token(access_token) or "", ip, ua, _jti_from_token(refresh_token))
     await AuditService.log(
         actor_id=str(user["_id"]), actor_role=user.get("role"), action="login",
         resource="auth", outcome="success", ip=ip, user_agent=ua,
@@ -704,6 +713,12 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
         )
 
     user_id = payload.get("sub")
+    session_record = await session_repository.get_by_refresh_jti(payload.get("jti") or "")
+    if not session_record or session_record.get("revoked") or str(session_record.get("userId")) != str(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or revoked. Please sign in again.",
+        )
     user = await UserService.get_user_by_id(user_id)
     if not user:
         raise HTTPException(
@@ -717,13 +732,32 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
             detail="User account is inactive"
         )
 
-    # Create new access token
+    # Rotate refresh tokens on every successful refresh. This provides a
+    # rolling persistent session while ensuring a copied old refresh token
+    # cannot be replayed after rotation.
     access_token = Security.create_access_token(
         data={"sub": str(user["_id"]), "role": user["role"]}
     )
-    
+    new_refresh_token = Security.create_refresh_token(
+        data={"sub": str(user["_id"])}
+    )
+    await _revoke_token(refresh_token)
+    old_jti = payload.get("jti") or ""
+    if old_jti:
+        await session_repository.revoke_by_refresh_jti(old_jti, "refresh_rotation")
+    access_payload = Security.decode_token(access_token)
+    new_refresh_payload = Security.decode_token(new_refresh_token)
+    await _register_session(
+        str(user["_id"]),
+        access_payload.get("jti") or "",
+        None,
+        "refresh rotation",
+        new_refresh_payload.get("jti") or "",
+    )
+
     return {
         "access_token": access_token,
+        "refresh_token": new_refresh_token,
         "token_type": "bearer",
         "expires_in": settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60
     }
@@ -731,16 +765,23 @@ async def refresh_token(refresh_token: str = Body(..., embed=True)):
 @router.post("/logout")
 async def logout(
     refresh_token: Optional[str] = Body(None, embed=True),
+    access_token: str = Depends(oauth2_scheme),
     current_user: dict = Depends(get_current_user)
 ):
     """Logout: revoke the current session's refresh token server-side."""
     revoked: list[str] = []
+    access_payload = Security.decode_token(access_token)
+    if access_payload and str(access_payload.get("sub")) == str(current_user["_id"]):
+        await _revoke_token(access_token)
+        await session_repository.revoke_by_jti(access_payload.get("jti") or "", "logout")
+        revoked.append("access")
+
     if refresh_token:
         payload = Security.decode_token(refresh_token)
         if payload and str(payload.get("sub")) == str(current_user["_id"]):
             await _revoke_token(refresh_token)
             revoked.append("refresh")
-            await session_repository.revoke_by_jti(
+            await session_repository.revoke_by_refresh_jti(
                 payload.get("jti") or "", "logout"
             )
     await AuditService.log(

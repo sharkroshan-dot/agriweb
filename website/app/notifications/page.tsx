@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Bell, BellRing, Check, CheckCheck, Clock, ExternalLink, Gift,
+  Bell, BellRing, Check, CheckCheck, Clock, ExternalLink, Gift, MessageSquare,
   Megaphone, MoreVertical, Package, Trash2, Truck, X,
   Inbox, Sprout, Star, ArrowUpDown, Search, ChevronLeft, ChevronRight,
 } from "lucide-react";
@@ -13,6 +13,7 @@ import { Button } from "../components/ui/button";
 import { Separator } from "../components/ui/separator";
 import { Badge } from "../components/ui/badge";
 import { api } from "../lib/api/client";
+import { chatConversationUrl, getChatConversationId } from "../lib/chat-notifications";
 
 type NotificationDetail = {
   id: string;
@@ -26,12 +27,13 @@ type NotificationDetail = {
   actionLabel?: string;
 };
 
-type Category = "all" | "orders" | "delivery" | "rewards" | "system";
+type Category = "all" | "messages" | "orders" | "delivery" | "rewards" | "system";
 type StatusFilter = "all" | "unread" | "read";
 type SortOrder = "newest" | "oldest";
 
 const categoryMeta: Record<Category, { label: string; shortLabel: string; icon: any; color: string }> = {
   all: { label: "Notifications", shortLabel: "Notifications", icon: Bell, color: "emerald" },
+  messages: { label: "Messages", shortLabel: "Messages", icon: MessageSquare, color: "emerald" },
   orders: { label: "Orders", shortLabel: "Orders", icon: Package, color: "blue" },
   delivery: { label: "Delivery", shortLabel: "Delivery", icon: Truck, color: "violet" },
   rewards: { label: "Rewards", shortLabel: "Rewards", icon: Gift, color: "amber" },
@@ -40,6 +42,7 @@ const categoryMeta: Record<Category, { label: string; shortLabel: string; icon: 
 
 const categoryStyles: Record<Category, string> = {
   all: "bg-emerald-100 text-emerald-800",
+  messages: "bg-emerald-100 text-emerald-800",
   orders: "bg-blue-100 text-blue-800",
   delivery: "bg-violet-100 text-violet-800",
   rewards: "bg-amber-100 text-amber-800",
@@ -50,6 +53,7 @@ function getCategory(notification: NotificationDetail): Exclude<Category, "all">
   const type = String(notification.type || "").toLowerCase();
   const dataType = String(notification.data?.type || notification.data?.kind || "").toLowerCase();
   const text = `${notification.title || ""} ${notification.message || ""}`.toLowerCase();
+  if (type === "chat") return "messages";
   if (dataType.includes("loyalty") || dataType.includes("reward") || /agripoints|points earned|points redeemed|reward/.test(text)) return "rewards";
   if (type === "delivery") return "delivery";
   if (type === "order" || type === "payment") return "orders";
@@ -97,6 +101,7 @@ export default function NotificationsPage() {
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [currentPage, setCurrentPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState("");
+  const [requestedNotificationHandled, setRequestedNotificationHandled] = useState(false);
   const pageSize = 5;
 
   useEffect(() => {
@@ -140,7 +145,7 @@ export default function NotificationsPage() {
   const readCount = Math.max(0, total - unreadCount);
 
   const counts = useMemo(() => {
-    const result: Record<Category, number> = { all: total, orders: 0, delivery: 0, rewards: 0, system: 0 };
+    const result: Record<Category, number> = { all: total, messages: 0, orders: 0, delivery: 0, rewards: 0, system: 0 };
     notifications.forEach((item) => { result[getCategory(item)] += 1; });
     return result;
   }, [notifications, total]);
@@ -205,6 +210,15 @@ export default function NotificationsPage() {
   };
 
   const openDetail = async (notification: NotificationDetail) => {
+    const conversationId = getChatConversationId(notification);
+    if (conversationId) {
+      // Chat notifications should open their exact authorized conversation.
+      setActionMenuId(null);
+      if (!notification.isRead) await markRead(notification.id);
+      router.push(chatConversationUrl(conversationId));
+      return;
+    }
+
     const normalized = {
       ...notification,
       actionUrl: notification.actionUrl || notification.data?.actionUrl || notification.data?.url,
@@ -216,6 +230,48 @@ export default function NotificationsPage() {
     setActionMenuId(null);
     if (!notification.isRead) await markRead(notification.id);
   };
+
+  useEffect(() => {
+    if (status !== "authenticated" || requestedNotificationHandled) return;
+    const notificationId = new URLSearchParams(window.location.search).get("notificationId");
+    if (!notificationId) {
+      setRequestedNotificationHandled(true);
+      return;
+    }
+
+    let cancelled = false;
+    const loadRequestedNotification = async () => {
+      try {
+        // Fetch directly by ID so notifications older than the current
+        // five-item page can still open their complete original details.
+        const response: any = await api.get(
+          `/notifications/detail/${encodeURIComponent(notificationId)}`,
+        );
+        const notification = response?.data?.notification
+          || response?.notification
+          || response?.data?.data?.notification;
+        if (cancelled || !notification) return;
+        setSelectedNotification({
+          ...notification,
+          actionUrl: notification.actionUrl || notification.data?.actionUrl || notification.data?.url,
+          actionLabel: notification.actionLabel || (
+            notification.data?.type === "farmer_fulfillment_pickup_ready" ? "Open Farm Collection Queue" : "View Details"
+          ),
+        });
+        if (!notification.isRead) {
+          void api.put(`/notifications/${notification.id}/read`).then(() => {
+            void queryClient.invalidateQueries({ queryKey: ["notificationsList"] });
+          }).catch(() => {});
+        }
+      } catch {
+        if (!cancelled) setFeedback("The original notification could not be opened. It may have been removed.");
+      } finally {
+        if (!cancelled) setRequestedNotificationHandled(true);
+      }
+    };
+    void loadRequestedNotification();
+    return () => { cancelled = true; };
+  }, [status, requestedNotificationHandled, queryClient]);
 
   const isCooperativeInvitation = selectedNotification?.data?.kind === "cooperative_invitation" && Boolean(selectedNotification.data?.invitationId);
 
@@ -254,7 +310,7 @@ export default function NotificationsPage() {
       </section>
 
       <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
-        {(["all", "orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
+        {(["all", "messages", "orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
           const Icon = categoryMeta[category].icon;
           const active = selectedCategory === category;
           return (
@@ -291,7 +347,7 @@ export default function NotificationsPage() {
           <Separator className="my-4" />
           <h3 className="mb-2.5 text-base font-bold text-slate-900">Categories</h3>
           <div className="space-y-1">
-            {(["orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
+            {(["messages", "orders", "delivery", "rewards", "system"] as Category[]).map((category) => {
               const Icon = categoryMeta[category].icon;
               const active = selectedCategory === category;
               return <button key={category} type="button" onClick={() => { setSelectedCategory(category); setStatusFilter("all"); }}

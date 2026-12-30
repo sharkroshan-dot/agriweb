@@ -74,6 +74,27 @@ class NotificationResponse(NotificationBase):
         from_attributes = True
 
 
+class WebPushSubscriptionKeys(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class WebPushSubscriptionCreate(BaseModel):
+    endpoint: str
+    expirationTime: Optional[int] = None
+    keys: WebPushSubscriptionKeys
+
+
+class WebPushSubscriptionBase(BaseModel):
+    userId: str
+    endpoint: str
+    expirationTime: Optional[int] = None
+    keys: WebPushSubscriptionKeys
+    platform: str = "web"
+    deviceId: Optional[str] = None
+    appVersion: Optional[str] = None
+
+
 class DeviceTokenBase(BaseModel):
     userId: str
     deviceToken: str

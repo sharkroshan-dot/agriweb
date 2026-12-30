@@ -257,7 +257,7 @@ class WarehouseService:
         if incoming:
             warehouse = await warehouse_repository.get_by_id(data.warehouseId)
             if warehouse and warehouse.get("managerId"):
-                await NotificationService.send_delivery_assignment(
+                await NotificationService.send_incoming_stock_notification(
                     str(warehouse["managerId"]),
                     incoming_id
                 )

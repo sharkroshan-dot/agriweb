@@ -26,7 +26,7 @@ export function CustomerChatNotifications() {
       if (Notification.permission !== "granted") return;
       const notification = new Notification("New delivery message", {
         body: `${message.sender_name || "Delivery partner"}: ${message.content}`,
-        tag: `delivery-chat-${orderId}`,
+        tag: `order-chat-${orderId}`,
       });
       notification.onclick = () => {
         window.focus();
@@ -50,10 +50,12 @@ export function CustomerChatNotifications() {
           if (cancelled) return;
           const orderId = String(order.id || order._id || "");
           if (!orderId) return;
-          const conversationId = `delivery-chat-${orderId}`;
+          const conversationId = `order-chat-${orderId}`;
           const accessToken = (session?.user as any)?.accessToken || (session as any)?.accessToken || "";
-          const tokenParam = accessToken ? `&token=${encodeURIComponent(accessToken)}` : "";
-          const socket = new WebSocket(`${websocketUrl}/api/v1/chat/ws/${conversationId}?user_id=${encodeURIComponent(userId)}&user_name=${encodeURIComponent((session?.user as any)?.name || "Customer")}${tokenParam}`);
+          const socket = new WebSocket(`${websocketUrl}/api/v1/chat/ws/${conversationId}?user_id=${encodeURIComponent(userId)}&user_name=${encodeURIComponent((session?.user as any)?.name || "Customer")}`);
+          socket.onopen = () => {
+            socket.send(JSON.stringify({ type: "authenticate", token: accessToken }));
+          };
           socket.onmessage = (event) => {
             try {
               const payload = JSON.parse(event.data);

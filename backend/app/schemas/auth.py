@@ -12,7 +12,7 @@ class UserRegister(BaseModel):
     password: str = Field(..., min_length=8, description="Password must be at least 8 characters")
     first_name: str = Field(..., min_length=1, max_length=50)
     last_name: str = Field(..., min_length=1, max_length=50)
-    role: str = Field("customer", description="Role: customer, farmer, delivery, warehouse")
+    role: str = Field("customer", description="Account role: customer, farmer, delivery, warehouse or business. Admin accounts are provisioned by an administrator.")
     vehicleType: Optional[str] = None
     vehicleNumber: Optional[str] = None
     vehicleModel: Optional[str] = None

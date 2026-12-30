@@ -83,17 +83,27 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.hostname === "localhost" ? "localhost:8000" : window.location.host;
-    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : "";
-    const wsUrl = `${protocol}//${host}/api/v1/chat/ws/${conversationId}?user_id=${userId}&user_name=${encodeURIComponent(userName)}${tokenParam}`;
+    const wsUrl = `${protocol}//${host}/api/v1/chat/ws/${conversationId}?user_id=${encodeURIComponent(userId)}&user_name=${encodeURIComponent(userName)}`;
 
     const ws = new WebSocket(wsUrl);
 
-    ws.onopen = () => set({ isConnected: true });
+    ws.onopen = () => {
+      set({ isConnected: false });
+      ws.send(JSON.stringify({ type: "authenticate", token }));
+    };
     ws.onclose = () => set({ isConnected: false, ws: null });
     ws.onerror = () => set({ isConnected: false });
     ws.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
+        if (payload.type === "connected") {
+          set({ isConnected: true });
+          return;
+        }
+        if (payload.type === "error") {
+          set({ isConnected: false });
+          return;
+        }
         if (payload.type === "new_message" || payload.type === "message_sent") {
           get().addMessage(payload.conversation_id, payload.data);
         }

@@ -58,7 +58,11 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = False
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
-    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # Web Push (VAPID). Generate with: npx web-push generate-vapid-keys
+    WEB_PUSH_VAPID_PUBLIC_KEY: Optional[str] = None
+    WEB_PUSH_VAPID_PRIVATE_KEY: Optional[str] = None
+    WEB_PUSH_VAPID_SUBJECT: str = "mailto:support@agriconnect.in"
     
     # Security
     OTP_EXPIRY_MINUTES: int = 5
@@ -217,6 +221,21 @@ class Settings(BaseSettings):
             if normalized in {"0", "false", "no", "off", "release", "production", "prod"}:
                 return False
         return v
+
+    @validator("DEBUG")
+    def prevent_debug_in_production(cls, value, values):
+        environment = str(values.get("ENVIRONMENT", "development")).strip().lower()
+        if environment in {"production", "prod"} and value:
+            raise ValueError("DEBUG must be false when ENVIRONMENT is production")
+        return value
+
+    @validator("JWT_SECRET")
+    def require_strong_production_jwt_secret(cls, value, values):
+        environment = str(values.get("ENVIRONMENT", "development")).strip().lower()
+        if environment in {"production", "prod"}:
+            if len(value or "") < 48 or value == "your-secret-key-here-change-in-production":
+                raise ValueError("Set a unique JWT_SECRET of at least 48 characters in production")
+        return value
     
     class Config:
         # Always point Pydantic Settings at the same project-root .env file.

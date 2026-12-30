@@ -24,7 +24,7 @@ export function LiveChatDialog({
   const [connected, setConnected] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const conversationId = `delivery-chat-${orderId}`;
+  const conversationId = `order-chat-${orderId}`;
   const userId = String((session?.user as any)?.id || "delivery-partner");
   const userName = (session?.user as any)?.name || "Delivery partner";
   const userRole = (session?.user as any)?.role || "delivery";
@@ -69,14 +69,24 @@ export function LiveChatDialog({
     }
     const websocketUrl = websocketBase.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
     const accessToken = (session?.user as any)?.accessToken || (session as any)?.accessToken || "";
-    const tokenParam = accessToken ? `&token=${encodeURIComponent(accessToken)}` : "";
-    const socket = new WebSocket(`${websocketUrl}/api/v1/chat/ws/${conversationId}?user_id=${encodeURIComponent(userId)}&user_name=${encodeURIComponent(userName)}${tokenParam}`);
+    const socket = new WebSocket(`${websocketUrl}/api/v1/chat/ws/${conversationId}?user_id=${encodeURIComponent(userId)}&user_name=${encodeURIComponent(userName)}`);
     socketRef.current = socket;
-    socket.onopen = () => setConnected(true);
+    socket.onopen = () => {
+      setConnected(false);
+      socket.send(JSON.stringify({ type: "authenticate", token: accessToken }));
+    };
     socket.onclose = () => setConnected(false);
     socket.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
+        if (payload.type === "connected") {
+          setConnected(true);
+          return;
+        }
+        if (payload.type === "error") {
+          setConnected(false);
+          return;
+        }
         if (payload.type === "new_message" || payload.type === "message_sent") {
           const message = payload.data as ChatMessage;
           setMessages((current) => current.some((item) => item.id === message.id) ? current : [...current, message]);

@@ -20,6 +20,6 @@ def build_socket() -> socket.socket:
 
 if __name__ == "__main__":
     sock = build_socket()
-    config = uvicorn.Config("app.main:app", log_level="info")
+    config = uvicorn.Config("app.main:app", log_level="info", http="httptools")
     server = uvicorn.Server(config)
     server.run(sockets=[sock])

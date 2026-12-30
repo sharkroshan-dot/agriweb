@@ -81,7 +81,7 @@
 ## Testing Checklist
 
 ### Prerequisites
-- [ ] Backend running: `cd backend && python -m uvicorn app.main:app --reload`
+- [ ] Backend running: `cd backend && python -m uvicorn app.main:app --reload --http httptools`
 - [ ] Website running: `cd website && npm run dev`
 - [ ] Either:
   - [ ] Docker services running (`docker-compose up`) for Redis

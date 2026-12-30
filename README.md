@@ -68,7 +68,8 @@ cp .env.example .env
 
 # Run development server
 python run.py
-# Or with auto-reload: uvicorn app.main:app --reload --port 8000
+# Or with auto-reload (use the installed httptools parser):
+python -m uvicorn app.main:app --reload --http httptools --port 8000
 ```
 
 If you use a locally installed MongoDB instead of Docker, B2B batch acceptance
@@ -182,6 +183,82 @@ GOOGLE_CLIENT_SECRET=your-google-client-secret
 ```
 
 ---
+
+## 🔔 AgriConnect PWA, Persistent Login & Web Push
+
+The website includes an installable PWA shell and standards-based browser push
+notifications. Web Push requires HTTPS in production (localhost is permitted for
+development) and explicit permission from each user.
+
+### Website environment
+
+Set these values in the website hosting provider:
+
+```env
+NEXTAUTH_URL=https://www.your-domain.example
+NEXTAUTH_SECRET=<unique-random-secret-at-least-32-characters>
+NEXT_PUBLIC_API_URL=https://api.your-domain.example/api/v1
+API_URL=https://api.your-domain.example/api/v1
+```
+
+Use the same `NEXTAUTH_SECRET` on every website instance. Keep `API_URL`
+server-side and set `NEXT_PUBLIC_API_URL` to the public HTTPS API base.
+
+### Backend environment
+
+Set these values in the backend hosting provider:
+
+```env
+ENVIRONMENT=production
+DEBUG=false
+JWT_SECRET=<unique-random-secret-at-least-48-characters>
+JWT_REFRESH_TOKEN_EXPIRE_DAYS=30
+COOKIE_SECURE=true
+BACKEND_CORS_ORIGINS=https://www.your-domain.example
+WEB_PUSH_VAPID_PUBLIC_KEY=<public-vapid-key>
+WEB_PUSH_VAPID_PRIVATE_KEY=<private-vapid-key>
+WEB_PUSH_VAPID_SUBJECT=mailto:support@your-domain.example
+```
+
+Generate a VAPID key pair with:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+Keep the private VAPID key secret. Use the same key pair on every backend
+instance. Install backend production dependencies from
+`backend/requirements/prod.txt` so `pywebpush` is present.
+
+### Runtime behaviour
+
+- Browser sessions use a 30-day NextAuth cookie and a rotating backend refresh
+  token. Users remain signed in until they log out, the refresh session expires,
+  or an administrator disables/revokes the account.
+- Explicit Logout calls the server-side logout bridge to revoke backend access
+  and refresh tokens before clearing the NextAuth cookie.
+- New notifications update the bell and show an in-page toast while the website
+  is open.
+- Users can enable OS-level browser push from the notification bell. The service
+  worker displays push notifications when no AgriConnect window is visible and
+  opens the matching Messages conversation when possible.
+- On iOS, users must install AgriConnect to the Home Screen and open the
+  installed web app before enabling Web Push. Support requires iOS/iPadOS 16.4
+  or later. Browser and operating-system settings can still block notifications.
+
+### Production release checklist
+
+1. Configure a real HTTPS domain and valid TLS certificates for website and API.
+2. Configure production MongoDB and persistent Redis; do not use in-memory
+   fallback for production token revocation or session coordination.
+3. Set strong, unique `NEXTAUTH_SECRET` and `JWT_SECRET` values.
+4. Set the production website/API URLs and exact CORS origin allowlist.
+5. Generate and configure the VAPID key pair; never commit private keys.
+6. Build and deploy the website and backend, then test login persistence,
+   explicit logout, push permission, foreground toast, background push, and
+   notification-to-order chat navigation on Android, iOS and desktop.
+7. Confirm backups, monitoring, rate limits, and account/session revocation
+   procedures before opening public registration.
 
 ## 🏗️ Project Structure
 

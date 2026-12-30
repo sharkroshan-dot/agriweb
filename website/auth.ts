@@ -3,20 +3,15 @@ import Credentials from "next-auth/providers/credentials";
 type AppRole = "customer" | "farmer" | "warehouse" | "delivery" | "admin" | "business";
 
 function normalizeRole(role?: string): AppRole {
-  switch (role?.toLowerCase()) {
-    case "farmer":
-      return "farmer";
-    case "warehouse":
-      return "warehouse";
-    case "delivery":
-      return "delivery";
-    case "admin":
-      return "admin";
-    case "business":
-      return "business";
-    default:
-      return "customer";
-  }
+  const value = String(role || "customer").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  // The website exposes six account roles. Legacy staff categories are
+  // presented under Admin; the backend retains their narrower permissions.
+  if (["farmer", "producer", "cooperative"].includes(value)) return "farmer";
+  if (["warehouse", "warehouse_manager", "warehouse_admin", "warehouse_staff", "main_warehouse", "local_hub", "localhub", "hub", "hub_manager", "local_hub_manager"].includes(value)) return "warehouse";
+  if (["delivery", "delivery_partner", "delivery_agent", "delivery_manager", "driver", "partner", "pickup_team", "pickup"].includes(value)) return "delivery";
+  if (["business", "buyer", "wholesaler", "business_buyer"].includes(value)) return "business";
+  if (["admin", "super_admin", "finance", "finance_admin", "support", "operations", "security"].includes(value)) return "admin";
+  return "customer";
 }
 
 async function authenticateWithBackend(identifier: string, password: string, isDelivery: boolean = false) {
@@ -60,7 +55,10 @@ async function authenticateWithBackend(identifier: string, password: string, isD
     name: [user.firstName, user.lastName].filter(Boolean).join(" ") || identifier,
     image: user.avatar_url || user.avatarUrl,
     phone: user.phone || "",
+    // role is the six-role UI identity; permissionRole preserves the real
+    // backend role so legacy finance/support accounts do not gain Admin access.
     role: normalizeRole(user.role),
+    permissionRole: String(user.role || "customer").trim().toLowerCase(),
     facilityType,
     accessToken: payload.access_token,
     refreshToken: payload.refresh_token,
@@ -90,13 +88,28 @@ async function refreshBackendAccessToken(refreshToken: string) {
 const authSecret =
   process.env.NEXTAUTH_SECRET ||
   process.env.AUTH_SECRET ||
-  "agriconnect-build-secret-change-in-production";
+  (process.env.NODE_ENV === "production" ? "" : "agriconnect-local-build-secret-only");
+
+// The placeholder keeps next build independent of runtime-only secrets.
+// Production hosting must provide NEXTAUTH_SECRET; the auth and middleware
+// endpoints are expected to run only with that deployment secret configured.
 
 export const authOptions = {
   secret: authSecret,
   session: {
     strategy: "jwt",
+    // Keep the browser session for 30 days with rolling backend refresh.
+    // Users are signed out immediately when they explicitly choose Logout.
+    maxAge: 30 * 24 * 60 * 60,
+    updateAge: 60 * 60,
   },
+  useSecureCookies: process.env.NODE_ENV === "production",
+  cookies: process.env.NODE_ENV === "production" ? {
+    sessionToken: {
+      name: "__Secure-next-auth.session-token",
+      options: { httpOnly: true, sameSite: "lax", path: "/", secure: true },
+    },
+  } : undefined,
   pages: {
     signIn: "/login",
   },
@@ -180,6 +193,7 @@ async authorize(credentials) {
             image: backendUser?.avatar_url || backendUser?.avatarUrl || null,
             phone: backendUser?.phone || "",
             role: normalizeRole(backendUser?.role),
+            permissionRole: String(backendUser?.role || "customer").trim().toLowerCase(),
             facilityType: backendUser?.facilityType || backendUser?.facility_type || backendUser?.user?.facilityType || null,
             accessToken,
             refreshToken: credentials?.refreshToken?.toString() || "",
@@ -198,6 +212,7 @@ async authorize(credentials) {
         token.name = user.name;
         token.email = user.email;
         token.role = user.role;
+        (token as any).permissionRole = (user as any).permissionRole || user.role;
         (token as any).facilityType = (user as any).facilityType || null;
         token.picture = user.image;
         (token as any).phone = (user as any).phone || "";
@@ -209,6 +224,7 @@ async authorize(credentials) {
         const refreshed = await refreshBackendAccessToken(token.refreshToken as string);
         if (refreshed?.access_token) {
           token.accessToken = refreshed.access_token;
+          if (refreshed.refresh_token) token.refreshToken = refreshed.refresh_token;
           token.accessTokenExpires = Date.now() + (refreshed.expires_in || 3600) * 1000;
         } else {
           token.error = "RefreshAccessTokenError";
@@ -227,12 +243,15 @@ async authorize(credentials) {
         session.user.name = (token.name as string) || session.user.name;
         session.user.email = (token.email as string) || session.user.email;
         session.user.role = token.role as AppRole;
+        (session.user as any).permissionRole = (token as any).permissionRole || token.role;
         (session.user as any).facilityType = (token as any).facilityType as string | null;
         session.user.image = token.picture as string;
         (session.user as any).phone = (token as any).phone || "";
       }
+      // The access token is used by the existing API client. Never expose
+      // the long-lived refresh token to browser JavaScript; logout uses a
+      // same-origin server route that reads it from the encrypted JWT cookie.
       (session as any).accessToken = token.accessToken;
-      (session as any).refreshToken = token.refreshToken;
       return session;
     },
   },

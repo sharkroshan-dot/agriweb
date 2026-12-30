@@ -133,15 +133,19 @@ class ChatRepository {
   Stream<ChatMessage> connect(String conversationId) {
     _controller ??= StreamController<ChatMessage>.broadcast();
 
-    final tokenParam =
-        _accessToken.isNotEmpty ? '&token=${Uri.encodeQueryComponent(_accessToken)}' : '';
     final uri = Uri.parse(
       '$_wsBaseUrl/chat/ws/$conversationId'
       '?user_id=${Uri.encodeQueryComponent(currentUserId ?? 'user-1')}'
       '&user_name=${Uri.encodeQueryComponent(_senderName)}'
-      '&user_role=${Uri.encodeQueryComponent(_senderRole)}$tokenParam',
+      '&user_role=${Uri.encodeQueryComponent(_senderRole)}',
     );
     _channel = WebSocketChannel.connect(uri);
+    // Send credentials in the first encrypted WebSocket frame, not the URL.
+    // This keeps bearer tokens out of browser/proxy/server request logs.
+    _channel!.sink.add(jsonEncode({
+      'type': 'authenticate',
+      'token': _accessToken,
+    }));
     _subscription = _channel!.stream.listen((event) {
       if (event is! String) return;
       try {

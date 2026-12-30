@@ -174,6 +174,21 @@ export function Header() {
   const [globalSearch, setGlobalSearch] = useState("");
   const [searchMessage, setSearchMessage] = useState("");
 
+  const handleSignOut = async () => {
+    try {
+      await fetch("/api/session/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+    } catch (error) {
+      // Local logout must still complete if the API is unreachable.
+      console.warn("AgriConnect server-side logout could not be confirmed", error);
+    } finally {
+      await signOut({ callbackUrl: "/" });
+    }
+  };
+
   const role = (session?.user as any)?.role as string | undefined;
   const dashboardHref = role ? `/${role}/dashboard` : "/customer/dashboard";
   const profileHref = roleProfileHref[role || ""] || "/profile";
@@ -184,7 +199,10 @@ export function Header() {
     role === "customer" ||
     (!session?.user && (pathname === "/" || pathname === "/login" || pathname === "/register"));
   const isRoleWorkspace = Boolean(session?.user && role && role !== "customer");
-  const navigationLinks = isRoleWorkspace ? roleNavigation[role] || [] : publicLinks;
+  const baseNavigationLinks = isRoleWorkspace ? roleNavigation[role] || [] : publicLinks;
+  const navigationLinks = session?.user
+    ? [...baseNavigationLinks, { href: "/messages", label: "Official" }]
+    : baseNavigationLinks;
   const searchItems = useMemo(
     () => (role ? roleSearchItems[role] || navigationLinks : navigationLinks),
     [role, navigationLinks]
@@ -372,7 +390,7 @@ export function Header() {
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => signOut({ callbackUrl: "/" })} className="flex items-center gap-2 text-red-600">
+                  <DropdownMenuItem onClick={() => void handleSignOut()} className="flex items-center gap-2 text-red-600">
                     <LogOut className="h-4 w-4" /> Sign out
                   </DropdownMenuItem>
                 </DropdownMenuContent>

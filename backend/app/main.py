@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.upload_storage import get_upload_directory
 from app.core.logging import setup_logging
 from app.core.exceptions import setup_exception_handlers
+from app.middleware.disconnect import DisconnectSafeASGIMiddleware
 from app.database.mongodb import MongoDB
 from app.database.redis import RedisClient
 from app.services.inventory_service import inventory_service
@@ -87,6 +88,7 @@ async def lifespan(app: FastAPI):
     workflow_task = None
     recurring_supply_task = None
     basket_task = None
+    chat_archive_task = None
     try:
         await MongoDB.connect()
         await RedisClient.connect()
@@ -123,6 +125,27 @@ async def lifespan(app: FastAPI):
                     logger.exception("Recurring supply order generation failed")
                 await asyncio.sleep(3600)
         recurring_supply_task = asyncio.create_task(recurring_supply_scheduler_loop())
+
+        async def completed_chat_archive_loop():
+            # Run once at startup, then hourly. The database update is
+            # idempotent, so multiple API workers cannot duplicate audit events.
+            while True:
+                try:
+                    from app.api.v1.chat import archive_expired_completed_conversations
+                    result = await archive_expired_completed_conversations()
+                    if result.get("archived"):
+                        logger.info(
+                            "Chat retention sweep archived %s conversation(s) after checking %s",
+                            result["archived"],
+                            result.get("checked", 0),
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Completed chat retention sweep failed")
+                await asyncio.sleep(3600)
+
+        chat_archive_task = asyncio.create_task(completed_chat_archive_loop())
         logger.info("✅ Database connections established")
     except Exception as exc:
         logger.error(f"❌ Database startup failed: {exc}")
@@ -139,6 +162,8 @@ async def lifespan(app: FastAPI):
         recurring_supply_task.cancel()
     if basket_task:
         basket_task.cancel()
+    if chat_archive_task:
+        chat_archive_task.cancel()
     try:
         await MongoDB.close()
         await RedisClient.close()
@@ -311,6 +336,8 @@ app.include_router(kyc.router, prefix="/api/v1/kyc", tags=["KYC"])
 app.include_router(settings_router.router, prefix="/api/v1/settings", tags=["Settings"])
 from app.api.v1 import chat
 app.include_router(chat.router, prefix="/api/v1/chat", tags=["Chat"])
+from app.api.v1 import official
+app.include_router(official.router, prefix="/api/v1/official", tags=["AgriConnect Official"])
 from app.api.v1 import inventory
 app.include_router(inventory.router, prefix="/api/v1/inventory", tags=["Inventory"])
 from app.api.v1 import harvests
@@ -344,7 +371,8 @@ if __name__ == "__main__":
         "app.main:app",
         host="::",
         port=8000,
-        reload=settings.DEBUG
+        reload=settings.DEBUG,
+        http="httptools",
     )
 
 app.include_router(settlements.router, prefix="/api/v1/settlements", tags=["Settlements"])
@@ -363,3 +391,7 @@ app = CORSMiddleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Keep this as the outermost ASGI wrapper. When the browser has already closed
+# the transport, Starlette must not attempt to send a second 500 response.
+app = DisconnectSafeASGIMiddleware(app)

@@ -8,6 +8,7 @@ import { Bell, CheckCheck, Clock, ExternalLink } from "lucide-react";
 import { api } from "../../lib/api/client";
 import toast from "react-hot-toast";
 import { resolveBackendUrl } from "../../lib/utils";
+import { chatConversationUrl, getChatConversationId, getNotificationOrderReference, notificationOrderConversationUrl } from "../../lib/chat-notifications";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { Separator } from "../ui/separator";
 
@@ -43,6 +44,15 @@ function timeAgo(iso?: string) {
 
 function notificationTitle(notification: any) {
   return notification.title || typeLabels[notification.type] || "Notification";
+}
+
+function decodeVapidPublicKey(value: string): Uint8Array {
+  const padding = "=".repeat((4 - (value.length % 4)) % 4);
+  const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = window.atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index += 1) output[index] = raw.charCodeAt(index);
+  return output;
 }
 
 function humanLabel(key: string) {
@@ -81,6 +91,9 @@ function humanValue(value: any, key = ""): string {
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [selectedNotification, setSelectedNotification] = useState<any | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushMessage, setPushMessage] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const { data: session, status: sessionStatus } = useSession();
@@ -112,8 +125,8 @@ export function NotificationBell() {
     queryKey: [...NOTIFICATIONS_QUERY_KEY, "count"],
     queryFn: () => api.get("/notifications/unread/count"),
     enabled: sessionStatus === "authenticated",
-    refetchInterval: 30000,
-    refetchIntervalInBackground: false,
+    refetchInterval: 10000,
+    refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
     retry: false,
   });
@@ -121,8 +134,9 @@ export function NotificationBell() {
   const { data: listData, refetch: refetchList } = useQuery({
     queryKey: [...NOTIFICATIONS_QUERY_KEY, "list"],
     queryFn: () => api.get("/notifications/", { params: { limit: 10 } }),
-    enabled: open,
-    refetchInterval: open ? 5000 : false,
+    enabled: sessionStatus === "authenticated",
+    refetchInterval: 10000,
+    refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
   });
 
@@ -131,16 +145,56 @@ export function NotificationBell() {
   const previousUnreadCount = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!countData) return;
+    if (sessionStatus !== "authenticated" || !("serviceWorker" in navigator)) return;
+    let cancelled = false;
+    navigator.serviceWorker.getRegistration("/")
+      .then((registration) => registration?.pushManager.getSubscription())
+      .then((subscription) => {
+        if (!cancelled && subscription) setPushEnabled(true);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [sessionStatus]);
+  const previousNotificationIds = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    // Wait for the initial list as well as the count; otherwise the first
+    // background list response could be mistaken for newly arrived messages.
+    if (!countData || !listData) return;
+    const currentIds = new Set(notifications.map((item) => String(item.id)));
     if (previousUnreadCount.current === null) {
       previousUnreadCount.current = unreadCount;
+      previousNotificationIds.current = currentIds;
       return;
     }
-    if (isWarehouseUser && unreadCount > previousUnreadCount.current) {
-      toast.success("New warehouse notification received. Open the bell to view it.");
+    // Compare notification IDs rather than relying only on the count request:
+    // the list and count may finish their polling requests in either order.
+    const newest = notifications.find((item) =>
+      item?.id && !item.isRead && !previousNotificationIds.current.has(String(item.id))
+    );
+    if (newest) {
+      toast.custom((toastItem) => (
+        <button
+          type="button"
+          onClick={() => {
+            toast.dismiss(toastItem.id);
+            void openDetail(newest);
+          }}
+          className="w-[min(360px,calc(100vw-32px))] rounded-2xl border border-emerald-100 bg-white p-4 text-left shadow-2xl"
+        >
+          <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-emerald-700">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+            New AgriConnect notification
+          </span>
+          <span className="mt-2 block text-sm font-bold text-slate-900">{notificationTitle(newest)}</span>
+          <span className="mt-1 block line-clamp-2 text-xs leading-5 text-slate-600">{newest.message}</span>
+          <span className="mt-2 block text-xs font-semibold text-emerald-700">Tap to open conversation</span>
+        </button>
+      ), { duration: 7000, position: "top-right" });
     }
     previousUnreadCount.current = unreadCount;
-  }, [countData, unreadCount, isWarehouseUser]);
+    previousNotificationIds.current = currentIds;
+  }, [countData, unreadCount, notifications]);
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: NOTIFICATIONS_QUERY_KEY });
@@ -165,6 +219,21 @@ export function NotificationBell() {
   };
 
   const openDetail = async (notification: any) => {
+    const conversationId = getChatConversationId(notification);
+    const orderReference = getNotificationOrderReference(notification);
+    if (conversationId || orderReference) {
+      // All transaction and chat notifications lead to the single source of
+      // truth: the matching contextual conversation in AgriConnect Messages.
+      setOpen(false);
+      if (!notification.isRead) await markRead(notification.id);
+      window.location.assign(
+        conversationId
+          ? chatConversationUrl(conversationId)
+          : notificationOrderConversationUrl(orderReference!),
+      );
+      return;
+    }
+
     try {
       const response = await api.get(`/notifications/detail/${notification.id}`);
       const detail = (response as any)?.data?.notification;
@@ -194,6 +263,40 @@ export function NotificationBell() {
 
     if (!notification.isRead) {
       await markRead(notification.id);
+    }
+  };
+
+  const enableBrowserPush = async () => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      setPushMessage("This browser does not support web push notifications.");
+      return;
+    }
+    setPushBusy(true);
+    setPushMessage("");
+    try {
+      const permission = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+      if (permission !== "granted") {
+        setPushMessage("Allow notifications in your browser settings to receive AgriConnect updates.");
+        return;
+      }
+      const keyResponse = await api.get("/notifications/web-push/public-key");
+      const publicKey = keyResponse?.data?.publicKey;
+      if (!publicKey) throw new Error("Browser push is not configured on the server.");
+      const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const existing = await registration.pushManager.getSubscription();
+      const subscription = existing || await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidPublicKey(publicKey) as BufferSource,
+      });
+      await api.post("/notifications/web-push/subscriptions", subscription.toJSON());
+      setPushEnabled(true);
+      setPushMessage("Mobile and desktop notifications are enabled on this device.");
+    } catch (error: any) {
+      setPushMessage(error?.message || "Could not enable browser notifications.");
+    } finally {
+      setPushBusy(false);
     }
   };
 
@@ -244,6 +347,18 @@ export function NotificationBell() {
               )}
             </div>
 
+            <div className="border-b border-slate-100 px-4 py-2.5">
+              <button
+                type="button"
+                disabled={pushBusy || pushEnabled}
+                onClick={() => void enableBrowserPush()}
+                className="flex w-full items-center justify-between gap-3 rounded-lg bg-emerald-50 px-3 py-2 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+              >
+                <span>{pushEnabled ? "Browser notifications enabled" : "Enable mobile & desktop notifications"}</span>
+                <span>{pushBusy ? "Enabling…" : pushEnabled ? "Enabled" : "Enable"}</span>
+              </button>
+              {pushMessage && <p role="status" className="mt-1.5 text-[11px] text-slate-500">{pushMessage}</p>}
+            </div>
             <div className="max-h-[420px] overflow-y-auto">
               {notifications.length === 0 ? (
                 <div className="px-4 py-10 text-center">
@@ -278,7 +393,9 @@ export function NotificationBell() {
                             className="mt-2 h-16 w-20 rounded-lg border object-cover"
                           />
                         )}
-                        <p className="mt-1.5 text-[11px] font-medium text-emerald-700">Click to view details</p>
+                        <p className="mt-1.5 text-[11px] font-medium text-emerald-700">
+                          {getChatConversationId(notification) || getNotificationOrderReference(notification) ? "Click to open order conversation" : "Click to view details"}
+                        </p>
                       </div>
                     </div>
                   </button>
@@ -288,11 +405,11 @@ export function NotificationBell() {
 
             <div className="border-t border-slate-100 bg-slate-50 p-2">
               <Link
-                href="/notifications"
+                href="/messages"
                 onClick={() => setOpen(false)}
                 className="flex w-full items-center justify-center rounded-xl px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
               >
-                View all notifications
+                Open AgriConnect Messages
               </Link>
             </div>
           </div>
