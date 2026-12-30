@@ -671,7 +671,7 @@ async def delivery_fee_estimate(
         customer_district = str(address_record.get("city") or address_record.get("town") or "").strip()
 
     def normalize_district(value: str) -> str:
-        normalized = re.sub(r"\\s+district$", "", str(value or "").strip().casefold())
+        normalized = re.sub(r"\s+district$", "", str(value or "").strip().casefold())
         normalized = re.sub(r"[^a-z0-9]", "", normalized)
         aliases = {
             "trichy": "tiruchirappalli",
