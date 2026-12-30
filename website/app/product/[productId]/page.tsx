@@ -64,6 +64,13 @@ const fallbackProducts: Record<string, any> = {
 export default function ProductDetailPage() {
   const params = useParams<{ productId: string }>();
   const productId = params?.productId || "";
+
+  // Product pages can be opened from a scrolled marketplace listing. Reset the
+  // document scroll so the breadcrumb and the top of the product details are
+  // visible instead of restoring the listing's previous scroll position.
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [productId]);
   const router = useRouter();
   const listingReferrer = useNavigationStore((s) => s.listingReferrer);
   // Return to the exact listing (with its filters/pagination) the user came
