@@ -525,8 +525,11 @@ class OrderService:
         
         if not farmer_id:
             raise OrderCreationError("No farmer associated with the products in this order")
-        if farmer_subtotal < 75:
-            raise OrderCreationError(f"Minimum product purchase is ₹75. Add ₹{75 - farmer_subtotal:.2f} more to place your order.")
+        # Enforce the minimum against the customer-facing product subtotal.
+        # This is the same subtotal displayed in checkout and includes the
+        # customer-facing per-kg contribution already included in item prices.
+        if subtotal < 75:
+            raise OrderCreationError(f"Minimum product purchase is ₹75. Add ₹{75 - subtotal:.2f} more to place your order.")
         
         selected_delivery_slot = None
         if data.deliverySlotId:
