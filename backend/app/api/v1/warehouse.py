@@ -16087,10 +16087,14 @@ async def dispatch_ordinary_inter_district_order(
 
 
 def _normalize_local_hub_area(value: Any) -> str:
-    """Normalize Taluk/service-area labels and harmless administrative suffixes."""
+    """Normalize Taluk/service-area labels and common legacy spelling variants."""
     raw = str(value or "").strip().casefold()
     raw = re.sub(r"\b(taluk|taluka|tehsil|sub[ -]?district)\b", " ", raw)
-    return re.sub(r"[^a-z0-9]+", "", raw)
+    normalized = re.sub(r"[^a-z0-9]+", "", raw)
+    # Preserve a single canonical key for common Manachanallur spellings.
+    if normalized in {"manachanalur", "manachanalloor"}:
+        return "manachanallur"
+    return normalized
 
 
 def _local_hub_order_quantity(order: Dict[str, Any]) -> float:
@@ -16263,11 +16267,10 @@ async def resolve_same_district_local_hub_selection(
     data: Dict[str, Any],
     current_user: dict = Depends(get_current_user),
 ):
-    """Automatically map selected same-district orders to eligible Local Hubs.
+    """Resolve selected orders to the active Local Hub registered for their Taluk.
 
-    Taluk service-area matching is preferred. If that mapping is unavailable or
-    fails distance/capacity validation, the nearest eligible hub in the same
-    delivery district is used as a controlled fallback.
+    This is an administrative Taluk mapping only. Coordinates, road distance,
+    service radius, and nearest-hub selection never participate in this decision.
     """
     if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
         raise HTTPException(status_code=403, detail="Only a parent warehouse manager can resolve Local Hub destinations")
@@ -16291,28 +16294,36 @@ async def resolve_same_district_local_hub_selection(
 
     parent_id = str(parent["_id"])
     hubs_collection = MongoDB.get_collection("warehouses")
-    hub_docs = await hubs_collection.find({
-        "parentWarehouseId": {"$in": [parent["_id"], parent_id]},
+    # Discover parent-managed hubs through current and legacy parent-link fields.
+    # Do not include hubs belonging to another warehouse.
+    parent_link_values = [parent["_id"], parent_id]
+    linked_hubs = await hubs_collection.find({
         "$or": [
-            {"facilityType": {"$in": ["local_hub", "localhub"]}},
-            {"isLocalFulfillmentHub": True},
+            {"parentWarehouseId": {"$in": parent_link_values}},
+            {"sourceWarehouseId": {"$in": parent_link_values}},
+            {"warehouseId": {"$in": parent_link_values}},
         ],
         "deletedAt": {"$in": [None, False, ""]},
-    }).to_list(length=500)
-    # A few older hubs were created with facilityType local_hub but no explicit
-    # parentWarehouseId. Keep those discoverable only when their warehouse
-    # profile explicitly identifies them as this source's local fulfillment hub.
-    legacy_hubs = await hubs_collection.find({
-        "parentWarehouseId": {"$in": [None, ""]},
-        "facilityType": {"$in": ["local_hub", "localhub"]},
-        "deletedAt": {"$in": [None, False, ""]},
-    }).to_list(length=500)
-    seen_hub_ids = {str(hub.get("_id")) for hub in hub_docs if hub.get("_id")}
-    for candidate in legacy_hubs:
-        candidate_parent = str(candidate.get("sourceWarehouseId") or candidate.get("warehouseId") or "")
-        if candidate_parent == parent_id and str(candidate.get("_id")) not in seen_hub_ids:
+        "$and": [{
+            "$or": [
+                {"facilityType": {"$in": ["local_hub", "localhub"]}},
+                {"isLocalFulfillmentHub": True},
+            ],
+        }],
+    }).to_list(length=1000)
+    hub_docs = []
+    seen_hub_ids = set()
+    for candidate in linked_hubs:
+        candidate_id = str(candidate.get("_id") or "")
+        candidate_parent = str(
+            candidate.get("parentWarehouseId")
+            or candidate.get("sourceWarehouseId")
+            or candidate.get("warehouseId")
+            or ""
+        )
+        if candidate_id and candidate_parent == parent_id and candidate_id not in seen_hub_ids:
             hub_docs.append(candidate)
-            seen_hub_ids.add(str(candidate.get("_id")))
+            seen_hub_ids.add(candidate_id)
     hubs = [hub for hub in hub_docs if _local_hub_is_eligible(hub)]
 
     # Subtract capacity already reserved by active hub transfers. Sorting first
@@ -16525,27 +16536,47 @@ async def resolve_same_district_local_hub_selection(
             order.get("customerDistrict"), order.get("destinationDistrict"),
             order.get("destinationDistrictName"),
         ))
-        delivery_taluk = _first_value(
+        explicit_delivery_taluk = _first_value(
+            route_correction.get("destinationTaluk") if correction_applies else None,
             order.get("deliveryTaluk"), order.get("deliveryTalukName"),
-            order.get("taluk"), order.get("talukName"), order.get("taluka"),
-            order.get("subDistrict"), order.get("sub_district"),
+            order.get("delivery_taluk"), order.get("delivery_taluk_name"),
+            order.get("taluk"), order.get("talukName"), order.get("taluk_name"),
+            order.get("taluka"), order.get("talukaName"), order.get("subDistrict"),
+            order.get("sub_district"), order.get("sub_district_name"),
             order.get("tehsil"), order.get("mandal"),
+            delivery_location.get("taluk"), delivery_location.get("talukName"),
+            delivery_location.get("taluka"), delivery_location.get("subDistrict"),
             delivery_address.get("taluk"), delivery_address.get("talukName"),
             delivery_address.get("taluk_name"), delivery_address.get("taluka"),
             delivery_address.get("talukaName"), delivery_address.get("subDistrict"),
             delivery_address.get("sub_district"), delivery_address.get("sub_district_name"),
             delivery_address.get("tehsil"), delivery_address.get("mandal"),
             delivery_address.get("block"), nested_address.get("taluk"),
-            nested_address.get("talukName"), nested_address.get("taluka"),
-            nested_address.get("subDistrict"), nested_address.get("tehsil"),
+            nested_address.get("talukName"), nested_address.get("taluk_name"),
+            nested_address.get("taluka"), nested_address.get("talukaName"),
+            nested_address.get("subDistrict"), nested_address.get("sub_district"),
+            nested_address.get("tehsil"),
         )
         locality = _first_value(
-            delivery_address.get("locality"), delivery_address.get("area"),
-            delivery_address.get("town"), delivery_address.get("village"),
-            delivery_address.get("city"), delivery_address.get("municipality"),
-            nested_address.get("locality"), nested_address.get("town"),
-            nested_address.get("village"), order.get("deliveryLocality"),
+            route_correction.get("destinationLocality") if correction_applies else None,
+            delivery_address.get("locality"), delivery_address.get("localityName"),
+            delivery_address.get("locality_name"), delivery_address.get("area"),
+            delivery_address.get("areaName"), delivery_address.get("town"),
+            delivery_address.get("townName"), delivery_address.get("village"),
+            delivery_address.get("villageName"), delivery_address.get("city"),
+            delivery_address.get("municipality"), nested_address.get("locality"),
+            nested_address.get("localityName"), nested_address.get("area"),
+            nested_address.get("town"), nested_address.get("village"),
+            nested_address.get("city"), delivery_location.get("locality"),
+            delivery_location.get("town"), delivery_location.get("city"),
+            order.get("deliveryLocality"), order.get("deliveryCity"),
         )
+        # Older checkout/address records sometimes keep the Taluk only in the
+        # locality/city field. Use that locality as a Taluk alias only when no
+        # explicit administrative Taluk value exists. This makes an address
+        # such as "Manachanallur, Tiruchirappalli" match a hub registered for
+        # Manachanallur without weakening the district check below.
+        delivery_taluk = explicit_delivery_taluk or locality
         pincode = _first_value(
             order.get("deliveryPincode"), order.get("deliveryPinCode"),
             order.get("deliveryPostalCode"), order.get("postalCode"),
@@ -16728,7 +16759,8 @@ async def resolve_same_district_local_hub_selection(
             else:
                 reason = (
                     f"No eligible approved active Local Hub could be found in {delivery_district} "
-                    f"for {area_label}. Check Taluk mapping, hub GPS, service radius and capacity."
+                    f"for {area_label}. Check the Local Hub's Taluk mapping, active/approval status "
+                    "and remaining capacity."
                 )
             unresolved.append({
                 "orderId": order_id,
