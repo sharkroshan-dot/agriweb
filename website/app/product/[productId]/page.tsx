@@ -83,6 +83,8 @@ export default function ProductDetailPage() {
   const { data: session, status: authStatus } = useSession();
   const isAuthenticated = authStatus === "authenticated";
   const addItem = useCartStore((state) => state.addItem);
+  const cartItems = useCartStore((state) => state.items);
+  const updateItem = useCartStore((state) => state.updateItem);
   const stockInfo = useInventoryStore((state) => state.stockByProduct[productId]);
   const { isWishlisted, toggle } = useWishlist();
   const wishlisted = isWishlisted(productId);
@@ -259,8 +261,7 @@ export default function ProductDetailPage() {
       toast.error(`Only ${maxQty} ${unit} available`);
       return;
     }
-    addItem({
-      id: productId,
+    const selectedCartItem = {
       name: product.name,
       price: Number(effectivePrice || 0),
       quantity,
@@ -268,13 +269,22 @@ export default function ProductDetailPage() {
       farmerName: product.farmerName,
       unit,
       farmerId: product.farmerId,
-      pickupAvailable: product.pickupAvailable,
+      pickupAvailable: false,
       farmAddress: product.farmAddress,
       farmDistanceKm: product.farmDistanceKm,
       originalPrice: Number(product.price || 0),
       minBulkQty: product.minBulkQty,
       bulkPrice: product.bulkPrice,
-    });
+    };
+    // Buy Now means the exact quantity selected on this product page.
+    // Unlike Add to Cart, it must not add the selected quantity on top of an
+    // older quantity for the same product already stored in the cart.
+    const existingCartItem = cartItems.find((item) => item.id === productId && !item.variantId);
+    if (existingCartItem) {
+      updateItem(productId, selectedCartItem);
+    } else {
+      addItem({ id: productId, ...selectedCartItem });
+    }
     router.push("/checkout");
   };
 
