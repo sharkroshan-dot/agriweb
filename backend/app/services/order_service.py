@@ -678,10 +678,44 @@ class OrderService:
                 farmer_profile = await FarmerService.get_farmer_profile(str(farmer_id))
             except Exception:
                 farmer_profile = None
-            farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip().casefold()
-            customer_district = str((delivery_address or {}).get("district") or (delivery_address or {}).get("city") or "").strip().casefold()
-            normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\s+district$", "", value))
-            route_type = "same_district" if farm_district and customer_district and normalize_district(farm_district) == normalize_district(customer_district) else "inter_district" if farm_district and customer_district else None
+            farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip()
+            customer_district = str((delivery_address or {}).get("district") or (delivery_address or {}).get("city") or "").strip()
+
+            def normalize_district(value: str) -> str:
+                normalized = re.sub(r"\\s+district$", "", str(value or "").strip().casefold())
+                normalized = re.sub(r"[^a-z0-9]", "", normalized)
+                return {"trichy": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}.get(normalized, normalized)
+
+            # Use the assigned fulfilment warehouse district as the source of
+            # truth for the customer tariff, rather than the farmer's locality.
+            warehouse_district = ""
+            try:
+                warehouse_id = await OrderService.get_farmer_warehouse(str(farmer_id))
+                if warehouse_id:
+                    warehouse = await warehouse_repository.get_by_id(str(warehouse_id))
+                    warehouse_address = (warehouse or {}).get("address") or {}
+                    if isinstance(warehouse_address, str):
+                        warehouse_address = {}
+                    warehouse_district = str(
+                        (warehouse or {}).get("district")
+                        or (warehouse or {}).get("districtName")
+                        or warehouse_address.get("district")
+                        or warehouse_address.get("districtName")
+                        or warehouse_address.get("city")
+                        or (warehouse or {}).get("city")
+                        or ""
+                    ).strip()
+            except Exception as exc:
+                logger.warning("Could not resolve warehouse district for order delivery tariff: %s", exc)
+
+            source_district = warehouse_district or farm_district
+            normalized_source = normalize_district(source_district)
+            normalized_customer = normalize_district(customer_district)
+            route_type = (
+                "same_district" if normalized_source and normalized_customer and normalized_source == normalized_customer
+                else "inter_district" if normalized_source and normalized_customer
+                else None
+            )
             quote = await delivery_fee_service.calculate_delivery_fee(
                 from_location=origin,
                 to_location=(delivery_address or {}).get("location"),
