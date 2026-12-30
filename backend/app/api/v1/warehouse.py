@@ -16162,15 +16162,24 @@ def _local_hub_is_eligible(hub: Dict[str, Any]) -> bool:
 
 
 def _local_hub_district(hub: Dict[str, Any]) -> str:
+    """Return the normalized district from current and legacy hub address fields."""
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
     location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
-    return normalize_collection_district(next((
-        str(value).strip()
-        for value in (
-            hub.get("district"), hub.get("districtName"), hub.get("district_name"),
-            address.get("district"), address.get("districtName"), address.get("district_name"),
-            nested_address.get("district"), ndef _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    candidates = (
+        hub.get("district"), hub.get("districtName"), hub.get("district_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        nested_address.get("district"), nested_address.get("districtName"),
+        nested_address.get("district_name"),
+        location.get("district"), location.get("districtName"),
+        nested_location.get("district"), nested_location.get("districtName"),
+    )
+    value = next((str(item).strip() for item in candidates if item not in (None, "")), "")
+    return normalize_collection_district(value)
+
+
+def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
     """Return configured Taluk values and locality aliases, excluding the district."""
     values: List[str] = []
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
