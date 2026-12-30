@@ -101,10 +101,9 @@ export default function CheckoutPage() {
     [items]
   );
   const minimumOrderAmount = 75;
-  const minimumEligibleSubtotal = useMemo(
-    () => items.reduce((sum, i) => sum + (i.originalPrice ?? Math.max(0, i.price - (["kg", "kilogram", "kilograms"].includes(String(i.unit || "").trim().toLowerCase()) ? 1 : 0))) * i.quantity, 0),
-    [items]
-  );
+  // Match the customer-facing product subtotal shown in Order Summary.
+  // Do not deduct the platform contribution a second time for the minimum.
+  const minimumEligibleSubtotal = displayTotal;
   const minimumOrderShortfall = Math.max(0, minimumOrderAmount - minimumEligibleSubtotal);
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>("");
