@@ -323,9 +323,17 @@ async def local_hub_is_eligible_for_destination(
     """Validate a selected Local Hub against the same rules as automatic matching."""
     if not isinstance(hub, dict) or hub.get("deletedAt") not in (None, False, ""):
         return False
-    if hub.get("isLocalFulfillmentHub") is not True:
+    facility_type = str(hub.get("facilityType") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    is_local_hub = hub.get("isLocalFulfillmentHub") is True or facility_type in {"local_hub", "localhub"}
+    if not is_local_hub:
         return False
-    if hub.get("isActive") is not True or str(hub.get("approvalStatus") or "").strip().lower() != "approved":
+    status = str(hub.get("status") or "").strip().lower()
+    approval = str(hub.get("approvalStatus") or "").strip().lower()
+    approved = approval in {"approved", "active"} or hub.get("isApproved") is True or (
+        bool(hub.get("managerId")) and not approval and hub.get("isApproved") is not False
+    )
+    active = hub.get("isActive") is True or status in {"active", "approved", "operational"}
+    if hub.get("isActive") is False or not active or not approved:
         return False
 
     expected_district = normalize_collection_district(destination_district)
@@ -364,12 +372,35 @@ async def nearest_local_hub(
     exclude_order_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Return the nearest active, approved hub in the customer's district/service radius."""
+    # Local Hubs created from Warehouse > Manage Local Hubs are stored in
+    # the warehouses collection. Older deployments also have fulfillment_hubs.
+    # Read both schemas so every warehouse-created hub can participate in the
+    # same validated automatic/manual destination workflow.
     docs = await MongoDB.get_collection("fulfillment_hubs").find({
-        "deletedAt": None,
-        "isLocalFulfillmentHub": True,
-        "isActive": True,
-        "approvalStatus": "approved",
-    }).to_list(length=100)
+        "deletedAt": {"$in": [None, False, ""]},
+    }).to_list(length=500)
+    warehouse_hubs = await MongoDB.get_collection("warehouses").find({
+        "deletedAt": {"$in": [None, False, ""]},
+        "$or": [
+            {"facilityType": {"$in": ["local_hub", "localhub"]}},
+            {"isLocalFulfillmentHub": True},
+        ],
+    }).to_list(length=500)
+    by_id = {}
+    for doc in docs + warehouse_hubs:
+        if doc.get("_id") is not None:
+            by_id[str(doc["_id"])] = doc
+    docs = [doc for doc in by_id.values() if (
+        (doc.get("isLocalFulfillmentHub") is True
+         or str(doc.get("facilityType") or "").strip().lower().replace("-", "_").replace(" ", "_") in {"local_hub", "localhub"})
+        and doc.get("isActive") is not False
+        and str(doc.get("status") or "active").strip().lower() in {"active", "approved", "operational"}
+        and (
+            str(doc.get("approvalStatus") or "").strip().lower() in {"approved", "active"}
+            or doc.get("isApproved") is True
+            or (bool(doc.get("managerId")) and not doc.get("approvalStatus") and doc.get("isApproved") is not False)
+        )
+    )]
     candidates = []
     for doc in docs:
         if destination_district:
