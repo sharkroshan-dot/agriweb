@@ -141,14 +141,18 @@ export default function LoginPage() {
       redirect: false,
     });
     if (result?.ok) {
-      const session = await updateSession();
-      const authenticatedRole = normalizeRole(session?.user?.role);
-      if (!authenticatedRole || authenticatedRole !== normalizeRole(role)) {
-        setError("The authenticated account does not match the selected role. Please sign in again with the correct role.");
+      // NextAuth's Credentials authorize() has already authenticated the
+      // database account and rejected a role mismatch. Do not gate routing
+      // on useSession.update(), which may return the previous cached session
+      // immediately after signIn() succeeds.
+      const destinationRole = normalizeRole(role);
+      if (!destinationRole) {
+        setError("Select a valid account role and try again.");
         setIsLoading(false);
         return;
       }
-      router.replace(`/${authenticatedRole}/dashboard`);
+      router.replace(`/${destinationRole}/dashboard`);
+      router.refresh();
       return;
     }
 
@@ -229,14 +233,11 @@ export default function LoginPage() {
         redirect: false,
       });
       if (result?.ok) {
-        const session = await updateSession();
-        const authenticatedRole = normalizeRole(session?.user?.role);
-        if (!authenticatedRole || authenticatedRole !== actualRole || authenticatedRole !== selectedRole) {
-          setError("The authenticated account does not match the selected role. Please sign in again with the correct role.");
-          setIsLoading(false);
-          return;
-        }
-        router.replace(`/${authenticatedRole}/dashboard`);
+        // OTP verify and the NextAuth OTP provider both validate the
+        // database-backed role before issuing a session. Route to that
+        // verified role instead of relying on a potentially stale client cache.
+        router.replace(`/${actualRole}/dashboard`);
+        router.refresh();
         return;
       }
       setError("Sign-in failed. Please try again.");
