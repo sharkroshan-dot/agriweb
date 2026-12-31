@@ -441,6 +441,7 @@ export default function DeliveryPickupRoutesPage() {
   const [expandedWarehouseStopOrders, setExpandedWarehouseStopOrders] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
   const [hubBulkBusy, setHubBulkBusy] = useState<string>("");
+  const [expandedHubRouteKeys, setExpandedHubRouteKeys] = useState<Record<string, boolean>>({});
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
@@ -2436,11 +2437,21 @@ export default function DeliveryPickupRoutesPage() {
               </div>
               {hubTransferGroups.map((group:any)=>(
                 <Card key={group.key} className="overflow-hidden border-indigo-200">
-                  <CardHeader className="border-b bg-indigo-50/70 px-3 py-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="flex items-center gap-2 text-sm"><Warehouse className="h-4 w-4"/>Warehouse → Local Hub Route</CardTitle><Badge variant="outline">{group.transfers.length} orders · {group.quantity.toLocaleString("en-IN")} kg</Badge></div>
-                    <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2"><div className="rounded-lg border border-emerald-100 bg-white px-2.5 py-1.5"><p className="text-[10px] font-bold uppercase text-emerald-700">Source Warehouse</p><p className="text-sm font-semibold">{group.sourceWarehouseName}</p></div><div className="rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5"><p className="text-[10px] font-bold uppercase text-indigo-700">Destination Local Hub</p><p className="text-sm font-semibold">{group.localHubName}</p></div></div>
-                  </CardHeader>
-                  <CardContent className="space-y-2 p-3">
+                  <button type="button" aria-expanded={Boolean(expandedHubRouteKeys[group.key])} onClick={()=>setExpandedHubRouteKeys(old=>({...old,[group.key]:!old[group.key]}))} className="flex w-full items-center justify-between gap-3 border-b bg-indigo-50/70 px-3 py-3 text-left transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600">
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-700"><Warehouse className="h-5 w-5"/></span>
+                      <span className="min-w-0">
+                        <span className="block text-[10px] font-bold uppercase tracking-wide text-indigo-700">Destination Local Hub</span>
+                        <span className="block truncate text-sm font-bold text-slate-950">{group.localHubName}</span>
+                        <span className="mt-0.5 block truncate text-[11px] text-slate-600">From {group.sourceWarehouseName} · {group.transfers.length} orders · {group.quantity.toLocaleString("en-IN")} kg</span>
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      <Badge variant="outline">{group.assigned.length} assigned · {group.inTransit.length} transit</Badge>
+                      <span className="text-lg font-semibold text-slate-500">{expandedHubRouteKeys[group.key]?"−":"+"}</span>
+                    </span>
+                  </button>
+                  {expandedHubRouteKeys[group.key]&&<CardContent className="space-y-2 p-3">
                     <div className="grid grid-cols-3 gap-2"><div className="rounded-lg border bg-white px-2 py-1"><p className="text-[10px] text-slate-500">Assigned</p><p className="text-lg font-bold">{group.assigned.length}</p></div><div className="rounded-lg border bg-white px-2 py-1"><p className="text-[10px] text-slate-500">In Transit</p><p className="text-lg font-bold text-blue-700">{group.inTransit.length}</p></div><div className="rounded-lg border bg-white px-2 py-1"><p className="text-[10px] text-slate-500">Arrived</p><p className="text-lg font-bold text-emerald-700">{group.arrived.length}</p></div></div>
                     <div className="flex flex-wrap gap-2">
                       {group.assigned.length>0 && <Button size="sm" className="h-8" disabled={!!hubBulkBusy||group.assigned.every((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)} onClick={()=>actOnHubGroup(group,"started")}><Navigation className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":started"?"Starting route…":"Start Local Hub Transfer ("+group.assigned.filter((item:any)=>!(item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)).length+" orders)"}</Button>}
@@ -2451,7 +2462,7 @@ export default function DeliveryPickupRoutesPage() {
                       {group.transfers.map((transfer:any)=><div key={transfer.id} className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5"><div className="min-w-0"><p className="text-xs font-semibold">Order {transfer.orderNumber||transfer.orderId}</p><p className="text-[11px] text-slate-500">Quantity: {transfer.quantity??"See sealed manifest"}</p>{transfer.status==="assigned"&&transfer.dispatchAuthorizationRequired&&!transfer.dispatchAuthorizedAt&&<p className="text-[10px] text-amber-700">Awaiting warehouse dispatch confirmation.</p>}</div><Badge variant="outline">{String(transfer.status||"assigned").replace(/_/g," ")}</Badge></div>)}
                     </div>
                     {group.arrived.length>0&&<p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{group.arrived.length} order(s) arrived. The Local Hub must separately confirm physical receipt.</p>}
-                  </CardContent>
+                  </CardContent>}
                 </Card>
               ))}
             </section>
