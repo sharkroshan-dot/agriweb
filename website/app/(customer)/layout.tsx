@@ -15,6 +15,8 @@ import { RolePageFrame } from "../components/shared/role-page-frame";
 export default function CustomerLayout({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession();
   const router = useRouter();
+  const roleMismatch = Boolean(session?.user?.role && session.user.role !== "customer");
+  const redirectPending = status === "loading" || status === "unauthenticated" || roleMismatch;
   const pathname = usePathname();
   // Product search is a public discovery page. Account, order and checkout
   // routes remain protected by the existing customer authentication redirect.
@@ -33,7 +35,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
     }
   }, [status, session, router, isPublicSearchPage]);
 
-  if (status === "loading") {
+  if (redirectPending) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-emerald-600 border-t-transparent" />
