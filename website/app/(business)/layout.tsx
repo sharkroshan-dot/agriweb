@@ -13,6 +13,8 @@ import { AppPresence } from "../components/chat/app-presence";
 export default function BusinessLayout({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession();
   const router = useRouter();
+  const roleMismatch = Boolean(session?.user?.role && session.user.role !== "business");
+  const redirectPending = status === "loading" || status === "unauthenticated" || roleMismatch;
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -23,7 +25,7 @@ export default function BusinessLayout({ children }: { children: React.ReactNode
     }
   }, [status, session, router]);
 
-  if (status === "loading") {
+  if (redirectPending) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-emerald-600 border-t-transparent" />
