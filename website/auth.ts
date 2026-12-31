@@ -3,7 +3,8 @@ import Credentials from "next-auth/providers/credentials";
 type AppRole = "customer" | "farmer" | "warehouse" | "delivery" | "admin" | "business";
 
 function normalizeRole(role?: string): AppRole {
-  const normalized = String(role || "").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+  // Normalize legacy role labels into the six canonical website roles.
+  const normalized = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   switch (normalized) {
     case "farmer":
       return "farmer";
@@ -12,6 +13,7 @@ function normalizeRole(role?: string): AppRole {
       return "warehouse";
     case "delivery":
     case "delivery_partner":
+    case "delivery_person":
     case "deliveryperson":
       return "delivery";
     case "admin":
@@ -20,8 +22,9 @@ function normalizeRole(role?: string): AppRole {
     case "business":
       return "business";
     case "customer":
-    default:
       return "customer";
+    default:
+      throw new Error("Unsupported account role");
   }
 }
 
@@ -183,6 +186,19 @@ async authorize(credentials) {
           if (!userId) {
             return null;
           }
+          let actualRole: AppRole;
+          let requestedRole: AppRole;
+          try {
+            actualRole = normalizeRole(backendUser?.role || profile?.role);
+            requestedRole = normalizeRole(credentials?.role?.toString());
+          } catch {
+            return null;
+          }
+          // Selected role must match the backend account role before a
+          // session is issued. It is not merely a dashboard redirect hint.
+          if (actualRole !== requestedRole) {
+            return null;
+          }
           const firstName = backendUser?.first_name || backendUser?.firstName || "";
           const lastName = backendUser?.last_name || backendUser?.lastName || "";
           return {
@@ -191,7 +207,7 @@ async authorize(credentials) {
             name: [firstName, lastName].filter(Boolean).join(" ") || credentials?.name?.toString() || "",
             image: backendUser?.avatar_url || backendUser?.avatarUrl || null,
             phone: backendUser?.phone || backendUser?.phoneNumber || "",
-            role: normalizeRole(backendUser?.role || profile?.role),
+            role: actualRole,
             facilityType: backendUser?.facilityType || backendUser?.facility_type || profile?.facilityType || profile?.facility_type || null,
             accessToken,
             refreshToken: credentials?.refreshToken?.toString() || "",
