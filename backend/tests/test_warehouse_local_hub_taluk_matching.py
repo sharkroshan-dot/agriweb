@@ -1,14 +1,42 @@
 from app.api.v1.warehouse import (
     _infer_local_hub_taluk_from_address,
+    _is_assignable_transfer_profile,
     _local_hub_taluk_values,
     _normalize_local_hub_area,
+    _pickup_member_capacity,
 )
+from app.services.logistics_routing_service import warehouse_district
+from app.services.warehouse_collection_service import normalize_collection_district
 
 
 def test_manachanallur_address_spelling_variants_normalize_to_same_taluk():
     assert _normalize_local_hub_area("Manchanallur") == "manachanallur"
     assert _normalize_local_hub_area("Manachanallur Taluk") == "manachanallur"
     assert _normalize_local_hub_area("Manachanalloor") == "manachanallur"
+
+
+def test_warehouse_district_resolves_city_from_settings_address():
+    district = warehouse_district({
+        "address": {"city": "Tiruchirappalli", "state": "Tamil Nadu"},
+    })
+    assert normalize_collection_district(district) == normalize_collection_district("Trichirapalli")
+
+
+def test_approved_pickup_member_profile_does_not_require_active_or_verified_status():
+    assert _is_assignable_transfer_profile({
+        "isVerified": False,
+        "isAvailable": False,
+        "status": "inactive",
+    })
+    assert not _is_assignable_transfer_profile({"deletedAt": "deleted"})
+    assert not _is_assignable_transfer_profile(None)
+
+
+def test_local_hub_partner_capacity_reads_membership_and_profile_vehicle_fields():
+    assert _pickup_member_capacity({"capacity": "12"}, {}) == 12
+    assert _pickup_member_capacity({}, {"vehicle": {"capacityKg": 18}}) == 18
+    assert _pickup_member_capacity({"capacity": 0}, {"maxWeightKg": 24}) == 24
+    assert _pickup_member_capacity({}, {}) == 0
 
 
 def test_local_hub_address_is_a_taluk_alias_but_its_district_is_not():

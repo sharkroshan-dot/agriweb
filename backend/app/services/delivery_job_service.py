@@ -180,7 +180,11 @@ def passes_vehicle_type(partner: dict, job_weight: float) -> bool:
     return limit is not None and float(job_weight or 0) <= limit + 1e-9
 
 def passes_capacity(partner: dict, committed_weight: float, job_weight: float) -> bool:
-    cap = partner.get("capacity", partner.get("vehicleCapacity"))
+    cap = next((
+        partner.get(key) for key in (
+            "capacity", "vehicleCapacity", "capacityKg", "vehicleCapacityKg", "maxCapacityKg",
+        ) if partner.get(key) is not None
+    ), None)
     if cap is None:
         return False
     try:
