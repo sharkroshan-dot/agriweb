@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, RefreshCw } from "lucide-react";
+import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, RefreshCw, Package } from "lucide-react";
 import { Map as InteractiveMap } from "../../../components/shared/map";
 import { geocodeAddress } from "../../../lib/geo/geocode";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
