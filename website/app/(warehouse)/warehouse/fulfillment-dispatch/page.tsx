@@ -474,6 +474,10 @@ function FarmerLocalHubSelection({
   onChange,
   onDispatch,
   disabled,
+  pickupTeams,
+  selectedPartnerId,
+  onPartnerChange,
+  onAssignPartner,
 }: {
   order: any;
   hubs: any[];
@@ -483,13 +487,17 @@ function FarmerLocalHubSelection({
   onChange: (hubId: string) => void;
   onDispatch: () => void;
   disabled: boolean;
+  pickupTeams: any[];
+  selectedPartnerId: string;
+  onPartnerChange: (partnerId: string) => void;
+  onAssignPartner: () => void;
 }) {
   const candidates = localHubCandidatesForOrder(order, hubs);
   const isDestination = norm(order.currentWarehouseRole) === "destination";
   return <section className="mt-2 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
     <div>
-      <p className="text-xs font-bold text-emerald-950">Destination Local Hub</p>
-      <p className="mt-0.5 text-[10px] leading-4 text-emerald-800">Choose the active Local Hub registered for the customer's Taluk. Distance and GPS are not used to select the hub.</p>
+      <p className="text-xs font-bold text-emerald-950">Destination Local Hub & Pickup Partner</p>
+      <p className="mt-0.5 text-[10px] leading-4 text-emerald-800">The Local Hub is selected by the customer's Taluk. Select the pickup partner here; the system creates the transfer and assigns the partner together.</p>
     </div>
     {candidates.length > 0
       ? <p className="rounded-lg border border-emerald-100 bg-white px-2.5 py-2 text-[10px] font-medium text-emerald-800">Taluk match: {candidates.find((hub:any)=>String(hub.id||hub._id)===selectedHubId)?.name||candidates[0].name||candidates[0].warehouseName}</p>
@@ -499,10 +507,16 @@ function FarmerLocalHubSelection({
       <option value="">{candidates.length?"Select the customer's Taluk Local Hub":"No matching Local Hub available"}</option>
       {candidates.map((hub:any)=><option key={String(hub.id||hub._id)} value={String(hub.id||hub._id)}>{hub.name||hub.warehouseName||"Local Hub"} · {hub.district||"District unavailable"}</option>)}
     </select>
-    {order.currentWarehouseRole==="source"&&order.farmerReceiptReadyForTransfer!==true&&<p className="text-[10px] text-amber-900">Complete Incoming Stock receipt and quality approval before transferring this farmer order.</p>}
-    <Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={disabled||!selectedHubId||candidates.length===0} onClick={onDispatch}>
-      <Truck className="mr-2 h-4 w-4"/>{isDestination?"Continue same-district route to Local Hub":"Create Local Hub transfer"}<ArrowRight className="ml-2 h-4 w-4"/>
-    </Button>
+    {order.currentWarehouseRole==="source"&&order.farmerReceiptReadyForTransfer!==true&&<p className="text-[10px] text-amber-900">Complete Incoming Stock receipt and quality approval before assigning a pickup partner.</p>}
+    {isDestination
+      ? <Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={disabled||!selectedHubId||candidates.length===0} onClick={onDispatch}><Truck className="mr-2 h-4 w-4"/>Continue same-district route to Local Hub<ArrowRight className="ml-2 h-4 w-4"/></Button>
+      : <><label className="block text-[10px] font-semibold text-slate-700" htmlFor={"farmer-local-hub-partner-"+order.id}>Approved Local Hub Pickup Partner</label>
+        <select id={"farmer-local-hub-partner-"+order.id} aria-label="Approved Local Hub Pickup Partner" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs" value={selectedPartnerId} onChange={event=>onPartnerChange(event.target.value)} disabled={disabled||!selectedHubId||pickupTeams.length===0}>
+          <option value="">{pickupTeams.length?"Select approved pickup partner":"No approved pickup partner with sufficient capacity"}</option>
+          {pickupTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} · {team.vehicle} · {team.capacity} kg</option>)}
+        </select>
+        <Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={disabled||!selectedHubId||!selectedPartnerId||candidates.length===0} onClick={onAssignPartner}><Truck className="mr-2 h-4 w-4"/>Assign Pickup Partner<ArrowRight className="ml-2 h-4 w-4"/></Button>
+      </>}
   </section>;
 }
 
@@ -1640,8 +1654,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
               {selected.currentWarehouseRole!=="source"&&selected.currentWarehouseRole!=="destination"&&<p className="rounded-lg bg-amber-50 p-3 text-[11px] text-amber-800">This operation must be completed by the source or destination district warehouse.</p>}
             </>}
             {selected.source==="farmer"&&selected.route==="same_district"&&<>
-              {selectedDispatchOrders.length<=1&&["source","destination"].includes(norm(selected.currentWarehouseRole))&&<FarmerLocalHubSelection order={selected} hubs={hubs} loading={hubsQuery.isLoading} failed={hubsQuery.isError} selectedHubId={getSelectedHubId(selected)} onChange={hubId=>setHubByOrder(v=>({...v,[selected.id]:hubId}))} onDispatch={()=>act(selected,selected.currentWarehouseRole==="destination"?"hub-handoff":"same")} disabled={!!busy||selected.currentWarehouseRole==="source"&&selected.farmerReceiptReadyForTransfer!==true||selected.currentWarehouseRole==="destination"&&selected.dispatchStatus!=="Ready for Dispatch"} />}
-              {selectedDispatchOrders.length<=1&&selected.currentWarehouseRole==="source"&&norm(selected.transferStatus)==="hub_handoff_pending"&&!selected.localHubTransferAssigned&&<div className="mt-2 space-y-2"><select aria-label="Local hub pickup team" className="h-9 w-full rounded-md border bg-white px-2 text-xs" value={partnerByOrder[selected.id]||""} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">Select approved pickup team</option>{teams.filter((team:any)=>teamCanCarry(team,selected)).map((t:any)=><option key={t.id} value={t.id}>{t.name} · {t.vehicle} · {t.capacity} kg</option>)}</select><Button size="sm" className="bg-emerald-700 text-white" disabled={!!busy||!partnerByOrder[selected.id]||!teamCanCarry(teams.find((t:any)=>t.id===partnerByOrder[selected.id]),selected)} onClick={()=>act(selected,"assign-hub-team")}>Assign local-hub pickup team</Button></div>}
+              {selectedDispatchOrders.length<=1&&["source","destination"].includes(norm(selected.currentWarehouseRole))&&<FarmerLocalHubSelection order={selected} hubs={hubs} loading={hubsQuery.isLoading} failed={hubsQuery.isError} selectedHubId={getSelectedHubId(selected)} onChange={hubId=>setHubByOrder(v=>({...v,[selected.id]:hubId}))} onDispatch={()=>act(selected,"hub-handoff")} disabled={!!busy||selected.currentWarehouseRole==="source"&&selected.farmerReceiptReadyForTransfer!==true||selected.currentWarehouseRole==="destination"&&selected.dispatchStatus!=="Ready for Dispatch"} pickupTeams={teams.filter((team:any)=>teamCanCarry(team,selected))} selectedPartnerId={partnerByOrder[selected.id]||""} onPartnerChange={partnerId=>setPartnerByOrder(v=>({...v,[selected.id]:partnerId}))} onAssignPartner={()=>act(selected,"assign-hub-team")} />}
               {["assigned","in_transit"].includes(norm(selected.localHubTransferStatus))&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] text-slate-700">Pickup team assigned. The partner must record arrival before the hub can confirm receipt.</p>}
               {selectedDispatchOrders.length<=1&&norm(selected.localHubTransferStatus)==="arrived_at_hub"&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"hub-receive")}>Confirm local hub receipt</Button>}
               {norm(selected.localHubTransferStatus)==="received"&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] font-medium text-emerald-800">Hub receipt confirmed. Final delivery job is available.</p>}
