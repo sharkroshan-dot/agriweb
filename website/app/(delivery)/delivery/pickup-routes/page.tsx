@@ -440,6 +440,7 @@ export default function DeliveryPickupRoutesPage() {
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [expandedWarehouseStopOrders, setExpandedWarehouseStopOrders] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
+  const [hubBulkBusy, setHubBulkBusy] = useState<string>("");
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
@@ -765,6 +766,27 @@ export default function DeliveryPickupRoutesPage() {
       isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
     )
   );
+  // Local Hub transfer operations are grouped by source warehouse and
+  // destination Local Hub, matching the consolidated Warehouse Transfer view.
+  const hubTransferGroups = (() => {
+    const groups = new Map<string, any[]>();
+    hubTransfers.forEach((item:any) => {
+      const source = String(item.sourceWarehouseId || item.warehouseId || item.sourceWarehouseName || "source-unknown");
+      const hub = String(item.localHubId || item.destinationLocalHubId || item.destinationHubId || item.localHubName || "hub-unknown");
+      const key = source + "::" + hub;
+      groups.set(key, [...(groups.get(key) || []), item]);
+    });
+    return Array.from(groups.entries()).map(([key, transfers]) => ({
+      key,
+      transfers,
+      sourceWarehouseName: transfers[0]?.sourceWarehouseName || transfers[0]?.warehouseName || "Source warehouse",
+      localHubName: transfers[0]?.localHubName || transfers[0]?.destinationLocalHubName || transfers[0]?.destinationHubName || "Local Hub",
+      assigned: transfers.filter((item:any) => item.status === "assigned"),
+      inTransit: transfers.filter((item:any) => ["in_transit","started"].includes(String(item.status || "").toLowerCase())),
+      arrived: transfers.filter((item:any) => item.status === "arrived_at_hub"),
+      quantity: transfers.reduce((sum:number,item:any) => sum + Number(item.quantity || item.quantityKg || 0), 0),
+    }));
+  })();
   const warehouseTransfers = allWarehouseTransfers.filter((item: any) =>
     !isTerminalWarehouseTransfer(item) && (
       isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
@@ -1723,6 +1745,37 @@ export default function DeliveryPickupRoutesPage() {
     }
   };
 
+  // One group action processes every eligible Local Hub order in the
+  // selected source-warehouse → Local-Hub route. Individual orders remain
+  // visible for tracking, but do not expose separate Start Transfer buttons.
+  const actOnHubGroup = async (group:any, status:"started"|"arrived_at_hub") => {
+    const eligible = status === "started"
+      ? group.assigned.filter((item:any) => !(item.dispatchAuthorizationRequired && !item.dispatchAuthorizedAt))
+      : group.inTransit;
+    if (!eligible.length || hubBulkBusy) return;
+    setHubBulkBusy(group.key + ":" + status);
+    const failures:string[] = [];
+    let succeeded = 0;
+    for (const transfer of eligible) {
+      try {
+        await api.put("/delivery/me/farmer-fulfillment-hub-transfers/" + transfer.id + "/status", undefined, {params:{status}});
+        succeeded += 1;
+      } catch (error:any) {
+        failures.push(String(transfer.orderNumber || transfer.orderId || transfer.id) + ": " + (error?.response?.data?.detail || error?.message || "Failed"));
+      }
+    }
+    setHubBulkBusy("");
+    await hubTransfersQ.refetch();
+    if (failures.length) {
+      toast.error(succeeded + " of " + eligible.length + " Local Hub orders processed. " + failures.length + " failed; review the affected orders.");
+      console.error("Local Hub bulk transfer errors", failures);
+    } else {
+      toast.success(status === "started"
+        ? "Started Local Hub transfer for " + succeeded + " order(s) in this route."
+        : "Recorded Local Hub arrival for " + succeeded + " order(s) in this route.");
+    }
+  };
+
   const contactFarm = (stop: any, via: "phone" | "message") => {
     const phone = String(
       stop?.farmerPhone ||
@@ -2376,36 +2429,32 @@ export default function DeliveryPickupRoutesPage() {
               </CardContent>
             </Card>
           ) : (
-            <Card className="border-indigo-200">
-              <CardHeader className="border-b bg-indigo-50/70">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-5 w-5"/>Warehouse → Local Hub Transfers</CardTitle>
-                  <Button variant="outline" size="sm" onClick={() => void hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
-                </div>
-                <p className="text-sm text-muted-foreground">Only orders assigned to your delivery-partner account for transport from a source warehouse to a Local Hub appear here. Record departure and physical arrival; the hub must separately confirm receipt.</p>
-              </CardHeader>
-              <CardContent className="space-y-3 p-5">
-                {hubTransfers.map((transfer:any)=>(
-                  <div key={transfer.id} className="rounded-xl border p-4">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="space-y-1">
-                        <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
-                        <p className="text-sm text-muted-foreground">Source warehouse: {transfer.sourceWarehouseName || "Source warehouse"}</p>
-                        <p className="text-sm text-muted-foreground">Destination Local Hub: {transfer.localHubName || "Assigned local hub"}</p>
-                        <p className="text-sm text-muted-foreground">Quantity: {transfer.quantity ?? "See sealed manifest"} · Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>{transfer.status==="assigned" && transfer.dispatchAuthorizationRequired && !transfer.dispatchAuthorizedAt && <p className="text-xs font-medium text-amber-700">The source warehouse must click Confirm &amp; Dispatch before you can start this trip.</p>}{transfer.dispatchAuthorizedAt && transfer.status==="assigned" && <p className="text-xs font-medium text-emerald-700">Warehouse dispatch confirmed. You can now start the transfer.</p>}
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {transfer.status==="assigned" && (transfer.dispatchAuthorizationRequired && !transfer.dispatchAuthorizedAt
-                          ? <Badge className="border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Awaiting warehouse dispatch confirmation</Badge>
-                          : <Button onClick={()=>actOnHubTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>)}
-                        {["in_transit","started"].includes(String(transfer.status))&&<Button onClick={()=>actOnHubTransfer(transfer,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>Arrived at Local Hub</Button>}
-                        {transfer.status==="arrived_at_hub"&&<Badge variant="outline">Waiting for hub receipt</Badge>}
-                      </div>
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div><h2 className="flex items-center gap-2 text-xl font-bold"><Warehouse className="h-6 w-6 text-emerald-700"/>Local Hub Transfer Routes</h2><p className="text-sm text-slate-600">Orders are grouped by source warehouse and destination Local Hub. Process each route together instead of starting individual orders.</p></div>
+                <Button variant="outline" size="sm" onClick={() => void hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+              </div>
+              {hubTransferGroups.map((group:any)=>(
+                <Card key={group.key} className="overflow-hidden border-indigo-200">
+                  <CardHeader className="border-b bg-indigo-50/70 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-5 w-5"/>Warehouse → Local Hub Route</CardTitle><Badge variant="outline">{group.transfers.length} orders · {group.quantity.toLocaleString("en-IN")} kg</Badge></div>
+                    <div className="grid grid-cols-1 gap-2 pt-2 sm:grid-cols-2"><div className="rounded-lg border border-emerald-100 bg-white p-3"><p className="text-[10px] font-bold uppercase text-emerald-700">Source Warehouse</p><p className="text-sm font-semibold">{group.sourceWarehouseName}</p></div><div className="rounded-lg border border-indigo-100 bg-white p-3"><p className="text-[10px] font-bold uppercase text-indigo-700">Destination Local Hub</p><p className="text-sm font-semibold">{group.localHubName}</p></div></div>
+                  </CardHeader>
+                  <CardContent className="space-y-3 p-4">
+                    <div className="grid grid-cols-3 gap-2"><div className="rounded-lg border bg-white p-2"><p className="text-[10px] text-slate-500">Assigned</p><p className="text-xl font-bold">{group.assigned.length}</p></div><div className="rounded-lg border bg-white p-2"><p className="text-[10px] text-slate-500">In Transit</p><p className="text-xl font-bold text-blue-700">{group.inTransit.length}</p></div><div className="rounded-lg border bg-white p-2"><p className="text-[10px] text-slate-500">Arrived</p><p className="text-xl font-bold text-emerald-700">{group.arrived.length}</p></div></div>
+                    <div className="flex flex-wrap gap-2">
+                      {group.assigned.length>0 && <Button disabled={!!hubBulkBusy||group.assigned.every((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)} onClick={()=>actOnHubGroup(group,"started")}><Navigation className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":started"?"Starting route…":"Start Local Hub Transfer ("+group.assigned.filter((item:any)=>!(item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)).length+" orders)"}</Button>}
+                      {group.assigned.some((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)&&<Badge className="border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Waiting for warehouse dispatch confirmation</Badge>}
+                      {group.inTransit.length>0 && <Button variant="outline" disabled={!!hubBulkBusy} onClick={()=>actOnHubGroup(group,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":arrived_at_hub"?"Recording arrival…":"Record Local Hub Arrival ("+group.inTransit.length+" orders)"}</Button>}
                     </div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
+                    <div className="overflow-hidden rounded-lg border"><div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase text-slate-500"><span>Order details</span><span>Status</span></div>
+                      {group.transfers.map((transfer:any)=><div key={transfer.id} className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-3"><div className="min-w-0"><p className="text-sm font-semibold">Order {transfer.orderNumber||transfer.orderId}</p><p className="text-xs text-slate-500">Quantity: {transfer.quantity??"See sealed manifest"}</p>{transfer.status==="assigned"&&transfer.dispatchAuthorizationRequired&&!transfer.dispatchAuthorizedAt&&<p className="text-[10px] text-amber-700">Awaiting warehouse dispatch confirmation.</p>}</div><Badge variant="outline">{String(transfer.status||"assigned").replace(/_/g," ")}</Badge></div>)}
+                    </div>
+                    {group.arrived.length>0&&<p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{group.arrived.length} order(s) arrived. The Local Hub must separately confirm physical receipt.</p>}
+                  </CardContent>
+                </Card>
+              ))}
+            </section>
           )}
         </section>
       )}
