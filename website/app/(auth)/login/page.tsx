@@ -119,8 +119,10 @@ export default function LoginPage() {
     setError("");
     saveEmail(email);
 
+    const deliveryPhoneLogin = role === "delivery" && !email.includes("@");
     const result = await signIn("credentials", {
-      email,
+      email: deliveryPhoneLogin ? "" : email,
+      phone: deliveryPhoneLogin ? email : "",
       password,
       role,
       redirect: false,
@@ -258,7 +260,7 @@ export default function LoginPage() {
                 name="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
-                placeholder="Email address or username"
+                placeholder="Email address or registered phone number"
                 autoComplete="username"
                 list="saved-emails"
               />
