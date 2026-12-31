@@ -3,17 +3,23 @@ import Credentials from "next-auth/providers/credentials";
 type AppRole = "customer" | "farmer" | "warehouse" | "delivery" | "admin" | "business";
 
 function normalizeRole(role?: string): AppRole {
-  switch (role?.toLowerCase()) {
+  const normalized = String(role || "").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+  switch (normalized) {
     case "farmer":
       return "farmer";
     case "warehouse":
+    case "warehouse_manager":
       return "warehouse";
     case "delivery":
+    case "delivery_partner":
+    case "deliveryperson":
       return "delivery";
     case "admin":
+    case "super_admin":
       return "admin";
     case "business":
       return "business";
+    case "customer":
     default:
       return "customer";
   }
@@ -165,19 +171,28 @@ async authorize(credentials) {
           if (!me.ok) {
             return null;
           }
-          const backendUser = await me.json();
-          const userId = backendUser?.id || backendUser?.userId || credentials?.id?.toString() || "";
+          const profile = await me.json();
+          // /users/me returns a UserProfileResponse with the account under
+          // "user" and role-specific details under "role_profile". Reading
+          // only profile.role silently treated every OTP account as Customer.
+          // Resolve identity and role from the canonical nested user first.
+          const backendUser = profile?.user && typeof profile.user === "object"
+            ? profile.user
+            : profile;
+          const userId = backendUser?.id || backendUser?.userId || profile?.id || credentials?.id?.toString() || "";
           if (!userId) {
             return null;
           }
+          const firstName = backendUser?.first_name || backendUser?.firstName || "";
+          const lastName = backendUser?.last_name || backendUser?.lastName || "";
           return {
             id: userId,
-            email: backendUser?.email || credentials?.email?.toString() || "",
-            name: [backendUser?.first_name || backendUser?.firstName, backendUser?.last_name || backendUser?.lastName].filter(Boolean).join(" ") || "",
+            email: backendUser?.email || profile?.email || credentials?.email?.toString() || "",
+            name: [firstName, lastName].filter(Boolean).join(" ") || credentials?.name?.toString() || "",
             image: backendUser?.avatar_url || backendUser?.avatarUrl || null,
-            phone: backendUser?.phone || "",
-            role: normalizeRole(backendUser?.role),
-            facilityType: backendUser?.facilityType || backendUser?.facility_type || backendUser?.user?.facilityType || null,
+            phone: backendUser?.phone || backendUser?.phoneNumber || "",
+            role: normalizeRole(backendUser?.role || profile?.role),
+            facilityType: backendUser?.facilityType || backendUser?.facility_type || profile?.facilityType || profile?.facility_type || null,
             accessToken,
             refreshToken: credentials?.refreshToken?.toString() || "",
             expiresIn: 3600,
