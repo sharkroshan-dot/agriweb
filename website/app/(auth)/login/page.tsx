@@ -28,7 +28,7 @@ const roleLabels: Record<string, string> = {
 };
 
 function normalizeRole(role?: string): string {
-  const normalized = String(role || "").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+  const normalized = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   const aliases: Record<string, string> = {
     farmer: "farmer",
     warehouse: "warehouse",
@@ -142,7 +142,12 @@ export default function LoginPage() {
     });
     if (result?.ok) {
       const session = await updateSession();
-      const authenticatedRole = normalizeRole(session?.user?.role || role);
+      const authenticatedRole = normalizeRole(session?.user?.role);
+      if (!authenticatedRole || authenticatedRole !== normalizeRole(role)) {
+        setError("The authenticated account does not match the selected role. Please sign in again with the correct role.");
+        setIsLoading(false);
+        return;
+      }
       router.replace(`/${authenticatedRole}/dashboard`);
       return;
     }
@@ -225,7 +230,12 @@ export default function LoginPage() {
       });
       if (result?.ok) {
         const session = await updateSession();
-        const authenticatedRole = normalizeRole(session?.user?.role || actualRole);
+        const authenticatedRole = normalizeRole(session?.user?.role);
+        if (!authenticatedRole || authenticatedRole !== actualRole || authenticatedRole !== selectedRole) {
+          setError("The authenticated account does not match the selected role. Please sign in again with the correct role.");
+          setIsLoading(false);
+          return;
+        }
         router.replace(`/${authenticatedRole}/dashboard`);
         return;
       }
