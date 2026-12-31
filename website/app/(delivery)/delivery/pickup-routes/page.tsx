@@ -2436,24 +2436,40 @@ export default function DeliveryPickupRoutesPage() {
               </div>
               {hubTransferGroups.map((group:any)=>(
                 <Card key={group.key} className="overflow-hidden border-indigo-200">
-                  <CardHeader className="border-b bg-indigo-50/70 px-3 py-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="flex items-center gap-2 text-sm"><Warehouse className="h-4 w-4"/>Warehouse → Local Hub Route</CardTitle><Badge variant="outline">{group.transfers.length} orders · {group.quantity.toLocaleString("en-IN")} kg</Badge></div>
-                    <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2"><div className="rounded-lg border border-emerald-100 bg-white px-2.5 py-1.5"><p className="text-[10px] font-bold uppercase text-emerald-700">Source Warehouse</p><p className="text-sm font-semibold">{group.sourceWarehouseName}</p></div><div className="rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5"><p className="text-[10px] font-bold uppercase text-indigo-700">Destination Local Hub</p><p className="text-sm font-semibold">{group.localHubName}</p></div></div>
-                  </CardHeader>
-                  <CardContent className="space-y-2 p-3">
-                    <div className="grid grid-cols-3 gap-2"><div className="rounded-lg border bg-white px-2 py-1"><p className="text-[10px] text-slate-500">Assigned</p><p className="text-lg font-bold">{group.assigned.length}</p></div><div className="rounded-lg border bg-white px-2 py-1"><p className="text-[10px] text-slate-500">In Transit</p><p className="text-lg font-bold text-blue-700">{group.inTransit.length}</p></div><div className="rounded-lg border bg-white px-2 py-1"><p className="text-[10px] text-slate-500">Arrived</p><p className="text-lg font-bold text-emerald-700">{group.arrived.length}</p></div></div>
-                    <div className="flex flex-wrap gap-2">
-                      {group.assigned.length>0 && <Button size="sm" className="h-8" disabled={!!hubBulkBusy||group.assigned.every((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)} onClick={()=>actOnHubGroup(group,"started")}><Navigation className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":started"?"Starting route…":"Start Local Hub Transfer ("+group.assigned.filter((item:any)=>!(item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)).length+" orders)"}</Button>}
-                      {group.assigned.some((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)&&<Badge className="border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Waiting for warehouse dispatch confirmation</Badge>}
-                      {group.inTransit.length>0 && <Button size="sm" className="h-8" variant="outline" disabled={!!hubBulkBusy} onClick={()=>actOnHubGroup(group,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":arrived_at_hub"?"Recording arrival…":"Record Local Hub Arrival ("+group.inTransit.length+" orders)"}</Button>}
+                  <CardContent className="grid grid-cols-1 gap-3 p-3 md:grid-cols-[minmax(0,1fr)_minmax(260px,0.85fr)] md:gap-4">
+                    <div className="min-w-0 rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
+                      <div className="flex items-center gap-2"><Warehouse className="h-5 w-5 text-indigo-700"/><p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Destination Local Hub</p></div>
+                      <h3 className="mt-1 text-lg font-bold text-slate-950">{group.localHubName}</h3>
+                      <div className="mt-3 space-y-1.5 text-xs">
+                        <p><span className="text-slate-500">Source warehouse:</span> <span className="font-semibold text-slate-800">{group.sourceWarehouseName}</span></p>
+                        <p><span className="text-slate-500">Total orders:</span> <span className="font-semibold text-slate-800">{group.transfers.length}</span></p>
+                        <p><span className="text-slate-500">Total quantity:</span> <span className="font-semibold text-slate-800">{group.quantity.toLocaleString("en-IN")} kg</span></p>
+                      </div>
+                      <div className="mt-3 grid grid-cols-3 gap-1.5">
+                        <div className="rounded-md border bg-white px-2 py-1.5"><p className="text-[10px] text-slate-500">Assigned</p><p className="text-base font-bold">{group.assigned.length}</p></div>
+                        <div className="rounded-md border bg-white px-2 py-1.5"><p className="text-[10px] text-slate-500">In transit</p><p className="text-base font-bold text-blue-700">{group.inTransit.length}</p></div>
+                        <div className="rounded-md border bg-white px-2 py-1.5"><p className="text-[10px] text-slate-500">Arrived</p><p className="text-base font-bold text-emerald-700">{group.arrived.length}</p></div>
+                      </div>
                     </div>
-                    <div className="overflow-hidden rounded-lg border"><div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 bg-slate-50 px-3 py-1.5 text-[10px] font-bold uppercase text-slate-500"><span>Order details</span><span>Status</span></div>
-                      {group.transfers.map((transfer:any)=><div key={transfer.id} className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5"><div className="min-w-0"><p className="text-xs font-semibold">Order {transfer.orderNumber||transfer.orderId}</p><p className="text-[11px] text-slate-500">Quantity: {transfer.quantity??"See sealed manifest"}</p>{transfer.status==="assigned"&&transfer.dispatchAuthorizationRequired&&!transfer.dispatchAuthorizedAt&&<p className="text-[10px] text-amber-700">Awaiting warehouse dispatch confirmation.</p>}</div><Badge variant="outline">{String(transfer.status||"assigned").replace(/_/g," ")}</Badge></div>)}
+                    <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-white p-3">
+                      <div><h3 className="text-sm font-semibold text-slate-900">Transfer operations</h3><p className="text-xs text-slate-500">Process all eligible orders assigned to this Local Hub route.</p></div>
+                      {group.assigned.length>0 && <Button size="sm" className="h-9 w-full" disabled={!!hubBulkBusy||group.assigned.every((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)} onClick={()=>actOnHubGroup(group,"started")}><Navigation className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":started"?"Starting route…":"Start Local Hub Transfer ("+group.assigned.filter((item:any)=>!(item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)).length+" orders)"}</Button>}
+                      {group.assigned.some((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)&&<Badge className="justify-center border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Waiting for warehouse dispatch confirmation</Badge>}
+                      {group.inTransit.length>0 && <Button size="sm" className="h-9 w-full" variant="outline" disabled={!!hubBulkBusy} onClick={()=>actOnHubGroup(group,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":arrived_at_hub"?"Recording arrival…":"Record Local Hub Arrival ("+group.inTransit.length+" orders)"}</Button>}
+                      {group.assigned.length===0&&group.inTransit.length===0&&<p className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">No pending transfer action. All orders have reached the Local Hub.</p>}
+                      <details className="mt-1 rounded-lg border bg-slate-50">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm font-semibold text-slate-800">
+                          <span className="flex items-center gap-2"><Package className="h-4 w-4 text-emerald-700"/>View Orders ({group.transfers.length})</span>
+                          <span className="text-xs text-slate-500">Show / hide</span>
+                        </summary>
+                        <div className="border-t bg-white">
+                          {group.transfers.map((transfer:any)=><div key={transfer.id} className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 last:border-b-0"><div className="min-w-0"><p className="text-xs font-semibold text-slate-900">Order {transfer.orderNumber||transfer.orderId}</p><p className="text-[11px] text-slate-500">Quantity: {transfer.quantity??"See sealed manifest"}</p>{transfer.status==="assigned"&&transfer.dispatchAuthorizationRequired&&!transfer.dispatchAuthorizedAt&&<p className="text-[10px] text-amber-700">Awaiting warehouse dispatch confirmation.</p>}</div><Badge variant="outline">{String(transfer.status||"assigned").replace(/_/g," ")}</Badge></div>)}
+                        </div>
+                      </details>
+                      {group.arrived.length>0&&<p className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{group.arrived.length} order(s) arrived. The Local Hub must separately confirm physical receipt.</p>}
                     </div>
-                    {group.arrived.length>0&&<p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{group.arrived.length} order(s) arrived. The Local Hub must separately confirm physical receipt.</p>}
                   </CardContent>
                 </Card>
-
               ))}
             </section>
           )}
