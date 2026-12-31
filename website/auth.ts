@@ -115,16 +115,13 @@ export const authOptions = {
         const requestedRole = normalizeRole(credentials?.role?.toString());
         const phone = credentials?.phone?.toString() || "";
 
-        // For delivery partners, prioritize phone number login with OTP
-        if (requestedRole === "delivery" && phone) {
-          if (!email) {
-            // Use phone as the identifier
-            const backendUser = await authenticateWithBackend(phone, password, true);
-            if (backendUser) {
-              return requestedRole && backendUser.role !== requestedRole ? null : backendUser;
-            }
-            return null;
-          }
+        // Delivery Partner accounts are provisioned by a Warehouse or Local Hub.
+        // Treat the registered phone number as the primary password-login
+        // identifier, while still allowing an email address when one is entered.
+        const deliveryIdentifier = phone || email;
+        if (requestedRole === "delivery" && deliveryIdentifier && password) {
+          const backendUser = await authenticateWithBackend(deliveryIdentifier, password, true);
+          return backendUser?.role === "delivery" ? backendUser : null;
         }
 
         if (!email || !password) {
