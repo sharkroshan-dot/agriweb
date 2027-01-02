@@ -522,39 +522,62 @@ export default function LocalHubManagementPage() {
         const activeRoute = routeGroups.find((group) => group.id === selectedDeliveryRouteId) || routeGroups[0] || null;
         const orderRouteLookup = new Map<string, any>();
         routeGroups.forEach((group) => group.orders.forEach((order: any) => orderRouteLookup.set(String(order.orderId || order._id), group)));
-        const orderMarkers = deliveryOrders.map((order: any, index: number) => {
-          const coords = orderCoordinates(order);
+        const normalizeDeliveryAddress = (value: string) => value
+          .toLowerCase()
+          .replace(/[^\\p{L}\\p{N}]+/gu, " ")
+          .replace(/\\b(india|tamil nadu)\\b/g, "")
+          .replace(/\\s+/g, " ")
+          .trim();
+        // A saved GPS pin can be stale or refer to an old address. The
+        // customer delivery address is the source of truth for map placement.
+        // Group identical normalized addresses so two orders for one doorstep
+        // render as one customer destination instead of two different pins.
+        const addressGroups = new Map<string, { address: string; orders: any[]; group: any }>();
+        deliveryOrders.forEach((order: any) => {
+          const address = orderDeliveryAddress(order);
+          const key = normalizeDeliveryAddress(address);
+          if (!key) return;
           const group = orderRouteLookup.get(String(order.orderId || order._id));
-          return { id: String(order.orderId || order._id || index), ...(coords ? { lat: coords.lat, lng: coords.lng } : {}), title: String(order.orderNumber || order.orderId || "Customer order"), label: String(group ? group.orders.indexOf(order) + 1 : index + 1), displayLabel: (group?.label || "Route") + " · Stop " + (group ? group.orders.indexOf(order) + 1 : index + 1), info: [group?.label, orderDeliveryAddress(order), order.productSummary || "Order items"].filter(Boolean).join(" · "), address: orderDeliveryAddress(order), color: group?.color || "#15803d", routeKey: group?.id, markerType: "destination" };
+          const groupKey = String(group?.id || "unassigned") + "::" + key;
+          if (!addressGroups.has(groupKey)) addressGroups.set(groupKey, { address, orders: [], group });
+          addressGroups.get(groupKey)!.orders.push(order);
         });
+        const orderMarkers = Array.from(addressGroups.entries()).map(([key, entry], index) => ({
+          id: "customer-destination-" + index,
+          // Deliberately omit stored coordinates: Map geocodes this exact
+          // customer address and deduplicates the shared destination.
+          title: entry.orders.length > 1
+            ? entry.orders.length + " orders · " + (entry.group?.label || "Customer destination")
+            : String(entry.orders[0]?.orderNumber || entry.orders[0]?.orderId || "Customer order"),
+          label: String(entry.orders.length),
+          displayLabel: (entry.group?.label || "Route") + " · " + entry.orders.length + " order(s)",
+          info: [entry.group?.label, entry.address, entry.orders.map((order: any) => order.orderNumber || order.orderId).filter(Boolean).join(", ")].filter(Boolean).join(" · "),
+          address: entry.address,
+          color: entry.group?.color || "#15803d",
+          routeKey: entry.group?.id,
+          markerType: "destination",
+        }));
         const hubCoordinates = hub.location?.coordinates;
         const rawHubPoint = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 &&
           Number.isFinite(Number(hubCoordinates[1])) && Number.isFinite(Number(hubCoordinates[0])) &&
           Math.abs(Number(hubCoordinates[1])) <= 90 && Math.abs(Number(hubCoordinates[0])) <= 180
           ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : null;
-        const customerPoints = orderMarkers
-          .filter((marker: any) => marker.lat != null && marker.lng != null)
-          .map((marker: any) => ({ lat: Number(marker.lat), lng: Number(marker.lng) }));
-        const hubState = String(hub.state || hub.address?.state || "").toLowerCase();
-        const hubPoint = rawHubPoint && (
-          !hubState.includes("tamil nadu") ||
-          (rawHubPoint.lat >= 8 && rawHubPoint.lat <= 14 && rawHubPoint.lng >= 76 && rawHubPoint.lng <= 81)
-        ) ? rawHubPoint : null;
         const hubAddress = [displayLocation(hub.address), hub.geocodedAddress, hub.name, hub.district, hub.state, "India"].filter(Boolean).join(", ");
         const markers = [
-          ...(hubPoint
-            ? [{ id: "local-hub-origin", ...hubPoint, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }]
-            : hubAddress ? [{ id: "local-hub-origin", address: hubAddress, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }] : []),
+          ...(hubAddress ? [{ id: "local-hub-origin", title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", address: hubAddress, color: "#15803d", markerType: "source" }] : []),
           ...orderMarkers,
         ];
-        const mappedCoordinates = [...customerPoints, ...(hubPoint ? [hubPoint] : [])];
-        const mapCenter = mappedCoordinates.length
-          ? { lat: mappedCoordinates.reduce((sum, point) => sum + point.lat, 0) / mappedCoordinates.length, lng: mappedCoordinates.reduce((sum, point) => sum + point.lng, 0) / mappedCoordinates.length }
-          : { lat: 10.85, lng: 78.7 };
+        const mapCenter = rawHubPoint || { lat: 10.85, lng: 78.7 };
         const routeSegments = routeGroups.map((group) => {
-          const stopPoints = group.orders.map((order: any) => orderCoordinates(order)).filter(Boolean) as Array<{lat:number;lng:number}>;
-          const points = [...(hubPoint ? [hubPoint] : []), ...stopPoints];
-          return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer stop(s) · " + group.area, color: group.color, points };
+          const uniqueAddresses = Array.from(new Map(group.orders
+            .map((order: any) => orderDeliveryAddress(order))
+            .filter((address: string) => Boolean(address))
+            .map((address: string) => [normalizeDeliveryAddress(address), address] as [string, string])).values());
+          const points = [
+            ...(hubAddress ? [{ address: hubAddress }] : []),
+            ...uniqueAddresses.map((address) => ({ address })),
+          ];
+          return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer order(s) · " + group.area, color: group.color, points };
         }).filter((segment) => segment.points.length >= 2);
         const selectedRouteOrders = activeRoute?.orders || [];
         const routePublished = selectedRouteOrders.filter((order: any) => Boolean(order.published)).length;
