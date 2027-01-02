@@ -353,7 +353,8 @@ export default function LocalHubManagementPage() {
   const hubPartnerData = hubPartnersQuery.data || {};
   const hubApplications: any[] = hubPartnerData.applications || [];
   const hubMembers: any[] = hubPartnerData.members || hubApplications.filter((partner: any) => partner.status === "approved");
-  // Local Hub managers may manually assign any active partner who is an approved member of this hub. KYC-pending partners remain visible; KYC state is shown as a label and does not hide the partner from the assignment list.\n  const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isActive !== false && partner.deletedAt == null);
+  // Local Hub managers may assign approved members even while KYC is pending.
+  const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isActive !== false && partner.deletedAt == null);
   const filteredHubApplications = hubApplications.filter((partner: any) =>
     [partner.name, partner.phone, partner.email, partner.vehicleNumber, partner.status].join(" ").toLowerCase().includes(hubPartnerSearch.toLowerCase())
   );
