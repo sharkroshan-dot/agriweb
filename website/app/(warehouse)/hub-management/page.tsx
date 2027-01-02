@@ -562,7 +562,10 @@ export default function LocalHubManagementPage() {
           Number.isFinite(Number(hubCoordinates[1])) && Number.isFinite(Number(hubCoordinates[0])) &&
           Math.abs(Number(hubCoordinates[1])) <= 90 && Math.abs(Number(hubCoordinates[0])) <= 180
           ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : null;
-        const hubAddress = [displayLocation(hub.address), hub.geocodedAddress, hub.name, hub.district, hub.state, "India"].filter(Boolean).join(", ");
+        // Keep the hub's actual postal address as the source. Appending a
+        // geocoded label and hub name created ambiguous search strings and
+        // could resolve the marker to a different town.
+        const hubAddress = [displayLocation(hub.address), hub.district, hub.state, "India"].filter(Boolean).join(", ");
         const markers = [
           ...(hubAddress ? [{ id: "local-hub-origin", title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", address: hubAddress, color: "#15803d", markerType: "source" }] : []),
           ...orderMarkers,
