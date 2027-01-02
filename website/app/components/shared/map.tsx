@@ -39,7 +39,7 @@ interface MapProps {
     markerType?: string;
   }>;
   route?: Array<{ lat: number; lng: number }>;
-  routeSegments?: Array<{ id: string; points: Array<{ lat: number; lng: number }>; color?: string; title?: string; info?: string }>;
+  routeSegments?: Array<{ id: string; points: Array<{ lat?: number; lng?: number; address?: string }>; color?: string; title?: string; info?: string }>;
   onMarkerClick?: (marker: any) => void;
   onRouteClick?: (route: any) => void;
   onMapClick?: (coords: { lat: number; lng: number }) => void;
@@ -601,68 +601,76 @@ export function Map({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGoogleMapsKey, mapReady, markersKey, routeKey]);
 
-  // Draw every warehouse-to-warehouse connection independently. The selected
-  // route is also rendered by the primary route prop; the other routes remain
-  // visible as muted overlays and expose route details on hover/click.
+  // Draw each Local Hub delivery route using geocoded customer addresses.
+  // This intentionally resolves addresses instead of trusting stale order GPS.
   useEffect(() => {
     const mapInstance = mapInstanceRef.current;
     const libs = libsRef.current;
     if (!hasGoogleMapsKey || !mapReady || !mapInstance || !libs) return;
     const { maps } = libs;
     let cancelled = false;
-    routeSegmentsRef.current.forEach((line) => line.setMap(null));
-    routeSegmentsRef.current = [];
+    const activeLines: any[] = [];
     const infoWindow = new maps.InfoWindow();
     routeSegments.forEach((segment) => {
-      const points = (segment.points || []).filter((point) =>
-        Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
-      );
-      if (points.length < 2) return;
-      const drawSegment = (path: Array<{lat:number;lng:number}>) => {
-        if (cancelled || path.length < 2) return;
+      const resolvePoint = async (point: {lat?:number;lng?:number;address?:string}) => {
+        if (Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
+          return {lat:Number(point.lat),lng:Number(point.lng)};
+        }
+        if (!point.address) return null;
+        try {
+          const response = await fetch(
+            "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(point.address),
+            {headers:{"Accept-Language":"en","User-Agent":"agri-delivery-app/1.0"}}
+          );
+          const data = await response.json();
+          if (!data?.[0]) return null;
+          return {lat:Number(data[0].lat),lng:Number(data[0].lon)};
+        } catch {
+          return null;
+        }
+      };
+      void Promise.all((segment.points || []).map(resolvePoint)).then(async (resolved) => {
+        if (cancelled) return;
+        const points = resolved.filter(Boolean) as Array<{lat:number;lng:number}>;
+        if (points.length < 2) return;
+        const coords = points.map((point) => point.lng + "," + point.lat).join(";");
+        let path = points;
+        try {
+          const response = await fetch("https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson");
+          const data = await response.json();
+          const geometry = data?.routes?.[0]?.geometry?.coordinates;
+          if (Array.isArray(geometry) && geometry.length > 1) {
+            path = geometry.map((coordinate:number[]) => ({lat:Number(coordinate[1]),lng:Number(coordinate[0])}));
+          }
+        } catch { /* retain address-resolved straight-line fallback */ }
+        if (cancelled) return;
         const line = new maps.Polyline({
           path,
-          geodesic: true,
-          strokeColor: segment.color || "#94a3b8",
-          strokeWeight: 4,
-          strokeOpacity: 0.82,
-          map: mapInstance,
-          icons: [{
-            icon: { path: maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z", scale: 2.5, strokeColor: "#ffffff", strokeWeight: 1, fillColor: segment.color || "#64748b", fillOpacity: 1 },
-            offset: "55%",
-            repeat: "150px",
+          geodesic:false,
+          strokeColor:segment.color || "#94a3b8",
+          strokeWeight:5,
+          strokeOpacity:0.9,
+          map:mapInstance,
+          icons:[{
+            icon:{path:maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z",scale:2.5,strokeColor:"#ffffff",strokeWeight:1,fillColor:segment.color || "#64748b",fillOpacity:1},
+            offset:"55%",
+            repeat:"150px",
           }],
         });
-        line.addListener("mouseover", (event: any) => {
-          infoWindow.setContent(
-            `<div style="padding:8px;max-width:240px"><strong>${segment.title || "Warehouse route"}</strong><p style="margin:4px 0;font-size:12px">${segment.info || "Select this route to view its orders and operations."}</p></div>`
-          );
+        line.addListener("mouseover",(event:any)=>{
+          infoWindow.setContent("<div style=\"padding:8px;max-width:240px\"><strong>" + (segment.title || "Delivery route") + "</strong><p style=\"margin:4px 0;font-size:12px\">" + (segment.info || "Local Hub to customer deliveries") + "</p></div>");
           infoWindow.setPosition(event.latLng);
           infoWindow.open(mapInstance);
           line.setOptions({strokeWeight:7,strokeOpacity:1});
         });
-        line.addListener("mouseout", () => { infoWindow.close(); line.setOptions({strokeWeight:4,strokeOpacity:0.82}); });
-        line.addListener("click", () => onRouteClickRef.current?.(segment));
-        routeSegmentsRef.current.push(line);
-      };
-      const coords = points.map((point) => `${point.lng},${point.lat}`).join(";");
-      fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
-        .then((response) => response.json())
-        .then((data) => {
-          if (cancelled) return;
-          const coordinates = data?.routes?.[0]?.geometry?.coordinates;
-          if (Array.isArray(coordinates) && coordinates.length > 1) {
-            drawSegment(coordinates.map((coordinate: number[]) => ({lat:coordinate[1],lng:coordinate[0]})));
-          } else {
-            drawSegment(points);
-          }
-        })
-        .catch(() => drawSegment(points));
+        line.addListener("mouseout",()=>{infoWindow.close();line.setOptions({strokeWeight:5,strokeOpacity:0.9});});
+        line.addListener("click",()=>onRouteClickRef.current?.(segment));
+        activeLines.push(line);
+      });
     });
     return () => {
       cancelled = true;
-      routeSegmentsRef.current.forEach((line) => line.setMap(null));
-      routeSegmentsRef.current = [];
+      activeLines.forEach((line)=>line.setMap(null));
       infoWindow.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
