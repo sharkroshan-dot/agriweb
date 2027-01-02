@@ -73,7 +73,7 @@ export default function AssignedOrdersPage() {
     const grouped = new Map<string, any[]>();
     for (const delivery of visible) {
       const area = routeAreaFor(delivery);
-      const key = area.toLocaleLowerCase("en-IN").replace(/\\s+/g, " ").trim();
+      const key = area.toLocaleLowerCase("en-IN").replace(/\s+/g, " ").trim();
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key)!.push(delivery);
     }
