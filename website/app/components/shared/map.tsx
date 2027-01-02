@@ -533,9 +533,17 @@ export function Map({
         grouped.get(key)!.push(m);
       });
 
+      const resolvedBounds = new globalThis.google.maps.LatLngBounds();
+      let resolvedCount = 0;
       const addResolved = (address: string, lat: number, lng: number) => {
-        if (cancelled) return;
+        if (cancelled || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
         (grouped.get(address) || []).forEach((m) => addMarker({ ...m, lat, lng }));
+        resolvedBounds.extend({ lat, lng });
+        resolvedCount += 1;
+        if (resolvedCount === grouped.size) {
+          mapInstance.fitBounds(resolvedBounds, 64);
+          if (resolvedCount === 1) mapInstance.setZoom(13);
+        }
       };
 
       // Free fallback (no API key / billing required) so delivery stops still
