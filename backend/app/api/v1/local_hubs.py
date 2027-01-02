@@ -892,6 +892,39 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     transfers = MongoDB.get_collection("warehouse_order_transfers")
     incoming = await transfers.find({"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "receipt_review_required", "received", "ready_for_delivery"]}}).sort("updatedAt", -1).to_list(length=300)
 
+    # Farmer-fulfillment hub transfers live in a separate collection. Include
+    # them in the same receiving queue when the partner has started the trip.
+    farmer_hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+    farmer_incoming = await farmer_hub_transfers.find({
+        "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["assigned", "accepted", "pickup_started", "picked_up", "in_transit", "arrived_at_hub", "receipt_review_required", "received"]},
+    }).sort("updatedAt", -1).to_list(length=300)
+    known_transfer_ids = {str(row.get("_id")) for row in incoming}
+    for transfer in farmer_incoming:
+        if str(transfer.get("_id")) in known_transfer_ids:
+            continue
+        order_id = str(transfer.get("orderId") or "")
+        order = await order_repository.get_by_id(order_id) if ObjectId.is_valid(order_id) else None
+        source_id = str(transfer.get("sourceWarehouseId") or "")
+        source = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(source_id)}) if ObjectId.is_valid(source_id) else None
+        raw_status = str(transfer.get("status") or "dispatched").lower()
+        normalized_status = {
+            "arrived_at_hub": "arrived_at_destination",
+            "pickup_started": "in_transit",
+            "picked_up": "in_transit",
+            "accepted": "dispatched",
+            "assigned": "dispatched",
+        }.get(raw_status, raw_status)
+        incoming.append({
+            **transfer,
+            "status": normalized_status,
+            "destinationWarehouseId": transfer.get("localHubId"),
+            "sourceWarehouseName": transfer.get("sourceWarehouseName") or (source or {}).get("name") or (source or {}).get("warehouseName") or "Source warehouse",
+            "orderNumber": (order or {}).get("orderNumber") or transfer.get("orderNumber"),
+        })
+        known_transfer_ids.add(str(transfer.get("_id")))
+
     # A legacy/generic dispatch path may have created a second transfer
     # document for the same customer order. The hub must process an order
     # only once, so collapse transfer documents by canonical orderId and
@@ -2185,11 +2218,19 @@ async def receive_hub_transfer(
     transfer = await transfers.find_one({
         "_id": ObjectId(transfer_id),
         "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
-        "deletedAt": None,
+        "deletedAt": {"$in": [None, False, ""]},
     })
+    transfer_collection = transfers
+    if not transfer:
+        transfer_collection = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+        transfer = await transfer_collection.find_one({
+            "_id": ObjectId(transfer_id),
+            "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        })
     if not transfer:
         raise HTTPException(status_code=404, detail="Transfer not addressed to this hub")
-    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "receipt_review_required")
+    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "arrived_at_hub", "receipt_review_required", "picked_up")
     if transfer.get("status") == "received":
         raise HTTPException(status_code=409, detail="This shipment has already passed receipt verification")
     if transfer.get("status") not in allowed_statuses:
@@ -2252,7 +2293,7 @@ async def receive_hub_transfer(
     receipt_status = "approved" if quality_passed else "review_required"
     next_transfer_status = "received" if quality_passed else "receipt_review_required"
     now = datetime.utcnow()
-    await transfers.update_one(
+    await transfer_collection.update_one(
         {"_id": transfer["_id"], "status": {"$in": list(allowed_statuses)}},
         {"$set": {
             "status": next_transfer_status,
