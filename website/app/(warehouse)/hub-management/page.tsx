@@ -573,8 +573,11 @@ export default function LocalHubManagementPage() {
             .map((order: any) => orderDeliveryAddress(order))
             .filter((address: string) => Boolean(address))
             .map((address: string) => [normalizeDeliveryAddress(address), address] as [string, string])).values());
+          // Use the same address-geocoded hub origin as the visible Local Hub
+          // marker. The stored hub GPS may be stale or incorrect (it previously
+          // pointed outside the hub district), so it must not start the route.
           const points = [
-            ...(rawHubPoint ? [rawHubPoint] : hubAddress ? [{ address: hubAddress }] : []),
+            ...(hubAddress ? [{ address: hubAddress }] : []),
             ...uniqueAddresses.map((address) => ({ address })),
           ];
           return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer order(s) · " + group.area, color: group.color, points };
