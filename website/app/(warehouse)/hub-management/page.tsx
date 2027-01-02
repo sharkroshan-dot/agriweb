@@ -525,7 +525,7 @@ export default function LocalHubManagementPage() {
         const routeSegments = routeGroups.map((group) => {
           const stopPoints = group.orders.map((order: any) => orderCoordinates(order)).filter(Boolean) as Array<{lat:number;lng:number}>;
           const points = [...(hubPoint ? [hubPoint] : []), ...stopPoints];
-          return { id: group.id, title: group.label + " · " + routeLabel(group), info: group.orders.length + " customer stop(s) · " + group.area, color: group.color, points };
+          return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer stop(s) · " + group.area, color: group.color, points };
         }).filter((segment) => segment.points.length >= 2);
         const selectedRouteOrders = activeRoute?.orders || [];
         const routePublished = selectedRouteOrders.filter((order: any) => Boolean(order.published)).length;
