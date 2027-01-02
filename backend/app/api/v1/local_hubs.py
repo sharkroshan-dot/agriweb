@@ -921,7 +921,21 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
             "status": normalized_status,
             "destinationWarehouseId": transfer.get("localHubId"),
             "sourceWarehouseName": transfer.get("sourceWarehouseName") or (source or {}).get("name") or (source or {}).get("warehouseName") or "Source warehouse",
-            "orderNumber": (order or {}).get("orderNumber") or transfer.get("orderNumber"),
+            "orderNumber": (order or {}).get("orderNumber") or transfer.get("orderNumber") or order_id,
+            "transferId": str(transfer.get("_id") or ""),
+            "transferNumber": transfer.get("transferNumber") or transfer.get("transferCode"),
+            "dispatchedAt": transfer.get("dispatchedAt") or transfer.get("startedAt") or transfer.get("arrivedAtHubAt") or transfer.get("updatedAt"),
+            "quantity": sum(float(item.get("quantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0) for item in ((order or {}).get("items") or [])),
+            "items": [{
+                "itemId": str(item.get("_id") or item.get("id") or index),
+                "productId": str(item.get("productId") or item.get("product_id") or ""),
+                "productName": item.get("productName") or item.get("name") or item.get("product", {}).get("name") or "Produce",
+                "expectedQuantity": float(item.get("quantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
+                "quantity": float(item.get("quantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
+                "unit": item.get("unit") or item.get("measurementUnit") or "kg",
+            } for index, item in enumerate((order or {}).get("items") or [])],
+            "productSummary": ", ".join(str(item.get("productName") or item.get("name") or "Produce") for item in ((order or {}).get("items") or [])[:3]) or "Order items",
+            "receiptStatus": transfer.get("receiptStatus") or ("approved" if raw_status == "received" else "pending"),
         })
         known_transfer_ids.add(str(transfer.get("_id")))
 
