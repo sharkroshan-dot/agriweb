@@ -901,7 +901,10 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     # also appear in the Local Hub receiving queue, awaiting staff verification.
     farmer_hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
     farmer_incoming = await farmer_hub_transfers.find({
-        "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+        "$or": [
+            {"localHubId": {"$in": [ObjectId(hub_id), hub_id]}},
+            {"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}},
+        ],
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": ["arrived_at_hub", "received", "receipt_review_required"]},
     }).sort("updatedAt", -1).to_list(length=300)
@@ -2211,7 +2214,10 @@ async def receive_hub_transfer(
         transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
         transfer = await transfers.find_one({
             "_id": ObjectId(transfer_id),
-            "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+            "$or": [
+                {"localHubId": {"$in": [ObjectId(hub_id), hub_id]}},
+                {"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}},
+            ],
             "deletedAt": {"$in": [None, False, ""]},
         })
     if not transfer:
