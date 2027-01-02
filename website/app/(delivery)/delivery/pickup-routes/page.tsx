@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, RefreshCw } from "lucide-react";
+import { MapPin, Route, CheckCircle2, Navigation, Hand, Warehouse, UserCheck, Lock, Truck, Briefcase, ChevronDown, Clock, Phone, MessageSquare, Layers, ArrowUpRight, RefreshCw, Package } from "lucide-react";
 import { Map as InteractiveMap } from "../../../components/shared/map";
 import { geocodeAddress } from "../../../lib/geo/geocode";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -440,6 +440,7 @@ export default function DeliveryPickupRoutesPage() {
   const [expandedFarmStops, setExpandedFarmStops] = useState<Record<string, boolean>>({});
   const [expandedWarehouseStopOrders, setExpandedWarehouseStopOrders] = useState<Record<string, boolean>>({});
   const [warehouseBulkBusy, setWarehouseBulkBusy] = useState<string>("");
+  const [hubBulkBusy, setHubBulkBusy] = useState<string>("");
   const [selectedWarehouseRouteKey, setSelectedWarehouseRouteKey] = useState<string>("");
   const [selectedWarehouseMarkerId, setSelectedWarehouseMarkerId] = useState<string>("");
   const [warehouseMapCoordinates, setWarehouseMapCoordinates] = useState<Record<string, {lat:number;lng:number}>>({});
@@ -765,6 +766,27 @@ export default function DeliveryPickupRoutesPage() {
       isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
     )
   );
+  // Local Hub transfer operations are grouped by source warehouse and
+  // destination Local Hub, matching the consolidated Warehouse Transfer view.
+  const hubTransferGroups = (() => {
+    const groups = new Map<string, any[]>();
+    hubTransfers.forEach((item:any) => {
+      const source = String(item.sourceWarehouseId || item.warehouseId || item.sourceWarehouseName || "source-unknown");
+      const hub = String(item.localHubId || item.destinationLocalHubId || item.destinationHubId || item.localHubName || "hub-unknown");
+      const key = source + "::" + hub;
+      groups.set(key, [...(groups.get(key) || []), item]);
+    });
+    return Array.from(groups.entries()).map(([key, transfers]) => ({
+      key,
+      transfers,
+      sourceWarehouseName: transfers[0]?.sourceWarehouseName || transfers[0]?.warehouseName || "Source warehouse",
+      localHubName: transfers[0]?.localHubName || transfers[0]?.destinationLocalHubName || transfers[0]?.destinationHubName || "Local Hub",
+      assigned: transfers.filter((item:any) => item.status === "assigned"),
+      inTransit: transfers.filter((item:any) => ["in_transit","started"].includes(String(item.status || "").toLowerCase())),
+      arrived: transfers.filter((item:any) => item.status === "arrived_at_hub"),
+      quantity: transfers.reduce((sum:number,item:any) => sum + Number(item.quantity || item.quantityKg || 0), 0),
+    }));
+  })();
   const warehouseTransfers = allWarehouseTransfers.filter((item: any) =>
     !isTerminalWarehouseTransfer(item) && (
       isInDatePeriod(item, datePeriod, "transfer") || isActiveWarehouseTransfer(item)
@@ -1061,46 +1083,26 @@ export default function DeliveryPickupRoutesPage() {
   const activeLegPoints = activeLegInTransit
     ? [getMapPointForWarehouse(activeLegOrigin,"source"),getMapPointForWarehouse(activeLegDestination,"destination")].filter(Boolean) as {lat:number;lng:number}[]
     : [];
-  // Before collection, route from the partner's live GPS position to the
-  // source warehouse and then through each ordered destination. Once a leg is
-  // in transit, route from the current GPS position to only that active stop.
+  // Partner GPS is prepended to the complete warehouse itinerary when fresh;
+  // the map retains source and all ordered destination stops at every stage.
   const mapPartnerPosition = partnerLiveLocation || partnerApproximateLocation;
   const livePartnerRoutePoint = mapPartnerPosition && isPlausibleWarehousePoint(mapPartnerPosition)
     ? {lat:Number(mapPartnerPosition.lat),lng:Number(mapPartnerPosition.lng)}
     : null;
   const sourceWarehouseRoutePoint = fullWarehouseRouteDisplayPoints[0] || null;
   const firstDestinationRoutePoint = fullWarehouseRouteDisplayPoints[1] || null;
-  // Before source collection is complete, the only actionable journey is
-  // partner GPS -> source warehouse. Do not draw future destination legs yet;
-  // that makes the map look like multiple competing routes while the partner
-  // is still travelling to the pickup point.
-  const plannedNextLegPoints = activeOperationStop
-    ? [getMapPointForWarehouse(previousCompletedStop?.stop || selectedSourceWarehouse,"source"),
-       getMapPointForWarehouse(activeOperationStop.stop,"destination")].filter(Boolean) as {lat:number;lng:number}[]
-    : [];
-  const selectedWarehouseRouteDisplayPoints = activeLegInTransit
-    ? (livePartnerRoutePoint && activeLegPoints.length === 2
-        ? [livePartnerRoutePoint, activeLegPoints[1]]
-        : activeLegPoints)
-    : sourceCollectionPending
-      ? (livePartnerRoutePoint && sourceWarehouseRoutePoint
-          ? [livePartnerRoutePoint, sourceWarehouseRoutePoint]
-          : sourceWarehouseRoutePoint ? [sourceWarehouseRoutePoint] : [])
-      : activeOperationCollected.length > 0
-        ? (livePartnerRoutePoint && activeLegPoints.length === 2
-            ? [livePartnerRoutePoint, activeLegPoints[1]]
-            : plannedNextLegPoints.length === 2
-              ? plannedNextLegPoints
-              : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean))
-        : activeOperationStop?.arrived?.length > 0
-          // The partner has already reached this stop. Keep the current live
-          // marker and destination visible without drawing a misleading route.
-          ? [livePartnerRoutePoint, getMapPointForWarehouse(activeOperationStop.stop, "destination")].filter(Boolean) as {lat:number;lng:number}[]
-          : (plannedNextLegPoints.length === 2
-              ? plannedNextLegPoints
-              : fullWarehouseRouteDisplayPoints.length > 1
-                ? fullWarehouseRouteDisplayPoints
-                : [sourceWarehouseRoutePoint, firstDestinationRoutePoint].filter(Boolean));
+  // Show the complete planned journey in one continuous route:
+  // current partner location (when fresh GPS is available) -> source warehouse
+  // -> nearest destination warehouse -> next nearest destination warehouse.
+  // If GPS permission/location is unavailable, keep the warehouse itinerary
+  // visible instead of hiding the entire route or drawing only a single pin.
+  const selectedWarehouseRouteDisplayPoints = [
+    ...(livePartnerRoutePoint ? [livePartnerRoutePoint] : []),
+    ...fullWarehouseRouteDisplayPoints,
+  ].filter((point:any, index:number, all:any[]) =>
+    index === 0 || Math.abs(Number(point.lat) - Number(all[index - 1].lat)) > 0.000001 ||
+      Math.abs(Number(point.lng) - Number(all[index - 1].lng)) > 0.000001
+  );
   const locationMarker = partnerLiveLocation
     ? {
         id:"warehouse-partner-live",
@@ -1740,6 +1742,37 @@ export default function DeliveryPickupRoutesPage() {
       await hubTransfersQ.refetch();
     } catch(e:any) {
       toast.error(e?.message || "Unable to update local-hub transfer");
+    }
+  };
+
+  // One group action processes every eligible Local Hub order in the
+  // selected source-warehouse → Local-Hub route. Individual orders remain
+  // visible for tracking, but do not expose separate Start Transfer buttons.
+  const actOnHubGroup = async (group:any, status:"started"|"arrived_at_hub") => {
+    const eligible = status === "started"
+      ? group.assigned.filter((item:any) => !(item.dispatchAuthorizationRequired && !item.dispatchAuthorizedAt))
+      : group.inTransit;
+    if (!eligible.length || hubBulkBusy) return;
+    setHubBulkBusy(group.key + ":" + status);
+    const failures:string[] = [];
+    let succeeded = 0;
+    for (const transfer of eligible) {
+      try {
+        await api.put("/delivery/me/farmer-fulfillment-hub-transfers/" + transfer.id + "/status", undefined, {params:{status}});
+        succeeded += 1;
+      } catch (error:any) {
+        failures.push(String(transfer.orderNumber || transfer.orderId || transfer.id) + ": " + (error?.response?.data?.detail || error?.message || "Failed"));
+      }
+    }
+    setHubBulkBusy("");
+    await hubTransfersQ.refetch();
+    if (failures.length) {
+      toast.error(succeeded + " of " + eligible.length + " Local Hub orders processed. " + failures.length + " failed; review the affected orders.");
+      console.error("Local Hub bulk transfer errors", failures);
+    } else {
+      toast.success(status === "started"
+        ? "Started Local Hub transfer for " + succeeded + " order(s) in this route."
+        : "Recorded Local Hub arrival for " + succeeded + " order(s) in this route.");
     }
   };
 
@@ -2396,36 +2429,49 @@ export default function DeliveryPickupRoutesPage() {
               </CardContent>
             </Card>
           ) : (
-            <Card className="border-indigo-200">
-              <CardHeader className="border-b bg-indigo-50/70">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <CardTitle className="flex items-center gap-2 text-base"><Warehouse className="h-5 w-5"/>Warehouse → Local Hub Transfers</CardTitle>
-                  <Button variant="outline" size="sm" onClick={() => void hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
-                </div>
-                <p className="text-sm text-muted-foreground">Only orders assigned to your delivery-partner account for transport from a source warehouse to a Local Hub appear here. Record departure and physical arrival; the hub must separately confirm receipt.</p>
-              </CardHeader>
-              <CardContent className="space-y-3 p-5">
-                {hubTransfers.map((transfer:any)=>(
-                  <div key={transfer.id} className="rounded-xl border p-4">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="space-y-1">
-                        <p className="font-semibold">Order {transfer.orderNumber || transfer.orderId}</p>
-                        <p className="text-sm text-muted-foreground">Source warehouse: {transfer.sourceWarehouseName || "Source warehouse"}</p>
-                        <p className="text-sm text-muted-foreground">Destination Local Hub: {transfer.localHubName || "Assigned local hub"}</p>
-                        <p className="text-sm text-muted-foreground">Quantity: {transfer.quantity ?? "See sealed manifest"} · Status: {String(transfer.status||"assigned").replace(/_/g," ")}</p>{transfer.status==="assigned" && transfer.dispatchAuthorizationRequired && !transfer.dispatchAuthorizedAt && <p className="text-xs font-medium text-amber-700">The source warehouse must click Confirm &amp; Dispatch before you can start this trip.</p>}{transfer.dispatchAuthorizedAt && transfer.status==="assigned" && <p className="text-xs font-medium text-emerald-700">Warehouse dispatch confirmed. You can now start the transfer.</p>}
+            <section className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div><h2 className="flex items-center gap-2 text-lg font-bold"><Warehouse className="h-5 w-5 text-emerald-700"/>Local Hub Transfer Routes</h2><p className="text-xs text-slate-600">Orders are grouped by source warehouse and destination Local Hub. Process each route together.</p></div>
+                <Button variant="outline" size="sm" onClick={() => void hubTransfersQ.refetch()}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+              </div>
+              {hubTransferGroups.map((group:any)=>(
+                <Card key={group.key} className="overflow-hidden border-indigo-200">
+                  <CardContent className="grid grid-cols-1 gap-3 p-3 md:grid-cols-[minmax(0,1fr)_minmax(260px,0.85fr)] md:gap-4">
+                    <div className="min-w-0 rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
+                      <div className="flex items-center gap-2"><Warehouse className="h-5 w-5 text-indigo-700"/><p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Destination Local Hub</p></div>
+                      <h3 className="mt-1 text-lg font-bold text-slate-950">{group.localHubName}</h3>
+                      <div className="mt-3 space-y-1.5 text-xs">
+                        <p><span className="text-slate-500">Source warehouse:</span> <span className="font-semibold text-slate-800">{group.sourceWarehouseName}</span></p>
+                        <p><span className="text-slate-500">Total orders:</span> <span className="font-semibold text-slate-800">{group.transfers.length}</span></p>
+                        <p><span className="text-slate-500">Total quantity:</span> <span className="font-semibold text-slate-800">{group.quantity.toLocaleString("en-IN")} kg</span></p>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        {transfer.status==="assigned" && (transfer.dispatchAuthorizationRequired && !transfer.dispatchAuthorizedAt
-                          ? <Badge className="border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Awaiting warehouse dispatch confirmation</Badge>
-                          : <Button onClick={()=>actOnHubTransfer(transfer,"started")}><Navigation className="mr-2 h-4 w-4"/>Start Transfer</Button>)}
-                        {["in_transit","started"].includes(String(transfer.status))&&<Button onClick={()=>actOnHubTransfer(transfer,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>Arrived at Local Hub</Button>}
-                        {transfer.status==="arrived_at_hub"&&<Badge variant="outline">Waiting for hub receipt</Badge>}
+                      <div className="mt-3 grid grid-cols-3 gap-1.5">
+                        <div className="rounded-md border bg-white px-2 py-1.5"><p className="text-[10px] text-slate-500">Assigned</p><p className="text-base font-bold">{group.assigned.length}</p></div>
+                        <div className="rounded-md border bg-white px-2 py-1.5"><p className="text-[10px] text-slate-500">In transit</p><p className="text-base font-bold text-blue-700">{group.inTransit.length}</p></div>
+                        <div className="rounded-md border bg-white px-2 py-1.5"><p className="text-[10px] text-slate-500">Arrived</p><p className="text-base font-bold text-emerald-700">{group.arrived.length}</p></div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
+                    <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-white p-3">
+                      <div><h3 className="text-sm font-semibold text-slate-900">Transfer operations</h3><p className="text-xs text-slate-500">Process all eligible orders assigned to this Local Hub route.</p></div>
+                      {group.assigned.length>0 && <Button size="sm" className="h-9 w-full" disabled={!!hubBulkBusy||group.assigned.every((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)} onClick={()=>actOnHubGroup(group,"started")}><Navigation className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":started"?"Starting route…":"Start Local Hub Transfer ("+group.assigned.filter((item:any)=>!(item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)).length+" orders)"}</Button>}
+                      {group.assigned.some((item:any)=>item.dispatchAuthorizationRequired&&!item.dispatchAuthorizedAt)&&<Badge className="justify-center border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">Waiting for warehouse dispatch confirmation</Badge>}
+                      {group.inTransit.length>0 && <Button size="sm" className="h-9 w-full" variant="outline" disabled={!!hubBulkBusy} onClick={()=>actOnHubGroup(group,"arrived_at_hub")}><MapPin className="mr-2 h-4 w-4"/>{hubBulkBusy===group.key+":arrived_at_hub"?"Recording arrival…":"Record Local Hub Arrival ("+group.inTransit.length+" orders)"}</Button>}
+                      {group.assigned.length===0&&group.inTransit.length===0&&<p className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">No pending transfer action. All orders have reached the Local Hub.</p>}
+                      <details className="mt-1 rounded-lg border bg-slate-50">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm font-semibold text-slate-800">
+                          <span className="flex items-center gap-2"><Package className="h-4 w-4 text-emerald-700"/>View Orders ({group.transfers.length})</span>
+                          <span className="text-xs text-slate-500">Show / hide</span>
+                        </summary>
+                        <div className="border-t bg-white">
+                          {group.transfers.map((transfer:any)=><div key={transfer.id} className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 last:border-b-0"><div className="min-w-0"><p className="text-xs font-semibold text-slate-900">Order {transfer.orderNumber||transfer.orderId}</p><p className="text-[11px] text-slate-500">Quantity: {transfer.quantity??"See sealed manifest"}</p>{transfer.status==="assigned"&&transfer.dispatchAuthorizationRequired&&!transfer.dispatchAuthorizedAt&&<p className="text-[10px] text-amber-700">Awaiting warehouse dispatch confirmation.</p>}</div><Badge variant="outline">{String(transfer.status||"assigned").replace(/_/g," ")}</Badge></div>)}
+                        </div>
+                      </details>
+                      {group.arrived.length>0&&<p className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{group.arrived.length} order(s) arrived. The Local Hub must separately confirm physical receipt.</p>}
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </section>
           )}
         </section>
       )}

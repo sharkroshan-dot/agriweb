@@ -16,6 +16,8 @@ import { RolePageFrame } from "../components/shared/role-page-frame";
 export default function FarmerLayout({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession();
   const router = useRouter();
+  const roleMismatch = Boolean(session?.user?.role && session.user.role !== "farmer");
+  const redirectPending = status === "loading" || status === "unauthenticated" || roleMismatch;
   const pathname = usePathname();
   const isOrderPage = pathname === "/farmer/orders" || pathname?.startsWith("/farmer/orders/");
   const isCooperativePage = pathname === "/farmer/cooperative";
@@ -30,7 +32,7 @@ export default function FarmerLayout({ children }: { children: React.ReactNode }
     }
   }, [status, session, router]);
 
-  if (status === "loading") {
+  if (redirectPending) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-emerald-600 border-t-transparent" />

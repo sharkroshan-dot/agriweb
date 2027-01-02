@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { setOptions, importLibrary } from "@googlemaps/js-api-loader";
+import { geocodeAddress as resolveAddress } from "../../lib/geo/geocode";
 
 // Google's Maps API logs a console.error when its Geocoder is denied (e.g.
 // billing disabled on the key). The delivery map falls back to a key-free
@@ -39,7 +40,7 @@ interface MapProps {
     markerType?: string;
   }>;
   route?: Array<{ lat: number; lng: number }>;
-  routeSegments?: Array<{ id: string; points: Array<{ lat: number; lng: number }>; color?: string; title?: string; info?: string }>;
+  routeSegments?: Array<{ id: string; points: Array<{ lat?: number; lng?: number; address?: string }>; color?: string; title?: string; info?: string }>;
   onMarkerClick?: (marker: any) => void;
   onRouteClick?: (route: any) => void;
   onMapClick?: (coords: { lat: number; lng: number }) => void;
@@ -250,14 +251,12 @@ export function Map({
     const effectRequestId = ++routeRequestIdRef.current;
 
     const clearRouteLine = () => {
-      if (routeLineRef.current) {
-        try {
-          routeLineRef.current.setMap(null);
-        } catch {
-          // ignore
-        }
-        routeLineRef.current = null;
-      }
+      const current = routeLineRef.current;
+      const lines = Array.isArray(current) ? current : current ? [current] : [];
+      lines.forEach((line:any) => {
+        try { line.setMap(null); } catch { /* ignore stale map objects */ }
+      });
+      routeLineRef.current = null;
     };
 
     // Clear existing markers, directions and the auto-route.
@@ -330,60 +329,85 @@ export function Map({
       }));
 
       const drawRoadRoute = async () => {
-        const coords = points.map((p) => `${p.lng},${p.lat}`).join(";");
-        // Try two OSRM-compatible public driving routers. Never draw a
-        // straight-line polyline as if it were a navigable road route.
-        const endpoints = [
-          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
-          `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false&alternatives=false&continue_straight=true`,
-        ];
-        for (const endpoint of endpoints) {
-          try {
-            const response = await fetch(endpoint);
-            if (!response.ok) throw new Error("Driving router returned " + response.status);
-            const data = await response.json();
-            if (cancelled || requestId !== routeRequestIdRef.current) return;
-            const geom = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
-            const validGeometry = Array.isArray(geom) && geom.length > 1 &&
-              geom.every((coordinate: any) => Array.isArray(coordinate) &&
-                Number.isFinite(Number(coordinate[0])) && Number.isFinite(Number(coordinate[1])));
-            if (!validGeometry) throw new Error("Driving router returned no road geometry");
-            const path = geom.map((coordinate: number[]) => ({ lat: Number(coordinate[1]), lng: Number(coordinate[0]) }));
-            clearRouteLine();
-            const line = new _maps.Polyline({
-              path,
-              geodesic: false,
-              strokeColor: "#2563EB",
-              strokeWeight: 6,
-              strokeOpacity: 1,
-              zIndex: 1000,
-              map: inst,
-            });
-            routeLineRef.current = line;
-            originDrawnRef.current = origin;
-            const bounds = new _maps.LatLngBounds();
-            // Fit the complete ordered itinerary, including every requested stop.
-            path.forEach((point:any) => bounds.extend(point));
-            points.forEach((point:any) => bounds.extend({lat:Number(point.lat),lng:Number(point.lng)}));
-            // Include the partner marker in the viewport as well as the route.
-            // Coarse GPS may be some distance from the warehouse route; without
-            // this bound the marker exists but can be outside the visible map.
-            markers
-              .filter((marker:any) => marker.markerType === "partner" &&
-                Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
-              .forEach((marker:any) => bounds.extend({
-                lat: Number(marker.lat),
-                lng: Number(marker.lng),
+        const routeLegs = points.slice(0, -1).map((point, index) => ({
+          from: point,
+          to: points[index + 1],
+        }));
+        const renderedLines:any[] = [];
+        const bounds = new libsRef.current.core.LatLngBounds();
+        points.forEach((point:any) => bounds.extend(point));
+
+        // Request each consecutive leg independently. A single multi-stop
+        // request can return an incomplete geometry when one distant stop is
+        // not routable; separate legs ensure later destinations are still
+        // drawn even if one segment fails.
+        for (const leg of routeLegs) {
+          if (cancelled || requestId !== routeRequestIdRef.current) return;
+          const coords = [
+            leg.from.lng + "," + leg.from.lat,
+            leg.to.lng + "," + leg.to.lat,
+          ].join(";");
+          const endpoints = [
+            "https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=false&alternatives=false",
+            "https://routing.openstreetmap.de/routed-car/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=false&alternatives=false",
+          ];
+          let path:any[] = [];
+          for (const endpoint of endpoints) {
+            try {
+              const response = await fetch(endpoint);
+              if (!response.ok) throw new Error("Driving router returned " + response.status);
+              const data = await response.json();
+              const geometry = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
+              if (!Array.isArray(geometry) || geometry.length < 2) throw new Error("No road geometry");
+              path = geometry.map((coordinate:number[]) => ({
+                lat:Number(coordinate[1]),
+                lng:Number(coordinate[0]),
               }));
-            inst.fitBounds(bounds, 88);
-            return;
-          } catch (error) {
-            if (cancelled || requestId !== routeRequestIdRef.current) return;
-            // Try the second road router before reporting that no route exists.
+              break;
+            } catch {
+              if (cancelled || requestId !== routeRequestIdRef.current) return;
+            }
           }
+
+          // If both road routers fail for this one leg, keep that connection
+          // visible as a dashed fallback rather than silently cutting off all
+          // remaining stops. The route panel still labels distance/ETA only
+          // when a real driving result is available.
+          const isRoadPath = path.length > 1;
+          if (!isRoadPath) path = [leg.from, leg.to];
+          const line = new _maps.Polyline({
+            path,
+            geodesic:false,
+            strokeColor:isRoadPath ? "#2563EB" : "#64748B",
+            strokeWeight:isRoadPath ? 6 : 4,
+            strokeOpacity:isRoadPath ? 1 : 0.85,
+            zIndex:1000,
+            map:inst,
+            ...(isRoadPath ? {} : { icons:[{
+              icon:{path:"M 0,-1 0,1",strokeOpacity:1,scale:3,strokeColor:"#64748B"},
+              offset:"0",
+              repeat:"12px",
+            }] }),
+          });
+          renderedLines.push(line);
+          path.forEach((point:any)=>bounds.extend(point));
         }
-        // Preserve the last verified road route if both providers are
-        // temporarily unavailable; never replace it with a straight line.
+
+        if (cancelled || requestId !== routeRequestIdRef.current) {
+          renderedLines.forEach((line:any)=>line.setMap(null));
+          return;
+        }
+        clearRouteLine();
+        routeLineRef.current = renderedLines;
+        markers
+          .filter((marker:any) => marker.markerType === "partner" &&
+            Number.isFinite(Number(marker.lat)) && Number.isFinite(Number(marker.lng)))
+          .forEach((marker:any) => bounds.extend({
+            lat:Number(marker.lat),
+            lng:Number(marker.lng),
+          }));
+        inst.fitBounds(bounds,88);
+        originDrawnRef.current = origin;
       };
       void drawRoadRoute();
     };
@@ -391,15 +415,24 @@ export function Map({
 
     const addMarker = (marker: any) => {
       if (cancelled) return;
+      const markerType = String(marker.markerType || "source");
+      // If a hub and a customer share the same geocoded locality coordinate,
+      // separate their pins visually by a small, deterministic amount. Route
+      // geometry continues to use the true geocoded coordinates elsewhere.
+      const visualOffset = markerType === "source"
+        ? { lat: 0.00024, lng: -0.00024 }
+        : markerType === "destination"
+          ? { lat: -0.00024, lng: 0.00024 }
+          : { lat: 0, lng: 0 };
       const markerOptions: any = {
-        position: { lat: marker.lat, lng: marker.lng },
+        position: { lat: Number(marker.lat) + visualOffset.lat, lng: Number(marker.lng) + visualOffset.lng },
         map: mapInstance,
         title: marker.title || "",
+        zIndex: markerType === "source" ? 1000 : markerType === "destination" ? 900 : 800,
       };
-      const markerType = String(marker.markerType || "source");
       const markerStyles: Record<string,{color:string;short:string}> = {
-        source: {color:"#15803d",short:"S"},
-        destination: {color:"#dc2626",short:"D"},
+        source: {color:"#047857",short:"HUB"},
+        destination: {color:"#dc2626",short:""},
         completed: {color:"#15803d",short:"✓"},
         both: {color:"#7c3aed",short:"S/D"},
         partner: {color:"#2563eb",short:"YOU"},
@@ -416,14 +449,22 @@ export function Map({
       const escapeSvg = (value: string) => value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
       const badgeWidth = Math.max(22, count.length * 8 + 12);
       const width = 64 + badgeWidth;
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
-        <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
-        <rect x="18" y="15" width="26" height="19" rx="2" fill="#ffffff"/>
-        <path d="M15 17 L31 7 L47 17" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-        <text x="31" y="29" text-anchor="middle" fill="${style.color}" font-family="Arial,sans-serif" font-size="${style.short.length>1?8:12}" font-weight="900">${style.short}</text>
-        <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
-        <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
-      </svg>`;
+      const svg = markerType === "destination"
+        ? `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
+            <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
+            <circle cx="31" cy="23" r="12" fill="#ffffff"/>
+            <circle cx="31" cy="23" r="5" fill="${style.color}"/>
+            <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
+            <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
+          </svg>`
+        : `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
+            <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
+            <rect x="18" y="15" width="26" height="19" rx="2" fill="#ffffff"/>
+            <path d="M15 17 L31 7 L47 17" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+            <text x="31" y="29" text-anchor="middle" fill="${style.color}" font-family="Arial,sans-serif" font-size="${style.short.length>1?8:12}" font-weight="900">${style.short}</text>
+            <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
+            <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
+          </svg>`;
       markerOptions.icon = {
         url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
         scaledSize: new core.Size(width, 62),
@@ -510,9 +551,17 @@ export function Map({
         grouped.get(key)!.push(m);
       });
 
+      const resolvedBounds = new globalThis.google.maps.LatLngBounds();
+      let resolvedCount = 0;
       const addResolved = (address: string, lat: number, lng: number) => {
-        if (cancelled) return;
+        if (cancelled || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
         (grouped.get(address) || []).forEach((m) => addMarker({ ...m, lat, lng }));
+        resolvedBounds.extend({ lat, lng });
+        resolvedCount += 1;
+        if (resolvedCount === grouped.size) {
+          mapInstance.fitBounds(resolvedBounds, 64);
+          if (resolvedCount === 1) mapInstance.setZoom(13);
+        }
       };
 
       // Free fallback (no API key / billing required) so delivery stops still
@@ -520,34 +569,10 @@ export function Map({
       // Nominatim often fails on long Indian addresses, so we retry with
       // progressively shorter suffixes (down to state/country) until it resolves.
       const geocodeWithNominatim = (address: string, items: any[]): void => {
-        const parts = (address || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const suffixes: string[] = [];
-        for (let i = 0; i < parts.length; i++) {
-          suffixes.push(parts.slice(i).join(", "));
-        }
-        if (!suffixes.includes(address.trim())) suffixes.unshift(address.trim());
-
-        const attempt = (i: number): void => {
-          if (cancelled || i >= suffixes.length) return;
-          fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(suffixes[i])}`,
-            { headers: { "Accept-Language": "en", "User-Agent": "agri-delivery-app/1.0" } }
-          )
-            .then((r) => r.json())
-            .then((data: any[]) => {
-              if (cancelled) return;
-              if (data && data[0]) {
-                addResolved(address, parseFloat(data[0].lat), parseFloat(data[0].lon));
-              } else {
-                attempt(i + 1);
-              }
-            })
-            .catch(() => attempt(i + 1));
-        };
-        attempt(0);
+        void resolveAddress(address).then((point) => {
+          if (cancelled || !point) return;
+          addResolved(address, point.lat, point.lng);
+        });
       };
 
       grouped.forEach((items, address) => {
@@ -570,68 +595,85 @@ export function Map({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGoogleMapsKey, mapReady, markersKey, routeKey]);
 
-  // Draw every warehouse-to-warehouse connection independently. The selected
-  // route is also rendered by the primary route prop; the other routes remain
-  // visible as muted overlays and expose route details on hover/click.
+  // Draw each route from the Local Hub to its real customer destinations.
+  // Resolve full Indian addresses with progressively shorter search phrases so
+  // a missing house-level result does not silently remove the whole route.
   useEffect(() => {
     const mapInstance = mapInstanceRef.current;
     const libs = libsRef.current;
     if (!hasGoogleMapsKey || !mapReady || !mapInstance || !libs) return;
     const { maps } = libs;
     let cancelled = false;
-    routeSegmentsRef.current.forEach((line) => line.setMap(null));
-    routeSegmentsRef.current = [];
+    const activeLines: any[] = [];
     const infoWindow = new maps.InfoWindow();
-    routeSegments.forEach((segment) => {
-      const points = (segment.points || []).filter((point) =>
-        Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))
-      );
-      if (points.length < 2) return;
-      const drawSegment = (path: Array<{lat:number;lng:number}>) => {
-        if (cancelled || path.length < 2) return;
-        const line = new maps.Polyline({
-          path,
-          geodesic: true,
-          strokeColor: segment.color || "#94a3b8",
-          strokeWeight: 4,
-          strokeOpacity: 0.82,
-          map: mapInstance,
-          icons: [{
-            icon: { path: maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z", scale: 2.5, strokeColor: "#ffffff", strokeWeight: 1, fillColor: segment.color || "#64748b", fillOpacity: 1 },
-            offset: "55%",
-            repeat: "150px",
-          }],
-        });
-        line.addListener("mouseover", (event: any) => {
-          infoWindow.setContent(
-            `<div style="padding:8px;max-width:240px"><strong>${segment.title || "Warehouse route"}</strong><p style="margin:4px 0;font-size:12px">${segment.info || "Select this route to view its orders and operations."}</p></div>`
-          );
-          infoWindow.setPosition(event.latLng);
-          infoWindow.open(mapInstance);
-          line.setOptions({strokeWeight:7,strokeOpacity:1});
-        });
-        line.addListener("mouseout", () => { infoWindow.close(); line.setOptions({strokeWeight:4,strokeOpacity:0.82}); });
-        line.addListener("click", () => onRouteClickRef.current?.(segment));
-        routeSegmentsRef.current.push(line);
+    const geocodeAddress = async (address: string) => resolveAddress(address);
+    const resolvePoint = async (point: {lat?:number;lng?:number;address?:string}) => {
+      if (Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
+        return {lat:Number(point.lat),lng:Number(point.lng)};
+      }
+      return point.address ? geocodeAddress(point.address) : null;
+    };
+    const drawSegment = async (segment: any) => {
+      // Resolve in sequence to preserve Local Hub -> stop 1 -> stop 2 order.
+      const points: Array<{lat:number;lng:number}> = [];
+      for (const point of segment.points || []) {
+        if (cancelled) return;
+        const resolved = await resolvePoint(point);
+        if (resolved && (!points.length ||
+          Math.abs(points[points.length - 1].lat - resolved.lat) > 0.00001 ||
+          Math.abs(points[points.length - 1].lng - resolved.lng) > 0.00001)) {
+          points.push(resolved);
+        }
+      }
+      if (cancelled || points.length < 2) return;
+      // Avoid LatLngBounds: some Maps JS loader configurations expose the
+      // map classes without the LatLngBounds constructor. Compute a safe
+      // viewport centre directly from the resolved route points instead.
+      const routeCenter = {
+        lat: points.reduce((sum, point) => sum + point.lat, 0) / points.length,
+        lng: points.reduce((sum, point) => sum + point.lng, 0) / points.length,
       };
-      const coords = points.map((point) => `${point.lng},${point.lat}`).join(";");
-      fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`)
-        .then((response) => response.json())
-        .then((data) => {
-          if (cancelled) return;
-          const coordinates = data?.routes?.[0]?.geometry?.coordinates;
-          if (Array.isArray(coordinates) && coordinates.length > 1) {
-            drawSegment(coordinates.map((coordinate: number[]) => ({lat:coordinate[1],lng:coordinate[0]})));
-          } else {
-            drawSegment(points);
-          }
-        })
-        .catch(() => drawSegment(points));
-    });
+      const coords = points.map((point) => point.lng + "," + point.lat).join(";");
+      let path = points;
+      try {
+        const response = await fetch("https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=false");
+        const data = await response.json();
+        const geometry = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
+        if (Array.isArray(geometry) && geometry.length > 1) {
+          path = geometry.map((coordinate:number[]) => ({lat:Number(coordinate[1]),lng:Number(coordinate[0])}));
+        }
+      } catch { /* show a direct fallback line if road routing is unavailable */ }
+      if (cancelled) return;
+      const line = new maps.Polyline({
+        path,
+        geodesic:false,
+        strokeColor:segment.color || "#94a3b8",
+        strokeWeight:5,
+        strokeOpacity:0.95,
+        map:mapInstance,
+        icons:[{
+          icon:{path:maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z",scale:2.5,strokeColor:"#ffffff",strokeWeight:1,fillColor:segment.color || "#64748b",fillOpacity:1},
+          offset:"55%",
+          repeat:"150px",
+        }],
+      });
+      line.addListener("mouseover",(event:any)=>{
+        infoWindow.setContent("<div style=\"padding:8px;max-width:240px\"><strong>" + (segment.title || "Delivery route") + "</strong><p style=\"margin:4px 0;font-size:12px\">" + (segment.info || "Local Hub to customer deliveries") + "</p></div>");
+        infoWindow.setPosition(event.latLng);
+        infoWindow.open(mapInstance);
+        line.setOptions({strokeWeight:7,strokeOpacity:1});
+      });
+      line.addListener("mouseout",()=>{infoWindow.close();line.setOptions({strokeWeight:5,strokeOpacity:0.95});});
+      line.addListener("click",()=>onRouteClickRef.current?.(segment));
+      activeLines.push(line);
+      // Ensure the route, not a stale/default map centre, controls the viewport.
+      mapInstance.setCenter(routeCenter);
+      mapInstance.setZoom(points.length > 2 ? 11 : 12);
+    };
+    routeSegments.forEach((segment) => { void drawSegment(segment); });
     return () => {
       cancelled = true;
-      routeSegmentsRef.current.forEach((line) => line.setMap(null));
-      routeSegmentsRef.current = [];
+      activeLines.forEach((line)=>line.setMap(null));
       infoWindow.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

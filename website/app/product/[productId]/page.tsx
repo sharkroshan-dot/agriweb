@@ -64,6 +64,13 @@ const fallbackProducts: Record<string, any> = {
 export default function ProductDetailPage() {
   const params = useParams<{ productId: string }>();
   const productId = params?.productId || "";
+
+  // Product pages can be opened from a scrolled marketplace listing. Reset the
+  // document scroll so the breadcrumb and the top of the product details are
+  // visible instead of restoring the listing's previous scroll position.
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [productId]);
   const router = useRouter();
   const listingReferrer = useNavigationStore((s) => s.listingReferrer);
   // Return to the exact listing (with its filters/pagination) the user came
@@ -76,6 +83,8 @@ export default function ProductDetailPage() {
   const { data: session, status: authStatus } = useSession();
   const isAuthenticated = authStatus === "authenticated";
   const addItem = useCartStore((state) => state.addItem);
+  const cartItems = useCartStore((state) => state.items);
+  const updateItem = useCartStore((state) => state.updateItem);
   const stockInfo = useInventoryStore((state) => state.stockByProduct[productId]);
   const { isWishlisted, toggle } = useWishlist();
   const wishlisted = isWishlisted(productId);
@@ -154,7 +163,8 @@ export default function ProductDetailPage() {
         ...apiProduct,
         rating: apiProduct.ratings?.average || apiProduct.rating || 0,
         image: apiProduct.images?.[0] || apiProduct.image || "/images/placeholder-product.jpg",
-        pickupAvailable: apiProduct.pickupAvailable ?? false,
+        // Farm pickup has been retired from the customer ordering workflow.
+        pickupAvailable: false,
         farmAddress: apiProduct.farmAddress || "",
         farmDistanceKm: distance,
         pickupInstructions: apiProduct.pickupInstructions || "",
@@ -251,8 +261,7 @@ export default function ProductDetailPage() {
       toast.error(`Only ${maxQty} ${unit} available`);
       return;
     }
-    addItem({
-      id: productId,
+    const selectedCartItem = {
       name: product.name,
       price: Number(effectivePrice || 0),
       quantity,
@@ -260,13 +269,22 @@ export default function ProductDetailPage() {
       farmerName: product.farmerName,
       unit,
       farmerId: product.farmerId,
-      pickupAvailable: product.pickupAvailable,
+      pickupAvailable: false,
       farmAddress: product.farmAddress,
       farmDistanceKm: product.farmDistanceKm,
       originalPrice: Number(product.price || 0),
       minBulkQty: product.minBulkQty,
       bulkPrice: product.bulkPrice,
-    });
+    };
+    // Buy Now means the exact quantity selected on this product page.
+    // Unlike Add to Cart, it must not add the selected quantity on top of an
+    // older quantity for the same product already stored in the cart.
+    const existingCartItem = cartItems.find((item) => item.id === productId && !item.variantId);
+    if (existingCartItem) {
+      updateItem(productId, selectedCartItem);
+    } else {
+      addItem({ id: productId, ...selectedCartItem });
+    }
     router.push("/checkout");
   };
 
@@ -470,7 +488,7 @@ export default function ProductDetailPage() {
   ] as const;
 
   return (
-    <div className="role-workspace role-customer mx-auto w-full max-w-[1720px] space-y-4 px-3 py-4 sm:px-5 lg:px-6 2xl:px-8">
+    <div className="role-workspace role-customer mx-auto mt-4 w-full max-w-[1720px] space-y-4 px-3 py-4 sm:px-5 lg:px-6 2xl:px-8">
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-slate-500">
         <Link href="/" className="font-medium hover:text-emerald-700">Home</Link>
         <span>›</span>
@@ -582,10 +600,9 @@ export default function ProductDetailPage() {
                   </div>
                 </div>
 
-                {(product.pickupAvailable || product.minBulkQty > 0) && (
+                {product.minBulkQty > 0 && (
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {product.pickupAvailable && <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-800">Farm pickup available</Badge>}
-                    {product.minBulkQty > 0 && <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-800">Bulk pricing available</Badge>}
+                    <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-800">Bulk pricing available</Badge>
                   </div>
                 )}
               </section>
@@ -755,7 +772,7 @@ export default function ProductDetailPage() {
                           <div><p className="text-sm font-bold text-slate-800">{label}</p><p className="mt-1 text-sm leading-5 text-slate-600">{value}</p></div>
                         </div>
                       ))}
-                      {product.pickupAvailable && <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800"><p className="font-bold"><Store className="mr-1 inline h-4 w-4" />Farm Pickup Available</p><p className="mt-1">{product.pickupInstructions || "Contact the farmer to confirm pickup arrangements."}</p></div>}
+
                     </div>
                   </section>
                   <section className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
@@ -898,7 +915,7 @@ export default function ProductDetailPage() {
                 <p className="mt-2 text-xs text-slate-500">Order total: <span className="font-semibold text-slate-800">{formatPrice(effectivePrice * quantity)}</span></p>
               </div>
 
-              {product.pickupAvailable && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"><p className="font-semibold"><Store className="mr-1 inline h-4 w-4" />Farm pickup available</p><p className="mt-1 text-xs">{product.pickupInstructions || "Collect directly from the farm, subject to confirmation."}</p></div>}
+
 
               {!stockIsReady ? (
                 <div className="space-y-2">

@@ -148,6 +148,8 @@ export default function FarmerOrdersPage() {
   const [bulkRunning, setBulkRunning] = useState(false);
   const [runAllConfirmOpen, setRunAllConfirmOpen] = useState(false);
   const [bulkActionRunning, setBulkActionRunning] = useState<"farmer_fulfillment" | "warehouse_fulfillment" | "warehouse_ready_for_pickup" | null>(null);
+  const [packingPromptOpen, setPackingPromptOpen] = useState(false);
+  const [packingPromptOrderCount, setPackingPromptOrderCount] = useState(0);
 
   const handleRunAllEligible = async () => {
     try {
@@ -224,6 +226,10 @@ export default function FarmerOrdersPage() {
       const skipped = Number(result?.skippedOrders || 0);
       const alreadyProcessed = Number(result?.alreadyProcessedOrders || 0);
       const ignored = Number(result?.ignoredOrders || 0);
+      if (action === "farmer_fulfillment" && (processed > 0 || alreadyProcessed > 0)) {
+        setPackingPromptOrderCount(processed + alreadyProcessed);
+        setPackingPromptOpen(true);
+      }
       const labels: Record<string, string> = {
         confirm: "confirmed",
         process: "moved to Processing",
@@ -262,7 +268,12 @@ export default function FarmerOrdersPage() {
           { duration: 6000 },
         );
       } else if (processed === 0 && alreadyProcessed > 0 && skipped === 0) {
-        toast("No new orders needed processing. " + alreadyProcessed + " matching order(s) were already at or beyond the next stage." + (ignored ? " " + ignored + " order(s) belonged to the other fulfillment route and were left unchanged." : ""), { duration: 8000 });
+        const nextStepMessage = action === "farmer_fulfillment"
+          ? " Open Packing & Checking to complete manual packing for orders already in Processing."
+          : action === "warehouse_fulfillment"
+            ? " Check Warehouse Pickup / Incoming Stock for collection requests already created."
+            : "";
+        toast(alreadyProcessed + " matching order(s) were already at or beyond the next stage." + nextStepMessage + (ignored ? " " + ignored + " order(s) had a different explicitly selected fulfillment route and were left unchanged." : ""), { duration: 9000 });
       } else if (processed > 0 && ignored > 0) {
         toast(ignored + " unrelated, cancelled or non-actionable order(s) were left unchanged.", { duration: 6000 });
       }
@@ -518,6 +529,32 @@ export default function FarmerOrdersPage() {
           </Card>
         ))}
       </section>
+
+      <Dialog open={packingPromptOpen} onOpenChange={setPackingPromptOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Farmer fulfillment processed</DialogTitle>
+            <DialogDescription>
+              {packingPromptOrderCount} order{packingPromptOrderCount === 1 ? "" : "s"} are ready for the next step. Would you like to continue to Packing &amp; Checking?
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button variant="outline" onClick={() => setPackingPromptOpen(false)}>
+              Continue later
+            </Button>
+            <Button
+              className="bg-emerald-700 hover:bg-emerald-800"
+              onClick={() => {
+                setPackingPromptOpen(false);
+                router.push("/farmer/packing");
+              }}
+            >
+              <Package className="mr-2 h-4 w-4" />
+              Continue to Order Packing
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Card className="overflow-hidden border-slate-200 shadow-sm">
         <CardContent className="space-y-4 p-4 sm:p-5">

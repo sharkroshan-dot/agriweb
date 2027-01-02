@@ -71,14 +71,25 @@ const isCustomerOrderIncoming = (item: any) => Boolean(
   /^ORD[-_]/i.test(String(item?.orderNumber || item?.order_number || item?.order?.orderNumber || ""))
 );
 
+const getIncomingMatchKeys = (record: any): string[] => {
+  if (!record || typeof record !== "object") return [];
+  const values = [
+    record.customerOrderId, record.customer_order_id,
+    record.orderId, record.order_id,
+    record.order?.id, record.order?._id, record.order?._id?.toString?.(),
+    record.customerOrder?.id, record.customerOrder?._id,
+    record.linkedOrderId, record.linked_order_id,
+    record.sourceOrderId, record.source_order_id,
+    record.orderNumber, record.order_number, record.displayOrderNumber,
+    record.order?.orderNumber, record.order?.order_number,
+    record.id, record._id,
+  ];
+  return [...new Set(values.map((value: any) => String(value || "").trim()).filter(Boolean))];
+};
+
 const sameIncomingOrder = (left: any, right: any) => {
-  const leftKeys = [left?.orderId, left?.orderNumber, left?.id, left?._id]
-    .map((value: any) => String(value || "").trim())
-    .filter(Boolean);
-  const rightKeys = [right?.orderId, right?.orderNumber, right?.id, right?._id]
-    .map((value: any) => String(value || "").trim())
-    .filter(Boolean);
-  return leftKeys.some((key: string) => rightKeys.includes(key));
+  const rightKeys = new Set(getIncomingMatchKeys(right));
+  return getIncomingMatchKeys(left).some((key: string) => rightKeys.has(key));
 };
 
 // Incoming Stock is an order-level workspace. The API can contain multiple
@@ -394,10 +405,9 @@ export default function WarehouseIncomingPage() {
   const receivedWarehouseOrders = useMemo(() => {
     const raw = transferPayload?.data?.transfers ?? transferPayload?.transfers ?? [];
     const rows: any[] = Array.isArray(raw) ? raw : [];
-    const destinationTransfers = rows.filter((row: any) => {
-      const role = String(row.currentWarehouseRole || "").toLowerCase();
-      return role === "destination";
-    });
+    const destinationTransfers = rows.filter((row: any) =>
+      String(row.currentWarehouseRole || "").toLowerCase() === "destination"
+    );
     const rawIncoming = incomingData?.data?.incoming;
     const incomingItems: any[] = Array.isArray(rawIncoming)
       ? rawIncoming
@@ -406,38 +416,58 @@ export default function WarehouseIncomingPage() {
         : Array.isArray(rawIncoming?.results)
           ? rawIncoming.results
           : [];
-    const transferKeys = new Set(destinationTransfers.flatMap((row: any) =>
-      [row.orderId, row.id, row._id, row.orderNumber].map((value: any) => String(value || "").trim()).filter(Boolean)
-    ));
+
+    // Transfer manifests and incoming-stock records do not always use the
+    // same primary-key field: one API may return orderId while the other
+    // returns order_id/customerOrderId and a displayOrderNumber. Index every
+    // supported alias so the transfer row retains its canonical customer
+    // order reference regardless of the active Incoming filter.
+    const byOrder = new Map<string, any>();
+    const transferRecords: any[] = [];
+    destinationTransfers.forEach((row: any) => {
+      const existing = { ...row, incomingItems: [] };
+      transferRecords.push(existing);
+      getIncomingMatchKeys(row).forEach((key: string) => byOrder.set(key, existing));
+    });
     const incomingTransfers = incomingItems.filter((item: any) =>
       isIncomingFromOtherWarehouse(item) ||
-      [item.orderId, item.orderNumber].some((value: any) => transferKeys.has(String(value || "").trim()))
+      getIncomingMatchKeys(item).some((key: string) => byOrder.has(key))
     );
-    const byOrder = new Map<string, any>();
-    destinationTransfers.forEach((row: any) => {
-      const key = String(row.orderId || row.orderNumber || row.id || row._id);
-      byOrder.set(key, { ...row, incomingItems: [] });
-    });
     incomingTransfers.forEach((item: any) => {
-      const key = String(item.orderId || item.orderNumber || item.id || item._id);
-      const existing = byOrder.get(key) || [...byOrder.values()].find((row: any) =>
-        [row.orderId, row.orderNumber, row.id, row._id].some((value: any) => String(value || "").trim() === key)
-      );
+      const keys = getIncomingMatchKeys(item);
+      const existing = keys.map((key: string) => byOrder.get(key)).find(Boolean);
       if (existing) {
-        existing.incomingItems = [...(existing.incomingItems || []), item];
+        if (!(existing.incomingItems || []).some((current: any) =>
+          getIncomingMatchKeys(current).some((key: string) => keys.includes(key))
+        )) {
+          existing.incomingItems = [...(existing.incomingItems || []), item];
+        }
+        // Backfill the canonical Mongo order ID from the incoming record.
+        const customerOrderId = [
+          item.customerOrderId, item.customer_order_id, item.orderId, item.order_id,
+          item.order?.id, item.order?._id, item.customerOrder?.id, item.customerOrder?._id,
+        ].map((value: any) => String(value || "").trim()).find((value: string) => /^[a-f0-9]{24}$/i.test(value));
+        if (customerOrderId && !/^[a-f0-9]{24}$/i.test(String(existing.orderId || ""))) {
+          existing.orderId = customerOrderId;
+        }
         existing.sourceMode = item.sourceMode || existing.sourceMode;
         existing.sourceWarehouseName = item.sourceWarehouseName || existing.sourceWarehouseName;
         existing.transferStatus = item.transferStatus || existing.transferStatus;
+        getIncomingMatchKeys(existing).forEach((key: string) => byOrder.set(key, existing));
       } else {
-        byOrder.set(key, {
+        const created = {
           ...item,
+          orderId: item.orderId || item.order_id || item.customerOrderId || item.customer_order_id ||
+            item.order?.id || item.order?._id || item.customerOrder?.id || item.customerOrder?._id,
           currentWarehouseRole: "destination",
           transferStatus: item.transferStatus || item.status,
           incomingItems: [item],
-        });
+        };
+        transferRecords.push(created);
+        getIncomingMatchKeys(created).forEach((key: string) => byOrder.set(key, created));
       }
     });
-    return [...byOrder.values()];
+    return transferRecords;
   }, [transferPayload, incomingData]);
   const handleInboundTransferAction = async (order: any, action: "receive" | "hub") => {
     // The transfer list row ID can be the manifest ID. Receipt/handoff APIs
@@ -952,19 +982,65 @@ export default function WarehouseIncomingPage() {
       setTransferReceiptStep("verify_labels");
       return;
     }
+
+    // The dedicated "Received from Other WH" view is built from transfer
+    // manifests, while All Incoming is built from incoming-stock rows. A
+    // manifest can have a display order number but no customer order ID. The
+    // All Incoming flow resolves that ID by matching its incoming row to the
+    // canonical transfer record; do the same here before calling the API.
+    const rawIncoming = incomingData?.data?.incoming;
+    const allIncomingRows: any[] = Array.isArray(rawIncoming)
+      ? rawIncoming
+      : Array.isArray(rawIncoming?.items)
+        ? rawIncoming.items
+        : Array.isArray(rawIncoming?.results)
+          ? rawIncoming.results
+          : [];
+    const collectCustomerOrderIds = (record: any, depth = 0): string[] => {
+      if (!record || typeof record !== "object" || depth > 5) return [];
+      const direct = [
+        record.customerOrderId, record.customer_order_id,
+        record.orderId, record.order_id,
+        record.order?.id, record.order?._id,
+        record.customerOrder?.id, record.customerOrder?._id,
+        record.linkedOrderId, record.linked_order_id,
+        record.sourceOrderId, record.source_order_id,
+      ].map((value: any) => String(value || "").trim()).filter(Boolean);
+      const nested = Array.isArray(record.incomingItems)
+        ? record.incomingItems.flatMap((item: any) => collectCustomerOrderIds(item, depth + 1))
+        : [];
+      return [...direct, ...nested];
+    };
+
     setIsSaving(true);
     let succeeded = 0;
     const failures: string[] = [];
     try {
       for (const transfer of pending) {
-        const orderId = String(transfer.orderId || transfer.order?.id || transfer.order?._id || "").trim();
-        const orderLabel = String(transfer.orderNumber || transfer.displayOrderNumber || orderId || "Unknown order");
+        const relatedIncomingRows = [...incomingList, ...allIncomingRows]
+          .filter((item: any) => sameIncomingOrder(item, transfer));
+        const candidateRecords = [
+          transfer,
+          ...(Array.isArray(transfer.incomingItems) ? transfer.incomingItems : []),
+          ...relatedIncomingRows,
+        ];
+        const orderCandidates = candidateRecords.flatMap((record: any) => collectCustomerOrderIds(record));
+        // Prefer a real Mongo customer-order ID. Never send a manifest ID or
+        // human-readable order number to the order receipt endpoint.
+        const orderId = orderCandidates.find((value: string) => /^[a-f0-9]{24}$/i.test(value)) || "";
+        const orderLabel = String(
+          transfer.orderNumber || transfer.displayOrderNumber ||
+          transfer.incomingItems?.[0]?.orderNumber ||
+          relatedIncomingRows[0]?.displayOrderNumber ||
+          relatedIncomingRows[0]?.orderNumber ||
+          "Unknown order"
+        );
         if (!orderId) {
-          failures.push(orderLabel + ": missing transfer order ID");
+          failures.push(orderLabel + ": linked customer order ID was not present in the transfer or matching incoming shipment. Refresh the shipment data and verify its orderId.");
           continue;
         }
         try {
-          const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + orderId + "/receive-at-destination");
+          const response = await api.post("/warehouse/me/warehouse-fulfillment-transfers/" + encodeURIComponent(orderId) + "/receive-at-destination");
           const payload = response?.data?.data || response?.data || {};
           if (response?.data?.success === false || payload?.success === false) {
             throw new Error(response?.data?.message || payload?.message || "Destination receipt was not confirmed");

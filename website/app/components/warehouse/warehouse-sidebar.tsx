@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { PrefetchLink as Link } from "../shared/prefetch-link";
 import {
-  LayoutDashboard, Package, PackageCheck, ArrowDown, ArrowUp, Truck, Warehouse,
+  LayoutDashboard, PackageCheck, ArrowDown, Truck, Warehouse,
   Snowflake, ArrowLeftRight, BarChart, CreditCard, AlertTriangle, Gauge,
   ClipboardCheck, MessageSquare, Boxes, Route, Users, Wallet, ChevronDown, ChevronRight,
 } from "lucide-react";
@@ -34,7 +34,6 @@ const navSections = [
     title: "Pickup & Receiving",
     items: [
       { name: "Pickup Partners", href: "/pickup-team", icon: Users },
-      { name: "Farm Collection", href: "/collections", icon: Truck },
       { name: "Pickup Routes", href: "/pickup-routes", icon: Route },
       { name: "Incoming Stock", href: "/incoming", icon: ArrowDown },
     ],
@@ -42,14 +41,12 @@ const navSections = [
   {
     title: "B2B Operations",
     items: [
-      { name: "B2B Pickup & Fulfillment", href: "/warehouse/b2b-fulfillment", icon: Truck },
       { name: "B2B Fulfillment Workspace", href: "/warehouse/b2b-fulfillment-workspace", icon: PackageCheck },
     ],
   },
   {
     title: "Farmer & Customer Orders",
     items: [
-      { name: "Farmer Fulfillment Orders", href: "/warehouse/farmer-fulfillment", icon: Route },
       { name: "Customer Orders", href: "/warehouse/orders", icon: PackageCheck },
       { name: "Quality Inspection", href: "/warehouse/quality-inspection", icon: ClipboardCheck },
       { name: "Packing & Quality Check", href: "/packing", icon: PackageCheck },
@@ -60,8 +57,6 @@ const navSections = [
     items: [
       { name: "Fulfillment & Dispatch", href: "/warehouse/fulfillment-dispatch", icon: Truck },
       { name: "Order Consolidation", href: "/warehouse/order-consolidation", icon: Boxes },
-      { name: "Multi-Warehouse Consolidation", href: "/warehouse/multi-warehouse-consolidation", icon: Boxes },
-      { name: "Outgoing / Dispatch", href: "/outgoing", icon: ArrowUp },
       { name: "Hub Transfers", href: "/transfers", icon: ArrowLeftRight },
     ],
   },
@@ -69,7 +64,6 @@ const navSections = [
     title: "Storage & Inventory",
     items: [
       { name: "Cold Storage", href: "/cold-storage", icon: Snowflake },
-      { name: "Stock", href: "/stock", icon: Package },
     ],
   },
   {
@@ -81,14 +75,6 @@ const navSections = [
       { name: "Delivery Partner Settlements", href: "/warehouse/delivery-partner-settlements", icon: Wallet },
       { name: "Local Hub Finance", href: "/warehouse/local-hub-finance", icon: Wallet },
       { name: "Reports & Analytics", href: "/warehouse/analytics", icon: BarChart },
-    ],
-  },
-  {
-    title: "Account & Settings",
-    items: [
-      { name: "Profile", href: "/warehouse/profile", icon: Users },
-      { name: "Settings", href: "/warehouse/settings", icon: Gauge },
-      { name: "Workflow Guide", href: "/warehouse/workflow", icon: ClipboardCheck },
     ],
   },
 ];

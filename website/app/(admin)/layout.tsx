@@ -11,6 +11,8 @@ import { RolePageFrame } from "../components/shared/role-page-frame";
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession();
   const router = useRouter();
+  const roleMismatch = Boolean(session?.user?.role && session.user.role !== "admin");
+  const redirectPending = status === "loading" || status === "unauthenticated" || roleMismatch;
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -21,7 +23,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   }, [status, session, router]);
 
-  if (status === "loading") {
+  if (redirectPending) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />

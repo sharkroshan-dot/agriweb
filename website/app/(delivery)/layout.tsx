@@ -17,6 +17,8 @@ export default function DeliveryLayout({
 }) {
   const { data: session, status } = useSession();
   const router = useRouter();
+  const roleMismatch = Boolean(session?.user?.role && session.user.role !== "delivery");
+  const redirectPending = status === "loading" || status === "unauthenticated" || roleMismatch;
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -27,7 +29,7 @@ export default function DeliveryLayout({
     }
   }, [status, session, router]);
 
-  if (status === "loading") {
+  if (redirectPending) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />

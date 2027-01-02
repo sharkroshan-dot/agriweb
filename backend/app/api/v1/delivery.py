@@ -52,7 +52,7 @@ from app.services.delivery_job_service import (
     JOB_DEFAULT_EXPIRY_MINUTES,
     passes_vehicle_type,
 )
-from app.repositories.delivery_job_repository import JOB_OPEN
+from app.repositories.delivery_job_repository import JOB_OPEN, JOB_ACCEPTED
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationType, NotificationPriority
 from app.services.delivery_priority_service import calculate_order_delivery_priority
@@ -584,6 +584,7 @@ async def delivery_fee_estimate(
             destination = None
 
     farmer_id = None
+    product_farm_district = ""
     weight_kg = 0.0
     order_amount = None
     product_ids = []
@@ -595,6 +596,11 @@ async def delivery_fee_estimate(
         if not product:
             continue
         farmer_id = farmer_id or product.get("farmerId")
+        product_farm_district = product_farm_district or str(
+            product.get("farmDistrict") or product.get("farmerDistrict")
+            or product.get("district") or product.get("farmCity")
+            or product.get("farmerCity") or ""
+        ).strip()
         product_ids.append(item.productId)
         qty = float(item.quantity or 0)
         weight_kg += qty
@@ -637,32 +643,82 @@ async def delivery_fee_estimate(
         or (farmer_profile or {}).get("district")
         or (farmer_profile or {}).get("farmCity")
         or (farmer_profile or {}).get("city")
+        or product_farm_district
         or ""
-    ).strip().casefold()
+    ).strip()
+    address_record = address or {}
     customer_district = str(
-        (address or {}).get("deliveryDistrict")
-        or (address or {}).get("district")
-        or (address or {}).get("city")
+        address_record.get("deliveryDistrict")
+        or address_record.get("district")
+        or address_record.get("districtName")
         or ""
-    ).strip().casefold()
+    ).strip()
+    # Saved addresses often store the village in city and the district in
+    # address_line2 (e.g. "Chettikulam, Perambalur"). Resolve an exact known
+    # district from all address text before falling back to the locality.
+    if not customer_district:
+        address_text = " ".join(str(address_record.get(key) or "") for key in (
+            "address_line1", "addressLine1", "address_line2", "addressLine2",
+            "city", "town", "locality",
+        )).casefold()
+        state_name = str(address_record.get("state") or "").strip()
+        known_districts = INDIAN_DISTRICTS.get(state_name, [])
+        for known_district in known_districts:
+            if re.search(rf"(?<![a-z]){re.escape(known_district.casefold())}(?![a-z])", address_text):
+                customer_district = known_district
+                break
+    if not customer_district:
+        customer_district = str(address_record.get("city") or address_record.get("town") or "").strip()
 
     def normalize_district(value: str) -> str:
-        normalized = re.sub(r"[^a-z0-9]", "", re.sub(r"\\s+district$", "", value))
+        normalized = re.sub(r"\s+district$", "", str(value or "").strip().casefold())
+        normalized = re.sub(r"[^a-z0-9]", "", normalized)
         aliases = {
             "trichy": "tiruchirappalli",
             "tiruchirapalli": "tiruchirappalli",
+            "tiruchirappalli": "tiruchirappalli",
         }
         return aliases.get(normalized, normalized)
 
-    normalized_farm_district = normalize_district(farm_district)
+    # Customer tariffs are classified against the assigned fulfilment
+    # warehouse district, not the farmer's locality or road distance.
+    warehouse_district = ""
+    try:
+        from app.services.order_service import OrderService
+        warehouse_id = await OrderService.get_farmer_warehouse(str(farmer_id))
+        if warehouse_id:
+            warehouse = await warehouse_repository.get_by_id(str(warehouse_id))
+            warehouse_address = (warehouse or {}).get("address") or {}
+            if isinstance(warehouse_address, str):
+                warehouse_address = {}
+            warehouse_district = str(
+                (warehouse or {}).get("district")
+                or (warehouse or {}).get("districtName")
+                or warehouse_address.get("district")
+                or warehouse_address.get("districtName")
+                or warehouse_address.get("city")
+                or (warehouse or {}).get("city")
+                or ""
+            ).strip()
+    except Exception as exc:
+        logger.warning("Could not resolve fulfilment warehouse district for delivery quote: %s", exc)
+
+    source_district = farm_district or warehouse_district
+    normalized_source_district = normalize_district(source_district)
     normalized_customer_district = normalize_district(customer_district)
     route_type = (
         "same_district"
-        if normalized_farm_district and normalized_customer_district
-        and normalized_farm_district == normalized_customer_district
+        if normalized_source_district and normalized_customer_district
+        and normalized_source_district == normalized_customer_district
         else "inter_district"
-        if normalized_farm_district and normalized_customer_district
+        if normalized_source_district and normalized_customer_district
         else None
+    )
+    logger.info(
+        "Checkout delivery district comparison: farmer_id=%s product_district=%r farmer_profile_district=%r warehouse_district=%r customer_district=%r normalized_source=%r normalized_customer=%r route_type=%r distance_origin_resolved=%s",
+        farmer_id, product_farm_district, farm_district, warehouse_district,
+        customer_district, normalized_source_district, normalized_customer_district,
+        route_type, bool(origin),
     )
     quote = await delivery_fee_service.calculate_delivery_fee(
         from_location=origin,
@@ -687,6 +743,11 @@ async def delivery_fee_estimate(
             "subsidy": quote["subsidy"],
             "distanceAvailable": quote["distanceAvailable"],
             "routeType": quote.get("routeType"),
+            "districtComparison": {
+                "sourceDistrict": source_district or None,
+                "customerDistrict": customer_district or None,
+                "routeType": route_type,
+            },
             "pricingBand": quote.get("pricingBand"),
             **(await get_delivery_service_availability(destination=destination)),
             **estimate_fastest_eligibility(distance_km=quote.get("distanceKm")),

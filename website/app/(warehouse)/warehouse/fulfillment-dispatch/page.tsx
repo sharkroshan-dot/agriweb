@@ -111,6 +111,24 @@ const localHubAvailableCapacity=(hub:any)=>{
   const used=Number(hub.usedCapacity??hub.occupiedCapacity??hub.reservedCapacity??0);
   return Number.isFinite(total)&&Number.isFinite(used)?Math.max(0,total-used):0;
 };
+const localHubAddressText=(hub:any)=>{
+  const raw=hub?.address;
+  if(typeof raw==="string"&&raw.trim())return raw.trim();
+  const address=raw&&typeof raw==="object"?raw:{};
+  const nested=address.address&&typeof address.address==="object"?address.address:{};
+  const parts=[
+    address.addressLine1,address.line1,address.street,address.addressLine2,address.line2,
+    nested.addressLine1,nested.line1,nested.street,nested.addressLine2,nested.line2,
+    typeof address.address==="string"?address.address:null,
+    typeof nested.address==="string"?nested.address:null,
+    address.locality,address.area,address.village,address.town,address.city,address.district,
+    nested.locality,nested.area,nested.village,nested.town,nested.city,nested.district,
+    address.state,nested.state,address.postalCode,address.pincode,address.zipCode,
+    nested.postalCode,nested.pincode,nested.zipCode,address.country,nested.country,
+  ];
+  return [...new Set(parts.filter((part:any)=>typeof part==="string"&&part.trim()).map((part:any)=>part.trim()))].join(", ")
+    ||String(hub?.district||hub?.districtName||"Address not provided");
+};
 const localHubIsEligibleForRecommendation=(hub:any)=>{
   if(!hub||hub.deletedAt!==null&&hub.deletedAt!==undefined&&hub.deletedAt!==false&&hub.deletedAt!=="")return false;
   const facility=norm(hub.facilityType||hub.facility_type);
@@ -123,36 +141,75 @@ const localHubIsEligibleForRecommendation=(hub:any)=>{
   const legacyManagerApproved=Boolean(hub.managerId)&&!approval&&hub.isApproved!==false;
   return ["approved","active"].includes(approval)||hub.isApproved===true||legacyManagerApproved;
 };
-const recommendedLocalHub=(order:any,hubs:any[])=>{
+const localHubAreaKey=(value:any)=>{
+  let key=String(value??"").trim().toLowerCase();
+  key=key.replace(/\b(manchanallur|manachanalur|manachanalloor)\b/g,"manachanallur")
+    .replace(/\b(taluk|taluka|tehsil|sub[ -]?district|local[ -]?hub|hub)\b/g," ")
+    .replace(/[^a-z0-9]+/g,"");
+  return ["manchanallur","manachanalur","manachanalloor"].includes(key)?"manachanallur":key;
+};
+const localHubAreaAliases=(hub:any)=>{
+  const address=hub.address&&typeof hub.address==="object"?hub.address:{};
+  const nested=address.address&&typeof address.address==="object"?address.address:{};
+  const raw=[
+    hub.serviceAreas,hub.serviceAreaTaluks,hub.coveredTaluks,hub.taluks,
+    hub.assignedTaluks,hub.talukMappings,hub.taluk,hub.talukName,
+    hub.locality,hub.area,hub.village,hub.town,hub.city,hub.name,hub.warehouseName,
+    address.locality,address.area,address.village,address.town,address.city,address.address,
+    address.addressLine1,nested.locality,nested.area,nested.village,nested.town,
+    nested.city,nested.address,nested.addressLine1,
+  ];
+  const values=raw.flatMap((item:any)=>Array.isArray(item)?item:[item]).flatMap((item:any)=>{
+    if(item&&typeof item==="object")return [item.name,item.taluk,item.talukName,item.label,item.value,item.locality,item.village,item.town,item.address];
+    return typeof item==="string"?[item,...item.split(/[,;/|]/)]:[];
+  });
+  return new Set(values.map(localHubAreaKey).filter(Boolean));
+};
+const localHubRequiredQuantity=(order:any)=>{
+  const items=Array.isArray(order.items)?order.items:[];
+  const total=items.reduce((sum:number,item:any)=>sum+Number(item.quantity??item.orderedQuantity??item.expectedQuantity??0),0);
+  return total||Number(order.totalQuantity||order.quantity||0);
+};
+const localHubTalukAndLocality=(order:any)=>{
+  const address=order.deliveryAddress||order.shippingAddress||order.customerAddress||{};
+  const nested=address.address&&typeof address.address==="object"?address.address:{};
+  const taluk=order.deliveryTaluk||order.deliveryTalukName||order.taluk||order.talukName||order.subDistrict
+    ||address.taluk||address.talukName||address.taluka||address.subDistrict
+    ||nested.taluk||nested.talukName||nested.taluka||nested.subDistrict||"";
+  const locality=address.locality||address.area||address.village||address.town||address.city||address.municipality
+    ||nested.locality||nested.area||nested.village||nested.town||nested.city
+    ||order.deliveryLocality||order.deliveryVillage||order.deliveryTown||order.deliveryCity||"";
   const district=orderDestinationDistrict(order);
-  if(!district)return null;
-  const destination=orderDestinationPoint(order);
-  const taluk=normDistrict(order.deliveryTaluk||order.deliveryTalukName||order.taluk||order.talukName||order.subDistrict
-    ||order.deliveryAddress?.taluk||order.deliveryAddress?.talukName||order.deliveryAddress?.subDistrict||"");
-  const locality=orderDestinationLocality(order);
-  const active=(hubs||[]).filter((hub:any)=>
-    localHubIsEligibleForRecommendation(hub)
-    &&normDistrict(hub.district||hub.districtName||hub.address?.district||hub.address?.districtName)===district
-  );
-  const ranked=active.map((hub:any)=>{
-    const rawAreas=hub.serviceAreas||hub.serviceAreaTaluks||hub.coveredTaluks||hub.taluks
-      ||hub.assignedTaluks||hub.talukMappings||hub.taluk||hub.talukName||[];
-    const areas=(Array.isArray(rawAreas)?rawAreas:[rawAreas]).map((area:any)=>
-      normDistrict(typeof area==="object"?(area.name||area.taluk||area.talukName||area.label||area.value||""):area)
-    ).filter(Boolean);
-    const talukMatch=Boolean(taluk&&areas.includes(taluk));
-    const localityMatch=Boolean(locality&&areas.includes(locality));
-    const hubLocation=hub.location||hub.coordinates||hub.address?.location;
-    const distance=destination&&hubLocation?geoDistanceKm(destination,hubLocation):null;
-    const rawRadius=Number(hub.serviceRadiusKm??hub.service_radius_km??hub.pickupRadiusKm??hub.deliveryRadiusKm??hub.coverageRadiusKm??15);
-    const radius=Number.isFinite(rawRadius)&&rawRadius>0?rawRadius:15;
-    const capacity=localHubAvailableCapacity(hub);
-    return {hub,talukMatch,localityMatch,distance,withinRadius:distance!==null&&Number.isFinite(distance)&&distance<=radius,hasCapacity:capacity>0,capacity,radius};
-  }).filter((item:any)=>item.withinRadius&&item.hasCapacity)
-    .sort((a:any,b:any)=>Number(b.talukMatch)-Number(a.talukMatch)||a.distance-b.distance);
-  if(!ranked.length)return null;
-  const chosen=ranked[0];
-  return {...chosen.hub,_recommendedDistanceKm:chosen.distance,_recommendationSource:chosen.talukMatch?"taluk-service-area":chosen.localityMatch?"service-area":"nearest-same-district",_availableCapacity:chosen.capacity,_serviceRadiusKm:chosen.radius};
+  return {
+    taluk:localHubAreaKey(taluk||(locality&&normDistrict(locality)!==district?locality:"")),
+    locality:localHubAreaKey(locality),
+    district,
+    addressText:localHubAreaKey(getDeliveryAddress(order)),
+  };
+};
+const localHubCandidatesForOrder=(order:any,hubs:any[])=>{
+  const destination=localHubTalukAndLocality(order);
+  if(!destination.district||(!destination.taluk&&!destination.locality&&!destination.addressText))return [];
+  return (hubs||[]).filter((hub:any)=>{
+    if(!localHubIsEligibleForRecommendation(hub))return false;
+    const hubDistrict=normDistrict(hub.district||hub.districtName||hub.address?.district||hub.address?.districtName);
+    if(hubDistrict!==destination.district)return false;
+    const aliases=localHubAreaAliases(hub);
+    return Boolean(
+      (destination.taluk&&aliases.has(destination.taluk))
+      ||(destination.locality&&aliases.has(destination.locality))
+      ||Array.from(aliases).some((alias:string)=>alias.length>=5&&alias!==destination.district&&destination.addressText.includes(alias))
+    );
+  }).filter((hub:any)=>{
+    const available=localHubAvailableCapacity(hub);
+    const required=localHubRequiredQuantity(order);
+    return available>0&&(!required||available>=required);
+  }).sort((a:any,b:any)=>localHubAvailableCapacity(b)-localHubAvailableCapacity(a));
+};
+const recommendedLocalHub=(order:any,hubs:any[])=>{
+  const candidates=localHubCandidatesForOrder(order,hubs);
+  if(!candidates.length)return null;
+  return {...candidates[0],_recommendationSource:"taluk-service-area",_availableCapacity:localHubAvailableCapacity(candidates[0])};
 };
 const orderCurrentWarehouseDistrict=(row:any)=>{
   const destinationRole=norm(row.currentWarehouseRole)==="destination";
@@ -408,6 +465,61 @@ function normalizeWarehouse(x:any) {
   return {...x,id:String(x.id||x._id||x.orderId||x.orderNumber),orderId:String(x.orderId||x.id||x._id||""),orderNumber:readableOrderReference(x,"warehouse"),source:"warehouse" as Source,route:category,routeDistanceKm:orderRouteDistance(x),stage:warehouseStage(x),dispatchStatus:dispatchStatusOf(x),destinationGroup:destinationName(x),customerName:getBuyerName(x),district:x.destinationDistrict||x.deliveryDistrict||x.customerDistrict||"Location unavailable",itemSummary:getProductSummary(x),quantitySummary:getQuantitySummary(x),currentStatus:x.status||"Ready for route review"};
 }
 
+function FarmerLocalHubSelection({
+  order,
+  hubs,
+  loading,
+  failed,
+  selectedHubId,
+  onChange,
+  onDispatch,
+  disabled,
+  pickupTeams,
+  selectedPartnerId,
+  onPartnerChange,
+  onAssignPartner,
+}: {
+  order: any;
+  hubs: any[];
+  loading: boolean;
+  failed: boolean;
+  selectedHubId: string;
+  onChange: (hubId: string) => void;
+  onDispatch: () => void;
+  disabled: boolean;
+  pickupTeams: any[];
+  selectedPartnerId: string;
+  onPartnerChange: (partnerId: string) => void;
+  onAssignPartner: () => void;
+}) {
+  const candidates = localHubCandidatesForOrder(order, hubs);
+  const isDestination = norm(order.currentWarehouseRole) === "destination";
+  return <section className="mt-2 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+    <div>
+      <p className="text-xs font-bold text-emerald-950">Destination Local Hub & Pickup Partner</p>
+      <p className="mt-0.5 text-[10px] leading-4 text-emerald-800">The Local Hub is selected by the customer's Taluk. Select the pickup partner here; the system creates the transfer and assigns the partner together.</p>
+    </div>
+    {candidates.length > 0
+      ? <p className="rounded-lg border border-emerald-100 bg-white px-2.5 py-2 text-[10px] font-medium text-emerald-800">Taluk match: {candidates.find((hub:any)=>String(hub.id||hub._id)===selectedHubId)?.name||candidates[0].name||candidates[0].warehouseName}</p>
+      : <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] text-amber-900">{loading?"Finding the Local Hub registered for this Taluk…":failed?"Could not load Local Hubs. Refresh and try again.":"No active Local Hub is registered for this customer's Taluk in this district."}</p>}
+    <label className="block text-[10px] font-semibold text-slate-700" htmlFor={"farmer-local-hub-"+order.id}>Destination Local Hub</label>
+    <select id={"farmer-local-hub-"+order.id} aria-label="Destination Local Hub" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs" value={selectedHubId} onChange={event=>onChange(event.target.value)} disabled={loading||failed||candidates.length===0}>
+      <option value="">{candidates.length?"Select the customer's Taluk Local Hub":"No matching Local Hub available"}</option>
+      {candidates.map((hub:any)=><option key={String(hub.id||hub._id)} value={String(hub.id||hub._id)}>{hub.name||hub.warehouseName||"Local Hub"} · {hub.district||"District unavailable"}</option>)}
+    </select>
+    {order.currentWarehouseRole==="source"&&order.farmerReceiptReadyForTransfer!==true&&<p className="text-[10px] text-amber-900">Complete Incoming Stock receipt and quality approval before assigning a pickup partner.</p>}
+    {isDestination
+      ? <Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={disabled||!selectedHubId||candidates.length===0} onClick={onDispatch}><Truck className="mr-2 h-4 w-4"/>Continue same-district route to Local Hub<ArrowRight className="ml-2 h-4 w-4"/></Button>
+      : <><label className="block text-[10px] font-semibold text-slate-700" htmlFor={"farmer-local-hub-partner-"+order.id}>Approved Local Hub Pickup Partner</label>
+        <select id={"farmer-local-hub-partner-"+order.id} aria-label="Approved Local Hub Pickup Partner" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs" value={selectedPartnerId} onChange={event=>onPartnerChange(event.target.value)} disabled={disabled||!selectedHubId||pickupTeams.length===0}>
+          <option value="">{pickupTeams.length?"Select approved pickup partner":"No approved pickup partner with sufficient capacity"}</option>
+          {pickupTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} · {team.vehicle} · {team.capacity} kg</option>)}
+        </select>
+        <Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={disabled||!selectedHubId||!selectedPartnerId||candidates.length===0} onClick={onAssignPartner}><Truck className="mr-2 h-4 w-4"/>Assign Pickup Partner<ArrowRight className="ml-2 h-4 w-4"/></Button>
+      </>}
+  </section>;
+}
+
 export default function FulfillmentDispatchPage() {
   const [search,setSearch]=useState("");
   const [sourceFilter,setSourceFilter]=useState<"all"|"farmer"|"warehouse">("all");
@@ -428,19 +540,31 @@ export default function FulfillmentDispatchPage() {
   const [localHubBatchResolution,setLocalHubBatchResolution]=useState<any>(null);
   const [localHubBatchPartnerByGroup,setLocalHubBatchPartnerByGroup]=useState<Record<string,string>>({});
   const [localHubBatchResult,setLocalHubBatchResult]=useState<any>(null);
+  const [localHubBatchDialogOpen,setLocalHubBatchDialogOpen]=useState(false);
   const [routeCorrection,setRouteCorrection]=useState<Record<string,{address:string;locality:string;district:string;state:string;pincode:string;sourceDistrict:string}>>({});
   const farmerQuery=useQuery({queryKey:["unifiedFarmerFulfillmentTransfers"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-transfers"),refetchInterval:15000});
   const b2bFulfillmentQuery=useQuery({queryKey:["b2b","warehouse-fulfillment"],queryFn:()=>api.get("/b2b/warehouse/fulfillment"),refetchInterval:15000,retry:1});
   const outgoingQuery=useQuery({queryKey:["unifiedWarehouseOutgoing"],queryFn:async()=>{const first=await api.get("/warehouse/me/outgoing",{params:{page:1,limit:100}});const payload=first?.data||first;const pagination=payload?.pagination||{};const pages=Math.min(Number(pagination.totalPages||1),10);const rest=await Promise.all(Array.from({length:Math.max(0,pages-1)},(_,i)=>api.get("/warehouse/me/outgoing",{params:{page:i+2,limit:100}})));return {data:{outgoing:[...(payload?.outgoing||[]),...rest.flatMap((r:any)=>(r?.data||r)?.outgoing||[])],pagination}};},refetchInterval:20000});
   const teamsQuery=useQuery({queryKey:["unifiedFulfillmentPickupTeams"],queryFn:()=>api.get("/warehouse/me/pickup-team/members"),refetchInterval:30000});
   const warehouseDeliveryPartnersQuery=useQuery({queryKey:["warehouseOwnedFinalDeliveryPartners"],queryFn:()=>api.get("/warehouse/me/delivery-partners"),refetchInterval:30000,retry:1});
-  const localHubPartnersQuery=useQuery({queryKey:["verifiedAvailableLocalHubTransferPartners"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-warehouse-transfers/available-partners"),refetchInterval:30000});
+  const localHubPartnersQuery=useQuery({queryKey:["approvedLocalHubTransferPartners"],queryFn:()=>api.get("/warehouse/me/local-hub-transfer-partners"),refetchInterval:30000});
   const hubsQuery=useQuery({queryKey:["unifiedFulfillmentLocalHubs"],queryFn:()=>api.get("/warehouse/me/local-hubs"),refetchInterval:30000});
   const destinationWarehousesQuery=useQuery({queryKey:["activeDestinationWarehouses"],queryFn:()=>api.get("/warehouse/me/destination-warehouses"),refetchInterval:30000});
   const destinationWarehouses=(destinationWarehousesQuery.data?.data?.warehouses||destinationWarehousesQuery.data?.warehouses||[]).filter((w:any)=>w.isActive&&w.district);
   const consolidationQuery=useQuery({queryKey:["unifiedFarmerConsolidations"],queryFn:()=>api.get("/warehouse/me/farmer-fulfillment-consolidations"),refetchInterval:20000});
-  const teams=(teamsQuery.data?.data?.members||[]).map((m:any)=>({id:String(m.deliveryPartnerId||m.id||m._id),name:m.name||m.partnerName||m.firstName||"Delivery partner",vehicle:m.vehicleType||m.vehicle||"Vehicle",vehicleNumber:m.vehicleNumber||m.vehicleRegistrationNumber||m.registrationNumber||"",capacity:Number(m.capacityKg||m.vehicleCapacityKg||m.capacity||m.vehicleCapacity||m.maxCapacityKg||0)}));
-  const localHubTeams=(localHubPartnersQuery.data?.data?.data||localHubPartnersQuery.data?.data||[]).filter((partner:any)=>partner.isAvailable!==false).map((partner:any)=>({id:String(partner.id||""),name:partner.name||"Delivery partner",vehicle:partner.vehicleType||"Vehicle",vehicleNumber:partner.vehicleNumber||"",capacity:Number(partner.vehicleCapacity||0)}));
+  const teams=(teamsQuery.data?.data?.members||[]).map((m:any)=>({id:String(m.deliveryPartnerId||m.id||m._id),name:m.name||m.partnerName||m.firstName||"Delivery partner",vehicle:m.vehicleType||m.vehicle||"Vehicle",vehicleNumber:m.vehicleNumber||m.vehicleRegistrationNumber||m.registrationNumber||"",capacity:Number(m.capacityKg||m.vehicleCapacityKg||m.capacity||m.vehicleCapacity||m.maxCapacityKg||m.maxWeightKg||0)}));
+  const localHubPartnerRows=localHubPartnersQuery.data?.data?.partners||localHubPartnersQuery.data?.partners||[];
+  const localHubTeams=(Array.isArray(localHubPartnerRows)?localHubPartnerRows:[]).map((partner:any)=>({
+    id:String(partner.id||partner.deliveryPartnerId||""),
+    name:partner.name||"Delivery partner",
+    vehicle:partner.vehicleType||"Vehicle",
+    vehicleNumber:partner.vehicleNumber||"",
+    capacity:Number(partner.vehicleCapacity||partner.capacityKg||partner.capacity||0),
+    isVerified:partner.isVerified===true,
+    isAvailable:partner.isAvailable,
+    status:partner.status||"",
+    profileFound:true,
+  })).filter((partner:any)=>Boolean(partner.id));
   const warehouseDeliveryPartners=(warehouseDeliveryPartnersQuery.data?.data?.partners||warehouseDeliveryPartnersQuery.data?.partners||warehouseDeliveryPartnersQuery.data?.data?.data||[]).filter((partner:any)=>partner.status==="approved"&&partner.isAvailable!==false).map((partner:any)=>({id:String(partner.deliveryPartnerId||partner.id||partner._id||""),name:partner.name||partner.partnerName||"Delivery Partner",phone:partner.phone||"",vehicle:partner.vehicleType||partner.vehicle||"Vehicle"})).filter((partner:any)=>Boolean(partner.id));
   const hubs=hubsQuery.data?.data?.hubs||hubsQuery.data?.hubs||[];
   const getRecommendedHub=(order:any)=>recommendedLocalHub(order,hubs);
@@ -652,10 +776,15 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
         else if(action==="nearby") {
           await api.post("/warehouse/me/farmer-fulfillment/"+id+"/publish-nearby-delivery");
         } else if(action==="same") {
-          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-local-hub");
+          const hubId=getSelectedHubId(order);
+          if(!hubId)throw new Error("Select the active Local Hub registered for this customer's Taluk.");
+          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-local-hub",undefined,{params:{hubId}});
         } else if(action==="assign-hub-team") {
           const partner=partnerByOrder[id];if(!partner)throw new Error("Select an approved local-hub pickup team first");
           const team=teams.find((t:any)=>t.id===partner);if(!teamCanCarry(team,order))throw new Error("Select a pickup team with sufficient vehicle capacity.");
+          // Ensure the transfer manifest and assign the pickup partner in one
+          // user action. Manifest creation alone is not a partner assignment.
+          await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-local-hub",undefined,{params:{hubId:getSelectedHubId(order)}});
           await api.put("/warehouse/me/farmer-fulfillment/"+id+"/assign-local-hub-pickup-team",undefined,{params:{deliveryPartnerId:partner}});
         }
         else if(action==="destination") {
@@ -674,7 +803,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
           await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-destination");
           await api.put("/warehouse/me/farmer-fulfillment/"+id+"/assign-destination-pickup-team",undefined,{params:{deliveryPartnerId:partner}});
         } else if(action==="destination-receive") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/receive-at-destination");
-        else if(action==="hub-handoff") {if(order.route==="inter_district")throw new Error("Inter-District orders must never be handed off to a Local Hub.");await api.post("/warehouse/me/farmer-fulfillment/"+id+"/handoff-local-hub");}
+        else if(action==="hub-handoff") {if(order.route==="inter_district")throw new Error("Inter-District orders must never be handed off to a Local Hub.");const hubId=getSelectedHubId(order);if(!hubId)throw new Error("Select the active Local Hub registered for this customer's Taluk.");await api.post("/warehouse/me/farmer-fulfillment/"+id+"/handoff-local-hub",undefined,{params:{hubId}});}
         else if(action==="hub-receive") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/receive-local-hub");
         else if(action==="consolidation-dispatch") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/dispatch-to-consolidation");
         else if(action==="consolidation-receive") {
@@ -683,7 +812,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
           await api.post("/warehouse/me/farmer-fulfillment/"+id+"/receive-at-consolidation",undefined,{params:{legIds:legs}});
         }
         else if(action==="consolidation-complete") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/complete-consolidation");
-        else if(action==="consolidation-handoff") await api.post("/warehouse/me/farmer-fulfillment/"+id+"/handoff-local-hub");
+        else if(action==="consolidation-handoff") {const hubId=getSelectedHubId(order);if(!hubId)throw new Error("Select the active Local Hub registered for this customer's Taluk.");await api.post("/warehouse/me/farmer-fulfillment/"+id+"/handoff-local-hub",undefined,{params:{hubId}});}
       } else {
         if(!order.orderId) throw new Error("Customer order reference is missing");
         const check=await api.get("/warehouse/me/orders/"+order.orderId+"/fulfillment-check");
@@ -1041,6 +1170,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
       return;
     }
     setWorking("resolve-local-hub-groups");
+    setLocalHubBatchDialogOpen(true);
     setLocalHubBatchResolution(null);
     setLocalHubBatchPartnerByGroup({});
     setLocalHubBatchResult(null);
@@ -1336,7 +1466,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                   </div>
                 </div>
                 
-                {selectedDispatchOrders.length<=1&&o.source==="warehouse"&&o.route==="same_district"&&(()=>{const rec=getRecommendedHub(o);const chosen=getSelectedHubId(o);return <div className="ml-10 w-[calc(100%-2.5rem)] space-y-1"><select aria-label={"Local hub for "+o.orderNumber} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs" value={chosen} onChange={e=>setHubByOrder(v=>({...v,[o.id]:e.target.value}))}><option value="">{rec?"Choose another local hub":"No matching hub — select manually"}</option>{hubs.filter((h:any)=>norm(h.status)==="active"&&h.deletedAt==null).map((h:any)=>{const d=geoDistanceKm(orderDestinationPoint(o),h.location||h.coordinates);return <option key={String(h.id||h._id)} value={String(h.id||h._id)}>{h.name||h.warehouseName} · {h.district||"District unavailable"}{d!==null?" · "+d.toFixed(1)+" km":""}</option>})}</select>{rec&&<p className="text-[10px] text-emerald-700">Suggested: {rec.name||rec.warehouseName}{rec._recommendationSource==="distance"&&rec._recommendedDistanceKm!==null?" · "+rec._recommendedDistanceKm.toFixed(1)+" km away":" · "+(rec.district||"Matching district")}</p>}</div>})()}
+                {selectedDispatchOrders.length<=1&&o.source==="warehouse"&&o.route==="same_district"&&(()=>{const rec=getRecommendedHub(o);const chosen=getSelectedHubId(o);const candidates=localHubCandidatesForOrder(o,hubs);return <div className="ml-10 w-[calc(100%-2.5rem)] space-y-1"><select aria-label={"Local hub for "+o.orderNumber} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs" value={chosen} onChange={e=>setHubByOrder(v=>({...v,[o.id]:e.target.value}))}><option value="">{rec?"Choose another Local Hub for this Taluk":"No active hub serves this Taluk"}</option>{candidates.map((h:any)=><option key={String(h.id||h._id)} value={String(h.id||h._id)}>{h.name||h.warehouseName} · {h.district||"District unavailable"}</option>)}</select>{rec&&<p className="text-[10px] text-emerald-700">Taluk match: {rec.name||rec.warehouseName} · {rec.district||"Same district"}</p>}</div>})()}
               </div>)}
             </div>
           </section>
@@ -1346,25 +1476,17 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
               <div><p className="text-sm font-bold">Automatic Local Hub Assignment &amp; Partner Assignment</p><p className="mt-0.5 text-[10px] text-emerald-50">Analyze all selected orders, split by the best eligible Local Hub, then assign a pickup partner to each group.</p></div>
               <Badge className="border border-white/20 bg-white/15 text-white">{selectedDispatchOrders.length} orders selected</Badge>
             </div>
-            <div className="grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-6">
-              {[
-                {n:1,label:"Select Orders",desc:"Review selected orders"},
-                {n:2,label:"Automatic Analysis",desc:"Taluk, address & capacity"},
-                {n:3,label:"Assign Local Hubs",desc:"Group orders by hub"},
-                {n:4,label:"Assign Pickup Partner",desc:"Partner & vehicle per group"},
-                {n:5,label:"Confirm & Dispatch",desc:"Review and authorize"},
-                {n:6,label:"Transfer Created",desc:"Track Local Hub routes"},
-              ].map((step:any)=>{const done=step.n===1||(step.n===2&&localHubBatchMatchesSelection)||(step.n===3&&localHubBatchFullyResolved)||(step.n===4&&localHubBatchPartnersComplete)||(step.n===5&&localHubBatchFullyAuthorized)||(step.n===6&&localHubBatchFullyAuthorized);const active=step.n===1?!localHubBatchMatchesSelection:step.n===2?localHubBatchMatchesSelection&&!localHubBatchFullyResolved:step.n===3?localHubBatchMatchesSelection&&!localHubBatchFullyResolved:step.n===4?localHubBatchFullyResolved&&!localHubBatchPartnersComplete:step.n===5?localHubBatchPartnersComplete&&!localHubBatchResult:step.n===6?Boolean(localHubBatchResult)&&!localHubBatchFullyAuthorized:false;return <div key={step.n} className={"rounded-lg border px-2 py-2 "+(done?"border-emerald-200 bg-emerald-50":active?"border-emerald-400 bg-emerald-50/60":"border-slate-200 bg-slate-50")}><div className="flex items-center gap-1.5"><span className={"flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold "+(done?"bg-emerald-700 text-white":active?"bg-lime-300 text-emerald-950":"bg-slate-200 text-slate-600")}>{done?<CheckCircle2 className="h-3.5 w-3.5"/>:step.n}</span><span className="text-[10px] font-bold leading-3 text-slate-900">{step.label}</span></div><p className="mt-1 text-[9px] leading-3 text-slate-500">{step.desc}</p></div>;})}
-            </div>
             <div className="grid grid-cols-3 gap-2">
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2"><p className="text-[9px] font-semibold uppercase tracking-wide text-slate-500">Selected</p><p className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">{selectedDispatchOrders.length}</p></div>
               <div className="rounded-lg border border-emerald-100 bg-emerald-50 px-2.5 py-2"><p className="text-[9px] font-semibold uppercase tracking-wide text-emerald-700">Hub matched</p><p className="mt-0.5 text-lg font-bold tabular-nums text-emerald-950">{localHubBatchMatchesSelection?localHubBatchMatchedCount:0}</p></div>
               <div className="rounded-lg border border-amber-100 bg-amber-50 px-2.5 py-2"><p className="text-[9px] font-semibold uppercase tracking-wide text-amber-700">Need attention</p><p className="mt-0.5 text-lg font-bold tabular-nums text-amber-950">{localHubBatchMatchesSelection?localHubBatchUnresolved.length:0}</p></div>
             </div>
-            {!localHubBatchMatchesSelection?<div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-3"><div className="flex items-start gap-2"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-blue-700"/><div><p className="text-xs font-bold text-blue-950">Ready for automatic Local Hub analysis</p><p className="mt-1 text-[11px] leading-4 text-blue-900">The system will read every customer address, identify the Taluk and district, match approved active Local Hubs, check service radius and capacity, and split the orders by the best hub.</p></div></div><p className="mt-3 rounded-lg border border-blue-100 bg-white px-3 py-2 text-[10px] leading-4 text-blue-900">Use the single primary action below to analyze the selected orders. The button will change to Confirm &amp; Dispatch after every hub group has a partner and vehicle.</p></div>:
+            {!localHubBatchMatchesSelection?<div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-3"><div className="flex items-start gap-2"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-blue-700"/><div><p className="text-xs font-bold text-blue-950">Ready for automatic Local Hub analysis</p><p className="mt-1 text-[11px] leading-4 text-blue-900">The system will read every customer address, identify the Taluk and district, match the registered active Local Hub, verify capacity, and split the orders by hub.</p></div></div><p className="mt-3 rounded-lg border border-blue-100 bg-white px-3 py-2 text-[10px] leading-4 text-blue-900">Use the single primary action below to analyze the selected orders. The button will change to Confirm &amp; Dispatch after every hub group has a partner and vehicle.</p></div>:
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold text-slate-900">Automatic analysis completed</p><p className="text-[10px] text-slate-600">{localHubBatchMatchedCount} of {selectedDispatchOrders.length} orders matched into {localHubBatchGroups.length} Local Hub group(s).</p></div><Button type="button" size="sm" variant="outline" className="h-8 text-[10px]" disabled={!!busy} onClick={()=>void resolveSelectedLocalHubBatch(eligibleSelectedDispatchOrders)}><RefreshCw className="mr-1.5 h-3 w-3"/>Recalculate</Button></div>
                 {localHubBatchResolution.error&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-[10px] leading-4 text-rose-900"><p className="font-bold">Automatic Local Hub analysis failed</p><p className="mt-1">{String(localHubBatchResolution.error)}</p></div>}
+                {localHubPartnersQuery.isError&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-[10px] text-rose-900">Approved pickup partners could not be loaded: {String(localHubPartnersQuery.error)}</div>}
+                {localHubPartnersQuery.isLoading&&<p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[10px] text-blue-900">Loading approved pickup-team members and their vehicle capacities…</p>}
                 {localHubBatchGroups.map((group:any,index:number)=>{
                   const hubId=String(group.hubId||"");
                   const selectedPartnerId=localHubBatchPartnerByGroup[hubId]||"";
@@ -1385,11 +1507,11 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
                       </div>
                       <div className="overflow-x-auto rounded-lg border border-slate-200"><table className="w-full min-w-[450px] text-left text-[10px]"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-2">Order ID</th><th className="px-2 py-2">Customer</th><th className="px-2 py-2">Taluk</th><th className="px-2 py-2">Qty.</th><th className="px-2 py-2">Hub distance</th></tr></thead><tbody className="divide-y divide-slate-100">{(group.orders||[]).map((order:any)=> <tr key={order.orderId}><td className="px-2 py-2 font-semibold text-slate-800">{order.orderNumber||order.orderId}</td><td className="px-2 py-2">{order.customerName||"Customer"}</td><td className="px-2 py-2">{order.taluk||"Not provided"}</td><td className="px-2 py-2 font-semibold">{Number(order.quantity||0).toLocaleString()} kg</td><td className="px-2 py-2">{Number.isFinite(Number(order.distanceKm))?Number(order.distanceKm).toFixed(1)+" km":"—"}</td></tr>)}</tbody></table></div>
                       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(130px,0.55fr)]">
-                        <label className="block text-[10px] font-bold text-slate-800">Approved Pickup Partner &amp; Vehicle <span className="text-rose-600">*</span><select aria-label={"Pickup partner for "+group.hubName} className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-normal" value={selectedPartnerId} onChange={event=>setLocalHubBatchPartnerByGroup(old=>({...old,[hubId]:event.target.value}))}><option value="">{eligibleTeams.length?"Select partner with sufficient capacity":"No approved partner has sufficient vehicle capacity"}</option>{eligibleTeams.map((item:any)=><option key={item.id} value={item.id}>{item.name} · {item.vehicleNumber||item.vehicle} ({item.capacity} kg)</option>)}</select></label>
+                        <label className="block text-[10px] font-bold text-slate-800">Approved Pickup Partner &amp; Vehicle <span className="text-rose-600">*</span><select aria-label={"Pickup partner for "+group.hubName} className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-normal" value={selectedPartnerId} onChange={event=>setLocalHubBatchPartnerByGroup(old=>({...old,[hubId]:event.target.value}))}><option value="">{localHubPartnersQuery.isLoading?"Loading pickup team…":eligibleTeams.length?"Select partner with sufficient capacity":"No approved pickup team member has enough registered capacity"}</option>{eligibleTeams.map((item:any)=><option key={item.id} value={item.id}>{item.name} · {item.vehicleNumber||item.vehicle} ({item.capacity} kg) · {item.isVerified?"Verified":"Unverified"} · {item.isAvailable?"Available":"Inactive/offline"}</option>)}</select></label>
                         <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2"><p className="text-[9px] text-blue-700">Selected vehicle</p><p className="mt-1 text-xs font-bold text-blue-950">{team?(team.vehicleNumber||team.vehicle):"Not selected"}</p><p className="mt-1 text-[9px] text-blue-800">{team?Number(team.capacity||0).toLocaleString()+" kg capacity":"Choose a partner above"}</p></div>
                       </div>
                       {team&&<p className="rounded-md bg-emerald-50 px-2.5 py-2 text-[10px] font-medium text-emerald-800"><CheckCircle2 className="mr-1 inline h-3.5 w-3.5"/>Partner has sufficient registered capacity for this Local Hub group.</p>}
-                      {!eligibleTeams.length&&<p className="rounded-md bg-amber-50 px-2.5 py-2 text-[10px] text-amber-900">No approved pickup partner has enough registered vehicle capacity for {Number(group.totalQuantity||0)} kg. Select or register a larger available vehicle before continuing.</p>}
+                      {!eligibleTeams.length&&<p className="rounded-md bg-amber-50 px-2.5 py-2 text-[10px] text-amber-900">No approved pickup team member has enough registered vehicle capacity for {Number(group.totalQuantity||0)} kg.</p>}
                     </div>
                   </section>;
                 })}
@@ -1407,9 +1529,44 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
             <div className="border-t border-emerald-100 pt-2"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Next operation</p><p className="mt-1 text-sm font-semibold text-slate-900">{next}</p><p className="mt-1 text-[11px] leading-4 text-slate-600">Each selected order is processed using its own route and workflow. Orders that need location, route or readiness corrections are reported separately.</p></div>
           </div>;})()}
 
-          <Button size="lg" className="h-12 w-full bg-emerald-700 text-sm font-bold text-white shadow-sm hover:bg-emerald-800" disabled={!!busy||!eligibleSelectedDispatchOrders.length||(isMultiSameDistrictSelection&&localHubBatchMatchesSelection&&(!localHubBatchFullyResolved||!localHubBatchPartnersComplete||Boolean(localHubBatchResult)))} onClick={()=>{const b2bSelected=eligibleSelectedDispatchOrders.filter((o:any)=>o.isB2BDeliveryGroup);if(b2bSelected.length){if(b2bSelected.length!==1||eligibleSelectedDispatchOrders.length!==1){toast.error("Process a B2B business delivery group separately from other route selections.");return;}void dispatchB2BBusinessDelivery(b2bSelected[0].b2bDeliveryGroup);return;}const allInterDistrict=eligibleSelectedDispatchOrders.length>0&&eligibleSelectedDispatchOrders.every((o:any)=>o.route==="inter_district");if(allInterDistrict){if(selectedInterDistrictOrders.length)openTransferPartnerAssignment(selectedInterDistrictOrders);else toast("Selected Inter-District orders are already assigned, in transit, or completed. Check their current transfer status.",{icon:"ℹ️"});return;}if(isMultiSameDistrictSelection){if(!localHubBatchMatchesSelection){void resolveSelectedLocalHubBatch(eligibleSelectedDispatchOrders);return;}void confirmAutoLocalHubBatch();return;}void bulkProcessSelected();}}><Truck className="mr-2 h-5 w-5"/>{isMultiSameDistrictSelection?(busy==="resolve-local-hub-groups"?"Analyzing Local Hubs…":busy==="confirm-local-hub-batch"?"Assigning & authorizing…":localHubBatchFullyAuthorized?"Transfers assigned successfully":localHubBatchResult?"Review transfer results":!localHubBatchMatchesSelection?"Process Transfer (Auto Local Hub)":!localHubBatchFullyResolved?"Resolve unmatched orders first":!localHubBatchPartnersComplete?"Assign partner to each hub group":"Confirm & Dispatch ("+localHubBatchMatchedCount+")"):eligibleSelectedDispatchOrders.length?"Process "+eligibleSelectedDispatchOrders.length+" Ready Orders":"No Ready Orders Selected"}<ArrowRight className="ml-2 h-4 w-4"/></Button>
+          <Button size="lg" className="h-12 w-full bg-emerald-700 text-sm font-bold text-white shadow-sm hover:bg-emerald-800" disabled={!!busy||!eligibleSelectedDispatchOrders.length} onClick={()=>{const b2bSelected=eligibleSelectedDispatchOrders.filter((o:any)=>o.isB2BDeliveryGroup);if(b2bSelected.length){if(b2bSelected.length!==1||eligibleSelectedDispatchOrders.length!==1){toast.error("Process a B2B business delivery group separately from other route selections.");return;}void dispatchB2BBusinessDelivery(b2bSelected[0].b2bDeliveryGroup);return;}const allInterDistrict=eligibleSelectedDispatchOrders.length>0&&eligibleSelectedDispatchOrders.every((o:any)=>o.route==="inter_district");if(allInterDistrict){if(selectedInterDistrictOrders.length)openTransferPartnerAssignment(selectedInterDistrictOrders);else toast("Selected Inter-District orders are already assigned, in transit, or completed. Check their current transfer status.",{icon:"ℹ️"});return;}if(isMultiSameDistrictSelection){if(!localHubBatchMatchesSelection){void resolveSelectedLocalHubBatch(eligibleSelectedDispatchOrders);return;}setLocalHubBatchDialogOpen(true);return;}void bulkProcessSelected();}}><Truck className="mr-2 h-5 w-5"/>{isMultiSameDistrictSelection?(busy==="resolve-local-hub-groups"?"Analyzing Local Hubs…":busy==="confirm-local-hub-batch"?"Assigning & authorizing…":localHubBatchFullyAuthorized?"View Transfer Results":localHubBatchResult?"Review Transfer Results":!localHubBatchMatchesSelection?"Process Transfer (Auto Local Hub)":"Assign Pickup Partners by Local Hub"):eligibleSelectedDispatchOrders.length?"Process "+eligibleSelectedDispatchOrders.length+" Ready Orders":"No Ready Orders Selected"}<ArrowRight className="ml-2 h-4 w-4"/></Button>
           {blockedSelectedDispatchOrders.length>0&&<p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-900">{blockedSelectedDispatchOrders.length} selected order(s) cannot be dispatched yet. Their checkboxes are disabled until their status becomes Ready for Dispatch and required receipt/route checks pass.</p>}
           {selectedDispatchOrders.length>1&&<p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] leading-4 text-blue-900">Multiple orders are selected. Use the batch Process button above. Individual order action buttons are hidden here to prevent duplicate or conflicting processing.</p>}
+          {localHubBatchDialogOpen&&<div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/55 p-3 sm:p-6">
+            <section role="dialog" aria-modal="true" aria-labelledby="local-hub-batch-title" className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-emerald-700 bg-white shadow-2xl">
+              <header className="flex items-center justify-between gap-4 border-b border-emerald-100 bg-emerald-50 px-4 py-4 sm:px-5">
+                <div className="flex min-w-0 items-center gap-3"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white"><Truck className="h-5 w-5"/></span><div className="min-w-0"><h2 id="local-hub-batch-title" className="text-base font-bold text-slate-950 sm:text-lg">Assign Pickup Partners by Local Hub</h2><p className="mt-1 text-xs text-slate-600">Orders are grouped by their Taluk-matched Local Hub. Choose one approved partner and vehicle for each group.</p></div></div>
+                <div className="flex shrink-0 items-center gap-2"><Badge className="border border-emerald-200 bg-white text-emerald-800">{selectedDispatchOrders.length} orders</Badge><button type="button" aria-label="Close Local Hub assignment dialog" onClick={()=>setLocalHubBatchDialogOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-full text-slate-500 transition hover:bg-white hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"><X className="h-4 w-4"/></button></div>
+              </header>
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+                {localHubBatchResolution?.error&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-900"><p className="font-semibold">Local Hub analysis failed</p><p className="mt-1">{String(localHubBatchResolution.error)}</p></div>}
+                {localHubPartnersQuery.isError&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">Approved pickup partners could not be loaded: {String(localHubPartnersQuery.error)}</div>}
+                {localHubPartnersQuery.isLoading&&<p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">Loading approved pickup-team members and their vehicle capacities…</p>}
+                {localHubBatchGroups.map((group:any,index:number)=>{
+                  const hubId=String(group.hubId||"");
+                  const selectedPartnerId=localHubBatchPartnerByGroup[hubId]||"";
+                  const eligibleTeams=localHubBatchEligibleTeams(group);
+                  const team=eligibleTeams.find((entry:any)=>entry.id===selectedPartnerId);
+                  return <section key={hubId||index} className="overflow-hidden rounded-xl border border-emerald-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 bg-emerald-50 px-4 py-3"><div className="min-w-0"><h3 className="truncate text-sm font-bold text-emerald-950">{group.hubName||"Local Hub"}</h3><p className="mt-1 text-xs text-emerald-800">{group.matchLabel||"Taluk match"} · {group.hubDistrict||"District not provided"} · {Number(group.totalQuantity||0).toLocaleString()} kg</p></div><Badge className="border-0 bg-emerald-700 text-white">{(group.orders||[]).length} orders</Badge></div>
+                    <div className="overflow-x-auto p-3"><table className="w-full min-w-[440px] text-left text-xs"><thead className="bg-slate-50 text-slate-600"><tr><th className="px-3 py-2">Order</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Taluk</th><th className="px-3 py-2">Quantity</th></tr></thead><tbody className="divide-y divide-slate-100">{(group.orders||[]).map((order:any)=><tr key={order.orderId}><td className="px-3 py-2 font-semibold text-slate-900">{order.orderNumber||order.orderId}</td><td className="px-3 py-2">{order.customerName||"Customer"}</td><td className="px-3 py-2">{order.taluk||"Not provided"}</td><td className="px-3 py-2 font-medium">{Number(order.quantity||0).toLocaleString()} kg</td></tr>)}</tbody></table></div>
+                    <div className="grid gap-3 border-t border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(180px,0.55fr)]">
+                      <label className="block text-xs font-semibold text-slate-800">Approved Pickup Partner &amp; Vehicle <span className="text-rose-600">*</span><select aria-label={"Pickup partner for "+group.hubName} className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs font-normal" value={selectedPartnerId} onChange={event=>setLocalHubBatchPartnerByGroup(old=>({...old,[hubId]:event.target.value}))}><option value="">{localHubPartnersQuery.isLoading?"Loading pickup team…":eligibleTeams.length?"Select partner with sufficient capacity":"No approved pickup partner has sufficient capacity"}</option>{eligibleTeams.map((item:any)=><option key={item.id} value={item.id}>{item.name} · {item.vehicleNumber||item.vehicle} ({item.capacity} kg) · {item.isVerified?"Verified":"Unverified"} · {item.isAvailable?"Available":"Inactive/offline"}</option>)}</select></label>
+                      <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2"><p className="text-[10px] text-blue-700">Selected vehicle</p><p className="mt-1 text-sm font-bold text-blue-950">{team?(team.vehicleNumber||team.vehicle):"Not selected"}</p><p className="mt-1 text-[10px] text-blue-800">{team?Number(team.capacity||0).toLocaleString()+" kg capacity":"Choose a partner above"} · Group requires {Number(group.totalQuantity||0).toLocaleString()} kg</p></div>
+                      {!eligibleTeams.length&&<p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 sm:col-span-2">No approved pickup partner has enough registered capacity for this Local Hub group.</p>}
+                    </div>
+                  </section>;
+                })}
+                {localHubBatchUnresolved.length>0&&<section className="rounded-xl border border-amber-200 bg-amber-50 p-4"><h3 className="text-sm font-bold text-amber-950">Orders needing attention ({localHubBatchUnresolved.length})</h3><div className="mt-2 space-y-2">{localHubBatchUnresolved.map((order:any,index:number)=><div key={String(order.orderId||index)} className="rounded-lg border border-amber-100 bg-white px-3 py-2 text-xs"><p className="font-semibold text-slate-900">{order.orderNumber||order.orderId||"Selected order"}</p><p className="mt-1 text-slate-600">Taluk: {order.taluk||"Not available"} · Locality: {order.locality||"Not available"} · District: {order.district||"Not available"}</p><p className="mt-1 text-amber-900">{order.reason||"No eligible Local Hub was found."}</p></div>)}</div></section>}
+                {localHubBatchGroups.length===0&&!localHubBatchResolution?.error&&<p className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">Analyzing selected orders and finding their registered Local Hubs…</p>}
+                {localHubBatchResult&&<section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4"><h3 className="text-sm font-bold text-emerald-950">Transfer assignment results</h3><div className="mt-2 space-y-2">{(localHubBatchResult.successfulGroups||[]).map((group:any)=><div key={group.hubId} className="rounded-lg border border-emerald-100 bg-white p-3 text-xs"><p className="font-semibold text-emerald-950">{group.hubName} · {group.orderCount} orders</p><p className="mt-1 text-slate-700">Partner: {group.partnerName} · Vehicle: {group.vehicle}</p><p className="mt-1 text-slate-600">Dispatch authorized: {group.authorizedOrderCount}/{group.orderCount}</p></div>)}{(localHubBatchResult.failures||[]).map((failure:any,index:number)=><p key={index} className="rounded-lg border border-rose-100 bg-white p-3 text-xs text-rose-800">{failure.hubName}: {failure.reason}</p>)}</div></section>}
+              </div>
+              <footer className="flex flex-col-reverse gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:justify-between sm:px-5">
+                <Button type="button" variant="outline" disabled={!!busy} onClick={()=>void resolveSelectedLocalHubBatch(eligibleSelectedDispatchOrders)}><RefreshCw className="mr-2 h-4 w-4"/>Recalculate</Button>
+                <div className="flex gap-2"><Button type="button" variant="outline" onClick={()=>setLocalHubBatchDialogOpen(false)}>Close</Button>{!localHubBatchResult&&<Button type="button" className="bg-emerald-700 text-white hover:bg-emerald-800" disabled={!!busy||!localHubBatchFullyResolved||!localHubBatchPartnersComplete} onClick={()=>void confirmAutoLocalHubBatch()}>{busy==="confirm-local-hub-batch"?"Assigning & dispatching…":"Confirm & Dispatch "+localHubBatchMatchedCount+" Orders"}<ArrowRight className="ml-2 h-4 w-4"/></Button>}</div>
+              </footer>
+            </section>
+          </div>}
           {transferPreparationOpen&&<div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-3 sm:p-6">
             <div role="dialog" aria-modal="true" aria-labelledby="transfer-dialog-title" className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-emerald-700 bg-white shadow-2xl">
               <div className="flex items-center justify-between gap-4 border-b border-slate-200 bg-emerald-50 px-5 py-4">
@@ -1497,9 +1654,7 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
               {selected.currentWarehouseRole!=="source"&&selected.currentWarehouseRole!=="destination"&&<p className="rounded-lg bg-amber-50 p-3 text-[11px] text-amber-800">This operation must be completed by the source or destination district warehouse.</p>}
             </>}
             {selected.source==="farmer"&&selected.route==="same_district"&&<>
-              {selectedDispatchOrders.length<=1&&selected.currentWarehouseRole==="destination"&&selected.dispatchStatus==="Ready for Dispatch"&&<Button size="sm" className="mt-2 w-full bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"hub-handoff")}>Continue same-district route to local hub</Button>}
-              {selectedDispatchOrders.length<=1&&selected.currentWarehouseRole==="source"&&!["hub_handoff_pending","hub_arrived_pending_receipt","local_hub_ready"].includes(norm(selected.transferStatus))&&!isBulkEligible(selected)&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy||selected.farmerReceiptReadyForTransfer!==true} onClick={()=>act(selected,"same")}>Create local-hub transfer</Button>}
-              {selectedDispatchOrders.length<=1&&selected.currentWarehouseRole==="source"&&norm(selected.transferStatus)==="hub_handoff_pending"&&!selected.localHubTransferAssigned&&<div className="mt-2 space-y-2"><select aria-label="Local hub pickup team" className="h-9 w-full rounded-md border bg-white px-2 text-xs" value={partnerByOrder[selected.id]||""} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">Select approved pickup team</option>{teams.map((t:any)=><option key={t.id} value={t.id}>{t.name} · {t.vehicle} · {t.capacity} kg</option>)}</select><Button size="sm" className="bg-emerald-700 text-white" disabled={!!busy||!partnerByOrder[selected.id]||!teamCanCarry(teams.find((t:any)=>t.id===partnerByOrder[selected.id]),selected)} onClick={()=>act(selected,"assign-hub-team")}>Assign local-hub pickup team</Button></div>}
+              {selectedDispatchOrders.length<=1&&["source","destination"].includes(norm(selected.currentWarehouseRole))&&<FarmerLocalHubSelection order={selected} hubs={hubs} loading={hubsQuery.isLoading} failed={hubsQuery.isError} selectedHubId={getSelectedHubId(selected)} onChange={hubId=>setHubByOrder(v=>({...v,[selected.id]:hubId}))} onDispatch={()=>act(selected,"hub-handoff")} disabled={!!busy||selected.currentWarehouseRole==="source"&&selected.farmerReceiptReadyForTransfer!==true||selected.currentWarehouseRole==="destination"&&selected.dispatchStatus!=="Ready for Dispatch"} pickupTeams={teams.filter((team:any)=>teamCanCarry(team,selected))} selectedPartnerId={partnerByOrder[selected.id]||""} onPartnerChange={partnerId=>setPartnerByOrder(v=>({...v,[selected.id]:partnerId}))} onAssignPartner={()=>act(selected,"assign-hub-team")} />}
               {["assigned","in_transit"].includes(norm(selected.localHubTransferStatus))&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] text-slate-700">Pickup team assigned. The partner must record arrival before the hub can confirm receipt.</p>}
               {selectedDispatchOrders.length<=1&&norm(selected.localHubTransferStatus)==="arrived_at_hub"&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"hub-receive")}>Confirm local hub receipt</Button>}
               {norm(selected.localHubTransferStatus)==="received"&&<p className="mt-2 rounded-lg bg-white p-2 text-[11px] font-medium text-emerald-800">Hub receipt confirmed. Final delivery job is available.</p>}
@@ -1526,12 +1681,12 @@ const key=String(line.orderNumber||line.orderId||line.id);const outgoingId=Strin
               {selected.isConsolidationWarehouse&&norm(selected.transferStatus)==="hub_handoff_pending"&&!selected.localHubTransferAssigned&&<div className="mt-2 space-y-2"><select aria-label="Consolidation local hub pickup team" className="h-9 w-full rounded-md border bg-white px-2 text-xs" value={partnerByOrder[selected.id]||""} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">Select local-hub pickup team</option>{teams.map((t:any)=><option key={t.id} value={t.id}>{t.name} · {t.vehicle} · {t.capacity} kg</option>)}</select><Button size="sm" className="bg-emerald-700 text-white" disabled={!!busy||!partnerByOrder[selected.id]||!teamCanCarry(teams.find((t:any)=>t.id===partnerByOrder[selected.id]),selected)} onClick={()=>act(selected,"assign-hub-team")}>Assign local-hub pickup team</Button></div>}
               {norm(selected.localHubTransferStatus)==="arrived_at_hub"&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"hub-receive")}>Confirm local hub receipt</Button>}
             </>}
-            {selectedDispatchOrders.length<=1&&selected.source==="warehouse"&&selected.route==="same_district"&&(()=>{const recommendation=getRecommendedHub(selected);const chosen=getSelectedHubId(selected);const selectedPartner=partnerByOrder[selected.id]||"";const eligibleTeams=teams.filter((team:any)=>teamCanCarry(team,selected));return <div className="mt-2 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-semibold text-slate-800">Destination Local Hub</p>{recommendation&&<Badge className="border-0 bg-emerald-100 text-emerald-800">Recommended</Badge>}</div>{recommendation?<div className="rounded-lg border border-emerald-100 bg-white px-3 py-2"><p className="text-sm font-semibold text-slate-900">{recommendation.name||recommendation.warehouseName||"Local Hub"}</p><p className="mt-0.5 text-[11px] text-slate-600">{recommendation.address?.address||recommendation.address||recommendation.district||"Address not provided"}</p><p className="mt-1 text-[10px] font-medium text-emerald-700">{recommendation._recommendationSource==="distance"&&recommendation._recommendedDistanceKm!==null?"Nearest by delivery coordinates · "+recommendation._recommendedDistanceKm.toFixed(1)+" km":recommendation._recommendationSource==="service-area"?"Matched delivery locality coverage":"Matched delivery district"}</p></div>:<div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">{hubsQuery.isLoading?"Finding an active local hub…":"No active local hub matches this delivery address. Check the customer's address and the hub's service-area coverage."}</div>}<select aria-label="Warehouse local hub" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs" value={chosen} onChange={e=>setHubByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">Choose another active local hub</option>{hubs.filter((h:any)=>norm(h.status)==="active"&&h.deletedAt==null).map((h:any)=>{const d=geoDistanceKm(orderDestinationPoint(selected),h.location||h.coordinates);return <option key={String(h.id||h._id)} value={String(h.id||h._id)}>{h.name||h.warehouseName} · {h.district||"District unavailable"}{d!==null?" · "+d.toFixed(1)+" km":""}</option>})}</select><div className="space-y-1"><label className="block text-xs font-semibold text-slate-800">Approved Local Hub Pickup Partner</label><select aria-label="Local Hub pickup partner" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs" value={selectedPartner} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">{eligibleTeams.length?"Select partner with sufficient capacity":"No approved partner has sufficient capacity"}</option>{eligibleTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} · {team.vehicleNumber||team.vehicle} · {team.capacity} kg</option>)}</select></div>{selected.dispatchStatus==="Ready for Dispatch"&&<Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy||!chosen||!selectedPartner||!eligibleTeams.some((team:any)=>team.id===selectedPartner)} onClick={assignSelectedSameDistrictPartner}><Truck className="mr-2 h-4 w-4"/>Assign Pickup Partner<ArrowRight className="ml-2 h-4 w-4"/></Button>}{selected.dispatchStatus==="Partner Assigned"&&<div className="space-y-2"><p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">Partner assigned successfully. The order is available in Delivery Partner → Local Hub Transfers. The transfer remains pending until the partner clicks Start Transfer.</p><Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy} onClick={confirmSelectedSameDistrictDispatch}><Truck className="mr-2 h-4 w-4"/>Confirm &amp; Dispatch</Button></div>}{selected.dispatchStatus==="Dispatched / In Transit"&&<p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">Transfer started by the delivery partner. Track the transfer in the Local Hub Transfers section.</p>}</div>})()}
+            {selectedDispatchOrders.length<=1&&selected.source==="warehouse"&&selected.route==="same_district"&&(()=>{const recommendation=getRecommendedHub(selected);const candidates=localHubCandidatesForOrder(selected,hubs);const chosen=getSelectedHubId(selected);const selectedPartner=partnerByOrder[selected.id]||"";const eligibleTeams=teams.filter((team:any)=>teamCanCarry(team,selected));return <div className="mt-2 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-semibold text-slate-800">Destination Local Hub</p>{recommendation&&<Badge className="border-0 bg-emerald-100 text-emerald-800">Recommended · Taluk match</Badge>}</div>{recommendation?<div className="rounded-lg border border-emerald-100 bg-white px-3 py-2"><p className="text-sm font-semibold text-slate-900">{recommendation.name||recommendation.warehouseName||"Local Hub"}</p><p className="mt-0.5 text-[11px] text-slate-600">{localHubAddressText(recommendation)}</p><p className="mt-1 text-[10px] font-medium text-emerald-700">Assigned by the customer's Taluk mapping. Distance and GPS are not used to select this hub.</p></div>:<div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">{hubsQuery.isLoading?"Finding the Local Hub registered for this Taluk…":hubsQuery.isError?"Could not load Local Hubs. Refresh and try again.":"No active Local Hub is registered for this customer's Taluk in this district."}</div>}<select aria-label="Warehouse local hub" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs" value={chosen} onChange={e=>setHubByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">{candidates.length?"Choose another Local Hub for this Taluk":"No eligible Local Hub for this Taluk"}</option>{candidates.map((h:any)=><option key={String(h.id||h._id)} value={String(h.id||h._id)}>{h.name||h.warehouseName} · {h.district||"District unavailable"}</option>)}</select><div className="space-y-1"><label className="block text-xs font-semibold text-slate-800">Approved Local Hub Pickup Partner</label><select aria-label="Local Hub pickup partner" className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs" value={selectedPartner} onChange={e=>setPartnerByOrder(v=>({...v,[selected.id]:e.target.value}))}><option value="">{eligibleTeams.length?"Select partner with sufficient capacity":"No approved partner has sufficient capacity"}</option>{eligibleTeams.map((team:any)=><option key={team.id} value={team.id}>{team.name} · {team.vehicleNumber||team.vehicle} · {team.capacity} kg</option>)}</select></div>{selected.dispatchStatus==="Ready for Dispatch"&&<Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy||!chosen||!selectedPartner||!eligibleTeams.some((team:any)=>team.id===selectedPartner)} onClick={assignSelectedSameDistrictPartner}><Truck className="mr-2 h-4 w-4"/>Assign Pickup Partner<ArrowRight className="ml-2 h-4 w-4"/></Button>}{selected.dispatchStatus==="Partner Assigned"&&<div className="space-y-2"><p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">Partner assigned successfully. The order is available in Delivery Partner → Local Hub Transfers. The transfer remains pending until the partner clicks Start Transfer.</p><Button size="sm" className="h-10 w-full bg-emerald-700 font-semibold text-white hover:bg-emerald-800" disabled={!!busy} onClick={confirmSelectedSameDistrictDispatch}><Truck className="mr-2 h-4 w-4"/>Confirm &amp; Dispatch</Button></div>}{selected.dispatchStatus==="Dispatched / In Transit"&&<p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">Transfer started by the delivery partner. Track the transfer in the Local Hub Transfers section.</p>}</div>})()}
             {selectedDispatchOrders.length<=1&&selected.source==="warehouse"&&!selected.isB2BDeliveryGroup&&selected.route==="nearby"&&!isBulkEligible(selected)&&<Button size="sm" className="mt-2 bg-emerald-700 text-white" disabled={!!busy} onClick={()=>act(selected,"nearby")}>Verify packing &amp; dispatch to delivery</Button>}
             {selectedDispatchOrders.length<=1&&selected.source==="warehouse"&&selected.route==="inter_district"&&isSelectableForOperations(selected)&&<div className="mt-2 space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 p-3"><div><p className="text-xs font-bold text-violet-950">Next process · Transfer to destination warehouse</p><p className="mt-1 text-[11px] leading-4 text-violet-800">Confirm the active warehouse serving the customer’s delivery district and assign a transfer partner. This route does not use a Local Hub.</p></div>{destinationWarehouseMatches(selected).length===1?<div className="rounded-lg border border-violet-100 bg-white px-3 py-2"><p className="text-[11px] font-semibold text-slate-800">Destination warehouse</p><p className="text-xs text-violet-900">{destinationWarehouseMatches(selected)[0].name} · {destinationWarehouseMatches(selected)[0].district}</p></div>:<p className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-2 text-[11px] text-amber-900">{destinationWarehousesQuery.isLoading?"Checking active destination warehouse…":destinationWarehouseMatches(selected).length===0?"No active warehouse is configured for "+orderDestinationDistrict(selected)+". Add/activate the district warehouse before dispatch.":"Multiple active warehouses match this district. Resolve the duplicate warehouse configuration before dispatch."}</p>}<Button type="button" size="lg" className="h-11 w-full justify-center bg-emerald-700 text-sm font-bold text-white hover:bg-emerald-800" disabled={!!busy} onClick={event=>{event.preventDefault();event.stopPropagation();openTransferPartnerAssignment([selected]);}}><Truck className="mr-2 h-4 w-4"/>{busy?"Loading partner assignment…":"Assign destination warehouse & choose transfer partner"}<ArrowRight className="ml-2 h-4 w-4"/></Button></div>}
             {selected.source==="warehouse"&&selected.route==="inter_district"&&selected.dispatchStatus==="Dispatched / In Transit"&&<div className="mt-2 rounded-xl border border-blue-200 bg-blue-50 p-3"><p className="text-xs font-semibold text-blue-900">Transfer dispatched – awaiting destination receipt</p><p className="mt-1 text-[11px] leading-4 text-blue-800">Do not create another transfer. The destination warehouse must confirm the received quantity and condition before final delivery assignment.</p></div>}
             {selected.source==="warehouse"&&selected.route==="inter_district"&&selected.dispatchStatus==="Arrived at Destination"&&<div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-semibold text-amber-950">Transfer already arrived – assignment is locked</p><p className="mt-1 text-[11px] leading-4 text-amber-900">Do not assign another transfer partner. Confirm the shipment’s physical receipt in Incoming Stock before continuing.</p><a href="/warehouse/incoming" className="mt-2 inline-flex text-xs font-semibold text-emerald-800 underline underline-offset-2">Open Incoming Stock</a></div>}
-            {selectedDispatchOrders.length<=1&&!selected.isB2BDeliveryGroup&&isBulkEligible(selected)&&selected.route!=="inter_district"&&!(selected.source==="warehouse"&&selected.route==="same_district")&&!(selected.source==="farmer"&&selected.route==="same_district"&&selected.currentWarehouseRole==="destination"&&selected.dispatchStatus==="Ready for Dispatch")&&<Button size="lg" className="mt-2 h-11 w-full justify-center bg-emerald-700 text-sm font-bold text-white shadow-sm hover:bg-emerald-800" disabled={!!busy||(selected.route==="nearby"&&selected.source==="farmer"&&Boolean(selected.nearbyDeliveryPublished||selected.deliveryPartnerId))||(selected.route==="same_district"&&selected.source==="warehouse"&&!getSelectedHubId(selected))} onClick={()=>{if(selected.source==="farmer"&&selected.route==="inter_district"&&destinationLegStatus(selected)==="received_at_destination"){act(selected,"hub-handoff");}else if(selected.source==="farmer"&&selected.route==="inter_district"){openTransferPartnerAssignment([selected]);}else act(selected,selected.route==="nearby"?"nearby":selected.route==="same_district"?(selected.source==="farmer"&&selected.currentWarehouseRole==="destination"?"hub-handoff":"same"):"destination");}}><Truck className="mr-2 h-5 w-5"/>{busy?"Publishing order…":selected.route==="nearby"?(selected.source==="farmer"?"Publish to Delivery Partners":"Publish delivery request"):selected.route==="same_district"?(selected.source==="farmer"?(selected.currentWarehouseRole==="destination"?"Continue same-district route to local hub":"Create local-hub transfer"):"Dispatch to local hub"):selected.source==="warehouse"?"Assign destination & transfer team, then dispatch":(destinationLegStatus(selected)==="received_at_destination"&&selected.currentWarehouseRole==="destination"?"Continue to local hub":"Prepare transfer & assign pickup team")}<ArrowRight className="ml-2 h-4 w-4"/></Button>}
+            {selectedDispatchOrders.length<=1&&!selected.isB2BDeliveryGroup&&isBulkEligible(selected)&&selected.route!=="inter_district"&&!(selected.source==="warehouse"&&selected.route==="same_district")&&!(selected.source==="farmer"&&selected.route==="same_district"&&["source","destination"].includes(norm(selected.currentWarehouseRole)))&&<Button size="lg" className="mt-2 h-11 w-full justify-center bg-emerald-700 text-sm font-bold text-white shadow-sm hover:bg-emerald-800" disabled={!!busy||(selected.route==="nearby"&&selected.source==="farmer"&&Boolean(selected.nearbyDeliveryPublished||selected.deliveryPartnerId))||(selected.route==="same_district"&&selected.source==="warehouse"&&!getSelectedHubId(selected))} onClick={()=>{if(selected.source==="farmer"&&selected.route==="inter_district"&&destinationLegStatus(selected)==="received_at_destination"){act(selected,"hub-handoff");}else if(selected.source==="farmer"&&selected.route==="inter_district"){openTransferPartnerAssignment([selected]);}else act(selected,selected.route==="nearby"?"nearby":selected.route==="same_district"?(selected.source==="farmer"&&selected.currentWarehouseRole==="destination"?"hub-handoff":"same"):"destination");}}><Truck className="mr-2 h-5 w-5"/>{busy?"Publishing order…":selected.route==="nearby"?(selected.source==="farmer"?"Publish to Delivery Partners":"Publish delivery request"):selected.route==="same_district"?(selected.source==="farmer"?(selected.currentWarehouseRole==="destination"?"Continue same-district route to local hub":"Create local-hub transfer"):"Dispatch to local hub"):selected.source==="warehouse"?"Assign destination & transfer team, then dispatch":(destinationLegStatus(selected)==="received_at_destination"&&selected.currentWarehouseRole==="destination"?"Continue to local hub":"Prepare transfer & assign pickup team")}<ArrowRight className="ml-2 h-4 w-4"/></Button>}
             {selected.route==="route_review"&&(()=>{const reason=firstText(selected.routeReviewReason,selected.routeReviewDetails,selected.routeDecisionReason,selected.routeIssue,selected.routeError,selected.locationIssue,selected.locationValidationMessage,selected.validationMessage,selected.reviewReason,selected.exceptionReason,selected.routingError)||(!getDeliveryAddress(selected)?"Customer delivery address is missing.":!orderDestinationDistrict(selected)?"Delivery district is missing or could not be identified.":"The delivery route needs review before dispatch.");const addressValue=routeCorrection[selected.id]?.address??(typeof (selected.deliveryAddress||selected.shippingAddress)==="string"?(selected.deliveryAddress||selected.shippingAddress):firstText(selected.deliveryAddress?.addressLine1,selected.deliveryAddress?.address_line1,selected.deliveryAddress?.street,selected.deliveryAddress?.line1,selected.shippingAddress?.addressLine1)||"");const localityValue=routeCorrection[selected.id]?.locality??String(firstText(selected.deliveryAddress?.locality,selected.deliveryAddress?.area,selected.deliveryAddress?.village,selected.deliveryAddress?.city,selected.deliveryAddress?.town,selected.deliveryLocality,selected.deliveryCity)||"");const districtValue=routeCorrection[selected.id]?.district??String(firstText(selected.deliveryAddress?.district,selected.deliveryAddress?.districtName,selected.deliveryDistrict,selected.destinationDistrict,selected.customerDistrict)||"");const stateValue=routeCorrection[selected.id]?.state??String(firstText(selected.deliveryAddress?.state,selected.shippingAddress?.state)||"");const pincodeValue=routeCorrection[selected.id]?.pincode??String(firstText(selected.deliveryAddress?.zipCode,selected.deliveryAddress?.zip_code,selected.deliveryAddress?.postalCode,selected.deliveryAddress?.pincode)||"");return <div className="space-y-3">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
               <div className="flex items-center justify-between gap-1">

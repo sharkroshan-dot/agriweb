@@ -6339,6 +6339,7 @@ async def recover_packed_farmer_fulfillment_source_warehouse(
 @router.post("/me/farmer-fulfillment/{order_id}/dispatch-to-local-hub")
 async def dispatch_single_farmer_fulfillment_to_local_hub(
     order_id: str,
+    hub_id: Optional[str] = Query(None, alias="hubId"),
     current_user: dict = Depends(get_current_user),
 ):
     """Move one fully received/stored farmer-packed order to its assigned local hub.
@@ -6413,61 +6414,25 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
     verified_receipt_rows = receipt_summary.get("receipts") or []
     if not farmer_receipts_quality_approved(verified_receipt_rows):
         raise HTTPException(status_code=409, detail="The sealed package receipt is complete, but its source quality approval is missing. Resolve the quality status in Incoming Stock before dispatching to the Local Hub.")
-    hub_id = order.get("nearbyFulfillmentLocationId")
-    hubs = MongoDB.get_collection("fulfillment_hubs")
+    requested_hub_id = hub_id or str(order.get("nearbyFulfillmentLocationId") or "")
     # Use the same transfer manifest collection consumed by partner assignment,
     # partner route status, and local-hub receipt. A separate legacy hub_transfers
     # record left the assigned partner unable to find the manifest.
     hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
-    hub = await hubs.find_one({
-        "_id": ObjectId(str(hub_id)) if hub_id and ObjectId.is_valid(str(hub_id)) else None,
-        "isLocalFulfillmentHub": True,
-        "isActive": True,
-        "approvalStatus": "approved",
-        "deletedAt": None,
-    }) if hub_id and ObjectId.is_valid(str(hub_id)) else None
-    address = order.get("deliveryAddress") or order.get("shippingAddress") or {}
-    if not isinstance(address, dict):
-        address = {}
-    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
-    customer_location = address.get("location") or address.get("deliveryLocation") or order.get("customerLocation") or address
-    route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
-    customer_district = normalize_collection_district(
-        route_correction.get("destinationDistrict")
-        or address.get("district") or address.get("districtName") or address.get("district_name")
-        or nested_address.get("district") or nested_address.get("districtName")
-        or order.get("deliveryDistrict") or order.get("customerDistrict") or order.get("destinationDistrict")
-    )
     quantity_required = float(receipt_summary.get("quantity") or sum(
         float(item.get("quantity") or 0) for item in (order.get("items") or [])
     ))
-    if not customer_district:
-        raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
-    if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
-        raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
-    if hub and not await local_hub_is_eligible_for_destination(
-        customer_location, hub, quantity_required, customer_district, order_id
-    ):
-        hub = None
-    if not hub:
-        hub = await nearest_local_hub(
-            customer_location, quantity_required,
-            destination_district=customer_district, exclude_order_id=order_id
-        )
-        if not hub:
-            raise HTTPException(status_code=409, detail="No active approved Local Hub in the customer's district is within its service radius and has sufficient remaining capacity")
-        hub_id = hub["_id"]
-    existing = await hub_transfers.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
-    if existing:
-        return {"success": True, "data": {"status": "already_transferred", "transferId": str(existing["_id"])}, "message": "This order is already in the local-hub transfer flow."}
+    existing_transfer = await hub_transfers.find_one({"orderId": ObjectId(order_id), "deletedAt": None})
+    if existing_transfer:
+        return {"success": True, "data": {"status": "already_transferred", "transferId": str(existing_transfer["_id"])}, "message": "This order is already in the local-hub transfer flow."}
+    hub, hub_collection = await _resolve_farmer_local_hub_by_taluk(
+        order, warehouse, quantity_required, requested_hub_id
+    )
+    hub_id = str(hub["_id"])
     quantity = float(receipt_summary.get("quantity") or 0)
     if quantity <= 0:
         raise HTTPException(status_code=400, detail="No usable received quantity is available for hub transfer")
-    available_hub_capacity = float(
-        hub.get("availableCapacity")
-        if hub.get("availableCapacity") is not None
-        else hub.get("storageCapacity") or 0
-    )
+    available_hub_capacity = _local_hub_available_capacity(hub)
     if quantity > available_hub_capacity:
         raise HTTPException(status_code=400, detail="Local hub does not have enough available capacity")
     source = warehouse.get("location") or order.get("currentFulfillmentLocation") or order.get("originLocation")
@@ -6495,12 +6460,12 @@ async def dispatch_single_farmer_fulfillment_to_local_hub(
     }
     result = await hub_transfers.insert_one(transfer)
     if hub.get("availableCapacity") is None:
-        await hubs.update_one(
+        await hub_collection.update_one(
             {"_id": ObjectId(str(hub_id))},
             {"$set": {"availableCapacity": available_hub_capacity - quantity, "updatedAt": now}},
         )
     else:
-        await hubs.update_one(
+        await hub_collection.update_one(
             {"_id": ObjectId(str(hub_id))},
             {"$inc": {"availableCapacity": -quantity}, "$set": {"updatedAt": now}},
         )
@@ -9466,6 +9431,7 @@ async def choose_farmer_fulfillment_delivery_route(
 @router.post("/me/farmer-fulfillment/{order_id}/handoff-local-hub")
 async def handoff_farmer_fulfillment_to_local_hub(
     order_id: str,
+    hub_id: Optional[str] = Query(None, alias="hubId"),
     current_user: dict = Depends(get_current_user),
 ):
     """Move the completed consolidated order to its one local hub and open one delivery job."""
@@ -9766,15 +9732,6 @@ async def handoff_farmer_fulfillment_to_local_hub(
         if existing_status in ("awaiting_team_assignment", "assigned", "started", "in_transit", "arrived_at_hub", "received"):
             raise HTTPException(status_code=409, detail=f"A local-hub transfer already exists for this order (status: {existing_status})")
 
-    hub = order.get("nearbyFulfillmentLocation") or {}
-    hub_id = order.get("nearbyFulfillmentLocationId") or order.get("localHubId")
-    hub_collection = MongoDB.get_collection("fulfillment_hubs")
-    hub_doc = None
-    if hub_id and ObjectId.is_valid(str(hub_id)):
-        hub_doc = await hub_collection.find_one({
-            "_id": ObjectId(str(hub_id)), "deletedAt": None,
-            "isActive": True, "approvalStatus": "approved",
-        })
     if not delivery_address:
         delivery_address = (
             order.get("deliveryAddress") or order.get("shippingAddress")
@@ -9782,52 +9739,27 @@ async def handoff_farmer_fulfillment_to_local_hub(
         )
     if not isinstance(delivery_address, dict):
         delivery_address = {}
-    nested_hub_address = delivery_address.get("address") if isinstance(delivery_address.get("address"), dict) else {}
-    customer_location = (
-        delivery_address.get("location") or delivery_address.get("coordinates")
-        or nested_hub_address.get("location") or nested_hub_address.get("coordinates")
-        or order.get("customerLocation") or order.get("deliveryLocation") or delivery_address
-    )
-    route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
-    hub_delivery_district = normalize_collection_district(
-        route_correction.get("destinationDistrict")
-        or delivery_address.get("district") or delivery_address.get("districtName")
-        or delivery_address.get("district_name") or nested_hub_address.get("district")
-        or nested_hub_address.get("districtName") or order.get("deliveryDistrict")
-        or order.get("customerDistrict") or order.get("destinationDistrict")
-    )
     total_quantity = sum(float(item.get("quantity") or 0) for item in (order.get("items") or []))
-    if not hub_delivery_district:
-        raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
-    if not isinstance(customer_location, dict) or distance_km(customer_location, customer_location) is None:
-        raise HTTPException(status_code=409, detail="Customer delivery coordinates are required to select an approved local hub")
-    if hub_doc and not await local_hub_is_eligible_for_destination(
-        customer_location, hub_doc, total_quantity, hub_delivery_district, order_id
-    ):
-        hub_doc = None
-    if not hub_doc:
-        hub_doc = await nearest_local_hub(
-            customer_location, total_quantity,
-            destination_district=hub_delivery_district, exclude_order_id=order_id
-        )
-        if not hub_doc:
-            raise HTTPException(status_code=409, detail="No active approved Local Hub in the customer's district is within its service radius and has sufficient remaining capacity")
-        hub_id = hub_doc["_id"]
-        hub = {
-            "id": str(hub_doc["_id"]),
-            "name": hub_doc.get("name") or hub_doc.get("hubName") or "Local Fulfillment Hub",
-            "address": hub_doc.get("address") or "",
-            "location": hub_doc.get("location") or hub_doc.get("coordinates") or {},
-        }
-        await order_repository.update({"_id": ObjectId(order_id)}, {
-            "nearbyFulfillmentLocationId": ObjectId(str(hub_id)),
-            "nearbyFulfillmentLocation": hub,
-            "localHubId": ObjectId(str(hub_id)),
-            "localHubName": hub["name"],
-            "updatedAt": datetime.utcnow(),
-        })
-    else:
-        hub_id = hub_doc["_id"]
+    hub_doc, _ = await _resolve_farmer_local_hub_by_taluk(
+        order,
+        warehouse,
+        total_quantity,
+        hub_id or str(order.get("nearbyFulfillmentLocationId") or order.get("localHubId") or ""),
+    )
+    hub_id = hub_doc["_id"]
+    hub = {
+        "id": str(hub_id),
+        "name": hub_doc.get("name") or hub_doc.get("hubName") or "Local Fulfillment Hub",
+        "address": hub_doc.get("address") or "",
+        "location": hub_doc.get("location") or hub_doc.get("coordinates") or {},
+    }
+    await order_repository.update({"_id": ObjectId(order_id)}, {
+        "nearbyFulfillmentLocationId": ObjectId(str(hub_id)),
+        "nearbyFulfillmentLocation": hub,
+        "localHubId": ObjectId(str(hub_id)),
+        "localHubName": hub["name"],
+        "updatedAt": datetime.utcnow(),
+    })
 
     if not existing_transfer:
         existing_transfer = {
@@ -9938,12 +9870,15 @@ async def receive_farmer_fulfillment_at_local_hub(
     hub_id = order.get("nearbyFulfillmentLocationId")
     if not hub_id:
         raise HTTPException(status_code=400, detail="Local hub is not assigned")
-    hub_doc = await MongoDB.get_collection("fulfillment_hubs").find_one({
-        "_id": ObjectId(str(hub_id)),
-        "deletedAt": None,
-        "isActive": True,
-        "approvalStatus": "approved",
+    hub_doc = await MongoDB.get_collection("warehouses").find_one({
+        "_id": ObjectId(str(hub_id)), "deletedAt": {"$in": [None, False, ""]},
     })
+    if not _local_hub_is_eligible(hub_doc or {}):
+        hub_doc = await MongoDB.get_collection("fulfillment_hubs").find_one({
+            "_id": ObjectId(str(hub_id)), "deletedAt": {"$in": [None, False, ""]},
+        })
+    if not _local_hub_is_eligible(hub_doc or {}):
+        hub_doc = None
     if not hub_doc:
         raise HTTPException(status_code=400, detail="Local hub is unavailable")
 
@@ -15835,8 +15770,12 @@ async def assign_farmer_fulfillment_local_hub_pickup_team(
     vehicle_profile = await delivery_repository.get_by_id(profile_id)
     vehicle_data = {**(vehicle_profile or {}), **membership}
     team_capacity = float(
-        membership.get("capacity") or membership.get("vehicleCapacity")
-        or (vehicle_profile or {}).get("capacity") or 0
+        membership.get("capacityKg") or membership.get("vehicleCapacityKg")
+        or membership.get("capacity") or membership.get("vehicleCapacity")
+        or membership.get("maxCapacityKg")
+        or (vehicle_profile or {}).get("capacityKg") or (vehicle_profile or {}).get("vehicleCapacityKg")
+        or (vehicle_profile or {}).get("capacity") or (vehicle_profile or {}).get("vehicleCapacity")
+        or (vehicle_profile or {}).get("maxCapacityKg") or 0
     )
     if required_capacity <= 0:
         raise HTTPException(status_code=400, detail="Transfer quantity is missing; cannot validate vehicle capacity")
@@ -16086,11 +16025,51 @@ async def dispatch_ordinary_inter_district_order(
 
 
 
+def _is_assignable_transfer_profile(profile: Optional[Dict[str, Any]]) -> bool:
+    return bool(profile and not profile.get("deletedAt"))
+
+
+def _delivery_partner_is_active_and_verified(profile: Optional[Dict[str, Any]]) -> bool:
+    if not profile or profile.get("deletedAt") or profile.get("isVerified") is not True:
+        return False
+    status = str(profile.get("status") or "").strip().lower()
+    return profile.get("isAvailable") is not False and status in {"", "available", "active", "approved"}
+
+
+def _pickup_member_capacity(member: Dict[str, Any], profile: Dict[str, Any]) -> float:
+    keys = (
+        "capacity", "capacityKg", "capacity_kg", "vehicleCapacity",
+        "vehicleCapacityKg", "maxCapacityKg", "maxWeightKg",
+    )
+    vehicle = profile.get("vehicle")
+    values = [member.get(key) for key in keys] + [profile.get(key) for key in keys]
+    if isinstance(vehicle, dict):
+        values.extend(vehicle.get(key) for key in keys)
+    for value in values:
+        try:
+            capacity = float(value)
+        except (TypeError, ValueError):
+            continue
+        if capacity > 0:
+            return capacity
+    return 0.0
+
+
 def _normalize_local_hub_area(value: Any) -> str:
-    """Normalize Taluk/service-area labels and harmless administrative suffixes."""
+    """Normalize Taluk/service-area labels and common legacy spelling variants."""
     raw = str(value or "").strip().casefold()
+    raw = re.sub(r"\b(manchanallur|manachanalur|manachanalloor)\b", "manachanallur", raw)
     raw = re.sub(r"\b(taluk|taluka|tehsil|sub[ -]?district)\b", " ", raw)
-    return re.sub(r"[^a-z0-9]+", "", raw)
+    raw = re.sub(r"\b(local[ -]?hub|hub)\b", " ", raw)
+    normalized = re.sub(r"[^a-z0-9]+", "", raw)
+    # Preserve one canonical key for common spelling variants used for
+    # Manachanallur in older customer addresses and Local Hub records.
+    if normalized in {
+        "manachanalur", "manachanalloor", "manchanallur",
+        "manachanallur",
+    }:
+        return "manachanallur"
+    return normalized
 
 
 def _local_hub_order_quantity(order: Dict[str, Any]) -> float:
@@ -16152,61 +16131,180 @@ def _local_hub_is_eligible(hub: Dict[str, Any]) -> bool:
 
 
 def _local_hub_district(hub: Dict[str, Any]) -> str:
+    """Return the normalized district from current and legacy hub address fields."""
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
     location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
-    return normalize_collection_district(next((
-        str(value).strip()
-        for value in (
-            hub.get("district"), hub.get("districtName"), hub.get("district_name"),
-            address.get("district"), address.get("districtName"), address.get("district_name"),
-            nested_address.get("district"), nested_address.get("districtName"),
-            location.get("district"), location.get("districtName"),
-        )
-        if value is not None and str(value).strip()
-    ), ""))
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    candidates = (
+        hub.get("district"), hub.get("districtName"), hub.get("district_name"),
+        address.get("district"), address.get("districtName"), address.get("district_name"),
+        nested_address.get("district"), nested_address.get("districtName"),
+        nested_address.get("district_name"),
+        location.get("district"), location.get("districtName"),
+        nested_location.get("district"), nested_location.get("districtName"),
+    )
+    value = next((str(item).strip() for item in candidates if item not in (None, "")), "")
+    return normalize_collection_district(value)
 
 
 def _local_hub_taluk_values(hub: Dict[str, Any]) -> set[str]:
-    """Return every configured Taluk/service-area alias on a Local Hub."""
+    """Return Taluk and configured village/locality aliases for a Local Hub."""
     values: List[str] = []
-    for key in (
+    raw_address = hub.get("address")
+    address = raw_address if isinstance(raw_address, dict) else {}
+    nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    nested_location = location.get("address") if isinstance(location.get("address"), dict) else {}
+    sources = (hub, address, nested_address, location, nested_location)
+    # Legacy hub records sometimes store address as one formatted string,
+    # while newer records store it as an object.
+    if isinstance(raw_address, str):
+        values.append(raw_address)
+    keys = (
         "serviceAreas", "serviceAreaTaluks", "coveredTaluks", "taluks",
         "assignedTaluks", "talukMappings", "taluk", "talukName",
-        "assignedTaluk", "serviceArea", "coverageAreas",
-    ):
-        raw = hub.get(key)
-        if raw is None:
-            continue
-        items = raw if isinstance(raw, list) else [raw]
-        for item in items:
-            if isinstance(item, dict):
-                name = (
-                    item.get("name") or item.get("taluk") or item.get("talukName")
-                    or item.get("label") or item.get("value")
-                )
-                if name:
-                    values.append(str(name))
-            elif str(item).strip():
-                values.append(str(item))
+        "assignedTaluk", "serviceArea", "coverageAreas", "subDistrict",
+        "subDistrictName", "sub_district", "tehsil", "mandal",
+        "locality", "localityName", "locality_name", "area", "areaName",
+        "town", "townName", "village", "villageName", "municipality",
+        "name", "hubName", "address", "fullAddress", "formattedAddress",
+        "completeAddress", "addressLine1", "address_line1", "street",
+        "geocodedAddress",
+    )
+    for source in sources:
+        for key in keys:
+            raw = source.get(key)
+            if raw is None:
+                continue
+            items = raw if isinstance(raw, list) else [raw]
+            for item in items:
+                if isinstance(item, dict):
+                    name = (
+                        item.get("name") or item.get("taluk") or item.get("talukName")
+                        or item.get("label") or item.get("value") or item.get("subDistrict")
+                        or item.get("locality") or item.get("town") or item.get("village")
+                        or item.get("address") or item.get("fullAddress")
+                    )
+                    if name:
+                        text_value = str(name).strip()
+                        parts = [
+                            part.strip()
+                            for part in re.split(r"[,;/|]", text_value)
+                            if part.strip()
+                        ]
+                        values.extend(parts or [text_value])
+                elif isinstance(item, (str, int, float)) and str(item).strip():
+                    text_value = str(item).strip()
+                    parts = [
+                        part.strip()
+                        for part in re.split(r"[,;/|]", text_value)
+                        if part.strip()
+                    ]
+                    values.extend(parts or [text_value])
+    district_key = _normalize_local_hub_area(_local_hub_district(hub))
     return {
-        _normalize_local_hub_area(value)
-        for value in values if _normalize_local_hub_area(value)
+        key for value in values
+        if (key := _normalize_local_hub_area(value)) and key != district_key
     }
 
 
+def _local_hub_matches_delivery_area(
+    hub: Dict[str, Any],
+    delivery_taluk: str,
+    delivery_locality: str,
+    address_sources: List[Dict[str, Any]],
+    delivery_district: str,
+) -> bool:
+    """Match an order by Taluk or a configured village/locality inside that Taluk."""
+    hub_aliases = _local_hub_taluk_values(hub)
+    district_key = _normalize_local_hub_area(delivery_district)
+    taluk_key = _normalize_local_hub_area(delivery_taluk)
+    locality_key = _normalize_local_hub_area(delivery_locality)
+    if taluk_key and taluk_key != district_key and taluk_key in hub_aliases:
+        return True
+    if locality_key and locality_key != district_key and locality_key in hub_aliases:
+        return True
+
+    address_text = _normalize_local_hub_area(" ".join(
+        str(value).strip()
+        for source in address_sources
+        if isinstance(source, dict)
+        for key, value in source.items()
+        if key in {
+            "address", "addressLine1", "addressLine2", "address_line1",
+            "address_line2", "street", "fullAddress", "formattedAddress",
+            "completeAddress", "deliveryAddress", "shippingAddress",
+            "locality", "area", "town", "village", "city",
+        }
+        and isinstance(value, str) and value.strip()
+    ))
+    if address_text:
+        return any(
+            len(alias) >= 4 and alias != district_key and alias in address_text
+            for alias in hub_aliases
+        )
+    return False
+
+def _infer_local_hub_taluk_from_address(
+    address_sources: List[Dict[str, Any]],
+    delivery_district: str,
+    hubs: List[Dict[str, Any]],
+) -> str:
+    """Infer a missing Taluk only from one unambiguous same-district hub alias."""
+    normalized_district = normalize_collection_district(delivery_district)
+    normalized_address_text = _normalize_local_hub_area(" ".join(
+        str(value).strip()
+        for source in address_sources
+        if isinstance(source, dict)
+        for key, value in source.items()
+        if key in {
+            "address", "addressLine1", "addressLine2", "address_line1",
+            "address_line2", "street", "fullAddress", "formattedAddress",
+            "completeAddress", "deliveryAddress", "shippingAddress",
+            "locality", "area", "town", "village", "city",
+        }
+        and isinstance(value, str) and value.strip()
+    ))
+    if not normalized_address_text:
+        return ""
+    district_key = _normalize_local_hub_area(delivery_district)
+    matching_taluks = set()
+    for candidate_hub in hubs:
+        if _local_hub_district(candidate_hub) != normalized_district:
+            continue
+        for alias in _local_hub_taluk_values(candidate_hub):
+            if alias == district_key or len(alias) < 4:
+                continue
+            if alias in normalized_address_text:
+                matching_taluks.add(alias)
+    return next(iter(matching_taluks)) if len(matching_taluks) == 1 else ""
+
+
 def _local_hub_location(hub: Dict[str, Any]) -> Any:
+    """Return Local Hub GPS data across current and legacy profile schemas."""
     address = hub.get("address") if isinstance(hub.get("address"), dict) else {}
     nested_address = address.get("address") if isinstance(address.get("address"), dict) else {}
-    return (
-        hub.get("location") or hub.get("coordinates") or hub.get("geo")
-        or address.get("location") or address.get("coordinates")
-        or nested_address.get("location") or nested_address.get("coordinates")
-        or (
-            {"lat": hub.get("latitude"), "lng": hub.get("longitude")}
-            if hub.get("latitude") is not None and hub.get("longitude") is not None else None
-        )
-    )
+    location = hub.get("location") if isinstance(hub.get("location"), dict) else {}
+    address_location = address.get("location") if isinstance(address.get("location"), dict) else {}
+    nested_location = nested_address.get("location") if isinstance(nested_address.get("location"), dict) else {}
+    for candidate in (
+        hub.get("location"), hub.get("coordinates"), hub.get("geo"),
+        address.get("location"), address.get("coordinates"),
+        nested_address.get("location"), nested_address.get("coordinates"),
+        location, address_location, nested_location,
+    ):
+        if candidate and distance_km(candidate, {"lat": 1, "lng": 1}) is not None:
+            return candidate
+    # Some Local Hub profiles store coordinates directly on the address object.
+    for source in (hub, address, nested_address, location, address_location, nested_location):
+        lat = source.get("lat", source.get("latitude")) if isinstance(source, dict) else None
+        lng = source.get("lng", source.get("lon", source.get("longitude"))) if isinstance(source, dict) else None
+        if lat is not None and lng is not None:
+            point = {"lat": lat, "lng": lng}
+            if distance_km(point, {"lat": 1, "lng": 1}) is not None:
+                return point
+    return None
 
 
 def _local_hub_available_capacity(hub: Dict[str, Any]) -> float:
@@ -16239,16 +16337,144 @@ def _local_hub_available_capacity(hub: Dict[str, Any]) -> float:
         return 0.0
 
 
+async def _resolve_farmer_local_hub_by_taluk(
+    order: Dict[str, Any],
+    warehouse: Dict[str, Any],
+    quantity: float,
+    requested_hub_id: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Any]:
+    """Resolve a farmer order to its active, capacity-eligible same-Taluk hub."""
+    parent_id = str(warehouse.get("_id") or "")
+    parent_refs = [warehouse.get("_id"), parent_id]
+    parent_link_query = {
+        "$or": [
+            {"parentWarehouseId": {"$in": parent_refs}},
+            {"sourceWarehouseId": {"$in": parent_refs}},
+            {"warehouseId": {"$in": parent_refs}},
+        ],
+        "deletedAt": {"$in": [None, False, ""]},
+    }
+    warehouses = MongoDB.get_collection("warehouses")
+    legacy_hubs = MongoDB.get_collection("fulfillment_hubs")
+    registered_hubs = await warehouses.find({
+        **parent_link_query,
+        "$and": [{
+            "$or": [
+                {"facilityType": {"$in": ["local_hub", "localhub"]}},
+                {"isLocalFulfillmentHub": True},
+            ],
+        }],
+    }).to_list(length=1000)
+    legacy_registered_hubs = await legacy_hubs.find(parent_link_query).to_list(length=1000)
+    candidates_by_id: Dict[str, Tuple[Dict[str, Any], Any]] = {}
+    for collection, records in ((warehouses, registered_hubs), (legacy_hubs, legacy_registered_hubs)):
+        for hub in records:
+            hub_id = str(hub.get("_id") or "")
+            if hub_id and _local_hub_is_eligible(hub):
+                candidates_by_id[hub_id] = (hub, collection)
+    registered = [item[0] for item in candidates_by_id.values()]
+
+    route_correction = order.get("routeCorrection") if isinstance(order.get("routeCorrection"), dict) else {}
+    address_sources = [
+        value for value in (
+            order.get("deliveryAddress"), order.get("shippingAddress"),
+            order.get("customerAddress"), order.get("deliveryLocation"),
+            order.get("customerLocation"), order,
+        ) if isinstance(value, dict)
+    ]
+    nested_sources = [
+        value.get("address") for value in address_sources
+        if isinstance(value.get("address"), dict)
+    ]
+    location_sources = [
+        value.get("location") for value in address_sources
+        if isinstance(value.get("location"), dict)
+    ]
+    all_address_sources = address_sources + nested_sources + location_sources
+    delivery_district = normalize_collection_district(next((
+        str(value).strip()
+        for value in (
+            route_correction.get("destinationDistrict"),
+            order.get("deliveryDistrict"), order.get("deliveryDistrictName"),
+            order.get("customerDistrict"), order.get("destinationDistrict"),
+            *(source.get(key) for source in all_address_sources for key in (
+                "district", "districtName", "district_name",
+            )),
+        )
+        if value is not None and str(value).strip()
+    ), ""))
+    parent_district = normalize_collection_district(warehouse_district(warehouse))
+    if not delivery_district:
+        raise HTTPException(status_code=409, detail="Customer delivery district is required before Local Hub selection")
+    if not parent_district or parent_district != delivery_district:
+        raise HTTPException(status_code=409, detail="This farmer order is not in the current warehouse district. Use the Inter-District Warehouse Transfer route.")
+
+    explicit_taluk = next((
+        str(value).strip()
+        for value in (
+            route_correction.get("destinationTaluk"),
+            order.get("deliveryTaluk"), order.get("deliveryTalukName"),
+            order.get("taluk"), order.get("talukName"), order.get("taluka"),
+            order.get("subDistrict"), order.get("tehsil"), order.get("mandal"),
+            *(source.get(key) for source in all_address_sources for key in (
+                "taluk", "talukName", "taluka", "subDistrict", "sub_district",
+                "tehsil", "mandal", "block",
+            )),
+        )
+        if value is not None and str(value).strip()
+    ), "")
+    locality = next((
+        str(value).strip()
+        for source in all_address_sources
+        for key in ("locality", "area", "village", "town", "city", "municipality")
+        for value in (source.get(key),)
+        if value is not None and str(value).strip()
+    ), "")
+    delivery_taluk = explicit_taluk
+    if not delivery_taluk and locality and _normalize_local_hub_area(locality) != _normalize_local_hub_area(delivery_district):
+        delivery_taluk = locality
+    if not delivery_taluk:
+        delivery_taluk = _infer_local_hub_taluk_from_address(
+            all_address_sources, delivery_district, registered
+        )
+    if not delivery_taluk:
+        raise HTTPException(status_code=409, detail="Customer delivery Taluk could not be identified. Add its Taluk/locality to the delivery address or configure a resolvable hub Taluk alias.")
+
+    matched = [
+        (hub, collection)
+        for hub, collection in candidates_by_id.values()
+        if _local_hub_district(hub) == delivery_district
+        and _local_hub_matches_delivery_area(
+            hub, delivery_taluk, locality, all_address_sources, delivery_district
+        )
+        and _local_hub_available_capacity(hub) >= quantity
+    ]
+    requested_id = str(requested_hub_id or "").strip()
+    if requested_id:
+        chosen = next((item for item in matched if str(item[0].get("_id")) == requested_id), None)
+        if not chosen:
+            raise HTTPException(
+                status_code=409,
+                detail=f"The selected Local Hub is not active, approved, registered for {delivery_taluk} Taluk in {delivery_district}, or does not have enough capacity.",
+            )
+        return chosen
+    if not matched:
+        raise HTTPException(
+            status_code=409,
+            detail=f"No active, approved Local Hub with enough capacity is registered for {delivery_taluk} Taluk in {delivery_district}.",
+        )
+    return max(matched, key=lambda item: _local_hub_available_capacity(item[0]))
+
+
 @router.post("/me/local-hubs/resolve-selection")
 async def resolve_same_district_local_hub_selection(
     data: Dict[str, Any],
     current_user: dict = Depends(get_current_user),
 ):
-    """Automatically map selected same-district orders to eligible Local Hubs.
+    """Resolve selected orders to the active Local Hub registered for their Taluk.
 
-    Taluk service-area matching is preferred. If that mapping is unavailable or
-    fails distance/capacity validation, the nearest eligible hub in the same
-    delivery district is used as a controlled fallback.
+    This is an administrative Taluk mapping only. Coordinates, road distance,
+    service radius, and nearest-hub selection never participate in this decision.
     """
     if current_user.get("role") != "warehouse" or current_user.get("facilityType") == "local_hub":
         raise HTTPException(status_code=403, detail="Only a parent warehouse manager can resolve Local Hub destinations")
@@ -16263,30 +16489,44 @@ async def resolve_same_district_local_hub_selection(
     if len(order_ids) > 100:
         raise HTTPException(status_code=400, detail="A maximum of 100 orders can be matched at one time")
 
+    raw_overrides = data.get("hubOverrides") or {}
+    hub_overrides = {
+        str(order_id): str(hub_id).strip()
+        for order_id, hub_id in raw_overrides.items()
+        if str(order_id).strip() and str(hub_id).strip()
+    } if isinstance(raw_overrides, dict) else {}
+
     parent_id = str(parent["_id"])
     hubs_collection = MongoDB.get_collection("warehouses")
-    hub_docs = await hubs_collection.find({
-        "parentWarehouseId": {"$in": [parent["_id"], parent_id]},
+    # Discover parent-managed hubs through current and legacy parent-link fields.
+    # Do not include hubs belonging to another warehouse.
+    parent_link_values = [parent["_id"], parent_id]
+    linked_hubs = await hubs_collection.find({
         "$or": [
-            {"facilityType": {"$in": ["local_hub", "localhub"]}},
-            {"isLocalFulfillmentHub": True},
+            {"parentWarehouseId": {"$in": parent_link_values}},
+            {"sourceWarehouseId": {"$in": parent_link_values}},
+            {"warehouseId": {"$in": parent_link_values}},
         ],
         "deletedAt": {"$in": [None, False, ""]},
-    }).to_list(length=500)
-    # A few older hubs were created with facilityType local_hub but no explicit
-    # parentWarehouseId. Keep those discoverable only when their warehouse
-    # profile explicitly identifies them as this source's local fulfillment hub.
-    legacy_hubs = await hubs_collection.find({
-        "parentWarehouseId": {"$in": [None, ""]},
-        "facilityType": {"$in": ["local_hub", "localhub"]},
-        "deletedAt": {"$in": [None, False, ""]},
-    }).to_list(length=500)
-    seen_hub_ids = {str(hub.get("_id")) for hub in hub_docs if hub.get("_id")}
-    for candidate in legacy_hubs:
-        candidate_parent = str(candidate.get("sourceWarehouseId") or candidate.get("warehouseId") or "")
-        if candidate_parent == parent_id and str(candidate.get("_id")) not in seen_hub_ids:
+        "$and": [{
+            "$or": [
+                {"facilityType": {"$in": ["local_hub", "localhub"]}},
+                {"isLocalFulfillmentHub": True},
+            ],
+        }],
+    }).to_list(length=1000)
+    hub_docs = []
+    seen_hub_ids = set()
+    for candidate in linked_hubs:
+        candidate_id = str(candidate.get("_id") or "")
+        candidate_parent_ids = {
+            str(candidate.get("parentWarehouseId") or ""),
+            str(candidate.get("sourceWarehouseId") or ""),
+            str(candidate.get("warehouseId") or ""),
+        }
+        if candidate_id and parent_id in candidate_parent_ids and candidate_id not in seen_hub_ids:
             hub_docs.append(candidate)
-            seen_hub_ids.add(str(candidate.get("_id")))
+            seen_hub_ids.add(candidate_id)
     hubs = [hub for hub in hub_docs if _local_hub_is_eligible(hub)]
 
     # Subtract capacity already reserved by active hub transfers. Sorting first
@@ -16499,27 +16739,65 @@ async def resolve_same_district_local_hub_selection(
             order.get("customerDistrict"), order.get("destinationDistrict"),
             order.get("destinationDistrictName"),
         ))
-        delivery_taluk = _first_value(
+        explicit_delivery_taluk = _first_value(
+            route_correction.get("destinationTaluk") if correction_applies else None,
             order.get("deliveryTaluk"), order.get("deliveryTalukName"),
-            order.get("taluk"), order.get("talukName"), order.get("taluka"),
-            order.get("subDistrict"), order.get("sub_district"),
+            order.get("delivery_taluk"), order.get("delivery_taluk_name"),
+            order.get("taluk"), order.get("talukName"), order.get("taluk_name"),
+            order.get("taluka"), order.get("talukaName"), order.get("subDistrict"),
+            order.get("sub_district"), order.get("sub_district_name"),
             order.get("tehsil"), order.get("mandal"),
+            delivery_location.get("taluk"), delivery_location.get("talukName"),
+            delivery_location.get("taluka"), delivery_location.get("subDistrict"),
             delivery_address.get("taluk"), delivery_address.get("talukName"),
             delivery_address.get("taluk_name"), delivery_address.get("taluka"),
             delivery_address.get("talukaName"), delivery_address.get("subDistrict"),
             delivery_address.get("sub_district"), delivery_address.get("sub_district_name"),
             delivery_address.get("tehsil"), delivery_address.get("mandal"),
             delivery_address.get("block"), nested_address.get("taluk"),
-            nested_address.get("talukName"), nested_address.get("taluka"),
-            nested_address.get("subDistrict"), nested_address.get("tehsil"),
+            nested_address.get("talukName"), nested_address.get("taluk_name"),
+            nested_address.get("taluka"), nested_address.get("talukaName"),
+            nested_address.get("subDistrict"), nested_address.get("sub_district"),
+            nested_address.get("tehsil"),
         )
         locality = _first_value(
-            delivery_address.get("locality"), delivery_address.get("area"),
-            delivery_address.get("town"), delivery_address.get("village"),
-            delivery_address.get("city"), delivery_address.get("municipality"),
-            nested_address.get("locality"), nested_address.get("town"),
-            nested_address.get("village"), order.get("deliveryLocality"),
+            route_correction.get("destinationLocality") if correction_applies else None,
+            delivery_address.get("locality"), delivery_address.get("localityName"),
+            delivery_address.get("locality_name"), delivery_address.get("area"),
+            delivery_address.get("areaName"), delivery_address.get("town"),
+            delivery_address.get("townName"), delivery_address.get("village"),
+            delivery_address.get("villageName"), delivery_address.get("city"),
+            delivery_address.get("municipality"), nested_address.get("locality"),
+            nested_address.get("localityName"), nested_address.get("area"),
+            nested_address.get("town"), nested_address.get("village"),
+            nested_address.get("city"), delivery_location.get("locality"),
+            delivery_location.get("town"), delivery_location.get("city"),
+            order.get("deliveryLocality"), order.get("deliveryCity"),
         )
+        # Prefer the explicit administrative Taluk. Some older checkout
+        # records store it only as locality/town/village; use that value only
+        # when it is not merely the district/city repeated in the address.
+        delivery_taluk = explicit_delivery_taluk
+        normalized_address_district = normalize_collection_district(delivery_district)
+        normalized_locality = _normalize_local_hub_area(locality)
+        normalized_district_label = _normalize_local_hub_area(delivery_district)
+        if (
+            not delivery_taluk
+            and locality
+            and normalized_locality
+            and normalized_locality != normalized_district_label
+        ):
+            delivery_taluk = locality
+
+        # If Taluk is absent from structured fields, infer it only when the
+        # free-text delivery address contains exactly one registered same-district
+        # hub locality/Taluk alias. City/district names are excluded by the helper.
+        if not delivery_taluk and delivery_district:
+            delivery_taluk = _infer_local_hub_taluk_from_address(
+                [delivery_address, nested_address, delivery_location, order, customer],
+                delivery_district,
+                hubs,
+            )
         pincode = _first_value(
             order.get("deliveryPincode"), order.get("deliveryPinCode"),
             order.get("deliveryPostalCode"), order.get("postalCode"),
@@ -16539,15 +16817,16 @@ async def resolve_same_district_local_hub_selection(
                 "reason": "Customer delivery district is missing. Correct the delivery address before automatic Local Hub matching.",
             })
             continue
+        if not delivery_taluk:
+            unresolved.append({
+                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
+                "taluk": "Not available", "district": delivery_district,
+                "locality": locality or "Not available", "pincode": pincode or "Not available",
+                "reason": "Customer delivery Taluk could not be identified from its Taluk/locality fields or the registered Local Hub Taluk names in the address. Update the delivery address before automatic Local Hub matching.",
+            })
+            continue
 
-        parent_address = parent.get("address") if isinstance(parent.get("address"), dict) else {}
-        parent_location = parent.get("location") if isinstance(parent.get("location"), dict) else {}
-        parent_district = normalize_collection_district(_first_value(
-            parent.get("district"), parent.get("districtName"), parent.get("district_name"),
-            parent_address.get("district"), parent_address.get("districtName"),
-            parent_address.get("district_name"), parent_location.get("district"),
-            parent_location.get("districtName"),
-        ))
+        parent_district = normalize_collection_district(warehouse_district(parent))
         if not parent_district:
             unresolved.append({
                 "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
@@ -16574,43 +16853,9 @@ async def resolve_same_district_local_hub_selection(
             })
             continue
 
-        customer_point = (
-            delivery_location or delivery_address.get("coordinates")
-            or delivery_address.get("geo") or order.get("customerLocation")
-            or order.get("deliveryLocation") or order.get("deliveryCoordinates")
-            or order.get("customerCoordinates")
-        )
-        if isinstance(customer_point, (list, tuple)) and len(customer_point) >= 2:
-            customer_point = {"type": "Point", "coordinates": list(customer_point[:2])}
-        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
-            lat = delivery_address.get("lat", delivery_address.get("latitude"))
-            lng = delivery_address.get("lng", delivery_address.get("lon", delivery_address.get("longitude")))
-            if lat is None:
-                lat = nested_address.get("lat", nested_address.get("latitude"))
-            if lng is None:
-                lng = nested_address.get("lng", nested_address.get("lon", nested_address.get("longitude")))
-            if lat is None:
-                lat = order.get("deliveryLatitude", order.get("customerLatitude"))
-            if lng is None:
-                lng = order.get("deliveryLongitude", order.get("customerLongitude"))
-            if lat is not None and lng is not None:
-                customer_point = {"lat": lat, "lng": lng}
-        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
-            geocode_input = dict(delivery_address)
-            geocode_input.update({
-                "locality": locality, "district": delivery_district,
-                "taluk": delivery_taluk, "postalCode": pincode,
-                "state": _first_value(order.get("deliveryState"), delivery_address.get("state"), "Tamil Nadu"),
-            })
-            customer_point = await geocode_address_location(geocode_input)
-        if distance_km(customer_point, {"lat": 1, "lng": 1}) is None:
-            unresolved.append({
-                "orderId": order_id, "orderNumber": order.get("orderNumber") or order_id,
-                "taluk": delivery_taluk or "Not available", "district": delivery_district,
-                "locality": locality or "Not available", "pincode": pincode or "Not available",
-                "reason": f"GPS coordinates could not be resolved for {delivery_taluk or locality or delivery_district}, {delivery_district}. Add customer latitude/longitude or correct the locality and PIN code before distance-based Local Hub selection.",
-            })
-            continue
+        # Local Hub routing is administrative, not geographic: the customer's
+        # Taluk identifies its assigned Local Hub. GPS, road distance, and
+        # service-radius checks are deliberately not part of this decision.
 
         try:
             quantity = float(farmer_receipt.get("quantity") or 0) if farmer_receipt_ready else _local_hub_order_quantity(order)
@@ -16639,8 +16884,6 @@ async def resolve_same_district_local_hub_selection(
         ]
         candidates = []
         candidate_diagnostics = {
-            "missingCoordinates": 0,
-            "outsideServiceRadius": 0,
             "insufficientCapacity": 0,
             "notTalukMapped": 0,
             "talukMappedHubs": 0,
@@ -16651,37 +16894,20 @@ async def resolve_same_district_local_hub_selection(
             hub_district = _local_hub_district(hub)
             district_match = bool(hub_district and hub_district == normalized_district)
             normalized_areas = _local_hub_taluk_values(hub)
-            taluk_match = bool(taluk_key and taluk_key in normalized_areas)
+            taluk_match = _local_hub_matches_delivery_area(
+                hub,
+                delivery_taluk,
+                locality,
+                [delivery_address, nested_address, delivery_location, order, customer],
+                delivery_district,
+            )
             if taluk_match:
                 candidate_diagnostics["talukMappedHubs"] += 1
                 if not district_match:
                     candidate_diagnostics["talukMappedOutsideWarehouseDistrict"] += 1
-            # Same-District Warehouse Route is strictly district-bound.
-            # A Taluk mapping is preferred only among hubs in the same district;
-            # never route a same-district order to a hub in another district.
-            # If no mapped Taluk hub qualifies, the nearest eligible hub in this
-            # same district is the distance-based fallback.
-            if not district_match:
-                continue
-            hub_point = _local_hub_location(hub)
-            distance = distance_km(customer_point, hub_point)
-            if distance is None:
-                candidate_diagnostics["missingCoordinates"] += 1
-                continue
-            try:
-                service_radius = float(next((
-                    hub.get(key) for key in (
-                        "serviceRadiusKm", "service_radius_km", "pickupRadiusKm",
-                        "deliveryRadiusKm", "coverageRadiusKm", "serviceRadius",
-                        "pickupRadius", "deliveryRadius", "radiusKm",
-                    ) if hub.get(key) not in (None, "")
-                ), 15))
-            except (TypeError, ValueError):
-                service_radius = 15.0
-            if service_radius <= 0:
-                service_radius = 15.0
-            if distance > service_radius:
-                candidate_diagnostics["outsideServiceRadius"] += 1
+            # An order can only be assigned to the active Local Hub registered
+            # for its own Taluk in the same district. No GPS/distance fallback.
+            if not district_match or not taluk_match:
                 continue
             capacity = _local_hub_available_capacity(hub)
             hub_id = str(hub["_id"])
@@ -16691,72 +16917,70 @@ async def resolve_same_district_local_hub_selection(
                 candidate_diagnostics["insufficientCapacity"] += 1
                 continue
             locality_key = _normalize_local_hub_area(locality)
-            locality_match = bool(locality_key and locality_key in normalized_areas)
-            if not taluk_match:
-                candidate_diagnostics["notTalukMapped"] += 1
+            locality_match = bool(locality_key and locality_key != _normalize_local_hub_area(delivery_district) and locality_key in normalized_areas)
             candidates.append({
                 "hub": hub,
                 "hubDistrict": hub_district,
-                "distanceKm": distance,
-                "serviceRadiusKm": service_radius,
                 "availableCapacity": remaining_capacity,
-                "talukMatch": taluk_match,
-                "districtMatch": district_match,
+                "talukMatch": True,
+                "districtMatch": True,
                 "localityMatch": locality_match,
             })
 
-        # Prefer the approved Local Hub explicitly assigned to the customer's
-        # Taluk. If no mapped hub passes distance/radius/capacity checks, fall
-        # back to the nearest eligible hub physically in this same district.
+        # Automatic matching is the default. A warehouse-user override is
+        # accepted only when it remains an eligible same-district candidate.
+        # Only same-Taluk candidates reach this point. Both automatic selection
+        # and a warehouse user's manual override use this identical eligibility set.
         taluk_candidates = [candidate for candidate in candidates if candidate["talukMatch"]]
-        distance_fallback_candidates = [candidate for candidate in candidates if candidate["districtMatch"]]
-        if taluk_candidates:
-            chosen = min(taluk_candidates, key=lambda candidate: candidate["distanceKm"])
+        requested_hub_id = hub_overrides.get(order_id)
+        if requested_hub_id:
+            chosen = next((candidate for candidate in taluk_candidates
+                           if str(candidate["hub"].get("_id")) == requested_hub_id), None)
+            if chosen:
+                match_method = "manual_warehouse_selection"
+                match_label = "Manually selected by warehouse user · eligibility verified"
+            else:
+                unresolved.append({
+                    "orderId": order_id,
+                    "orderNumber": order.get("orderNumber") or order_id,
+                    "taluk": delivery_taluk or "Not available",
+                    "locality": locality or "Not available",
+                    "district": delivery_district,
+                    "reason": "The manually selected Local Hub is not eligible for this order. It must be approved, active, registered for the same Taluk and have sufficient capacity.",
+                })
+                continue
+        elif taluk_candidates:
+            chosen = max(taluk_candidates, key=lambda candidate: candidate["availableCapacity"])
             match_method = "taluk_service_area"
-            match_label = f"Assigned Taluk hub · {delivery_taluk}"
-        elif distance_fallback_candidates:
-            chosen = min(distance_fallback_candidates, key=lambda candidate: candidate["distanceKm"])
-            match_method = "nearest_same_district_fallback"
-            match_label = (
-                f"No eligible hub mapped to {delivery_taluk or 'this Taluk'}; "
-                "nearest approved Local Hub in same district by distance"
-            )
+            match_label = f"Assigned to the registered Local Hub for {delivery_taluk} Taluk"
         else:
             area_label = delivery_taluk or locality or "this area"
             if not district_hub_records:
                 reason = (
                     f"No Local Hub is configured in {delivery_district} district "
-                    f"for {area_label}. No same-district distance fallback is available. "
-                    "Configure a Local Hub with this district, Taluk coverage, GPS and service radius, "
-                    "or send this order for manual review."
+                    f"for {area_label}. Configure an approved, active Local Hub with this district "
+                    "and the customer's Taluk in its service-area mapping."
                 )
             elif not district_hubs:
                 reason = (
                     f"Local Hub records exist in {delivery_district}, but none is currently approved "
                     "and active under this warehouse. Approve/reactivate a hub before assignment."
                 )
-            elif candidate_diagnostics["missingCoordinates"] and not (
-                candidate_diagnostics["outsideServiceRadius"] or candidate_diagnostics["insufficientCapacity"]
-            ):
+            elif candidate_diagnostics["talukMappedHubs"] == 0:
                 reason = (
-                    f"Local Hubs exist in {delivery_district}, but their GPS coordinates are missing. "
-                    "Add hub latitude/longitude before distance-based assignment."
+                    f"No approved active Local Hub is registered for {delivery_taluk} Taluk "
+                    f"in {delivery_district}. Configure the Taluk on its designated Local Hub."
                 )
-            elif candidate_diagnostics["insufficientCapacity"] and not candidate_diagnostics["outsideServiceRadius"]:
+            elif candidate_diagnostics["insufficientCapacity"]:
                 reason = (
-                    f"Local Hubs exist in {delivery_district}, but none has enough available capacity "
-                    f"for {quantity:g} kg after existing reservations."
-                )
-            elif candidate_diagnostics["outsideServiceRadius"]:
-                reason = (
-                    f"No approved active Local Hub in {delivery_district} is within its configured "
-                    f"service radius of {delivery_taluk or locality or 'the customer address'}. "
-                    "Manual review is required; do not assign a hub outside its service area."
+                    f"The Local Hub registered for {delivery_taluk} Taluk does not have enough "
+                    f"available capacity for {quantity:g} kg after existing reservations."
                 )
             else:
                 reason = (
                     f"No eligible approved active Local Hub could be found in {delivery_district} "
-                    f"for {area_label}. Check Taluk mapping, hub GPS, service radius and capacity."
+                    f"for {area_label}. Check the Local Hub's Taluk mapping, active/approval status "
+                    "and remaining capacity."
                 )
             unresolved.append({
                 "orderId": order_id,
@@ -16778,11 +17002,12 @@ async def resolve_same_district_local_hub_selection(
             "hubId": hub_id,
             "hubName": hub.get("name") or hub.get("warehouseName") or hub.get("hubName") or "Local Hub",
             "hubDistrict": _local_hub_district(hub) or delivery_district,
+            "hubTaluks": sorted(_local_hub_taluk_values(hub)),
+            "matchedTaluk": delivery_taluk or next(iter(_local_hub_taluk_values(hub)), "Not configured"),
             "hubAddress": hub.get("address") or "",
             "serviceAreas": hub.get("serviceAreas") or hub.get("serviceAreaTaluks") or hub.get("coveredTaluks") or hub.get("taluks") or [],
-            "serviceRadiusKm": chosen["serviceRadiusKm"],
             "availableCapacityBeforeSelection": max(0.0, _local_hub_available_capacity(hub) - reserved_capacity_by_hub.get(hub_id, 0.0)),
-            "matchReason": chosen["matchLabel"],
+            "matchReason": match_label,
             "matchMethod": match_method,
             "matchLabel": match_label,
             "orders": [],
@@ -16804,11 +17029,19 @@ async def resolve_same_district_local_hub_selection(
             "locality": locality or "Not provided",
             "district": delivery_district,
             "pincode": pincode or "Not provided",
-            "coordinates": _make_json_safe(customer_point),
-            "distanceKm": chosen["distanceKm"],
-            "distanceMethod": "straight_line_estimate",
+            "coordinates": _make_json_safe(delivery_location or None),
+            "distanceKm": None,
+            "distanceMethod": "taluk_mapping",
             "matchMethod": match_method,
             "matchLabel": match_label,
+            "eligibleHubs": [{
+                "hubId": str(candidate["hub"].get("_id")),
+                "hubName": candidate["hub"].get("name") or candidate["hub"].get("warehouseName") or candidate["hub"].get("hubName") or "Local Hub",
+                "hubDistrict": candidate["hubDistrict"],
+                "distanceKm": None,
+                "availableCapacity": round(float(candidate["availableCapacity"]), 3),
+                "talukMatch": bool(candidate["talukMatch"]),
+            } for candidate in sorted(candidates, key=lambda item: str(item["hub"].get("name") or "").casefold())],
         })
         group["totalQuantity"] += quantity
 
@@ -16903,7 +17136,7 @@ async def assign_same_district_local_hub_partner(
 
     # Re-run the automatic resolver at assignment time. The hub shown in the
     # UI is only a preview; it must still be the selected order's valid
-    # Taluk/distance/capacity destination when the partner is assigned.
+    # same-district Taluk/capacity destination when the partner is assigned.
     resolution = await resolve_same_district_local_hub_selection({"orderIds": order_ids}, current_user)
     resolution_data = resolution.get("data") or {}
     unresolved_rows = resolution_data.get("unresolvedOrders") or []
@@ -16928,10 +17161,8 @@ async def assign_same_district_local_hub_partner(
     if not member:
         raise HTTPException(status_code=403, detail="The selected partner is not an approved member of this warehouse pickup team")
     partner_profile = await delivery_repository.get_by_id(partner_id)
-    if not partner_profile or partner_profile.get("deletedAt") or not partner_profile.get("isVerified"):
-        raise HTTPException(status_code=409, detail="The selected delivery partner is not verified or active")
-    if not bool(partner_profile.get("isAvailable", True)) or partner_profile.get("status") not in ("available", None):
-        raise HTTPException(status_code=409, detail="The selected delivery partner is currently unavailable")
+    if not _is_assignable_transfer_profile(partner_profile):
+        raise HTTPException(status_code=409, detail="The selected approved pickup partner profile is unavailable")
     partner_user_id = str(partner_profile.get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
     if not ObjectId.is_valid(partner_user_id):
         raise HTTPException(status_code=409, detail="The selected delivery partner has no valid login account")
@@ -17005,6 +17236,7 @@ async def assign_same_district_local_hub_partner(
     if hub_capacity_available_for_batch + 1e-9 < total_requested_quantity:
         raise HTTPException(status_code=409, detail=f"The selected Local Hub has insufficient remaining capacity after existing transfer reservations. Required {total_requested_quantity:g}; available {hub_capacity_available_for_batch:g}.")
     vehicle_data = {**partner_profile, **member}
+    vehicle_data["capacity"] = _pickup_member_capacity(member, partner_profile)
     if not passes_vehicle_type(vehicle_data, total_requested_quantity):
         raise HTTPException(status_code=409, detail=f"The selected vehicle is not suitable for the selected batch ({total_requested_quantity:g} units).")
     _, committed_weight = await partner_commitment(partner_id)
@@ -17185,7 +17417,7 @@ async def get_warehouse_transfer_partners(current_user: dict = Depends(get_curre
             continue
         seen.add(partner_id)
         profile = await delivery_repository.get_by_id(partner_id)
-        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+        if not _delivery_partner_is_active_and_verified(profile):
             continue
         user_id = str(member.get("userId") or member.get("deliveryPartnerUserId") or profile.get("userId") or "")
         user = await UserService.get_user_by_id(user_id) if ObjectId.is_valid(user_id) else None
@@ -17194,7 +17426,10 @@ async def get_warehouse_transfer_partners(current_user: dict = Depends(get_curre
             or profile.get("name") or member.get("name") or "Delivery Partner"
         )
         capacity = (
-            member.get("capacity") or member.get("vehicleCapacity")
+            member.get("capacityKg") or member.get("vehicleCapacityKg")
+            or member.get("capacity") or member.get("vehicleCapacity")
+            or member.get("maxCapacityKg")
+            or profile.get("capacityKg") or profile.get("vehicleCapacityKg")
             or profile.get("capacity") or profile.get("maxCapacityKg")
             or profile.get("vehicleCapacity") or profile.get("maxWeightKg") or 0
         )
@@ -17205,10 +17440,57 @@ async def get_warehouse_transfer_partners(current_user: dict = Depends(get_curre
             "vehicleType": profile.get("vehicleType") or member.get("vehicleType") or "",
             "vehicleNumber": profile.get("vehicleNumber") or member.get("vehicleNumber") or "",
             "vehicleCapacity": float(capacity or 0),
-            "isAvailable": bool(profile.get("isAvailable", True)) and profile.get("status") in ("available", None),
+            "isVerified": profile.get("isVerified") is True,
+            "isAvailable": True,
+            "status": str(profile.get("status") or "").strip().lower(),
             "membershipId": str(member.get("_id") or ""),
         })
     return {"success": True, "data": result}
+
+
+@router.get("/me/local-hub-transfer-partners")
+async def get_local_hub_transfer_partners(current_user: dict = Depends(get_current_user)):
+    """Return all approved warehouse pickup members for Local Hub transfers."""
+    if current_user.get("role") != "warehouse":
+        raise HTTPException(status_code=403, detail="Only warehouse managers can view Local Hub transfer partners")
+    warehouse = await WarehouseService.get_warehouse_by_manager(str(current_user["_id"]))
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    partners = []
+    seen = set()
+    members = await warehouse_pickup_team_repository.get_approved_members(str(warehouse["_id"]))
+    for member in members:
+        partner_id = str(member.get("deliveryPartnerId") or "")
+        if not ObjectId.is_valid(partner_id) or partner_id in seen:
+            continue
+        seen.add(partner_id)
+        profile = await delivery_repository.get_by_id(partner_id)
+        if not _is_assignable_transfer_profile(profile):
+            continue
+        user_id = str(profile.get("userId") or member.get("userId") or member.get("deliveryPartnerUserId") or "")
+        user = await UserService.get_user_by_id(user_id) if ObjectId.is_valid(user_id) else None
+        name = (
+            f"{(user or {}).get('firstName', '')} {(user or {}).get('lastName', '')}".strip()
+            or profile.get("name") or member.get("name") or "Delivery Partner"
+        )
+        capacity = _pickup_member_capacity(member, profile)
+        profile_status = str(profile.get("status") or "").strip().lower()
+        partners.append({
+            "id": partner_id,
+            "name": name,
+            "userId": user_id,
+            "phone": (user or {}).get("phone") or profile.get("phone") or "",
+            "vehicleType": member.get("vehicleType") or profile.get("vehicleType") or "",
+            "vehicleNumber": member.get("vehicleNumber") or profile.get("vehicleNumber") or "",
+            "vehicleCapacity": capacity,
+            "isVerified": profile.get("isVerified") is True,
+            "isAvailable": profile.get("isAvailable") is not False
+            and profile_status not in {"inactive", "offline", "unavailable", "disabled", "suspended"},
+            "status": profile_status,
+            "membershipId": str(member.get("_id") or ""),
+        })
+    return {"success": True, "data": {"partners": partners}}
 
 
 @router.post("/me/warehouse-fulfillment-transfers/assign-partner")

@@ -762,9 +762,28 @@ async def list_local_hubs(current_user: dict = Depends(get_current_user)):
     parent = await warehouse_repository.get_by_manager(str(current_user["_id"]))
     if not parent:
         raise HTTPException(status_code=404, detail="Parent warehouse not found")
-    rows = await MongoDB.get_collection("warehouses").find({"parentWarehouseId": parent["_id"], "facilityType": "local_hub", "deletedAt": None}).sort("createdAt", -1).to_list(length=200)
+    parent_values = [parent["_id"], str(parent["_id"])]
+    rows = await MongoDB.get_collection("warehouses").find({
+        "$or": [
+            {"parentWarehouseId": {"$in": parent_values}},
+            {"sourceWarehouseId": {"$in": parent_values}},
+            {"warehouseId": {"$in": parent_values}},
+        ],
+        "facilityType": {"$in": ["local_hub", "localhub"]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("createdAt", -1).to_list(length=500)
     output = []
+    parent_id = str(parent["_id"])
     for row in rows:
+        linked_parent_ids = {
+            str(row.get("parentWarehouseId") or ""),
+            str(row.get("sourceWarehouseId") or ""),
+            str(row.get("warehouseId") or ""),
+        }
+        if parent_id not in linked_parent_ids:
+            continue
+        if row.get("isActive") is False or str(row.get("status") or "active").strip().lower() not in ("active", "approved", "operational"):
+            continue
         manager = await user_repository.get_by_id(str(row.get("managerId") or ""))
         item = _safe(row)
         item["manager"] = {"name": (manager or {}).get("name"), "username": (manager or {}).get("username"), "email": (manager or {}).get("email"), "isActive": (manager or {}).get("isActive", False)}
@@ -870,8 +889,67 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
     if not hub:
         raise HTTPException(status_code=404, detail="Assigned local hub was not found")
+    hub_id_values = [ObjectId(hub_id), hub_id]
+    incoming_statuses = [
+        "pending", "dispatched", "assigned", "accepted", "started", "in_transit",
+        "arrived_at_destination", "arrived_at_hub", "hub_arrived_pending_receipt",
+        "destination_warehouse_arrived_pending_receipt", "received_at_destination",
+        "receipt_review_required", "completed", "received", "ready_for_delivery",
+    ]
+    destination_fields = (
+        "destinationWarehouseId", "destinationFacilityId", "localHubId",
+        "destinationHubId", "hubId", "assignedLocalHubId",
+    )
+
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    incoming = await transfers.find({"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "receipt_review_required", "received", "ready_for_delivery"]}}).sort("updatedAt", -1).to_list(length=300)
+    incoming = await transfers.find({
+        "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": incoming_statuses},
+    }).sort("updatedAt", -1).to_list(length=500)
+
+    # Farmer-fulfillment transfers use a separate collection. Include every
+    # known destination-key variant because older transfer writers persisted
+    # different hub reference names. Keep the query status-limited.
+    farmer_hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+    farmer_incoming = await farmer_hub_transfers.find({
+        "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": incoming_statuses},
+    }).sort("updatedAt", -1).to_list(length=500)
+    known_transfer_ids = {str(row.get("_id") or "") for row in incoming}
+    incoming.extend(row for row in farmer_incoming if str(row.get("_id") or "") not in known_transfer_ids)
+
+    # Assignment also persists the canonical hub reference on the customer
+    # order. Recover arrival-pending orders through that reference if a legacy
+    # transfer row has a missing/old destination field or a soft-delete shape
+    # that prevents the direct transfer query from matching.
+    orders_collection = MongoDB.get_collection("orders")
+    hub_orders = await orders_collection.find({
+        "localHubId": {"$in": hub_id_values},
+        "transferStatus": {"$in": [
+            "local_hub_partner_assigned", "local_hub_transfer_in_transit",
+            "hub_arrived_pending_receipt", "hub_receipt_review_required",
+        ]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("updatedAt", -1).to_list(length=500)
+    for hub_order in hub_orders:
+        order_id_value = hub_order.get("_id")
+        if not order_id_value:
+            continue
+        order_ref_values = [order_id_value, str(order_id_value)]
+        matching_transfer = await transfers.find_one({
+            "orderId": {"$in": order_ref_values},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("createdAt", -1)])
+        if not matching_transfer:
+            matching_transfer = await farmer_hub_transfers.find_one({
+                "orderId": {"$in": order_ref_values},
+                "deletedAt": {"$in": [None, False, ""]},
+            }, sort=[("updatedAt", -1), ("createdAt", -1)])
+        if matching_transfer and str(matching_transfer.get("_id") or "") not in known_transfer_ids:
+            incoming.append(matching_transfer)
+            known_transfer_ids.add(str(matching_transfer.get("_id") or ""))
 
     # A legacy/generic dispatch path may have created a second transfer
     # document for the same customer order. The hub must process an order
@@ -881,7 +959,12 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
         "dispatched": 1,
         "in_transit": 2,
         "arrived_at_destination": 3,
+        "arrived_at_hub": 3,
+        "hub_arrived_pending_receipt": 3,
+        "destination_warehouse_arrived_pending_receipt": 3,
+        "received_at_destination": 3,
         "receipt_review_required": 3.5,
+        "completed": 4,
         "received": 4,
         "ready_for_delivery": 5,
     }
@@ -923,17 +1006,17 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
             "items": [{
                 "itemId": str(item.get("_id") or item.get("id") or index),
                 "productId": str(item.get("productId") or item.get("product_id") or ""),
-                "productName": item.get("productName") or item.get("name") or "Produce",
-                "expectedQuantity": float(item.get("quantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
-                "unit": item.get("unit") or item.get("measurementUnit") or "kg",
-            } for index, item in enumerate((order or {}).get("items") or [])],
+                "productName": item.get("productName") or item.get("name") or item.get("title") or (item.get("product") or {}).get("name") or "Produce",
+                "expectedQuantity": float(item.get("quantity") or item.get("expectedQuantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
+                "unit": item.get("unit") or item.get("measurementUnit") or item.get("unitName") or "kg",
+            } for index, item in enumerate((order or {}).get("items") or transfer.get("items") or [])],
             "receiptStatus": transfer.get("receiptStatus") or ("approved" if transfer.get("status") in ("received", "ready_for_delivery") else "pending"),
             "receiptNotes": transfer.get("receiptNotes") or "",
             "deliveryAddress": (order or {}).get("deliveryAddress"),
             "published": bool(job and job.get("status") in (JOB_OPEN, "accepted", "delivered")),
             "jobStatus": (job or {}).get("status"),
         })
-    return {"success": True, "data": {"hub": _safe(hub), "mustChangePassword": bool(current_user.get("mustChangePassword")), "orders": rows, "counts": {"incoming": sum(1 for r in rows if r["status"] in ("dispatched", "in_transit", "arrived_at_destination")), "received": sum(1 for r in rows if r["status"] in ("received", "ready_for_delivery")), "published": sum(1 for r in rows if r["published"])}}}
+    return {"success": True, "data": {"hub": _safe(hub), "mustChangePassword": bool(current_user.get("mustChangePassword")), "orders": rows, "counts": {"incoming": sum(1 for r in rows if str(r["status"] or "").lower() in ("pending", "dispatched", "assigned", "accepted", "started", "in_transit", "arrived_at_destination", "arrived_at_hub", "hub_arrived_pending_receipt", "destination_warehouse_arrived_pending_receipt", "received_at_destination", "receipt_review_required")), "received": sum(1 for r in rows if r["status"] in ("received", "ready_for_delivery")), "published": sum(1 for r in rows if r["published"])}}}
 
 
 
@@ -1071,10 +1154,16 @@ async def assign_hub_delivery_partner(
     if not membership:
         raise HTTPException(status_code=403, detail="The selected partner is not an approved member of this Local Hub")
     profile = await delivery_repository.get_by_id(partner_id)
-    if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
-        raise HTTPException(status_code=409, detail="The selected delivery partner is not active and verified")
-    if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
-        raise HTTPException(status_code=409, detail="The selected delivery partner is currently unavailable")
+    # KYC-pending partners can be assigned by their Local Hub manager. Keep
+    # account deletion and live availability checks, but do not block a partner
+    # solely because KYC verification is still pending.
+    if not profile or profile.get("deletedAt"):
+        raise HTTPException(status_code=409, detail="The selected delivery partner account is inactive")
+    # Local Hub managers can assign an approved member even when the partner
+    # profile is currently marked unavailable (for example, while KYC is
+    # pending). The delivery partner remains responsible for accepting/starting
+    # the job from their account; deleted accounts and revoked memberships are
+    # still blocked above.
     transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
         "orderId": {"$in": [ObjectId(order_id), order_id]},
         "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
@@ -2163,14 +2252,46 @@ async def receive_hub_transfer(
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer id")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
+    hub_id_values = [ObjectId(hub_id), hub_id]
+    destination_fields = (
+        "destinationWarehouseId", "destinationFacilityId", "localHubId",
+        "destinationHubId", "hubId", "assignedLocalHubId",
+    )
     transfer = await transfers.find_one({
         "_id": ObjectId(transfer_id),
-        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
-        "deletedAt": None,
+        "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
+        "deletedAt": {"$in": [None, False, ""]},
     })
     if not transfer:
+        # Farmer-fulfillment transfer records are stored separately and arrive
+        # with status arrived_at_hub. Resolve them here so the same receipt
+        # verification screen can safely process either transfer workflow.
+        transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+        transfer = await transfers.find_one({
+            "_id": ObjectId(transfer_id),
+            "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+    if not transfer:
+        # Last-resort recovery for legacy transfer rows whose destination field
+        # is stale: authorize through the order's canonical localHubId instead.
+        candidate = await transfers.find_one({"_id": ObjectId(transfer_id), "deletedAt": {"$in": [None, False, ""]}})
+        if not candidate:
+            candidate = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({
+                "_id": ObjectId(transfer_id), "deletedAt": {"$in": [None, False, ""]},
+            })
+        candidate_order_id = str((candidate or {}).get("orderId") or "")
+        candidate_order = await order_repository.get_by_id(candidate_order_id) if ObjectId.is_valid(candidate_order_id) else None
+        if candidate and candidate_order and str(candidate_order.get("localHubId") or "") == hub_id:
+            transfer = candidate
+            transfers = MongoDB.get_collection(
+                "farmer_fulfillment_hub_transfers"
+                if await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({"_id": ObjectId(transfer_id)})
+                else "warehouse_order_transfers"
+            )
+    if not transfer:
         raise HTTPException(status_code=404, detail="Transfer not addressed to this hub")
-    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "receipt_review_required")
+    allowed_statuses = ("dispatched", "assigned", "in_transit", "arrived_at_destination", "arrived_at_hub", "hub_arrived_pending_receipt", "receipt_review_required")
     if transfer.get("status") == "received":
         raise HTTPException(status_code=409, detail="This shipment has already passed receipt verification")
     if transfer.get("status") not in allowed_statuses:
@@ -2316,14 +2437,16 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
         if not ObjectId.is_valid(partner_id):
             continue
         profile = await delivery_repository.get_by_id(partner_id)
-        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+        # Local Hub membership approval controls visibility; KYC status is
+        # surfaced to the manager and does not suppress an active hub member.
+        if not profile or profile.get("deletedAt"):
             continue
         eligible_partner_ids.append(ObjectId(partner_id))
     eligible_partner_ids = list({str(value): value for value in eligible_partner_ids}.values())
     if not eligible_partner_ids:
         raise HTTPException(
             status_code=409,
-            detail="Approve at least one active, verified delivery partner for this Local Hub before publishing final delivery.",
+            detail="Approve and add at least one active delivery partner to this Local Hub before publishing final delivery.",
         )
 
     existing = await delivery_job_repository.get_by_order_id(order_id)

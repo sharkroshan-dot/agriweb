@@ -32,5 +32,14 @@ def test_capacity_checks_remaining_capacity_after_existing_jobs():
     assert passes_capacity(partner, committed_weight=12, job_weight=8.01) is False
 
 
+@pytest.mark.parametrize(
+    "capacity_field",
+    ["capacityKg", "vehicleCapacityKg", "maxCapacityKg"],
+)
+def test_capacity_accepts_registered_warehouse_vehicle_capacity_fields(capacity_field):
+    assert passes_capacity({capacity_field: 20}, committed_weight=12, job_weight=8) is True
+    assert passes_capacity({capacity_field: 20}, committed_weight=12, job_weight=8.01) is False
+
+
 def test_fractional_produce_quantity_is_not_truncated():
     assert job_weight_kg({"items": [{"quantity": 0.5}, {"quantity": 1.25}]}) == 1.75

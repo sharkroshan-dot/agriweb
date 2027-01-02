@@ -100,11 +100,10 @@ export default function CheckoutPage() {
     () => items.reduce((sum, i) => sum + i.price * i.quantity, 0),
     [items]
   );
-  const minimumOrderAmount = 60;
-  const minimumEligibleSubtotal = useMemo(
-    () => items.reduce((sum, i) => sum + (i.originalPrice ?? Math.max(0, i.price - (["kg", "kilogram", "kilograms"].includes(String(i.unit || "").trim().toLowerCase()) ? 1 : 0))) * i.quantity, 0),
-    [items]
-  );
+  const minimumOrderAmount = 75;
+  // Match the customer-facing product subtotal shown in Order Summary.
+  // Do not deduct the platform contribution a second time for the minimum.
+  const minimumEligibleSubtotal = displayTotal;
   const minimumOrderShortfall = Math.max(0, minimumOrderAmount - minimumEligibleSubtotal);
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>("");
@@ -329,6 +328,8 @@ export default function CheckoutPage() {
       return;
     }
     let cancelled = false;
+    // Invalidate any previous quote when the selected address/cart changes.
+    setDeliveryQuote(null);
     setIsEstimatingFee(true);
     api
       .post("/delivery/fee-estimate", {
@@ -624,7 +625,8 @@ export default function CheckoutPage() {
     setAgriPointsError("");
   };
 
-  const deliveryFeeValue = deliveryQuote?.fee ?? 0;
+  const deliveryQuoteReady = Boolean(deliveryQuote) && !isEstimatingFee && Boolean(estimatedDeliveryAddressId);
+  const deliveryFeeValue = deliveryQuoteReady ? Number(deliveryQuote?.fee ?? 0) : 0;
   const estimatedTotal = Math.max(0, displayTotal - couponDiscount - agriPointsDiscount + deliveryFeeValue);
   const fastestDeliveryAvailable =
     deliveryQuote?.fastestEligible === true &&
@@ -640,8 +642,12 @@ export default function CheckoutPage() {
 
 
   const handlePlaceOrder = async () => {
-    if (displayTotal < minimumOrderAmount) {
-      toast.error(`Minimum product purchase is ₹60. Add ₹${minimumOrderShortfall.toFixed(2)} more to continue.`);
+    if (!deliveryQuoteReady) {
+      toast.error(isEstimatingFee ? "Please wait while we calculate your delivery charge." : "Delivery charge is not available yet. Please reselect your delivery address and try again.");
+      return;
+    }
+    if (minimumEligibleSubtotal < minimumOrderAmount) {
+      toast.error(`Minimum product purchase is ₹75. Add ₹${minimumOrderShortfall.toFixed(2)} more to continue.`);
       return;
     }
     const addressId = selectedAddressId || defaultAddress?.id;
@@ -1360,12 +1366,7 @@ if (!cartHydrated) {
                 </div>
               ) : null}
 
-              {deliveryQuote && !(
-                deliveryQuote.routeType === "same_district" &&
-                (deliveryQuote.pricingBand === "nearby_0_5_km" ||
-                  deliveryQuote.pricingBand === "nearby_5_15_km" ||
-                  (deliveryQuote.distanceAvailable === true && deliveryQuote.distanceKm <= 15))
-              ) && (
+              {deliveryQuote && (
                 <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-3">
                   <div>
                     <p className="text-xs text-slate-500">Delivery fee</p>
@@ -1389,8 +1390,8 @@ if (!cartHydrated) {
               )}
 
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                <p className="text-base font-extrabold text-emerald-900">Minimum order value: ₹60</p>
-                <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹60 to place an order.</p>
+                <p className="text-base font-extrabold text-emerald-900">Minimum order value: ₹75</p>
+                <p className="mt-1 text-xs text-emerald-800">Your product order value must be at least ₹75 to place an order.</p>
               </div>
 
               {deliveryQuote && (() => {
@@ -1409,8 +1410,8 @@ if (!cartHydrated) {
                   ? "Warehouse transfer delivery"
                   : "Warehouse / Local Hub delivery";
                 const rows = isInterDistrict
-                  ? [["₹60–₹199", "₹40"], ["₹200–₹499", "₹35"], ["₹500–₹999", "₹30"], ["₹1,000 and above", "₹25"]]
-                  : [["₹60–₹199", "₹35"], ["₹200–₹499", "₹30"], ["₹500–₹999", "₹25"], ["₹1,000 and above", "₹20"]];
+                  ? [["₹75–₹199", "₹40"], ["₹200–₹499", "₹35"], ["₹500–₹999", "₹30"], ["₹1,000 and above", "₹25"]]
+                  : [["₹75–₹199", "₹35"], ["₹200–₹499", "₹30"], ["₹500–₹999", "₹25"], ["₹1,000 and above", "₹20"]];
 
                 return (
                   <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -1652,13 +1653,15 @@ if (!cartHydrated) {
                                   className="w-full"
                                   size="lg"
                                   onClick={() => handlePlaceOrder()}
-                                  disabled={isPlacing}
+                                  disabled={isPlacing || !deliveryQuoteReady || minimumOrderShortfall > 0}
                                 >
                                   {isPlacing ? (
                                     <>
                                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                                       Opening secure checkout…
                                     </>
+                                  ) : !deliveryQuoteReady ? (
+                                    <>{isEstimatingFee ? "Calculating delivery charge…" : "Calculate delivery charge to continue"}</>
                                   ) : (
                                     <>Pay {formatPrice(estimatedTotal)} with {selectedUpiAppLabel}</>
                                   )}
@@ -1910,9 +1913,7 @@ if (!cartHydrated) {
                     <span>−{formatPrice(agriPointsDiscount)}</span>
                   </div>
                 )}
-                {!((deliveryQuote?.routeType === "same_district" &&
-                  (deliveryQuote?.pricingBand === "nearby_0_5_km" || deliveryQuote?.pricingBand === "nearby_5_15_km" ||
-                    (deliveryQuote?.distanceAvailable === true && Number(deliveryQuote?.distanceKm) <= 15)))) && (
+                {(
                   <div className="flex justify-between text-sm">
                     <span>Delivery</span>
                     <span className="text-muted-foreground">
@@ -1928,7 +1929,7 @@ if (!cartHydrated) {
                 )}
               <div className="flex justify-between rounded-lg border-t border-emerald-100 bg-emerald-50 px-3 py-3 text-base font-bold">
                   <span>Estimated total</span>
-                  <span>{formatPrice(estimatedTotal)}</span>
+                  <span>{deliveryQuoteReady ? formatPrice(estimatedTotal) : isEstimatingFee ? "Calculating…" : "Awaiting delivery quote"}</span>
                 </div>
 
               <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
@@ -1954,13 +1955,15 @@ if (!cartHydrated) {
                     className="mt-4 h-12 w-full bg-emerald-800 text-base font-bold text-white shadow-sm hover:bg-emerald-900"
                     size="lg"
                     onClick={() => handlePlaceOrder()}
-                    disabled={isPlacing || minimumOrderShortfall > 0 || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
+                    disabled={isPlacing || !deliveryQuoteReady || minimumOrderShortfall > 0 || (paymentMethod === "wallet" && walletBalance < estimatedTotal)}
                   >
                     {isPlacing ? (
                       <>
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                         {paymentMethod === "cash" ? "Placing order..." : "Processing payment..."}
                       </>
+                    ) : !deliveryQuoteReady ? (
+                      isEstimatingFee ? "Calculating delivery charge…" : "Calculate delivery charge to continue"
                     ) : paymentMethod === "cash" ? (
                       `Place Order (${formatPrice(estimatedTotal)})`
                     ) : paymentMethod === "wallet" ? (

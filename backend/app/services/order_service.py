@@ -525,8 +525,11 @@ class OrderService:
         
         if not farmer_id:
             raise OrderCreationError("No farmer associated with the products in this order")
-        if farmer_subtotal < 60:
-            raise OrderCreationError(f"Minimum product purchase is ₹60. Add ₹{60 - farmer_subtotal:.2f} more to place your order.")
+        # Enforce the minimum against the customer-facing product subtotal.
+        # This is the same subtotal displayed in checkout and includes the
+        # customer-facing per-kg contribution already included in item prices.
+        if subtotal < 75:
+            raise OrderCreationError(f"Minimum product purchase is ₹75. Add ₹{75 - subtotal:.2f} more to place your order.")
         
         selected_delivery_slot = None
         if data.deliverySlotId:
@@ -678,10 +681,44 @@ class OrderService:
                 farmer_profile = await FarmerService.get_farmer_profile(str(farmer_id))
             except Exception:
                 farmer_profile = None
-            farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip().casefold()
-            customer_district = str((delivery_address or {}).get("district") or (delivery_address or {}).get("city") or "").strip().casefold()
-            normalize_district = lambda value: re.sub(r"[^a-z0-9]", "", re.sub(r"\s+district$", "", value))
-            route_type = "same_district" if farm_district and customer_district and normalize_district(farm_district) == normalize_district(customer_district) else "inter_district" if farm_district and customer_district else None
+            farm_district = str((farmer_profile or {}).get("farmDistrict") or (farmer_profile or {}).get("district") or (farmer_profile or {}).get("farmCity") or (farmer_profile or {}).get("city") or "").strip()
+            customer_district = str((delivery_address or {}).get("district") or (delivery_address or {}).get("city") or "").strip()
+
+            def normalize_district(value: str) -> str:
+                normalized = re.sub(r"\s+district$", "", str(value or "").strip().casefold())
+                normalized = re.sub(r"[^a-z0-9]", "", normalized)
+                return {"trichy": "tiruchirappalli", "tiruchirapalli": "tiruchirappalli"}.get(normalized, normalized)
+
+            # Use the assigned fulfilment warehouse district as the source of
+            # truth for the customer tariff, rather than the farmer's locality.
+            warehouse_district = ""
+            try:
+                warehouse_id = await OrderService.get_farmer_warehouse(str(farmer_id))
+                if warehouse_id:
+                    warehouse = await warehouse_repository.get_by_id(str(warehouse_id))
+                    warehouse_address = (warehouse or {}).get("address") or {}
+                    if isinstance(warehouse_address, str):
+                        warehouse_address = {}
+                    warehouse_district = str(
+                        (warehouse or {}).get("district")
+                        or (warehouse or {}).get("districtName")
+                        or warehouse_address.get("district")
+                        or warehouse_address.get("districtName")
+                        or warehouse_address.get("city")
+                        or (warehouse or {}).get("city")
+                        or ""
+                    ).strip()
+            except Exception as exc:
+                logger.warning("Could not resolve warehouse district for order delivery tariff: %s", exc)
+
+            source_district = farm_district or warehouse_district
+            normalized_source = normalize_district(source_district)
+            normalized_customer = normalize_district(customer_district)
+            route_type = (
+                "same_district" if normalized_source and normalized_customer and normalized_source == normalized_customer
+                else "inter_district" if normalized_source and normalized_customer
+                else None
+            )
             quote = await delivery_fee_service.calculate_delivery_fee(
                 from_location=origin,
                 to_location=(delivery_address or {}).get("location"),
@@ -881,8 +918,6 @@ class OrderService:
 
         order_id = await order_repository.create_order(order_data)
         if not order_id:
-            import logging
-            logger = logging.getLogger(__name__)
             logger.error(f"Failed to create order in database. order_data keys: {list(order_data.keys())}")
             for product_id, quantity, inventory_id in reserved_items:
                 try:
@@ -2044,11 +2079,12 @@ class OrderService:
                 return FulfillmentMethod.WAREHOUSE.value
             if raw in {"farmer", "farm", "farm_direct", "farmer_fulfillment", "direct_from_farmer", "farmer_direct"}:
                 return FulfillmentMethod.FARM_DIRECT.value
+            # A warehouse assignment alone does not mean the order selected
+            # Warehouse Fulfillment: many farmer-direct orders also carry a
+            # warehouse ID for stock ownership/routing. Only persisted pickup
+            # workflow state is strong enough to infer a legacy warehouse route.
             warehouse_signals = (
-                order.get("warehouseId")
-                or order.get("sourceWarehouseId")
-                or order.get("warehouseSelection")
-                or order.get("warehouseFulfillmentStage")
+                order.get("warehouseFulfillmentStage")
                 or order.get("warehouseCollectionStatus")
                 or order.get("warehousePickup")
             )
@@ -2071,11 +2107,16 @@ class OrderService:
             # made a visibly Pending order look Processing/Completed to this workflow.
             status = value(order.get("status") or order.get("orderStatus") or "pending")
             route = normalize_route(order)
-            if status == OrderStatus.PENDING.value and action in {"farmer_fulfillment", "warehouse_fulfillment"} and not route:
-                # The checkout-selected fulfillment route is authoritative.
-                # Only legacy Pending orders with no route at all may inherit
-                # the route explicitly selected by this bulk action. Never
-                # overwrite an existing Farmer/Warehouse choice.
+            if status in {
+                OrderStatus.PENDING.value,
+                OrderStatus.CONFIRMED.value,
+                OrderStatus.PROCESSING.value,
+            } and action in {"farmer_fulfillment", "warehouse_fulfillment"} and not route:
+                # A bulk workflow button is an explicit route choice for legacy
+                # active orders whose route was never persisted. Apply it at
+                # Pending, Confirmed, or Processing so existing orders do not
+                # become stranded merely because their route flag is missing.
+                # Never overwrite a recognized Farmer/Warehouse choice.
                 selected_route = (
                     FulfillmentMethod.FARM_DIRECT.value
                     if action == "farmer_fulfillment"

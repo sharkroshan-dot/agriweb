@@ -3,19 +3,28 @@ import Credentials from "next-auth/providers/credentials";
 type AppRole = "customer" | "farmer" | "warehouse" | "delivery" | "admin" | "business";
 
 function normalizeRole(role?: string): AppRole {
-  switch (role?.toLowerCase()) {
+  // Normalize legacy role labels into the six canonical website roles.
+  const normalized = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  switch (normalized) {
     case "farmer":
       return "farmer";
     case "warehouse":
+    case "warehouse_manager":
       return "warehouse";
     case "delivery":
+    case "delivery_partner":
+    case "delivery_person":
+    case "deliveryperson":
       return "delivery";
     case "admin":
+    case "super_admin":
       return "admin";
     case "business":
       return "business";
-    default:
+    case "customer":
       return "customer";
+    default:
+      throw new Error("Unsupported account role");
   }
 }
 
@@ -115,16 +124,13 @@ export const authOptions = {
         const requestedRole = normalizeRole(credentials?.role?.toString());
         const phone = credentials?.phone?.toString() || "";
 
-        // For delivery partners, prioritize phone number login with OTP
-        if (requestedRole === "delivery" && phone) {
-          if (!email) {
-            // Use phone as the identifier
-            const backendUser = await authenticateWithBackend(phone, password, true);
-            if (backendUser) {
-              return requestedRole && backendUser.role !== requestedRole ? null : backendUser;
-            }
-            return null;
-          }
+        // Delivery Partner accounts are provisioned by a Warehouse or Local Hub.
+        // Treat the registered phone number as the primary password-login
+        // identifier, while still allowing an email address when one is entered.
+        const deliveryIdentifier = phone || email;
+        if (requestedRole === "delivery" && deliveryIdentifier && password) {
+          const backendUser = await authenticateWithBackend(deliveryIdentifier, password, true);
+          return backendUser?.role === "delivery" ? backendUser : null;
         }
 
         if (!email || !password) {
@@ -168,19 +174,41 @@ async authorize(credentials) {
           if (!me.ok) {
             return null;
           }
-          const backendUser = await me.json();
-          const userId = backendUser?.id || backendUser?.userId || credentials?.id?.toString() || "";
+          const profile = await me.json();
+          // /users/me returns a UserProfileResponse with the account under
+          // "user" and role-specific details under "role_profile". Reading
+          // only profile.role silently treated every OTP account as Customer.
+          // Resolve identity and role from the canonical nested user first.
+          const backendUser = profile?.user && typeof profile.user === "object"
+            ? profile.user
+            : profile;
+          const userId = backendUser?.id || backendUser?.userId || profile?.id || credentials?.id?.toString() || "";
           if (!userId) {
             return null;
           }
+          let actualRole: AppRole;
+          let requestedRole: AppRole;
+          try {
+            actualRole = normalizeRole(backendUser?.role || profile?.role);
+            requestedRole = normalizeRole(credentials?.role?.toString());
+          } catch {
+            return null;
+          }
+          // Selected role must match the backend account role before a
+          // session is issued. It is not merely a dashboard redirect hint.
+          if (actualRole !== requestedRole) {
+            return null;
+          }
+          const firstName = backendUser?.first_name || backendUser?.firstName || "";
+          const lastName = backendUser?.last_name || backendUser?.lastName || "";
           return {
             id: userId,
-            email: backendUser?.email || credentials?.email?.toString() || "",
-            name: [backendUser?.first_name || backendUser?.firstName, backendUser?.last_name || backendUser?.lastName].filter(Boolean).join(" ") || "",
+            email: backendUser?.email || profile?.email || credentials?.email?.toString() || "",
+            name: [firstName, lastName].filter(Boolean).join(" ") || credentials?.name?.toString() || "",
             image: backendUser?.avatar_url || backendUser?.avatarUrl || null,
-            phone: backendUser?.phone || "",
-            role: normalizeRole(backendUser?.role),
-            facilityType: backendUser?.facilityType || backendUser?.facility_type || backendUser?.user?.facilityType || null,
+            phone: backendUser?.phone || backendUser?.phoneNumber || "",
+            role: actualRole,
+            facilityType: backendUser?.facilityType || backendUser?.facility_type || profile?.facilityType || profile?.facility_type || null,
             accessToken,
             refreshToken: credentials?.refreshToken?.toString() || "",
             expiresIn: 3600,

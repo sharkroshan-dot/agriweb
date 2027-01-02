@@ -18,6 +18,27 @@ const getAssignmentId = (delivery: any) => delivery?.assignmentId || (
   delivery?.id && delivery?.orderId && String(delivery.id) !== String(delivery.orderId) ? delivery.id : null
 );
 
+const addressText = (value: any) => {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  return [
+    value.addressLine1, value.address_line1, value.addressLine2, value.address_line2,
+    value.locality, value.area, value.village, value.taluk, value.city,
+    value.district, value.state, value.pincode, value.postalCode,
+  ].filter(Boolean).join(", ");
+};
+
+const routeAreaFor = (delivery: any) => {
+  const address = delivery?.deliveryAddress || delivery?.address || delivery?.customerAddress || delivery?.order?.deliveryAddress || delivery?.order?.address;
+  if (address && typeof address === "object") {
+    const locality = address.locality || address.area || address.village || address.taluk || address.city;
+    const district = address.district || address.city;
+    return [locality, district].filter(Boolean).join(", ") || addressText(address);
+  }
+  const parts = addressText(address).split(",").map((part) => part.trim()).filter(Boolean);
+  return parts.slice(-4, -1).join(", ") || parts.slice(0, 2).join(", ") || "Address to verify";
+};
+
 export default function AssignedOrdersPage() {
   const { data: session } = useSession();
   const accessToken = (session as any)?.accessToken;
@@ -45,6 +66,30 @@ export default function AssignedOrdersPage() {
   }), [rows, statusFilter]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["deliveryAssignedOnlyOrders"] });
+
+  // Group all assigned customer orders by locality, matching Local Hub
+  // Delivery Operations. Keep each order in its group so none are omitted.
+  const routeGroups = useMemo(() => {
+    const grouped = new Map<string, any[]>();
+    for (const delivery of visible) {
+      const area = routeAreaFor(delivery);
+      const key = area.toLocaleLowerCase("en-IN").replace(/\s+/g, " ").trim();
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key)!.push(delivery);
+    }
+    const palette = ["#7e22ce", "#15803d", "#0284c7", "#d97706", "#db2777", "#0f766e"];
+    return Array.from(grouped.entries())
+      .sort(([a], [b]) => a.localeCompare(b, "en-IN"))
+      .map(([key, orders], index) => ({
+        id: key || `route-${index + 1}`,
+        label: `Route ${index + 1}`,
+        area: routeAreaFor(orders[0]),
+        color: palette[index % palette.length],
+        // Preserve the route/API order within a locality. The route page
+        // uses its optimized waypoints when opening the complete route.
+        orders,
+      }));
+  }, [visible]);
 
   const accept = async (delivery: any) => {
     const orderId = getOrderId(delivery);
@@ -117,6 +162,56 @@ export default function AssignedOrdersPage() {
         <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Active deliveries</p><p className="mt-1 text-2xl font-bold text-blue-700">{activeCount}</p></CardContent></Card>
         <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Completed deliveries</p><p className="mt-1 text-2xl font-bold text-emerald-700">{completedCount}</p></CardContent></Card>
       </div>
+
+      <Card>
+        <CardHeader className="border-b">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5"/>Delivery routes</CardTitle>
+              <CardDescription>Customer orders are grouped by delivery locality, following the Local Hub route groups. Open a route to navigate through all its customer stops.</CardDescription>
+            </div>
+            <Badge variant="outline">{routeGroups.length} route(s) · {visible.length} order(s)</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3 p-4">
+          {routeGroups.length ? routeGroups.map((group) => {
+            const routeOrderIds = group.orders.map((order: any) => getOrderId(order)).filter(Boolean);
+            const completedInRoute = group.orders.filter((order: any) => ["delivered", "completed"].includes(String(order.status || "").toLowerCase())).length;
+            return <section key={group.id} className="overflow-hidden rounded-xl border">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/20 p-3">
+                <div className="flex items-center gap-3">
+                  <span className="rounded-lg px-3 py-2 text-xs font-bold text-white" style={{backgroundColor:group.color}}>{group.label}</span>
+                  <div>
+                    <p className="font-semibold">{group.area} Route</p>
+                    <p className="text-xs text-muted-foreground">{group.orders.length} customer order(s) · {completedInRoute} completed</p>
+                  </div>
+                </div>
+                <Button size="sm" variant="outline" asChild>
+                  <Link href={`/delivery/route?orderIds=${encodeURIComponent(routeOrderIds.join(","))}`}><MapPin className="mr-1.5 h-4 w-4"/>Open full route</Link>
+                </Button>
+              </div>
+              <div className="divide-y">
+                {group.orders.map((delivery: any, index: number) => {
+                  const orderId = getOrderId(delivery);
+                  const status = String(delivery.status || "assigned").toLowerCase();
+                  const address = addressText(delivery.deliveryAddress || delivery.address || delivery.customerAddress);
+                  const completed = ["delivered", "completed"].includes(status);
+                  return <div key={delivery.jobId || getAssignmentId(delivery) || orderId} className="flex flex-wrap items-center justify-between gap-3 p-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white" style={{backgroundColor:group.color}}>{index + 1}</span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold">{delivery.orderNumber || orderId}</p>
+                        <p className="text-xs text-muted-foreground">{delivery.customerName || "Customer"} · {address || "Customer address pending"}</p>
+                      </div>
+                    </div>
+                    <Badge variant={completed ? "success" : "secondary"}>{statusLabel(status)}</Badge>
+                  </div>;
+                })}
+              </div>
+            </section>;
+          }) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No route groups for the selected filter.</p>}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader className="border-b">

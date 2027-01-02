@@ -28,8 +28,21 @@ const roleLabels: Record<string, string> = {
 };
 
 function normalizeRole(role?: string): string {
-  const normalized = (role || "").toLowerCase();
-  return ["farmer", "warehouse", "delivery", "admin", "customer", "business"].includes(normalized) ? normalized : "customer";
+  const normalized = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const aliases: Record<string, string> = {
+    farmer: "farmer",
+    warehouse: "warehouse",
+    warehouse_manager: "warehouse",
+    delivery: "delivery",
+    delivery_partner: "delivery",
+    delivery_person: "delivery",
+    deliveryperson: "delivery",
+    admin: "admin",
+    super_admin: "admin",
+    customer: "customer",
+    business: "business",
+  };
+  return aliases[normalized] || "";
 }
 
 export default function LoginPage() {
@@ -119,16 +132,27 @@ export default function LoginPage() {
     setError("");
     saveEmail(email);
 
+    const deliveryPhoneLogin = role === "delivery" && !email.includes("@");
     const result = await signIn("credentials", {
-      email,
+      email: deliveryPhoneLogin ? "" : email,
+      phone: deliveryPhoneLogin ? email : "",
       password,
       role,
       redirect: false,
     });
     if (result?.ok) {
-      const session = await updateSession();
-      const authenticatedRole = normalizeRole(session?.user?.role || role);
-      router.replace(`/${authenticatedRole}/dashboard`);
+      // NextAuth's Credentials authorize() has already authenticated the
+      // database account and rejected a role mismatch. Do not gate routing
+      // on useSession.update(), which may return the previous cached session
+      // immediately after signIn() succeeds.
+      const destinationRole = normalizeRole(role);
+      if (!destinationRole) {
+        setError("Select a valid account role and try again.");
+        setIsLoading(false);
+        return;
+      }
+      router.replace(`/${destinationRole}/dashboard`);
+      router.refresh();
       return;
     }
 
@@ -209,9 +233,11 @@ export default function LoginPage() {
         redirect: false,
       });
       if (result?.ok) {
-        const session = await updateSession();
-        const authenticatedRole = normalizeRole(session?.user?.role || actualRole);
-        router.replace(`/${authenticatedRole}/dashboard`);
+        // OTP verify and the NextAuth OTP provider both validate the
+        // database-backed role before issuing a session. Route to that
+        // verified role instead of relying on a potentially stale client cache.
+        router.replace(`/${actualRole}/dashboard`);
+        router.refresh();
         return;
       }
       setError("Sign-in failed. Please try again.");
@@ -258,7 +284,7 @@ export default function LoginPage() {
                 name="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
-                placeholder="Email address or username"
+                placeholder="Email address or registered phone number"
                 autoComplete="username"
                 list="saved-emails"
               />

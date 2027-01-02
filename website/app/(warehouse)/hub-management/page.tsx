@@ -12,6 +12,7 @@ import { Badge } from "../../components/ui/badge";
 import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck, CalendarDays, Building2 } from "lucide-react";
 import toast from "react-hot-toast";
 import { DeliveryPartnerManagementPage } from "../warehouse/delivery-partners/page";
+import { Map as DeliveryMap } from "../../components/shared/map";
 import { FacilityCodCollectionPage } from "../warehouse/cod-collection/page";
 
 const unwrap = (value: any) => value?.data?.data ?? value?.data ?? value ?? {};
@@ -31,6 +32,52 @@ const displayLocation = (value: any): string => {
   }
   return "";
 };
+const orderDeliveryAddress = (order: any): string => {
+  const address = order.deliveryAddress || order.shippingAddress || order.customerAddress || order.delivery_address || order.address || order.customer?.address || order.user?.address || {};
+  const formatted = displayLocation(address);
+  const scalarAddress = [
+    order.deliveryAddressLine1, order.deliveryAddressLine2, order.deliveryLocality,
+    order.deliveryArea, order.deliveryVillage, order.deliveryTown, order.deliveryCity,
+    order.deliveryTaluk, order.deliveryDistrict, order.deliveryState, order.deliveryPincode,
+  ].filter((value) => typeof value === "string" && value.trim()).join(", ");
+  return formatted || scalarAddress;
+};
+const orderCoordinates = (order: any): { lat: number; lng: number } | null => {
+  // Only accept coordinates that explicitly belong to the customer delivery
+  // destination. Generic order.location may refer to a warehouse, hub, or
+  // collection point and must never be plotted as a customer stop.
+  const candidates = [
+    order.customerDeliveryLocation,
+    order.customerLocation,
+    order.deliveryLocation,
+    order.deliveryCoordinates,
+    order.deliveryAddress?.location,
+    order.deliveryAddress?.coordinates,
+    order.shippingAddress?.location,
+    order.shippingAddress?.coordinates,
+    order.customerAddress?.location,
+    order.customerAddress?.coordinates,
+    order.delivery_address?.location,
+    order.delivery_address?.coordinates,
+  ];
+  for (const candidate of candidates) {
+    const coords = candidate?.coordinates || candidate;
+    if (Array.isArray(coords) && coords.length >= 2) {
+      const lng = Number(coords[0]); const lat = Number(coords[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+    }
+    const lat = Number(candidate?.lat ?? candidate?.latitude);
+    const lng = Number(candidate?.lng ?? candidate?.lon ?? candidate?.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+  }
+  return null;
+};
+const orderRouteArea = (order: any): string => {
+  const address = order.deliveryAddress || order.shippingAddress || order.customerAddress || order.address || {};
+  const area = [address.locality, address.area, address.village, address.town, address.city, address.taluk, address.district, order.deliveryArea, order.deliveryCity, order.deliveryDistrict].find((value) => typeof value === "string" && value.trim());
+  return String(area || orderDeliveryAddress(order).split(",")[0] || "Address not specified").trim().toLowerCase();
+};
+
 
 export default function LocalHubManagementPage() {
   const { data: session } = useSession();
@@ -53,6 +100,8 @@ export default function LocalHubManagementPage() {
   const [newPassword, setNewPassword] = useState("");
   const [hubPartnerSearch, setHubPartnerSearch] = useState("");
   const [partnerByOrderId, setPartnerByOrderId] = useState<Record<string, string>>({});
+  const [selectedDeliveryRouteId, setSelectedDeliveryRouteId] = useState("");
+  const [selectedDeliveryPartnerId, setSelectedDeliveryPartnerId] = useState("");
   const [selectedReceipt, setSelectedReceipt] = useState<any>(null);
   const [receiptItems, setReceiptItems] = useState<any[]>([]);
   const [receiptQualityApproved, setReceiptQualityApproved] = useState(false);
@@ -61,6 +110,7 @@ export default function LocalHubManagementPage() {
   const [incomingTab, setIncomingTab] = useState("pending");
   const [incomingDateRange, setIncomingDateRange] = useState("today");
   const [selectedIncomingTransferId, setSelectedIncomingTransferId] = useState<string | null>(null);
+  const [selectedIncomingTransferIds, setSelectedIncomingTransferIds] = useState<string[]>([]);
   const [settlementDate, setSettlementDate] = useState(() => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10); });
   const [settlementPaymentMethod, setSettlementPaymentMethod] = useState<Record<string, string>>({});
   const [settlementReferences, setSettlementReferences] = useState<Record<string, string>>({});
@@ -176,6 +226,43 @@ export default function LocalHubManagementPage() {
     },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not email login details. Check backend SMTP settings."),
   });
+  const bulkReceiveSelected = useMutation({
+    mutationFn: async (transfersToReceive: any[]) => {
+      const succeeded: string[] = [];
+      const failed: string[] = [];
+      for (const transfer of transfersToReceive) {
+        try {
+          const items = (transfer.items || []).map((item: any, index: number) => ({
+            itemId: String(item.itemId || item._id || item.id || index),
+            productId: item.productId || item.product_id || undefined,
+            receivedQuantity: Number(item.expectedQuantity ?? item.quantity ?? item.allocatedQuantity ?? item.packedQuantity ?? 0),
+            damagedQuantity: 0,
+            rejectedQuantity: 0,
+          }));
+          if (!items.length || items.some((item: any) => !Number.isFinite(item.receivedQuantity) || item.receivedQuantity < 0)) {
+            throw new Error("Packed item quantities unavailable; verify this transfer individually.");
+          }
+          await api.post(`/hub/me/transfers/${transfer.transferId}/receive`, {
+            items,
+            qualityApproved: true,
+            notes: "Bulk receipt confirmation: operator confirmed packed quantities and quality after physical inspection.",
+          });
+          succeeded.push(transfer.orderNumber || transfer.transferNumber || transfer.transferId);
+        } catch (error: any) {
+          failed.push(`${transfer.orderNumber || transfer.transferNumber || transfer.transferId}: ${error?.response?.data?.detail || error?.message || "receipt failed"}`);
+        }
+      }
+      return { succeeded, failed };
+    },
+    onSuccess: (result: any) => {
+      setSelectedIncomingTransferIds([]);
+      setSelectedIncomingTransferId(null);
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+      if (result.failed.length) toast.error(`Received ${result.succeeded.length}; failed ${result.failed.length}. ${result.failed.join(" | ")}`);
+      else toast.success(`Successfully verified and received ${result.succeeded.length} selected transfer(s)`);
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not process selected receipts"),
+  });
   const receive = useMutation({
     mutationFn: () => api.post(`/hub/me/transfers/${selectedReceipt.transferId}/receive`, {
       items: receiptItems.map((item) => ({
@@ -229,6 +316,30 @@ export default function LocalHubManagementPage() {
     },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not publish verified orders"),
   });
+  const dispatchDeliveryRoute = useMutation({
+    mutationFn: async ({ routeOrders, partnerId }: { routeOrders: any[]; partnerId: string }) => {
+      const completed: string[] = [];
+      const failed: string[] = [];
+      for (const order of routeOrders) {
+        const orderId = String(order.orderId || order._id || "");
+        if (!orderId) continue;
+        try {
+          if (!order.published) await api.post(`/hub/me/orders/${orderId}/publish`, {});
+          await api.post(`/hub/me/orders/${orderId}/assign-partner`, { deliveryPartnerId: partnerId });
+          completed.push(order.orderNumber || orderId);
+        } catch (error: any) {
+          failed.push(`${order.orderNumber || orderId}: ${error?.response?.data?.detail || error?.message || "dispatch failed"}`);
+        }
+      }
+      return { completed, failed };
+    },
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+      if (result.failed.length) toast.error(`Assigned ${result.completed.length}; ${result.failed.length} failed. Check affected orders.`);
+      else toast.success(`Assigned and dispatched ${result.completed.length} order(s) to the selected delivery partner.`);
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not dispatch route"),
+  });
   const publish = useMutation({
     mutationFn: (id: string) => api.post(`/hub/me/orders/${id}/publish`, {}),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] }); toast.success("Order published to delivery partners"); },
@@ -242,7 +353,8 @@ export default function LocalHubManagementPage() {
   const hubPartnerData = hubPartnersQuery.data || {};
   const hubApplications: any[] = hubPartnerData.applications || [];
   const hubMembers: any[] = hubPartnerData.members || hubApplications.filter((partner: any) => partner.status === "approved");
-  const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isVerified && partner.isAvailable);
+  // Local Hub managers may assign approved members even while KYC is pending.
+  const approvedHubMembers = hubMembers.filter((partner: any) => partner.status === "approved" && partner.isActive !== false && partner.deletedAt == null);
   const filteredHubApplications = hubApplications.filter((partner: any) =>
     [partner.name, partner.phone, partner.email, partner.vehicleNumber, partner.status].join(" ").toLowerCase().includes(hubPartnerSearch.toLowerCase())
   );
@@ -335,36 +447,27 @@ export default function LocalHubManagementPage() {
               </CardContent>
             </Card>
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(430px,0.48fr)] 2xl:grid-cols-[minmax(0,1fr)_520px]">
-              <Card className="min-w-0 overflow-hidden">
-                <CardHeader className="space-y-3 border-b pb-3">
-                  <div className="flex flex-wrap gap-2">
-                    {([{id:"pending",label:`Pending Settlement (${payable.length})`},{id:"paid",label:`Paid Settlements (${paid.length})`},{id:"all",label:"All Settlements"},{id:"history",label:"Settlement History"}] as const).map(tab => <Button key={tab.id} size="sm" variant={settlementTab===tab.id?"default":"outline"} className={settlementTab===tab.id?"bg-emerald-700 hover:bg-emerald-800":""} onClick={()=>{setSettlementTab(tab.id);if(tab.id==="history")setSettlementHistoryOpen(true);}}>{tab.label}</Button>)}
-                  </div>
-                  <div className="grid gap-2 md:grid-cols-[minmax(220px,1fr)_170px_190px_auto]">
-                    <Input value={settlementSearch} onChange={e=>setSettlementSearch(e.target.value)} placeholder="Search partner name, ID or phone…" className="min-w-[220px] flex-1"/>
-                    <select aria-label="Partner filter" className="h-10 rounded-md border bg-background px-3 text-sm" value={settlementPartnerFilter} onChange={e=>setSettlementPartnerFilter(e.target.value)}><option value="all">All Partners</option><option value="assigned">Assigned Partners</option><option value="not_assigned">Not Assigned</option></select><select aria-label="Payment status filter" className="h-10 rounded-md border bg-background px-3 text-sm" value={settlementStatusFilter} onChange={e=>setSettlementStatusFilter(e.target.value)}><option value="all">All Payment Status</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="not_eligible">Not Eligible</option></select><Button size="sm" variant="outline" onClick={()=>dailySettlementsQuery.refetch()} disabled={dailySettlementsQuery.isFetching}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
-                  </div>
-                </CardHeader>
-                <CardContent className="p-0">
-                  {settlementTab === "history" ? <div className="overflow-x-auto">{settlementHistoryQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading settlement history…</p> : settlementHistoryQuery.isError ? <p className="p-8 text-center text-sm text-rose-700">Could not load settlement history.</p> : <table className="w-full min-w-[820px] text-sm"><thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Paid Date</th><th className="p-3">Partner ID</th><th className="p-3">Delivery Partner</th><th className="p-3">Work Date</th><th className="p-3 text-right">Amount</th><th className="p-3">Method</th><th className="p-3">Reference</th></tr></thead><tbody>{(settlementHistoryQuery.data?.history || []).map((row:any)=><tr key={row.settlementId} className="border-t"><td className="p-3 whitespace-nowrap">{row.paidAt?new Date(row.paidAt).toLocaleString("en-IN"):"—"}</td><td className="p-3 font-semibold text-emerald-700">{row.partnerCode || row.deliveryPartnerId}</td><td className="p-3">{row.partnerName}</td><td className="p-3">{row.workDate || "—"}</td><td className="p-3 text-right font-bold">₹{Number(row.amount || 0).toLocaleString("en-IN")}</td><td className="p-3">{readableStatus(row.paymentMethod || "—")}</td><td className="p-3">{row.reference || "—"}</td></tr>)}</tbody></table>}{!settlementHistoryQuery.isLoading && !settlementHistoryQuery.isError && !(settlementHistoryQuery.data?.history || []).length && <p className="p-8 text-center text-sm text-muted-foreground">No recorded daily settlements yet.</p>}</div> : <div className="overflow-x-auto">
-                    <table className="w-full min-w-[900px] text-sm">
-                      <thead className="bg-muted/50 text-left text-xs text-muted-foreground"><tr><th className="p-3">Select</th><th className="p-3">Date</th><th className="p-3">Partner ID</th><th className="p-3">Delivery Partner</th><th className="p-3 text-right">Assigned</th><th className="p-3 text-right">Delivered</th><th className="p-3">Attendance</th><th className="p-3 text-right">Payable</th><th className="p-3">Status</th></tr></thead>
-                      <tbody>{filtered.map((partner:any) => <tr key={partner.deliveryPartnerId} onClick={()=>setSelectedSettlementPartnerId(partner.deliveryPartnerId)} className={`cursor-pointer border-t transition-colors hover:bg-emerald-50/60 ${selected?.deliveryPartnerId===partner.deliveryPartnerId?"bg-emerald-50":""}`}>
-                        <td className="p-3"><input aria-label={"Select "+partner.name+" for funding request"} type="checkbox" disabled={!partner.assignedToday || partner.paymentStatus==="paid"} checked={selectedSettlementIds.includes(partner.deliveryPartnerId)} onClick={e=>e.stopPropagation()} onChange={e=>setSelectedSettlementIds(current=>e.target.checked?[...current,partner.deliveryPartnerId]:current.filter(id=>id!==partner.deliveryPartnerId))}/></td><td className="p-3 whitespace-nowrap">{new Date(settlementDate+"T00:00:00").toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"})}</td>
-                        <td className="p-3 font-semibold text-emerald-700">{partner.partnerCode || partner.deliveryPartnerId}</td>
-                        <td className="p-3"><p className="font-semibold">{partner.name}</p><p className="text-xs text-muted-foreground">{partner.phone || "Phone unavailable"}</p></td>
-                        <td className="p-3 text-right font-semibold">{partner.assignedOrderCount ?? 0}</td>
-                        <td className="p-3 text-right">{partner.deliveredCount ?? 0}</td>
-                        <td className="p-3">{partner.assignedToday?<Badge variant="success">Full Day</Badge>:<Badge variant="secondary">Not Assigned</Badge>}</td>
-                        <td className="p-3 text-right font-bold">{partner.eligibleAmount? `₹${Number(partner.eligibleAmount).toLocaleString("en-IN")}`:"₹0"}</td>
-                        <td className="p-3">{partner.paymentStatus==="paid"?<Badge variant="success">Paid</Badge>:partner.assignedToday?<Badge variant="warning">Pending</Badge>:<Badge variant="secondary">Not Eligible</Badge>}</td>
-                      </tr>)}</tbody>
-                    </table>
-                  </div>}
-                  {settlementTab !== "history" && filtered.length===0 && <p className="p-10 text-center text-sm text-muted-foreground">No partners match this settlement filter.</p>}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t p-3 text-xs text-muted-foreground"><span>{filtered.length} partner record(s) · Daily rate ₹1,000</span><span>Assigned order count is for reporting only; it does not change daily pay.</span></div>
-                </CardContent>
-              </Card>
+                <Card className="min-w-0 overflow-hidden">
+                  {incomingTab === "pending" && selectedPending.length > 1 ? <>
+                    <CardHeader className="border-b bg-emerald-50/70 p-4"><div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">Selected incoming transfers</CardTitle><Badge variant="success">{selectedPending.length} selected</Badge></div><CardDescription>Bulk receipt mode. Individual transfer details are hidden.</CardDescription></CardHeader>
+                    <CardContent className="space-y-4 p-4">
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-lg border bg-muted/20 p-3"><p className="text-xl font-bold tabular-nums">{selectedPending.length}</p><p className="text-xs text-muted-foreground">Transfers</p></div>
+                        <div className="rounded-lg border bg-muted/20 p-3"><p className="text-xl font-bold tabular-nums">{selectedPending.reduce((sum: number, order: any) => sum + countOrders(order), 0)}</p><p className="text-xs text-muted-foreground">Total orders</p></div>
+                        <div className="rounded-lg border bg-muted/20 p-3"><p className="text-xl font-bold tabular-nums">{selectedPending.reduce((sum: number, order: any) => sum + weight(order), 0).toLocaleString("en-IN")} kg</p><p className="text-xs text-muted-foreground">Total quantity</p></div>
+                      </div>
+                      <p className="text-xs text-muted-foreground">Individual transfer details are hidden while multiple transfers are selected. The button below processes the complete selection together.</p>
+                      <Button className="w-full" disabled={bulkReceiveSelected.isPending} onClick={() => { if (!window.confirm(`Confirm physical receipt for all ${selectedPending.length} selected transfers? Continue only after physically inspecting every selected shipment.`)) return; bulkReceiveSelected.mutate(selectedPending); }}><ClipboardCheck className="mr-2 h-4 w-4"/>{bulkReceiveSelected.isPending ? "Processing..." : `Verify & Receive All Selected (${selectedPending.length})`}</Button>
+                    </CardContent>
+                  </> : incomingTab === "pending" && selectedPending.length === 1 ? (() => { const activeOrder = selectedPending[0]; return <>
+                    <CardHeader className="border-b bg-emerald-50/70 p-4"><div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">{activeOrder.transferNumber || activeOrder.transferCode || "Incoming transfer"}</CardTitle><Badge variant="outline">{readableStatus(activeOrder.status || "Arrived")}</Badge></div><CardDescription>One transfer selected · process this transfer only.</CardDescription></CardHeader>
+                    <CardContent className="space-y-4 p-4">
+                      <div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-xs text-muted-foreground">From</p><p className="font-semibold">{activeOrder.sourceWarehouseName || activeOrder.warehouseName || "Main Warehouse"}</p></div><div><p className="text-xs text-muted-foreground">Packed orders</p><p className="font-semibold">{countOrders(activeOrder)}</p></div><div><p className="text-xs text-muted-foreground">Total weight</p><p className="font-semibold">{weight(activeOrder).toLocaleString("en-IN")} kg</p></div><div><p className="text-xs text-muted-foreground">Dispatched</p><p className="font-semibold">{activeOrder.dispatchedAt ? new Date(activeOrder.dispatchedAt).toLocaleString("en-IN") : "—"}</p></div></div>
+                      <div className="border-t pt-3"><h3 className="mb-2 font-semibold">Packed order summary</h3><div className="overflow-hidden rounded-lg border"><table className="w-full text-xs"><thead className="bg-muted/50"><tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Packed Qty</th></tr></thead><tbody>{(activeOrder.items || []).map((item: any,index: number) => <tr key={item.itemId || item._id || index} className="border-t"><td className="p-2">{item.productName || item.name || item.product?.name || "Produce"}</td><td className="p-2 text-right">{Number(item.quantity || item.packedQuantity || item.allocatedQuantity || 0).toLocaleString("en-IN")} {item.unit || "kg"}</td></tr>)}</tbody></table></div></div>
+                      <Button className="w-full" onClick={() => openReceiptForm(activeOrder)} disabled={!activeOrder.items?.length}><ClipboardCheck className="mr-2 h-4 w-4"/>Verify & Receive This Transfer</Button>
+                    </CardContent>
+                  </>; })() : <CardContent className="p-8 text-center text-sm text-muted-foreground">Select one pending transfer, or select multiple transfers for bulk processing.</CardContent>}
+                </Card>
               <Card className="min-h-[720px] overflow-hidden border-emerald-200 shadow-sm xl:sticky xl:top-20">
                 <CardHeader className="border-b bg-emerald-50/70 pb-3"><CardTitle className="flex items-center gap-2 text-base"><Wallet className="h-5 w-5 text-emerald-700"/>Settlement Operation</CardTitle><CardDescription>Review the selected partner and record their daily payment.</CardDescription></CardHeader>
                 <CardContent className="space-y-5 p-5">
@@ -407,41 +510,133 @@ export default function LocalHubManagementPage() {
           {[["Incoming", (result.counts || {}).incoming ?? 0, "Awaiting physical receipt", PackageCheck], ["Received", (result.counts || {}).received ?? 0, "Receipt confirmed", ClipboardCheck], ["Published", (result.counts || {}).published ?? 0, "Available to delivery partners", Truck]].map(([label, value, hint, Icon]: any) => <Card key={String(label)} className="rounded-xl shadow-sm"><CardContent className="flex items-center gap-3 p-4"><div className="rounded-lg bg-muted p-2.5"><Icon className="h-5 w-5 text-primary"/></div><div className="min-w-0"><p className="text-sm text-muted-foreground">{label}</p><p className="text-2xl font-bold tabular-nums">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></div></CardContent></Card>)}
         </div>
       </>}
-      {!result.mustChangePassword && isDeliveryOperationsView && <section className="space-y-4">
-        <Card className="border-emerald-200 shadow-sm">
-          <CardHeader className="border-b bg-emerald-50/60">
-            <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5 text-emerald-700"/>Final-mile delivery workflow</CardTitle>
-            <CardDescription>Only orders with confirmed physical receipt can be published. Published orders can be assigned only to verified, available partners approved by this Local Hub.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3 p-4">
-            {hubPartnersQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading hub-owned delivery partners…</p> : approvedHubMembers.length === 0 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No verified and available Local Hub partners are approved. Open Delivery Partner Management and approve an eligible partner before publishing final-mile jobs.</div> : <p className="text-xs text-emerald-800">{approvedHubMembers.length} verified, available partner(s) are available for this Local Hub.</p>}
-            {orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><PackageCheck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders ready for final delivery</p><p className="mt-1 text-sm text-muted-foreground">Confirm the physical receipt in Incoming Orders first.</p></div> : orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).map((order: any) => {
-              const published = Boolean(order.published);
-              const currentPartner = order.deliveryPartnerName || order.assignedPartnerName || "";
-              const selectedPartner = partnerByOrderId[order.orderId] || order.deliveryPartnerId || "";
-              return <div key={order.orderId} className="rounded-xl border p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div><p className="text-xs font-semibold uppercase text-muted-foreground">Customer order</p><p className="mt-1 font-semibold">{order.orderNumber || order.orderId}</p><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} · Qty {order.quantity ?? "—"}</p><p className="mt-1 text-xs text-muted-foreground">Partner: {order.deliveryPartnerName || order.assignedPartnerName || order.partnerName || (order.deliveryPartnerId ? "Assigned" : "Not assigned")}</p></div>
-                  <div className="flex flex-wrap items-center gap-2"><Badge variant={published ? "success" : "warning"}>{published ? "Published for final delivery" : "Received · Not published"}</Badge><Badge variant="outline">{readableStatus(order.deliveryStatus || order.jobStatus || order.deliveryJobStatus || (order.deliveryPartnerId ? "assigned" : "awaiting_assignment"))}</Badge></div>
-                </div>
-                <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                  <div className="space-y-2">
-                    {published ? <>
-                      <label className="block text-xs font-semibold">Approved Local Hub delivery partner</label>
-                      <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={selectedPartner} onChange={(event) => setPartnerByOrderId((current) => ({ ...current, [order.orderId]: event.target.value }))}>
-                        <option value="">Select approved partner</option>
-                        {approvedHubMembers.map((partner: any) => <option key={partner.deliveryPartnerId} value={partner.deliveryPartnerId}>{partner.name} · {partner.vehicleType || "Vehicle not specified"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}
-                      </select>
-                      <p className="text-xs text-muted-foreground">{currentPartner ? "Currently assigned: " + currentPartner : "No partner assigned yet. Only partners approved by this hub are selectable."}</p>
-                    </> : <p className="text-xs text-muted-foreground">Publish this received order to create a customer-delivery job restricted to this Local Hub’s approved partner pool.</p>}
-                  </div>
-                  {published ? <Button disabled={!selectedPartner || assignHubPartner.isPending || !approvedHubMembers.some((partner: any) => partner.deliveryPartnerId === selectedPartner)} onClick={() => assignHubPartner.mutate({ orderId: String(order.orderId), partnerId: selectedPartner })}> <UserCheck className="mr-2 h-4 w-4"/>Assign partner</Button> : <Button disabled={publish.isPending || !approvedHubMembers.length} onClick={() => publish.mutate(String(order.orderId))}><Truck className="mr-2 h-4 w-4"/>Publish for delivery</Button>}
-                </div>
-              </div>;
-            })}
-          </CardContent>
-        </Card>
-      </section>}
+      {!result.mustChangePassword && isDeliveryOperationsView && (() => {
+        const deliveryOrders = orders.filter((order: any) => ["received", "ready_for_delivery", "published", "assigned", "out_for_delivery", "picked_up", "in_transit"].includes(String(order.status || "").toLowerCase()) || Boolean(order.receivedAt || order.receiptConfirmedAt));
+        const routeMap = new Map<string, any[]>();
+        deliveryOrders.forEach((order: any) => {
+          const key = orderRouteArea(order);
+          if (!routeMap.has(key)) routeMap.set(key, []);
+          routeMap.get(key)!.push(order);
+        });
+        const routeColors = ["#7e22ce", "#15803d", "#0284c7", "#d97706", "#db2777", "#0f766e"];
+        const routeGroups = Array.from(routeMap.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([area, items], index) => ({ id: "route-" + (index + 1), label: "Route " + (index + 1), area, color: routeColors[index % routeColors.length], orders: items, weight: items.reduce((sum: number, order: any) => sum + Number(order.totalWeight || order.quantity || (order.items || []).reduce((s: number, item: any) => s + Number(item.quantity || item.packedQuantity || 0), 0)), 0), packages: items.length }));
+        const activeRoute = routeGroups.find((group) => group.id === selectedDeliveryRouteId) || routeGroups[0] || null;
+        const orderRouteLookup = new Map<string, any>();
+        routeGroups.forEach((group) => group.orders.forEach((order: any) => orderRouteLookup.set(String(order.orderId || order._id), group)));
+        const normalizeDeliveryAddress = (value: string) => value
+          .toLowerCase()
+          .replace(/[^\\p{L}\\p{N}]+/gu, " ")
+          .replace(/\\b(india|tamil nadu)\\b/g, "")
+          .replace(/\\s+/g, " ")
+          .trim();
+        // A saved GPS pin can be stale or refer to an old address. The
+        // customer delivery address is the source of truth for map placement.
+        // Group identical normalized addresses so two orders for one doorstep
+        // render as one customer destination instead of two different pins.
+        const addressGroups = new Map<string, { address: string; orders: any[]; group: any }>();
+        deliveryOrders.forEach((order: any) => {
+          const address = orderDeliveryAddress(order);
+          const key = normalizeDeliveryAddress(address);
+          if (!key) return;
+          const group = orderRouteLookup.get(String(order.orderId || order._id));
+          const groupKey = String(group?.id || "unassigned") + "::" + key;
+          if (!addressGroups.has(groupKey)) addressGroups.set(groupKey, { address, orders: [], group });
+          addressGroups.get(groupKey)!.orders.push(order);
+        });
+        const orderMarkers = Array.from(addressGroups.entries()).map(([key, entry], index) => ({
+          id: "customer-destination-" + index,
+          title: entry.orders.length > 1
+            ? entry.orders.length + " orders · " + (entry.group?.label || "Customer destination")
+            : String(entry.orders[0]?.orderNumber || entry.orders[0]?.orderId || "Customer order"),
+          label: String(entry.orders.length),
+          displayLabel: (entry.group?.label || "Route") + " · " + entry.orders.length + " order(s)",
+          info: [entry.group?.label, entry.address, entry.orders.map((order: any) => order.orderNumber || order.orderId).filter(Boolean).join(", ")].filter(Boolean).join(" · "),
+          // Delivery address is authoritative. Older customer GPS fields may
+          // be stale or may describe a pickup/warehouse rather than doorstep.
+          address: entry.address,
+          color: entry.group?.color || "#15803d",
+          routeKey: entry.group?.id,
+          markerType: "destination",
+        }));
+        // Build a locality-first source query. The saved hub GPS for this
+        // facility was found to be outside the district, and geocodedAddress
+        // may begin with a business landmark rather than the locality.
+        const hubLocality = String(hub.name || hub.address?.locality || hub.address?.town || hub.address?.city || "").trim();
+        const hubDistrict = String(hub.district || hub.address?.district || "").trim();
+        const hubState = String(hub.state || hub.address?.state || "Tamil Nadu").trim();
+        const hubAddress = [hubLocality, hubDistrict, hubState, "India"].filter(Boolean).join(", ");
+        const markers = [
+          ...(hubAddress ? [{ id: "local-hub-origin", title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", address: hubAddress, color: "#15803d", markerType: "source" }] : []),
+          ...orderMarkers,
+        ];
+        const mapCenter = { lat: 10.85, lng: 78.7 };
+        const routeSegments = routeGroups.map((group) => {
+          const destinations = Array.from(new Map(group.orders
+            .map((order: any) => orderDeliveryAddress(order))
+            .filter((address: string) => Boolean(normalizeDeliveryAddress(address)))
+            .map((address: string) => [normalizeDeliveryAddress(address), address] as [string, string])
+          ).values());
+          // Route every stop from the same verified address used by its marker.
+          // Do not route through old/stale customer GPS coordinates.
+          const points = [
+            ...(hubAddress ? [{ address: hubAddress }] : []),
+            ...destinations.map((address) => ({ address })),
+          ];
+          return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer order(s) · " + group.area, color: group.color, points };
+        }).filter((segment) => segment.points.length >= 2);
+        const selectedRouteOrders = activeRoute?.orders || [];
+        const routePublished = selectedRouteOrders.filter((order: any) => Boolean(order.published)).length;
+        const routeReady = selectedRouteOrders.filter((order: any) => !order.published).length;
+        const routeLabel = (group: any) => group.area.split(",").map((part: string) => part.trim()).filter(Boolean).slice(0, 3).map((part: string) => part.replace(/\b\w/g, (letter: string) => letter.toUpperCase())).join(", ");
+        return <section className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Local Hub · {hub.name || "Delivery Hub"}</p><h2 className="mt-1 text-2xl font-bold tracking-tight">Delivery Operations</h2><p className="mt-1 text-sm text-muted-foreground">Plan delivery routes, assign approved partners and dispatch received customer orders.</p></div>
+            <Button variant="outline" onClick={() => qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] })}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            {[
+              ["Total Orders", deliveryOrders.length, Truck, "bg-emerald-50 text-emerald-700"],
+              ["Total Packages", deliveryOrders.reduce((sum: number, order: any) => sum + Number(order.packageCount || 1), 0), PackageCheck, "bg-amber-50 text-amber-700"],
+              ["Total Weight", deliveryOrders.reduce((sum: number, order: any) => sum + Number(order.totalWeight || order.quantity || 0), 0).toLocaleString("en-IN") + " kg", Wallet, "bg-emerald-50 text-emerald-700"],
+              ["Route Groups", routeGroups.length, MapPin, "bg-violet-50 text-violet-700"],
+              ["Ready to Dispatch", deliveryOrders.filter((order: any) => !order.published).length, Truck, "bg-green-50 text-green-700"],
+            ].map(([label, value, Icon, tone]: any) => <Card key={label}><CardContent className="flex items-center gap-3 p-3"><div className={"rounded-xl p-3 " + tone}><Icon className="h-5 w-5"/></div><div className="min-w-0"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-xl font-bold tabular-nums">{value}</p></div></CardContent></Card>)}
+          </div>
+          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(340px,0.72fr)]">
+            <div className="space-y-4">
+              <Card className="overflow-hidden border-emerald-200">
+                <CardHeader className="border-b bg-emerald-50/60 p-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-700"/>Delivery Route Map</CardTitle><CardDescription>Each coloured road line starts at the Local Hub and follows the mapped customer stops for that route. Route numbers and stop numbers are shown on the map.</CardDescription></CardHeader>
+                <CardContent className="p-3">
+                  {deliveryOrders.length ? <DeliveryMap center={mapCenter} zoom={11} height="430px" markers={markers} routeSegments={routeSegments} drawRoute={false}/> : <div className="flex h-[430px] flex-col items-center justify-center rounded-lg border border-dashed text-center"><PackageCheck className="mb-2 h-9 w-9 text-muted-foreground"/><p className="font-semibold">No received orders to map</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Customer orders appear after the Local Hub confirms incoming transfer receipt.</p></div>}
+                  <div className="mt-3 flex flex-wrap gap-2">{routeGroups.map((group) => <span key={group.id} className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium"><span className="h-2.5 w-2.5 rounded-full" style={{backgroundColor:group.color}}/>{group.label} · {group.orders.length} orders</span>)}<span className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs"><MapPin className="h-3 w-3"/>Local Hub</span></div>
+                  {deliveryOrders.some((order: any) => !orderCoordinates(order)) && <p className="mt-2 text-xs text-amber-700">{deliveryOrders.filter((order: any) => !orderCoordinates(order)).length} order(s) do not have saved coordinates and cannot yet be placed accurately on the map.</p>}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="pb-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle>Delivery Routes & Orders</CardTitle><CardDescription>Choose a route to view its customer orders and dispatch status.</CardDescription></div><Badge variant="outline">{routeGroups.length} routes · {deliveryOrders.length} orders</Badge></div></CardHeader>
+                <CardContent className="space-y-3 p-3">
+                  <div className="flex flex-wrap gap-2 border-b pb-3"><Button size="sm" variant="default">Route Groups ({routeGroups.length})</Button><Badge variant="outline" className="px-3 py-2">All Orders ({deliveryOrders.length})</Badge><Badge variant="outline" className="px-3 py-2">Ready ({deliveryOrders.filter((order: any) => !order.published).length})</Badge><Badge variant="outline" className="px-3 py-2">Published ({deliveryOrders.filter((order: any) => order.published).length})</Badge></div>
+                  {routeGroups.length ? routeGroups.map((group) => <button type="button" key={group.id} onClick={() => setSelectedDeliveryRouteId(group.id)} className={"w-full rounded-xl border p-3 text-left transition hover:shadow-sm " + (activeRoute?.id === group.id ? "border-emerald-400 bg-emerald-50/70 ring-1 ring-emerald-200" : "bg-background")}>
+                    <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-3"><span className="rounded-lg px-3 py-2 text-xs font-bold text-white" style={{backgroundColor:group.color}}>{group.label}</span><div className="min-w-0"><p className="font-semibold">{routeLabel(group)} Route</p><p className="text-xs text-muted-foreground">{routeLabel(group)}</p></div></div><div className="flex flex-wrap items-center gap-4 text-xs"><span>{group.orders.length} Orders</span><span>{group.packages} Packages</span><span>{group.weight.toLocaleString("en-IN")} kg</span><Badge variant={group.orders.every((order: any) => order.published) ? "success" : "outline"}>{group.orders.every((order: any) => order.published) ? "Published" : "Ready"}</Badge><ArrowRight className="h-4 w-4"/></div></div>
+                    {activeRoute?.id === group.id && <div className="mt-3 space-y-2 border-t pt-3">{group.orders.map((order: any, index: number) => <div key={String(order.orderId || order._id || index)} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/90 p-2.5 text-sm"><div className="min-w-0"><p className="font-semibold">{order.orderNumber || order.orderId}</p><p className="text-xs text-muted-foreground">{orderDeliveryAddress(order) || "Delivery address unavailable"}</p></div><div className="flex items-center gap-2"><Badge variant="outline">Stop {index + 1}</Badge><Badge variant={order.published ? "success" : "warning"}>{order.published ? "Published" : "Ready"}</Badge></div></div>)}</div>}
+                  </button>) : <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">No route groups available yet.</div>}
+                </CardContent>
+              </Card>
+            </div>
+            <Card className="overflow-hidden border-emerald-200 xl:sticky xl:top-4">
+              <CardHeader className="border-b bg-emerald-50/60 p-4"><CardTitle className="flex items-center gap-2"><Users className="h-5 w-5 text-emerald-700"/>Operation Panel</CardTitle><CardDescription>Assign a delivery partner to the selected route.</CardDescription></CardHeader>
+              <CardContent className="space-y-4 p-4">
+                <div><label className="mb-1.5 block text-xs font-semibold">Selected Route</label><select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={activeRoute?.id || ""} onChange={(event) => setSelectedDeliveryRouteId(event.target.value)}><option value="">Select route</option>{routeGroups.map((group) => <option key={group.id} value={group.id}>{group.label} – {routeLabel(group)} ({group.orders.length} orders)</option>)}</select></div>
+                <div><label className="mb-1.5 block text-xs font-semibold">Delivery Partner</label><select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={selectedDeliveryPartnerId} onChange={(event) => setSelectedDeliveryPartnerId(event.target.value)}><option value="">Select approved delivery partner</option>{approvedHubMembers.map((partner: any) => <option key={partner.deliveryPartnerId} value={partner.deliveryPartnerId}>{partner.name} · {partner.vehicleType || "Vehicle"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}</select>{hubPartnersQuery.isLoading ? <p className="mt-1 text-xs text-muted-foreground">Loading approved partners…</p> : !approvedHubMembers.length ? <p className="mt-1 text-xs text-amber-700">No approved delivery partners are linked to this Local Hub.</p> : null}</div>
+                <div className="grid grid-cols-3 gap-2"><div className="rounded-xl border bg-emerald-50/50 p-3 text-center"><p className="text-xl font-bold">{selectedRouteOrders.length}</p><p className="text-[11px] text-muted-foreground">Orders</p></div><div className="rounded-xl border bg-emerald-50/50 p-3 text-center"><p className="text-xl font-bold">{activeRoute?.packages || 0}</p><p className="text-[11px] text-muted-foreground">Packages</p></div><div className="rounded-xl border bg-emerald-50/50 p-3 text-center"><p className="text-lg font-bold">{(activeRoute?.weight || 0).toLocaleString("en-IN")}</p><p className="text-[11px] text-muted-foreground">Total kg</p></div></div>
+                <div className="space-y-2"><Button className="w-full" disabled={!activeRoute || !selectedDeliveryPartnerId || !selectedRouteOrders.length || dispatchDeliveryRoute.isPending || !approvedHubMembers.some((partner: any) => partner.deliveryPartnerId === selectedDeliveryPartnerId)} onClick={() => { if (!window.confirm(`Publish and assign all ${selectedRouteOrders.length} order(s) in ${activeRoute.label} to the selected delivery partner?`)) return; dispatchDeliveryRoute.mutate({routeOrders:selectedRouteOrders,partnerId:selectedDeliveryPartnerId}); }}><Truck className="mr-2 h-4 w-4"/>{dispatchDeliveryRoute.isPending ? "Assigning route..." : "Assign & Dispatch Route"}</Button><Button variant="outline" className="w-full" onClick={() => window.print()}><ClipboardCheck className="mr-2 h-4 w-4"/>Print Route Sheet</Button></div>
+                <p className="rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">Orders are published and assigned individually. If one order fails, other successful assignments remain recorded and failures are reported.</p>
+                <div className="border-t pt-3"><p className="text-xs font-semibold">Route status</p><div className="mt-2 flex items-center justify-between text-xs"><span>Published orders</span><strong>{routePublished} / {selectedRouteOrders.length}</strong></div><div className="mt-1 h-2 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-emerald-600" style={{width:(selectedRouteOrders.length ? routePublished / selectedRouteOrders.length * 100 : 0) + "%"}}/></div><p className="mt-2 text-xs text-muted-foreground">{routeReady} order(s) still need dispatch.</p></div>
+              </CardContent>
+            </Card>
+          </div>
+        </section>;
+      })()}
       {!result.mustChangePassword && isDeliveryPartnersView && <section className="w-full min-w-0"><DeliveryPartnerManagementPage /></section>}
       {!result.mustChangePassword && isReportsView && <section className="space-y-4">
         {hubReportsQuery.isLoading ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">Loading Local Hub reports…</p> : hubReportsQuery.isError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">Could not load reports. Refresh and check the API connection.</p> : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -478,7 +673,20 @@ export default function LocalHubManagementPage() {
             : incomingDateRange === "week" ? localDateKey(startOfWeek)
             : incomingDateRange === "month" ? localDateKey(startOfMonth) : "";
           const rows = incomingDateRange === "all" ? allRows : allRows.filter((order: any) => {
-            const transferDate = String(order.dispatchedAt || order.transferDate || order.createdAt || order.updatedAt || "").slice(0, 10);
+            // A transfer may be dispatched on an earlier day and arrive at
+            // the Local Hub today. Pending receipt filtering must use the
+            // physical arrival timestamp first, not the original dispatch date.
+            const transferDate = String(
+              order.arrivedAtDestination ||
+              order.arrivedAtHubAt ||
+              order.transferArrivedAtDestination ||
+              order.receivedAt ||
+              order.updatedAt ||
+              order.dispatchedAt ||
+              order.transferDate ||
+              order.createdAt ||
+              ""
+            ).slice(0, 10);
             return transferDate && transferDate >= rangeStart && ((incomingDateRange !== "today" && incomingDateRange !== "yesterday") || transferDate === rangeStart);
           });
           const received = rows.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && order.receiptStatus === "approved");
@@ -486,6 +694,9 @@ export default function LocalHubManagementPage() {
           const pending = rows.filter((order: any) => !received.includes(order) && !discrepancies.includes(order));
           const filtered = (incomingTab === "pending" ? pending : incomingTab === "received" ? received : incomingTab === "discrepancies" ? discrepancies : rows).filter((order: any) => [order.transferId, order.orderNumber, order.sourceWarehouseName, order.productSummary].join(" ").toLowerCase().includes(incomingSearch.toLowerCase()));
           const selected = filtered.find((order: any) => String(order.transferId) === String(selectedIncomingTransferId)) || filtered[0] || null;
+          const pendingSelectable = pending.filter((order: any) => Boolean(order.transferId) && Array.isArray(order.items) && order.items.length > 0);
+          const selectedPending = pendingSelectable.filter((order: any) => selectedIncomingTransferIds.includes(String(order.transferId)));
+          const toggleIncomingSelection = (transferId: string) => setSelectedIncomingTransferIds((current) => current.includes(transferId) ? current.filter((id) => id !== transferId) : [...current, transferId]);
           const countOrders = (order: any) => Number(order.packedOrderCount || order.orderCount || 1);
           const weight = (order: any) => Number(order.totalWeight || order.quantity || (order.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || item.packedQuantity || 0), 0));
           return <>
@@ -511,16 +722,45 @@ export default function LocalHubManagementPage() {
                     <div className="flex flex-wrap items-center gap-2"><select aria-label="Transfer date range" value={incomingDateRange} onChange={(event) => setIncomingDateRange(event.target.value)} className="h-9 rounded-md border bg-background px-3 text-sm"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month">This month</option><option value="all">All dates</option></select><Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button></div>
                   </div>
                   <Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/>
-                  {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
-                </CardContent>
-              </Card>
-              <Card className="min-h-[520px] overflow-hidden xl:min-h-[640px]">
-                {selected ? <><CardHeader className="border-b bg-emerald-50/70 p-4"><div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">{selected.transferNumber || selected.transferCode || "Incoming transfer"}</CardTitle><Badge variant={received.includes(selected) ? "success" : discrepancies.includes(selected) ? "destructive" : "outline"}>{received.includes(selected) ? "Received" : discrepancies.includes(selected) ? "Discrepancy" : readableStatus(selected.status || "Arrived")}</Badge></div><CardDescription>Packed Farmer Fulfillment transfer</CardDescription></CardHeader><CardContent className="space-y-4 p-4">
-                  <div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-xs text-muted-foreground">From</p><p className="font-semibold">{selected.sourceWarehouseName || selected.warehouseName || "Main Warehouse"}</p></div><div><p className="text-xs text-muted-foreground">Packed orders</p><p className="font-semibold">{countOrders(selected)}</p></div><div><p className="text-xs text-muted-foreground">Total weight</p><p className="font-semibold">{weight(selected).toLocaleString("en-IN")} kg</p></div><div><p className="text-xs text-muted-foreground">Dispatched</p><p className="font-semibold">{selected.dispatchedAt ? new Date(selected.dispatchedAt).toLocaleString("en-IN") : "—"}</p></div></div>
-                  <div className="border-t pt-3"><h3 className="mb-2 font-semibold">Packed order summary</h3><div className="overflow-hidden rounded-lg border"><table className="w-full text-xs"><thead className="bg-muted/50"><tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Packed Qty</th></tr></thead><tbody>{(selected.items || []).map((item: any,index: number) => <tr key={item.itemId || item._id || index} className="border-t"><td className="p-2">{item.productName || item.name || item.product?.name || "Produce"}</td><td className="p-2 text-right">{Number(item.quantity || item.packedQuantity || item.allocatedQuantity || 0).toLocaleString("en-IN")} {item.unit || "kg"}</td></tr>)}</tbody></table></div></div>
-                  {!received.includes(selected) && <Button className="w-full" onClick={() => openReceiptForm(selected)} disabled={!selected.items?.length}><ClipboardCheck className="mr-2 h-4 w-4"/>Verify & Receive Transfer</Button>}
-                </CardContent></> : <CardContent className="p-8 text-center text-sm text-muted-foreground">Select a transfer to view packed order details.</CardContent>}
-              </Card>
+                  {incomingTab === "pending" && <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/20 p-2">
+                    <Button size="sm" variant="outline" onClick={() => setSelectedIncomingTransferIds(pendingSelectable.map((order: any) => String(order.transferId)))} disabled={!pendingSelectable.length || selectedPending.length === pendingSelectable.length}>Select all</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setSelectedIncomingTransferIds([])} disabled={!selectedIncomingTransferIds.length}>Clear selection</Button>
+                    <span className="ml-auto text-xs text-muted-foreground">{selectedPending.length} of {pendingSelectable.length} pending selected</span>
+                  </div>}
+                   {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="w-10 p-3">Select</th><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3" onClick={(event) => event.stopPropagation()}>{pending.includes(order) ? <input aria-label={`Select transfer ${order.transferNumber || order.transferId}`} type="checkbox" className="h-4 w-4 accent-emerald-700" checked={selectedIncomingTransferIds.includes(String(order.transferId))} onChange={() => { toggleIncomingSelection(String(order.transferId)); setSelectedIncomingTransferId(String(order.transferId)); }}/> : <span className="text-muted-foreground">—</span>}</td><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
+                 </CardContent>
+               </Card>
+               <Card className="min-w-0 overflow-hidden border-emerald-200 shadow-sm">
+                 {incomingTab === "pending" && selectedPending.length > 1 ? <>
+                   <CardHeader className="border-b bg-emerald-50/70 p-4">
+                     <div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">Bulk receipt operation</CardTitle><Badge variant="success">{selectedPending.length} selected</Badge></div>
+                     <CardDescription>Only the transfers selected in the left panel are included in this operation.</CardDescription>
+                   </CardHeader>
+                   <CardContent className="space-y-4 p-4">
+                     <div className="grid grid-cols-3 gap-2 text-center">
+                       <div className="rounded-lg border bg-muted/20 p-3"><p className="text-xl font-bold tabular-nums">{selectedPending.length}</p><p className="text-xs text-muted-foreground">Transfers</p></div>
+                       <div className="rounded-lg border bg-muted/20 p-3"><p className="text-xl font-bold tabular-nums">{selectedPending.reduce((sum: number, order: any) => sum + countOrders(order), 0)}</p><p className="text-xs text-muted-foreground">Total orders</p></div>
+                       <div className="rounded-lg border bg-muted/20 p-3"><p className="text-xl font-bold tabular-nums">{selectedPending.reduce((sum: number, order: any) => sum + weight(order), 0).toLocaleString("en-IN")} kg</p><p className="text-xs text-muted-foreground">Total quantity</p></div>
+                     </div>
+                     <div className="space-y-2 rounded-lg border p-3">
+                       <p className="text-sm font-semibold">Selected transfers</p>
+                       {selectedPending.map((order: any) => <div key={order.transferId} className="flex items-center justify-between gap-3 border-t py-2 text-sm"><div className="min-w-0"><p className="truncate font-medium">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></div><span className="shrink-0 text-right text-xs text-muted-foreground">{countOrders(order)} orders · {weight(order).toLocaleString("en-IN")} kg</span></div>)}
+                     </div>
+                     <p className="text-xs text-muted-foreground">Each selected transfer is submitted separately. Any failed receipt is reported without marking it as received.</p>
+                     <Button className="w-full" disabled={bulkReceiveSelected.isPending} onClick={() => { if (!window.confirm(`Confirm physical receipt for all ${selectedPending.length} selected transfer(s)? Continue only after inspecting every selected shipment.`)) return; bulkReceiveSelected.mutate(selectedPending); }}><ClipboardCheck className="mr-2 h-4 w-4"/>{bulkReceiveSelected.isPending ? "Processing selected transfers..." : `Process All Selected Transfers (${selectedPending.length})`}</Button>
+                   </CardContent>
+                 </> : incomingTab === "pending" && selectedPending.length === 1 ? (() => { const activeOrder = selectedPending[0]; return <>
+                   <CardHeader className="border-b bg-emerald-50/70 p-4">
+                     <div className="flex items-center justify-between gap-2"><CardTitle className="text-lg">{activeOrder.transferNumber || activeOrder.transferCode || "Incoming transfer"}</CardTitle><Badge variant={received.includes(activeOrder) ? "success" : discrepancies.includes(activeOrder) ? "destructive" : "outline"}>{received.includes(activeOrder) ? "Received" : discrepancies.includes(activeOrder) ? "Discrepancy" : readableStatus(activeOrder.status || "Arrived")}</Badge></div>
+                     <CardDescription>One transfer selected · only this transfer will be processed.</CardDescription>
+                   </CardHeader>
+                   <CardContent className="space-y-4 p-4">
+                     <div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-xs text-muted-foreground">From</p><p className="font-semibold">{activeOrder.sourceWarehouseName || activeOrder.warehouseName || "Main Warehouse"}</p></div><div><p className="text-xs text-muted-foreground">Packed orders</p><p className="font-semibold">{countOrders(activeOrder)}</p></div><div><p className="text-xs text-muted-foreground">Total weight</p><p className="font-semibold">{weight(activeOrder).toLocaleString("en-IN")} kg</p></div><div><p className="text-xs text-muted-foreground">Dispatched</p><p className="font-semibold">{activeOrder.dispatchedAt ? new Date(activeOrder.dispatchedAt).toLocaleString("en-IN") : "—"}</p></div></div>
+                     <div className="border-t pt-3"><h3 className="mb-2 font-semibold">Packed order summary</h3><div className="overflow-hidden rounded-lg border"><table className="w-full text-xs"><thead className="bg-muted/50"><tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Packed Qty</th></tr></thead><tbody>{(activeOrder.items || []).map((item: any,index: number) => <tr key={item.itemId || item._id || index} className="border-t"><td className="p-2">{item.productName || item.name || item.product?.name || "Produce"}</td><td className="p-2 text-right">{Number(item.expectedQuantity ?? item.quantity ?? item.packedQuantity ?? item.allocatedQuantity ?? 0).toLocaleString("en-IN")} {item.unit || "kg"}</td></tr>)}</tbody></table></div></div>
+                     {!received.includes(activeOrder) && <Button className="w-full" onClick={() => openReceiptForm(activeOrder)} disabled={!activeOrder.items?.length}><ClipboardCheck className="mr-2 h-4 w-4"/>Verify & Receive This Transfer</Button>}
+                   </CardContent>
+                 </>; })() : <CardContent className="p-8 text-center text-sm text-muted-foreground"><PackageCheck className="mx-auto mb-3 h-8 w-8 opacity-60"/><p className="font-medium">No incoming transfer selected</p><p className="mt-1">Select one transfer in the left panel to see its receipt details, or select multiple transfers to process them together.</p></CardContent>}
+               </Card>
             </div>
           </>;
         })()}
