@@ -52,7 +52,7 @@ from app.services.delivery_job_service import (
     JOB_DEFAULT_EXPIRY_MINUTES,
     passes_vehicle_type,
 )
-from app.repositories.delivery_job_repository import JOB_OPEN
+from app.repositories.delivery_job_repository import JOB_OPEN, JOB_ACCEPTED
 from app.services.notification_service import NotificationService
 from app.schemas.notification import NotificationType, NotificationPriority
 from app.services.delivery_priority_service import calculate_order_delivery_priority
