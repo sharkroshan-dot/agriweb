@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { setOptions, importLibrary } from "@googlemaps/js-api-loader";
+import { geocodeAddress as resolveAddress } from "../../lib/geo/geocode";
 
 // Google's Maps API logs a console.error when its Geocoder is denied (e.g.
 // billing disabled on the key). The delivery map falls back to a key-free
@@ -551,58 +552,10 @@ export function Map({
       // Nominatim often fails on long Indian addresses, so we retry with
       // progressively shorter suffixes (down to state/country) until it resolves.
       const geocodeWithNominatim = (address: string, items: any[]): void => {
-        const parts = (address || "").split(",").map((part) => part.trim()).filter(Boolean);
-        // Indian PIN codes can point to a different post-office locality than
-        // the customer's actual village/town. Never let a PIN-only or broad
-        // district fallback move a delivery stop to a neighbouring town.
-        const withoutPin = parts.filter((part) => !/^\d{6}$/.test(part));
-        const queries = [
-          withoutPin.join(", ") + ", India",
-          withoutPin.slice(1).join(", ") + ", India",
-          withoutPin.slice(-4).join(", ") + ", India",
-          withoutPin.slice(-3).join(", ") + ", India",
-        ].filter((query) => query.replace(/, India$/, "").split(",").filter(Boolean).length >= 2);
-        const uniqueQueries = Array.from(new Set(queries));
-        const attempt = (index: number): void => {
-          if (cancelled || index >= uniqueQueries.length) return;
-          fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&addressdetails=1&q=${encodeURIComponent(uniqueQueries[index])}`,
-            { headers: { "Accept-Language": "en", "User-Agent": "agri-delivery-app/1.0" } }
-          )
-            .then((response) => response.json())
-            .then((data: any[]) => {
-              if (cancelled) return;
-              const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
-              const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
-              // The first locality in the delivery address is the customer's
-              // actual town/village. A district-only match is not a valid stop.
-              const primaryLocality = String(withoutPin[0] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-              const primaryAlias = aliases[primaryLocality] || primaryLocality;
-              const ranked = (Array.isArray(data) ? data : []).map((item) => {
-                const label = String(item.display_name || "").toLowerCase();
-                const normalizedLabel = label.replace(/[^a-z0-9]+/g, " ");
-                const primaryMatch = primaryLocality.length > 2 && (normalizedLabel.includes(primaryLocality) || normalizedLabel.includes(primaryAlias));
-                const score = tokens.reduce((total, token) => {
-                  const alias = aliases[token] || token;
-                  return total + (normalizedLabel.includes(token) || normalizedLabel.includes(alias) ? 1 : 0);
-                }, 0);
-                return { item, score, primaryMatch };
-              }).filter((candidate) => candidate.primaryMatch).sort((a, b) => b.score - a.score);
-              const best = ranked[0];
-              // Reject broad district/city matches instead of placing the pin
-              // at a plausible but incorrect neighbouring town.
-              if (best) {
-                const lat = Number(best.item.lat), lng = Number(best.item.lon);
-                if (Number.isFinite(lat) && Number.isFinite(lng)) {
-                  addResolved(address, lat, lng);
-                  return;
-                }
-              }
-              attempt(index + 1);
-            })
-            .catch(() => attempt(index + 1));
-        };
-        attempt(0);
+        void resolveAddress(address).then((point) => {
+          if (cancelled || !point) return;
+          addResolved(address, point.lat, point.lng);
+        });
       };
 
       grouped.forEach((items, address) => {
@@ -636,43 +589,7 @@ export function Map({
     let cancelled = false;
     const activeLines: any[] = [];
     const infoWindow = new maps.InfoWindow();
-    const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
-    const geocodeAddress = async (address: string) => {
-      const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
-      const withoutPin = parts.filter((part) => !/^\d{6}$/.test(part));
-      const queries = Array.from(new Set([
-        withoutPin.join(", ") + ", India",
-        withoutPin.slice(1).join(", ") + ", India",
-        withoutPin.slice(-4).join(", ") + ", India",
-        withoutPin.slice(-3).join(", ") + ", India",
-      ].filter((query) => query.replace(/, India$/, "").split(",").filter(Boolean).length >= 2)));
-      const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
-      const primaryLocality = String(withoutPin[0] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      const primaryAlias = aliases[primaryLocality] || primaryLocality;
-      for (const query of queries) {
-        try {
-          const response = await fetch(
-            "https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&addressdetails=1&q=" + encodeURIComponent(query),
-            {headers:{"Accept-Language":"en","User-Agent":"agri-delivery-app/1.0"}}
-          );
-          if (!response.ok) continue;
-          const data = await response.json();
-          const ranked = (Array.isArray(data) ? data : []).map((item: any) => {
-            const label = String(item.display_name || "").toLowerCase();
-            const normalizedLabel = label.replace(/[^a-z0-9]+/g, " ");
-            const primaryMatch = primaryLocality.length > 2 && (normalizedLabel.includes(primaryLocality) || normalizedLabel.includes(primaryAlias));
-            const score = tokens.reduce((total, token) => total + (normalizedLabel.includes(token) || normalizedLabel.includes(aliases[token] || token) ? 1 : 0), 0);
-            return {item,score,primaryMatch};
-          }).filter((candidate: any) => candidate.primaryMatch).sort((a: any,b: any)=>b.score-a.score);
-          const best = ranked[0];
-          if (best) {
-            const lat = Number(best.item.lat), lng = Number(best.item.lon);
-            if (Number.isFinite(lat) && Number.isFinite(lng)) return {lat,lng};
-          }
-        } catch { /* try the next locality-aware query */ }
-      }
-      return null;
-    };
+    const geocodeAddress = async (address: string) => resolveAddress(address);
     const resolvePoint = async (point: {lat?:number;lng?:number;address?:string}) => {
       if (Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
         return {lat:Number(point.lat),lng:Number(point.lng)};
