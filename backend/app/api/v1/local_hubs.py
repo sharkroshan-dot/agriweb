@@ -2210,9 +2210,14 @@ async def receive_hub_transfer(
     if not ObjectId.is_valid(transfer_id):
         raise HTTPException(status_code=400, detail="Invalid transfer id")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
+    hub_id_values = [ObjectId(hub_id), hub_id]
+    destination_fields = (
+        "destinationWarehouseId", "destinationFacilityId", "localHubId",
+        "destinationHubId", "hubId", "assignedLocalHubId",
+    )
     transfer = await transfers.find_one({
         "_id": ObjectId(transfer_id),
-        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
         "deletedAt": {"$in": [None, False, ""]},
     })
     if not transfer:
@@ -2222,10 +2227,7 @@ async def receive_hub_transfer(
         transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
         transfer = await transfers.find_one({
             "_id": ObjectId(transfer_id),
-            "$or": [
-                {"localHubId": {"$in": [ObjectId(hub_id), hub_id]}},
-                {"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}},
-            ],
+            "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
             "deletedAt": {"$in": [None, False, ""]},
         })
     if not transfer:
