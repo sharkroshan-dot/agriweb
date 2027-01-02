@@ -478,7 +478,20 @@ export default function LocalHubManagementPage() {
             : incomingDateRange === "week" ? localDateKey(startOfWeek)
             : incomingDateRange === "month" ? localDateKey(startOfMonth) : "";
           const rows = incomingDateRange === "all" ? allRows : allRows.filter((order: any) => {
-            const transferDate = String(order.dispatchedAt || order.transferDate || order.createdAt || order.updatedAt || "").slice(0, 10);
+            // A transfer may be dispatched on an earlier day and arrive at
+            // the Local Hub today. Pending receipt filtering must use the
+            // physical arrival timestamp first, not the original dispatch date.
+            const transferDate = String(
+              order.arrivedAtDestination ||
+              order.arrivedAtHubAt ||
+              order.transferArrivedAtDestination ||
+              order.receivedAt ||
+              order.updatedAt ||
+              order.dispatchedAt ||
+              order.transferDate ||
+              order.createdAt ||
+              ""
+            ).slice(0, 10);
             return transferDate && transferDate >= rangeStart && ((incomingDateRange !== "today" && incomingDateRange !== "yesterday") || transferDate === rangeStart);
           });
           const received = rows.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase()) && order.receiptStatus === "approved");
