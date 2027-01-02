@@ -555,12 +555,12 @@ export function Map({
         // Indian PIN codes can point to a different post-office locality than
         // the customer's actual village/town. Never let a PIN-only or broad
         // district fallback move a delivery stop to a neighbouring town.
-        const withoutPin = parts.filter((part) => !/^\\d{6}$/.test(part));
+        const withoutPin = parts.filter((part) => !/^\d{6}$/.test(part));
         const queries = [
           withoutPin.join(", ") + ", India",
-          withoutPin.slice(0, 4).join(", ") + ", India",
-          withoutPin.slice(0, 3).join(", ") + ", India",
           withoutPin.slice(1).join(", ") + ", India",
+          withoutPin.slice(-4).join(", ") + ", India",
+          withoutPin.slice(-3).join(", ") + ", India",
         ].filter((query) => query.replace(/, India$/, "").split(",").filter(Boolean).length >= 2);
         const uniqueQueries = Array.from(new Set(queries));
         const attempt = (index: number): void => {
@@ -573,14 +573,20 @@ export function Map({
             .then((data: any[]) => {
               if (cancelled) return;
               const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
+      const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
+              const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
               const ranked = (Array.isArray(data) ? data : []).map((item) => {
                 const label = String(item.display_name || "").toLowerCase();
-                return { item, score: tokens.reduce((score, token) => score + (label.includes(token) ? 1 : 0), 0) };
+                const score = tokens.reduce((total, token) => {
+                  const alias = aliases[token] || token;
+                  return total + (label.includes(token) || label.includes(alias) ? 1 : 0);
+                }, 0);
+                return { item, score };
               }).sort((a, b) => b.score - a.score);
               const best = ranked[0];
-              // Require locality-level agreement; do not silently fall back to
-              // an unrelated district/city when the customer's locality fails.
-              if (best && best.score >= Math.min(2, tokens.length)) {
+              // Accept a result only when at least one meaningful locality token
+              // matches; the query itself includes the district/state context.
+              if (best && best.score >= 1) {
                 const lat = Number(best.item.lat), lng = Number(best.item.lon);
                 if (Number.isFinite(lat) && Number.isFinite(lng)) {
                   addResolved(address, lat, lng);
@@ -627,12 +633,12 @@ export function Map({
     const infoWindow = new maps.InfoWindow();
     const geocodeAddress = async (address: string) => {
       const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
-      const withoutPin = parts.filter((part) => !/^\\d{6}$/.test(part));
+      const withoutPin = parts.filter((part) => !/^\d{6}$/.test(part));
       const queries = Array.from(new Set([
         withoutPin.join(", ") + ", India",
-        withoutPin.slice(0, 4).join(", ") + ", India",
-        withoutPin.slice(0, 3).join(", ") + ", India",
         withoutPin.slice(1).join(", ") + ", India",
+        withoutPin.slice(-4).join(", ") + ", India",
+        withoutPin.slice(-3).join(", ") + ", India",
       ].filter((query) => query.replace(/, India$/, "").split(",").filter(Boolean).length >= 2)));
       const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
       for (const query of queries) {
@@ -645,10 +651,10 @@ export function Map({
           const data = await response.json();
           const ranked = (Array.isArray(data) ? data : []).map((item: any) => {
             const label = String(item.display_name || "").toLowerCase();
-            return {item,score:tokens.reduce((score,token)=>score+(label.includes(token)?1:0),0)};
+            return {item,score:tokens.reduce((score,token)=>score+(label.includes(token)||label.includes(aliases[token]||token)?1:0),0)};
           }).sort((a: any,b: any)=>b.score-a.score);
           const best = ranked[0];
-          if (best && best.score >= Math.min(2,tokens.length)) {
+          if (best && best.score >= 1) {
             const lat = Number(best.item.lat), lng = Number(best.item.lon);
             if (Number.isFinite(lat) && Number.isFinite(lng)) return {lat,lng};
           }
