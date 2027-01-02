@@ -12,6 +12,7 @@ import { Badge } from "../../components/ui/badge";
 import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck, CalendarDays, Building2 } from "lucide-react";
 import toast from "react-hot-toast";
 import { DeliveryPartnerManagementPage } from "../warehouse/delivery-partners/page";
+import { Map } from "../../components/shared/map";
 import { FacilityCodCollectionPage } from "../warehouse/cod-collection/page";
 
 const unwrap = (value: any) => value?.data?.data ?? value?.data ?? value ?? {};
@@ -31,6 +32,34 @@ const displayLocation = (value: any): string => {
   }
   return "";
 };
+const orderDeliveryAddress = (order: any): string => {
+  const address = order.deliveryAddress || order.shippingAddress || order.customerAddress || order.address || order.delivery_address || {};
+  return displayLocation(address) || [order.deliveryArea, order.deliveryCity, order.deliveryDistrict, order.deliveryState, order.deliveryPincode].filter(Boolean).join(", ");
+};
+const orderCoordinates = (order: any): { lat: number; lng: number } | null => {
+  const candidates = [
+    order.deliveryLocation, order.deliveryCoordinates, order.customerLocation,
+    order.shippingAddress?.location, order.deliveryAddress?.location,
+    order.deliveryAddress?.coordinates, order.location,
+  ];
+  for (const candidate of candidates) {
+    const coords = candidate?.coordinates || candidate;
+    if (Array.isArray(coords) && coords.length >= 2) {
+      const lng = Number(coords[0]); const lat = Number(coords[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+    }
+    const lat = Number(candidate?.lat ?? candidate?.latitude);
+    const lng = Number(candidate?.lng ?? candidate?.lon ?? candidate?.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+  }
+  return null;
+};
+const orderRouteArea = (order: any): string => {
+  const address = order.deliveryAddress || order.shippingAddress || order.customerAddress || order.address || {};
+  const area = [address.locality, address.area, address.village, address.town, address.city, address.taluk, address.district, order.deliveryArea, order.deliveryCity, order.deliveryDistrict].find((value) => typeof value === "string" && value.trim());
+  return String(area || orderDeliveryAddress(order).split(",")[0] || "Address not specified").trim().toLowerCase();
+};
+
 
 export default function LocalHubManagementPage() {
   const { data: session } = useSession();
@@ -436,41 +465,59 @@ export default function LocalHubManagementPage() {
           {[["Incoming", (result.counts || {}).incoming ?? 0, "Awaiting physical receipt", PackageCheck], ["Received", (result.counts || {}).received ?? 0, "Receipt confirmed", ClipboardCheck], ["Published", (result.counts || {}).published ?? 0, "Available to delivery partners", Truck]].map(([label, value, hint, Icon]: any) => <Card key={String(label)} className="rounded-xl shadow-sm"><CardContent className="flex items-center gap-3 p-4"><div className="rounded-lg bg-muted p-2.5"><Icon className="h-5 w-5 text-primary"/></div><div className="min-w-0"><p className="text-sm text-muted-foreground">{label}</p><p className="text-2xl font-bold tabular-nums">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></div></CardContent></Card>)}
         </div>
       </>}
-      {!result.mustChangePassword && isDeliveryOperationsView && <section className="space-y-4">
-        <Card className="border-emerald-200 shadow-sm">
-          <CardHeader className="border-b bg-emerald-50/60">
-            <CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5 text-emerald-700"/>Final-mile delivery workflow</CardTitle>
-            <CardDescription>Only orders with confirmed physical receipt can be published. Published orders can be assigned only to verified, available partners approved by this Local Hub.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3 p-4">
-            {hubPartnersQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading hub-owned delivery partners…</p> : approvedHubMembers.length === 0 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No verified and available Local Hub partners are approved. Open Delivery Partner Management and approve an eligible partner before publishing final-mile jobs.</div> : <p className="text-xs text-emerald-800">{approvedHubMembers.length} verified, available partner(s) are available for this Local Hub.</p>}
-            {orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><PackageCheck className="mx-auto mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders ready for final delivery</p><p className="mt-1 text-sm text-muted-foreground">Confirm the physical receipt in Incoming Orders first.</p></div> : orders.filter((order: any) => ["received", "ready_for_delivery"].includes(String(order.status || "").toLowerCase())).map((order: any) => {
-              const published = Boolean(order.published);
-              const currentPartner = order.deliveryPartnerName || order.assignedPartnerName || "";
-              const selectedPartner = partnerByOrderId[order.orderId] || order.deliveryPartnerId || "";
-              return <div key={order.orderId} className="rounded-xl border p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div><p className="text-xs font-semibold uppercase text-muted-foreground">Customer order</p><p className="mt-1 font-semibold">{order.orderNumber || order.orderId}</p><p className="mt-1 text-sm text-muted-foreground">{order.productSummary || "Order items"} · Qty {order.quantity ?? "—"}</p><p className="mt-1 text-xs text-muted-foreground">Partner: {order.deliveryPartnerName || order.assignedPartnerName || order.partnerName || (order.deliveryPartnerId ? "Assigned" : "Not assigned")}</p></div>
-                  <div className="flex flex-wrap items-center gap-2"><Badge variant={published ? "success" : "warning"}>{published ? "Published for final delivery" : "Received · Not published"}</Badge><Badge variant="outline">{readableStatus(order.deliveryStatus || order.jobStatus || order.deliveryJobStatus || (order.deliveryPartnerId ? "assigned" : "awaiting_assignment"))}</Badge></div>
-                </div>
-                <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                  <div className="space-y-2">
-                    {published ? <>
-                      <label className="block text-xs font-semibold">Approved Local Hub delivery partner</label>
-                      <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={selectedPartner} onChange={(event) => setPartnerByOrderId((current) => ({ ...current, [order.orderId]: event.target.value }))}>
-                        <option value="">Select approved partner</option>
-                        {approvedHubMembers.map((partner: any) => <option key={partner.deliveryPartnerId} value={partner.deliveryPartnerId}>{partner.name} · {partner.vehicleType || "Vehicle not specified"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}
-                      </select>
-                      <p className="text-xs text-muted-foreground">{currentPartner ? "Currently assigned: " + currentPartner : "No partner assigned yet. Only partners approved by this hub are selectable."}</p>
-                    </> : <p className="text-xs text-muted-foreground">Publish this received order to create a customer-delivery job restricted to this Local Hub’s approved partner pool.</p>}
-                  </div>
-                  {published ? <Button disabled={!selectedPartner || assignHubPartner.isPending || !approvedHubMembers.some((partner: any) => partner.deliveryPartnerId === selectedPartner)} onClick={() => assignHubPartner.mutate({ orderId: String(order.orderId), partnerId: selectedPartner })}> <UserCheck className="mr-2 h-4 w-4"/>Assign partner</Button> : <Button disabled={publish.isPending || !approvedHubMembers.length} onClick={() => publish.mutate(String(order.orderId))}><Truck className="mr-2 h-4 w-4"/>Publish for delivery</Button>}
-                </div>
-              </div>;
-            })}
-          </CardContent>
-        </Card>
-      </section>}
+      {!result.mustChangePassword && isDeliveryOperationsView && (() => {
+        const deliveryOrders = orders.filter((order: any) => ["received", "ready_for_delivery", "published", "assigned", "out_for_delivery", "picked_up", "in_transit"].includes(String(order.status || "").toLowerCase()) || Boolean(order.receivedAt || order.receiptConfirmedAt));
+        const routeMap = new Map<string, any[]>();
+        deliveryOrders.forEach((order: any) => {
+          const key = orderRouteArea(order);
+          if (!routeMap.has(key)) routeMap.set(key, []);
+          routeMap.get(key)!.push(order);
+        });
+        const routeGroups = Array.from(routeMap.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([area, items], index) => ({ id: "route-" + (index + 1), label: "Route " + (index + 1), area, orders: items }));
+        const orderRouteLookup = new Map<string, string>();
+        routeGroups.forEach((group) => group.orders.forEach((order: any) => orderRouteLookup.set(String(order.orderId), group.label)));
+        const markers = deliveryOrders.map((order: any, index: number) => {
+          const coords = orderCoordinates(order);
+          const routeLabel = orderRouteLookup.get(String(order.orderId)) || "Route";
+          return { id: String(order.orderId || order._id || index), ...(coords ? { lat: coords.lat, lng: coords.lng } : {}), title: String(order.orderNumber || order.orderId || "Customer order"), label: String(index + 1), displayLabel: routeLabel + " · Stop " + (index + 1), info: [routeLabel, orderDeliveryAddress(order), order.productSummary || "Order items", "Qty " + (order.quantity ?? "—")].filter(Boolean).join(" · "), address: orderDeliveryAddress(order), color: "#15803d", markerType: "destination" };
+        });
+        const hubCoordinates = hub.location?.coordinates;
+        const mapCenter = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : { lat: 10.85, lng: 78.7 };
+        return <section className="space-y-4">
+          <Card className="overflow-hidden border-emerald-200 shadow-sm">
+            <CardHeader className="border-b bg-emerald-50/60">
+              <CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-700"/>Local Hub Delivery Map</CardTitle>
+              <CardDescription>All physically received customer orders are grouped into delivery routes by their delivery locality. Each numbered marker represents an order stop.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 p-4">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Orders on map</p><p className="text-2xl font-bold tabular-nums">{deliveryOrders.length}</p></div>
+                <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery routes</p><p className="text-2xl font-bold tabular-nums">{routeGroups.length}</p></div>
+                <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Orders without coordinates</p><p className="text-2xl font-bold tabular-nums">{deliveryOrders.filter((order: any) => !orderCoordinates(order)).length}</p></div>
+              </div>
+              {deliveryOrders.length ? <Map center={mapCenter} zoom={11} height="480px" markers={markers} drawRoute={false} /> : <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed text-center"><PackageCheck className="mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders to map</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Confirm incoming transfers first. Customer orders will appear here after their Local Hub receipt is recorded.</p></div>}
+              <div className="flex flex-wrap gap-2 text-xs text-muted-foreground"><span className="rounded-full border px-2 py-1">Numbered marker = customer order</span><span className="rounded-full border px-2 py-1">Route groups = delivery locality</span><span className="rounded-full border px-2 py-1">Address-only orders need map geocoding enabled to appear as pins</span></div>
+            </CardContent>
+          </Card>
+          <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">Delivery Route Groups</h2><p className="text-sm text-muted-foreground">Orders are grouped by matching locality so the hub team can plan Route 1, Route 2 and subsequent routes.</p></div><Badge variant="outline">{routeGroups.length} routes</Badge></div>
+          {routeGroups.length ? <div className="grid gap-3 xl:grid-cols-2">{routeGroups.map((group) => <Card key={group.id} className="overflow-hidden"><CardHeader className="border-b pb-3"><div className="flex items-center justify-between gap-2"><CardTitle className="text-base">{group.label}</CardTitle><Badge variant="success">{group.orders.length} order(s)</Badge></div><CardDescription>Delivery area: {group.area}</CardDescription></CardHeader><CardContent className="space-y-2 p-3">{group.orders.map((order: any, index: number) => <div key={String(order.orderId || order._id || index)} className="flex items-start justify-between gap-3 rounded-lg border p-3 text-sm"><div className="min-w-0"><p className="font-semibold">{order.orderNumber || order.orderId}</p><p className="mt-1 text-xs text-muted-foreground">{orderDeliveryAddress(order) || "Delivery address unavailable"}</p><p className="mt-1 text-xs text-muted-foreground">{order.productSummary || "Order items"} · Qty {order.quantity ?? "—"}</p></div><Badge variant="outline">{readableStatus(order.deliveryStatus || order.jobStatus || order.status || "received")}</Badge></div>)}</CardContent></Card>)}</div> : <Card><CardContent className="p-6 text-center text-sm text-muted-foreground">No route groups available yet.</CardContent></Card>}
+          <Card className="border-emerald-200 shadow-sm">
+            <CardHeader className="border-b bg-emerald-50/60"><CardTitle className="flex items-center gap-2"><Truck className="h-5 w-5 text-emerald-700"/>Publish & assign final-mile delivery</CardTitle><CardDescription>Publish received orders, then assign them to verified and available partners approved by this Local Hub.</CardDescription></CardHeader>
+            <CardContent className="space-y-3 p-4">
+              {hubPartnersQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading hub-owned delivery partners…</p> : approvedHubMembers.length === 0 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No verified and available Local Hub partners are approved. Open Delivery Partner Management and approve an eligible partner before publishing final-mile jobs.</div> : <p className="text-xs text-emerald-800">{approvedHubMembers.length} verified, available partner(s) are available for this Local Hub.</p>}
+              {deliveryOrders.length ? deliveryOrders.map((order: any) => {
+                const published = Boolean(order.published);
+                const currentPartner = order.deliveryPartnerName || order.assignedPartnerName || "";
+                const selectedPartner = partnerByOrderId[order.orderId] || order.deliveryPartnerId || "";
+                return <div key={order.orderId} className="rounded-xl border p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase text-muted-foreground">Customer order</p><p className="mt-1 font-semibold">{order.orderNumber || order.orderId}</p><p className="mt-1 text-sm text-muted-foreground">{orderRouteLookup.get(String(order.orderId))} · {order.productSummary || "Order items"} · Qty {order.quantity ?? "—"}</p><p className="mt-1 text-xs text-muted-foreground">Partner: {currentPartner || (order.deliveryPartnerId ? "Assigned" : "Not assigned")}</p></div><div className="flex flex-wrap items-center gap-2"><Badge variant={published ? "success" : "warning"}>{published ? "Published for final delivery" : "Received · Not published"}</Badge><Badge variant="outline">{readableStatus(order.deliveryStatus || order.jobStatus || order.deliveryJobStatus || (order.deliveryPartnerId ? "assigned" : "awaiting_assignment"))}</Badge></div></div>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"><div className="space-y-2">{published ? <><label className="block text-xs font-semibold">Approved Local Hub delivery partner</label><select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={selectedPartner} onChange={(event) => setPartnerByOrderId((current) => ({ ...current, [order.orderId]: event.target.value }))}><option value="">Select approved partner</option>{approvedHubMembers.map((partner: any) => <option key={partner.deliveryPartnerId} value={partner.deliveryPartnerId}>{partner.name} · {partner.vehicleType || "Vehicle not specified"} · {partner.vehicleNumber || "No vehicle ID"}</option>)}</select><p className="text-xs text-muted-foreground">{currentPartner ? "Currently assigned: " + currentPartner : "No partner assigned yet. Only partners approved by this hub are selectable."}</p></> : <p className="text-xs text-muted-foreground">Publish this received order to create a customer-delivery job restricted to this Local Hub’s approved partner pool.</p>}</div>{published ? <Button disabled={!selectedPartner || assignHubPartner.isPending || !approvedHubMembers.some((partner: any) => partner.deliveryPartnerId === selectedPartner)} onClick={() => assignHubPartner.mutate({ orderId: String(order.orderId), partnerId: selectedPartner })}><UserCheck className="mr-2 h-4 w-4"/>Assign partner</Button> : <Button disabled={publish.isPending || !approvedHubMembers.length} onClick={() => publish.mutate(String(order.orderId))}><Truck className="mr-2 h-4 w-4"/>Publish for delivery</Button>}</div>
+                </div>;
+              }) : <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">No received orders are ready for final delivery.</div>}
+            </CardContent>
+          </Card>
+        </section>;
+      })()}
       {!result.mustChangePassword && isDeliveryPartnersView && <section className="w-full min-w-0"><DeliveryPartnerManagementPage /></section>}
       {!result.mustChangePassword && isReportsView && <section className="space-y-4">
         {hubReportsQuery.isLoading ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">Loading Local Hub reports…</p> : hubReportsQuery.isError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">Could not load reports. Refresh and check the API connection.</p> : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
