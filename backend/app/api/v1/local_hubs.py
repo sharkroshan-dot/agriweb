@@ -890,7 +890,23 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     if not hub:
         raise HTTPException(status_code=404, detail="Assigned local hub was not found")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    incoming = await transfers.find({"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}, "deletedAt": None, "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "receipt_review_required", "received", "ready_for_delivery"]}}).sort("updatedAt", -1).to_list(length=300)
+    incoming = await transfers.find({
+        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "receipt_review_required", "received", "ready_for_delivery"]},
+    }).sort("updatedAt", -1).to_list(length=300)
+
+    # Farmer-fulfillment transfers use their own collection and lifecycle.
+    # The delivery partner records arrival as arrived_at_hub; these rows must
+    # also appear in the Local Hub receiving queue, awaiting staff verification.
+    farmer_hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+    farmer_incoming = await farmer_hub_transfers.find({
+        "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+        "deletedAt": {"$in": [None, False, ""]},
+        "status": {"$in": ["arrived_at_hub", "received", "receipt_review_required"]},
+    }).sort("updatedAt", -1).to_list(length=300)
+    known_transfer_ids = {str(row.get("_id") or "") for row in incoming}
+    incoming.extend(row for row in farmer_incoming if str(row.get("_id") or "") not in known_transfer_ids)
 
     # A legacy/generic dispatch path may have created a second transfer
     # document for the same customer order. The hub must process an order
@@ -900,6 +916,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
         "dispatched": 1,
         "in_transit": 2,
         "arrived_at_destination": 3,
+        "arrived_at_hub": 3,
         "receipt_review_required": 3.5,
         "received": 4,
         "ready_for_delivery": 5,
@@ -942,10 +959,10 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
             "items": [{
                 "itemId": str(item.get("_id") or item.get("id") or index),
                 "productId": str(item.get("productId") or item.get("product_id") or ""),
-                "productName": item.get("productName") or item.get("name") or "Produce",
-                "expectedQuantity": float(item.get("quantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
+                "productName": item.get("productName") or item.get("name") or item.get("title") or "Produce",
+                "expectedQuantity": float(item.get("quantity") or item.get("expectedQuantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
                 "unit": item.get("unit") or item.get("measurementUnit") or "kg",
-            } for index, item in enumerate((order or {}).get("items") or [])],
+            } for index, item in enumerate((order or {}).get("items") or transfer.get("items") or [])],
             "receiptStatus": transfer.get("receiptStatus") or ("approved" if transfer.get("status") in ("received", "ready_for_delivery") else "pending"),
             "receiptNotes": transfer.get("receiptNotes") or "",
             "deliveryAddress": (order or {}).get("deliveryAddress"),
@@ -2185,11 +2202,21 @@ async def receive_hub_transfer(
     transfer = await transfers.find_one({
         "_id": ObjectId(transfer_id),
         "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
-        "deletedAt": None,
+        "deletedAt": {"$in": [None, False, ""]},
     })
     if not transfer:
+        # Farmer-fulfillment transfer records are stored separately and arrive
+        # with status arrived_at_hub. Resolve them here so the same receipt
+        # verification screen can safely process either transfer workflow.
+        transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+        transfer = await transfers.find_one({
+            "_id": ObjectId(transfer_id),
+            "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+            "deletedAt": {"$in": [None, False, ""]},
+        })
+    if not transfer:
         raise HTTPException(status_code=404, detail="Transfer not addressed to this hub")
-    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "receipt_review_required")
+    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "arrived_at_hub", "receipt_review_required")
     if transfer.get("status") == "received":
         raise HTTPException(status_code=409, detail="This shipment has already passed receipt verification")
     if transfer.get("status") not in allowed_statuses:
