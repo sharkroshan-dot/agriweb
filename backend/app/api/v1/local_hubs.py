@@ -1159,8 +1159,11 @@ async def assign_hub_delivery_partner(
     # solely because KYC verification is still pending.
     if not profile or profile.get("deletedAt"):
         raise HTTPException(status_code=409, detail="The selected delivery partner account is inactive")
-    if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
-        raise HTTPException(status_code=409, detail="The selected delivery partner is currently unavailable")
+    # Local Hub managers can assign an approved member even when the partner
+    # profile is currently marked unavailable (for example, while KYC is
+    # pending). The delivery partner remains responsible for accepting/starting
+    # the job from their account; deleted accounts and revoked memberships are
+    # still blocked above.
     transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
         "orderId": {"$in": [ObjectId(order_id), order_id]},
         "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
