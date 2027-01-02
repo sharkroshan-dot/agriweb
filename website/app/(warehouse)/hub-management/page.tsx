@@ -593,7 +593,6 @@ export default function LocalHubManagementPage() {
                      {!received.includes(selected) && <Button className="w-full" onClick={() => openReceiptForm(selected)} disabled={!selected.items?.length}><ClipboardCheck className="mr-2 h-4 w-4"/>Verify & Receive Transfer</Button>}
                    </CardContent>
                  </> : <CardContent className="p-8 text-center text-sm text-muted-foreground">Select a transfer to view packed order details.</CardContent>}
-               </Card>
               </Card>
             </div>
           </>;
