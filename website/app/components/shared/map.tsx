@@ -551,32 +551,45 @@ export function Map({
       // Nominatim often fails on long Indian addresses, so we retry with
       // progressively shorter suffixes (down to state/country) until it resolves.
       const geocodeWithNominatim = (address: string, items: any[]): void => {
-        const parts = (address || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const suffixes: string[] = [];
-        for (let i = 0; i < parts.length; i++) {
-          suffixes.push(parts.slice(i).join(", "));
-        }
-        if (!suffixes.includes(address.trim())) suffixes.unshift(address.trim());
-
-        const attempt = (i: number): void => {
-          if (cancelled || i >= suffixes.length) return;
+        const parts = (address || "").split(",").map((part) => part.trim()).filter(Boolean);
+        // Indian PIN codes can point to a different post-office locality than
+        // the customer's actual village/town. Never let a PIN-only or broad
+        // district fallback move a delivery stop to a neighbouring town.
+        const withoutPin = parts.filter((part) => !/^\\d{6}$/.test(part));
+        const queries = [
+          withoutPin.join(", ") + ", India",
+          withoutPin.slice(0, 4).join(", ") + ", India",
+          withoutPin.slice(0, 3).join(", ") + ", India",
+          withoutPin.slice(1).join(", ") + ", India",
+        ].filter((query) => query.replace(/, India$/, "").split(",").filter(Boolean).length >= 2);
+        const uniqueQueries = Array.from(new Set(queries));
+        const attempt = (index: number): void => {
+          if (cancelled || index >= uniqueQueries.length) return;
           fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(suffixes[i])}`,
+            `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&addressdetails=1&q=${encodeURIComponent(uniqueQueries[index])}`,
             { headers: { "Accept-Language": "en", "User-Agent": "agri-delivery-app/1.0" } }
           )
-            .then((r) => r.json())
+            .then((response) => response.json())
             .then((data: any[]) => {
               if (cancelled) return;
-              if (data && data[0]) {
-                addResolved(address, parseFloat(data[0].lat), parseFloat(data[0].lon));
-              } else {
-                attempt(i + 1);
+              const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
+              const ranked = (Array.isArray(data) ? data : []).map((item) => {
+                const label = String(item.display_name || "").toLowerCase();
+                return { item, score: tokens.reduce((score, token) => score + (label.includes(token) ? 1 : 0), 0) };
+              }).sort((a, b) => b.score - a.score);
+              const best = ranked[0];
+              // Require locality-level agreement; do not silently fall back to
+              // an unrelated district/city when the customer's locality fails.
+              if (best && best.score >= Math.min(2, tokens.length)) {
+                const lat = Number(best.item.lat), lng = Number(best.item.lon);
+                if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                  addResolved(address, lat, lng);
+                  return;
+                }
               }
+              attempt(index + 1);
             })
-            .catch(() => attempt(i + 1));
+            .catch(() => attempt(index + 1));
         };
         attempt(0);
       };
@@ -614,25 +627,32 @@ export function Map({
     const infoWindow = new maps.InfoWindow();
     const geocodeAddress = async (address: string) => {
       const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
-      const queries = [address, ...parts.slice(1).map((_, index) => parts.slice(index + 1).join(", "))];
-      const seen = new Set<string>();
+      const withoutPin = parts.filter((part) => !/^\\d{6}$/.test(part));
+      const queries = Array.from(new Set([
+        withoutPin.join(", ") + ", India",
+        withoutPin.slice(0, 4).join(", ") + ", India",
+        withoutPin.slice(0, 3).join(", ") + ", India",
+        withoutPin.slice(1).join(", ") + ", India",
+      ].filter((query) => query.replace(/, India$/, "").split(",").filter(Boolean).length >= 2)));
+      const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
       for (const query of queries) {
-        const normalized = query.toLowerCase();
-        if (!query || seen.has(normalized)) continue;
-        seen.add(normalized);
         try {
           const response = await fetch(
-            "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=" + encodeURIComponent(query),
+            "https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&addressdetails=1&q=" + encodeURIComponent(query),
             {headers:{"Accept-Language":"en","User-Agent":"agri-delivery-app/1.0"}}
           );
           if (!response.ok) continue;
           const data = await response.json();
-          if (data?.[0]) {
-            const lat = Number(data[0].lat);
-            const lng = Number(data[0].lon);
+          const ranked = (Array.isArray(data) ? data : []).map((item: any) => {
+            const label = String(item.display_name || "").toLowerCase();
+            return {item,score:tokens.reduce((score,token)=>score+(label.includes(token)?1:0),0)};
+          }).sort((a: any,b: any)=>b.score-a.score);
+          const best = ranked[0];
+          if (best && best.score >= Math.min(2,tokens.length)) {
+            const lat = Number(best.item.lat), lng = Number(best.item.lon);
             if (Number.isFinite(lat) && Number.isFinite(lng)) return {lat,lng};
           }
-        } catch { /* try the next, shorter address phrase */ }
+        } catch { /* try the next locality-aware query */ }
       }
       return null;
     };
