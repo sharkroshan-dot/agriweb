@@ -504,13 +504,29 @@ export default function LocalHubManagementPage() {
         const activeRoute = routeGroups.find((group) => group.id === selectedDeliveryRouteId) || routeGroups[0] || null;
         const orderRouteLookup = new Map<string, any>();
         routeGroups.forEach((group) => group.orders.forEach((order: any) => orderRouteLookup.set(String(order.orderId || order._id), group)));
-        const markers = deliveryOrders.map((order: any, index: number) => {
+        const orderMarkers = deliveryOrders.map((order: any, index: number) => {
           const coords = orderCoordinates(order);
           const group = orderRouteLookup.get(String(order.orderId || order._id));
-          return { id: String(order.orderId || order._id || index), ...(coords ? { lat: coords.lat, lng: coords.lng } : {}), title: String(order.orderNumber || order.orderId || "Customer order"), label: String(group ? group.orders.indexOf(order) + 1 : index + 1), displayLabel: (group?.label || "Route") + " · Stop " + (group ? group.orders.indexOf(order) + 1 : index + 1), info: [group?.label, orderDeliveryAddress(order), order.productSummary || "Order items"].filter(Boolean).join(" · "), address: orderDeliveryAddress(order), color: group?.color || "#15803d", markerType: "destination" };
+          return { id: String(order.orderId || order._id || index), ...(coords ? { lat: coords.lat, lng: coords.lng } : {}), title: String(order.orderNumber || order.orderId || "Customer order"), label: String(group ? group.orders.indexOf(order) + 1 : index + 1), displayLabel: (group?.label || "Route") + " · Stop " + (group ? group.orders.indexOf(order) + 1 : index + 1), info: [group?.label, orderDeliveryAddress(order), order.productSummary || "Order items"].filter(Boolean).join(" · "), address: orderDeliveryAddress(order), color: group?.color || "#15803d", routeKey: group?.id, markerType: "destination" };
         });
         const hubCoordinates = hub.location?.coordinates;
-        const mapCenter = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : { lat: 10.85, lng: 78.7 };
+        const hubPoint = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 &&
+          Number.isFinite(Number(hubCoordinates[1])) && Number.isFinite(Number(hubCoordinates[0])) &&
+          Math.abs(Number(hubCoordinates[1])) <= 90 && Math.abs(Number(hubCoordinates[0])) <= 180
+          ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : null;
+        const markers = [
+          ...(hubPoint ? [{ id: "local-hub-origin", ...hubPoint, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }] : []),
+          ...orderMarkers,
+        ];
+        const mappedCoordinates = [...(hubPoint ? [hubPoint] : []), ...orderMarkers.map((marker: any) => marker.lat != null && marker.lng != null ? {lat:Number(marker.lat),lng:Number(marker.lng)} : null).filter(Boolean) as Array<{lat:number;lng:number}>];
+        const mapCenter = mappedCoordinates.length
+          ? { lat: mappedCoordinates.reduce((sum, point) => sum + point.lat, 0) / mappedCoordinates.length, lng: mappedCoordinates.reduce((sum, point) => sum + point.lng, 0) / mappedCoordinates.length }
+          : { lat: 10.85, lng: 78.7 };
+        const routeSegments = routeGroups.map((group) => {
+          const stopPoints = group.orders.map((order: any) => orderCoordinates(order)).filter(Boolean) as Array<{lat:number;lng:number}>;
+          const points = [...(hubPoint ? [hubPoint] : []), ...stopPoints];
+          return { id: group.id, title: group.label + " · " + routeLabel(group), info: group.orders.length + " customer stop(s) · " + group.area, color: group.color, points };
+        }).filter((segment) => segment.points.length >= 2);
         const selectedRouteOrders = activeRoute?.orders || [];
         const routePublished = selectedRouteOrders.filter((order: any) => Boolean(order.published)).length;
         const routeReady = selectedRouteOrders.filter((order: any) => !order.published).length;
@@ -532,9 +548,9 @@ export default function LocalHubManagementPage() {
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(340px,0.72fr)]">
             <div className="space-y-4">
               <Card className="overflow-hidden border-emerald-200">
-                <CardHeader className="border-b bg-emerald-50/60 p-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-700"/>Delivery Route Map</CardTitle><CardDescription>Customer stops are numbered within their locality-based route group. Select a route below to review its orders.</CardDescription></CardHeader>
+                <CardHeader className="border-b bg-emerald-50/60 p-4"><CardTitle className="flex items-center gap-2"><MapPin className="h-5 w-5 text-emerald-700"/>Delivery Route Map</CardTitle><CardDescription>Each coloured road line starts at the Local Hub and follows the mapped customer stops for that route. Route numbers and stop numbers are shown on the map.</CardDescription></CardHeader>
                 <CardContent className="p-3">
-                  {deliveryOrders.length ? <DeliveryMap center={mapCenter} zoom={11} height="430px" markers={markers} drawRoute={false}/> : <div className="flex h-[430px] flex-col items-center justify-center rounded-lg border border-dashed text-center"><PackageCheck className="mb-2 h-9 w-9 text-muted-foreground"/><p className="font-semibold">No received orders to map</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Customer orders appear after the Local Hub confirms incoming transfer receipt.</p></div>}
+                  {deliveryOrders.length ? <DeliveryMap center={mapCenter} zoom={11} height="430px" markers={markers} routeSegments={routeSegments} drawRoute={false}/> : <div className="flex h-[430px] flex-col items-center justify-center rounded-lg border border-dashed text-center"><PackageCheck className="mb-2 h-9 w-9 text-muted-foreground"/><p className="font-semibold">No received orders to map</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Customer orders appear after the Local Hub confirms incoming transfer receipt.</p></div>}
                   <div className="mt-3 flex flex-wrap gap-2">{routeGroups.map((group) => <span key={group.id} className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium"><span className="h-2.5 w-2.5 rounded-full" style={{backgroundColor:group.color}}/>{group.label} · {group.orders.length} orders</span>)}<span className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs"><MapPin className="h-3 w-3"/>Local Hub</span></div>
                   {deliveryOrders.some((order: any) => !orderCoordinates(order)) && <p className="mt-2 text-xs text-amber-700">{deliveryOrders.filter((order: any) => !orderCoordinates(order)).length} order(s) do not have saved coordinates and cannot yet be placed accurately on the map.</p>}
                 </CardContent>
