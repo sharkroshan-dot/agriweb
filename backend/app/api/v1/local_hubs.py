@@ -2352,13 +2352,23 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     transfers = MongoDB.get_collection("warehouse_order_transfers")
-    transfer = await transfers.find_one({
+    transfer_query = {
         "orderId": {"$in": [ObjectId(order_id), order_id]},
         "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
         "status": "received",
         "receiptStatus": "approved",
-        "deletedAt": None,
-    })
+        "deletedAt": {"$in": [None, False, ""]},
+    }
+    transfer = await transfers.find_one(transfer_query)
+    if not transfer:
+        farmer_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
+        transfer = await farmer_transfers.find_one({
+            "orderId": {"$in": [ObjectId(order_id), order_id]},
+            "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
+            "status": "received",
+            "receiptStatus": "approved",
+            "deletedAt": {"$in": [None, False, ""]},
+        })
     if not transfer:
         raise HTTPException(status_code=409, detail="Complete item quantity and quality verification at this hub before publishing the order")
     # Every customer-delivery job published by a Local Hub is restricted to
