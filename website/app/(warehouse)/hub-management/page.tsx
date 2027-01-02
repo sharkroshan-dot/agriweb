@@ -542,46 +542,52 @@ export default function LocalHubManagementPage() {
           if (!addressGroups.has(groupKey)) addressGroups.set(groupKey, { address, orders: [], group });
           addressGroups.get(groupKey)!.orders.push(order);
         });
-        const orderMarkers = Array.from(addressGroups.entries()).map(([key, entry], index) => ({
-          id: "customer-destination-" + index,
-          // Deliberately omit stored coordinates: Map geocodes this exact
-          // customer address and deduplicates the shared destination.
-          title: entry.orders.length > 1
-            ? entry.orders.length + " orders · " + (entry.group?.label || "Customer destination")
-            : String(entry.orders[0]?.orderNumber || entry.orders[0]?.orderId || "Customer order"),
-          label: String(entry.orders.length),
-          displayLabel: (entry.group?.label || "Route") + " · " + entry.orders.length + " order(s)",
-          info: [entry.group?.label, entry.address, entry.orders.map((order: any) => order.orderNumber || order.orderId).filter(Boolean).join(", ")].filter(Boolean).join(" · "),
-          address: entry.address,
-          color: entry.group?.color || "#15803d",
-          routeKey: entry.group?.id,
-          markerType: "destination",
-        }));
-        const hubCoordinates = hub.location?.coordinates;
-        const rawHubPoint = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 &&
-          Number.isFinite(Number(hubCoordinates[1])) && Number.isFinite(Number(hubCoordinates[0])) &&
-          Math.abs(Number(hubCoordinates[1])) <= 90 && Math.abs(Number(hubCoordinates[0])) <= 180
-          ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : null;
-        // Keep the hub's actual postal address as the source. Appending a
-        // geocoded label and hub name created ambiguous search strings and
-        // could resolve the marker to a different town.
-        const hubAddress = [displayLocation(hub.address), hub.district, hub.state, "India"].filter(Boolean).join(", ");
+        const orderMarkers = Array.from(addressGroups.entries()).map(([key, entry], index) => {
+          const coordinates = entry.orders.map((order: any) => orderCoordinates(order)).find(Boolean) || null;
+          return {
+            id: "customer-destination-" + index,
+            title: entry.orders.length > 1
+              ? entry.orders.length + " orders · " + (entry.group?.label || "Customer destination")
+              : String(entry.orders[0]?.orderNumber || entry.orders[0]?.orderId || "Customer order"),
+            label: String(entry.orders.length),
+            displayLabel: (entry.group?.label || "Route") + " · " + entry.orders.length + " order(s)",
+            info: [entry.group?.label, entry.address, entry.orders.map((order: any) => order.orderNumber || order.orderId).filter(Boolean).join(", ")].filter(Boolean).join(" · "),
+            ...(coordinates ? { lat: coordinates.lat, lng: coordinates.lng } : { address: entry.address }),
+            color: entry.group?.color || "#15803d",
+            routeKey: entry.group?.id,
+            markerType: "destination",
+          };
+        });
+        // The stored hub GPS has previously been inaccurate. Prefer its
+        // explicitly geocoded address, then its facility name/locality and
+        // administrative area; never use the unrelated raw GPS as map centre.
+        const hubAddress = [
+          hub.geocodedAddress,
+          hub.name,
+          displayLocation(hub.address),
+          hub.taluk,
+          hub.district,
+          hub.state,
+          "India",
+        ].filter(Boolean).join(", ");
         const markers = [
           ...(hubAddress ? [{ id: "local-hub-origin", title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", address: hubAddress, color: "#15803d", markerType: "source" }] : []),
           ...orderMarkers,
         ];
-        const mapCenter = rawHubPoint || { lat: 10.85, lng: 78.7 };
+        const mapCenter = { lat: 10.85, lng: 78.7 };
         const routeSegments = routeGroups.map((group) => {
-          const uniqueAddresses = Array.from(new Map(group.orders
-            .map((order: any) => orderDeliveryAddress(order))
-            .filter((address: string) => Boolean(address))
-            .map((address: string) => [normalizeDeliveryAddress(address), address] as [string, string])).values());
-          // Use the same address-geocoded hub origin as the visible Local Hub
-          // marker. The stored hub GPS may be stale or incorrect (it previously
-          // pointed outside the hub district), so it must not start the route.
+          const destinations = Array.from(new Map(group.orders
+            .map((order: any) => {
+              const address = orderDeliveryAddress(order);
+              return [normalizeDeliveryAddress(address), { address, coordinates: orderCoordinates(order) }] as [string, {address:string;coordinates:{lat:number;lng:number}|null}];
+            })
+            .filter(([key, value]) => Boolean(key && (value.address || value.coordinates)))
+          ).values());
           const points = [
             ...(hubAddress ? [{ address: hubAddress }] : []),
-            ...uniqueAddresses.map((address) => ({ address })),
+            ...destinations.map((destination) => destination.coordinates
+              ? { lat: destination.coordinates.lat, lng: destination.coordinates.lng }
+              : { address: destination.address }),
           ];
           return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer order(s) · " + group.area, color: group.color, points };
         }).filter((segment) => segment.points.length >= 2);
