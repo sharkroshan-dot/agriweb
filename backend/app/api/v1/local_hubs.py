@@ -1154,8 +1154,11 @@ async def assign_hub_delivery_partner(
     if not membership:
         raise HTTPException(status_code=403, detail="The selected partner is not an approved member of this Local Hub")
     profile = await delivery_repository.get_by_id(partner_id)
-    if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
-        raise HTTPException(status_code=409, detail="The selected delivery partner is not active and verified")
+    # KYC-pending partners can be assigned by their Local Hub manager. Keep
+    # account deletion and live availability checks, but do not block a partner
+    # solely because KYC verification is still pending.
+    if not profile or profile.get("deletedAt"):
+        raise HTTPException(status_code=409, detail="The selected delivery partner account is inactive")
     if not bool(profile.get("isAvailable", True)) or profile.get("status") not in ("available", None):
         raise HTTPException(status_code=409, detail="The selected delivery partner is currently unavailable")
     transfer = await MongoDB.get_collection("warehouse_order_transfers").find_one({
@@ -2431,14 +2434,16 @@ async def publish_hub_order(order_id: str, current_user: dict = Depends(get_curr
         if not ObjectId.is_valid(partner_id):
             continue
         profile = await delivery_repository.get_by_id(partner_id)
-        if not profile or profile.get("deletedAt") or not profile.get("isVerified"):
+        # Local Hub membership approval controls visibility; KYC status is
+        # surfaced to the manager and does not suppress an active hub member.
+        if not profile or profile.get("deletedAt"):
             continue
         eligible_partner_ids.append(ObjectId(partner_id))
     eligible_partner_ids = list({str(value): value for value in eligible_partner_ids}.values())
     if not eligible_partner_ids:
         raise HTTPException(
             status_code=409,
-            detail="Approve at least one active, verified delivery partner for this Local Hub before publishing final delivery.",
+            detail="Approve and add at least one active delivery partner to this Local Hub before publishing final delivery.",
         )
 
     existing = await delivery_job_repository.get_by_order_id(order_id)
