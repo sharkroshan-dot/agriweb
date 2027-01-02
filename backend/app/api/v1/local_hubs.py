@@ -889,25 +889,33 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     hub = await MongoDB.get_collection("warehouses").find_one({"_id": ObjectId(hub_id), "facilityType": "local_hub", "deletedAt": None})
     if not hub:
         raise HTTPException(status_code=404, detail="Assigned local hub was not found")
+    hub_id_values = [ObjectId(hub_id), hub_id]
+    incoming_statuses = [
+        "dispatched", "assigned", "in_transit", "arrived_at_destination",
+        "arrived_at_hub", "hub_arrived_pending_receipt",
+        "receipt_review_required", "received", "ready_for_delivery",
+    ]
+    destination_fields = (
+        "destinationWarehouseId", "destinationFacilityId", "localHubId",
+        "destinationHubId", "hubId", "assignedLocalHubId",
+    )
+
     transfers = MongoDB.get_collection("warehouse_order_transfers")
     incoming = await transfers.find({
-        "destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]},
+        "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["dispatched", "in_transit", "arrived_at_destination", "receipt_review_required", "received", "ready_for_delivery"]},
-    }).sort("updatedAt", -1).to_list(length=300)
+        "status": {"$in": incoming_statuses},
+    }).sort("updatedAt", -1).to_list(length=500)
 
-    # Farmer-fulfillment transfers use their own collection and lifecycle.
-    # The delivery partner records arrival as arrived_at_hub; these rows must
-    # also appear in the Local Hub receiving queue, awaiting staff verification.
+    # Farmer-fulfillment transfers use a separate collection. Include every
+    # known destination-key variant because older transfer writers persisted
+    # different hub reference names. Keep the query status-limited.
     farmer_hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
     farmer_incoming = await farmer_hub_transfers.find({
-        "$or": [
-            {"localHubId": {"$in": [ObjectId(hub_id), hub_id]}},
-            {"destinationWarehouseId": {"$in": [ObjectId(hub_id), hub_id]}},
-        ],
+        "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["arrived_at_hub", "received", "receipt_review_required"]},
-    }).sort("updatedAt", -1).to_list(length=300)
+        "status": {"$in": incoming_statuses},
+    }).sort("updatedAt", -1).to_list(length=500)
     known_transfer_ids = {str(row.get("_id") or "") for row in incoming}
     incoming.extend(row for row in farmer_incoming if str(row.get("_id") or "") not in known_transfer_ids)
 
@@ -962,9 +970,9 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
             "items": [{
                 "itemId": str(item.get("_id") or item.get("id") or index),
                 "productId": str(item.get("productId") or item.get("product_id") or ""),
-                "productName": item.get("productName") or item.get("name") or item.get("title") or "Produce",
+                "productName": item.get("productName") or item.get("name") or item.get("title") or (item.get("product") or {}).get("name") or "Produce",
                 "expectedQuantity": float(item.get("quantity") or item.get("expectedQuantity") or item.get("allocatedQuantity") or item.get("packedQuantity") or 0),
-                "unit": item.get("unit") or item.get("measurementUnit") or "kg",
+                "unit": item.get("unit") or item.get("measurementUnit") or item.get("unitName") or "kg",
             } for index, item in enumerate((order or {}).get("items") or transfer.get("items") or [])],
             "receiptStatus": transfer.get("receiptStatus") or ("approved" if transfer.get("status") in ("received", "ready_for_delivery") else "pending"),
             "receiptNotes": transfer.get("receiptNotes") or "",
