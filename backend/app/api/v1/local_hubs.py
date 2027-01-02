@@ -903,7 +903,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
 
     transfers = MongoDB.get_collection("warehouse_order_transfers")
     incoming = await transfers.find({
-        "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
+        "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": incoming_statuses},
     }).sort("updatedAt", -1).to_list(length=500)
@@ -913,7 +913,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     # different hub reference names. Keep the query status-limited.
     farmer_hub_transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
     farmer_incoming = await farmer_hub_transfers.find({
-        "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
+        "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
         "deletedAt": {"$in": [None, False, ""]},
         "status": {"$in": incoming_statuses},
     }).sort("updatedAt", -1).to_list(length=500)
@@ -2253,7 +2253,7 @@ async def receive_hub_transfer(
     )
     transfer = await transfers.find_one({
         "_id": ObjectId(transfer_id),
-        "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
+        "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
         "deletedAt": {"$in": [None, False, ""]},
     })
     if not transfer:
@@ -2263,7 +2263,7 @@ async def receive_hub_transfer(
         transfers = MongoDB.get_collection("farmer_fulfillment_hub_transfers")
         transfer = await transfers.find_one({
             "_id": ObjectId(transfer_id),
-            "$or": [{field: {"$in": hub_id_values} for field in destination_fields}],
+            "$or": [{field: {"$in": hub_id_values}} for field in destination_fields],
             "deletedAt": {"$in": [None, False, ""]},
         })
     if not transfer:
