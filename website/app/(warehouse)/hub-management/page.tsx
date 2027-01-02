@@ -33,14 +33,32 @@ const displayLocation = (value: any): string => {
   return "";
 };
 const orderDeliveryAddress = (order: any): string => {
-  const address = order.deliveryAddress || order.shippingAddress || order.customerAddress || order.address || order.delivery_address || {};
-  return displayLocation(address) || [order.deliveryArea, order.deliveryCity, order.deliveryDistrict, order.deliveryState, order.deliveryPincode].filter(Boolean).join(", ");
+  const address = order.deliveryAddress || order.shippingAddress || order.customerAddress || order.delivery_address || order.address || order.customer?.address || order.user?.address || {};
+  const formatted = displayLocation(address);
+  const scalarAddress = [
+    order.deliveryAddressLine1, order.deliveryAddressLine2, order.deliveryLocality,
+    order.deliveryArea, order.deliveryVillage, order.deliveryTown, order.deliveryCity,
+    order.deliveryTaluk, order.deliveryDistrict, order.deliveryState, order.deliveryPincode,
+  ].filter((value) => typeof value === "string" && value.trim()).join(", ");
+  return formatted || scalarAddress;
 };
 const orderCoordinates = (order: any): { lat: number; lng: number } | null => {
+  // Only accept coordinates that explicitly belong to the customer delivery
+  // destination. Generic order.location may refer to a warehouse, hub, or
+  // collection point and must never be plotted as a customer stop.
   const candidates = [
-    order.deliveryLocation, order.deliveryCoordinates, order.customerLocation,
-    order.shippingAddress?.location, order.deliveryAddress?.location,
-    order.deliveryAddress?.coordinates, order.location,
+    order.customerDeliveryLocation,
+    order.customerLocation,
+    order.deliveryLocation,
+    order.deliveryCoordinates,
+    order.deliveryAddress?.location,
+    order.deliveryAddress?.coordinates,
+    order.shippingAddress?.location,
+    order.shippingAddress?.coordinates,
+    order.customerAddress?.location,
+    order.customerAddress?.coordinates,
+    order.delivery_address?.location,
+    order.delivery_address?.coordinates,
   ];
   for (const candidate of candidates) {
     const coords = candidate?.coordinates || candidate;
@@ -522,7 +540,7 @@ export default function LocalHubManagementPage() {
           !hubState.includes("tamil nadu") ||
           (rawHubPoint.lat >= 8 && rawHubPoint.lat <= 14 && rawHubPoint.lng >= 76 && rawHubPoint.lng <= 81)
         ) ? rawHubPoint : null;
-        const hubAddress = [hub.geocodedAddress, displayLocation(hub.address), hub.name, hub.district, hub.state].filter(Boolean).join(", ");
+        const hubAddress = [displayLocation(hub.address), hub.geocodedAddress, hub.name, hub.district, hub.state, "India"].filter(Boolean).join(", ");
         const markers = [
           ...(hubPoint
             ? [{ id: "local-hub-origin", ...hubPoint, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }]
