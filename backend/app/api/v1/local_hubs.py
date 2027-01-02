@@ -919,6 +919,37 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     known_transfer_ids = {str(row.get("_id") or "") for row in incoming}
     incoming.extend(row for row in farmer_incoming if str(row.get("_id") or "") not in known_transfer_ids)
 
+    # Assignment also persists the canonical hub reference on the customer
+    # order. Recover arrival-pending orders through that reference if a legacy
+    # transfer row has a missing/old destination field or a soft-delete shape
+    # that prevents the direct transfer query from matching.
+    orders_collection = MongoDB.get_collection("orders")
+    hub_orders = await orders_collection.find({
+        "localHubId": {"$in": hub_id_values},
+        "transferStatus": {"$in": [
+            "local_hub_partner_assigned", "local_hub_transfer_in_transit",
+            "hub_arrived_pending_receipt", "hub_receipt_review_required",
+        ]},
+        "deletedAt": {"$in": [None, False, ""]},
+    }).sort("updatedAt", -1).to_list(length=500)
+    for hub_order in hub_orders:
+        order_id_value = hub_order.get("_id")
+        if not order_id_value:
+            continue
+        order_ref_values = [order_id_value, str(order_id_value)]
+        matching_transfer = await transfers.find_one({
+            "orderId": {"$in": order_ref_values},
+            "deletedAt": {"$in": [None, False, ""]},
+        }, sort=[("updatedAt", -1), ("createdAt", -1)])
+        if not matching_transfer:
+            matching_transfer = await farmer_hub_transfers.find_one({
+                "orderId": {"$in": order_ref_values},
+                "deletedAt": {"$in": [None, False, ""]},
+            }, sort=[("updatedAt", -1), ("createdAt", -1)])
+        if matching_transfer and str(matching_transfer.get("_id") or "") not in known_transfer_ids:
+            incoming.append(matching_transfer)
+            known_transfer_ids.add(str(matching_transfer.get("_id") or ""))
+
     # A legacy/generic dispatch path may have created a second transfer
     # document for the same customer order. The hub must process an order
     # only once, so collapse transfer documents by canonical orderId and
@@ -2231,8 +2262,25 @@ async def receive_hub_transfer(
             "deletedAt": {"$in": [None, False, ""]},
         })
     if not transfer:
+        # Last-resort recovery for legacy transfer rows whose destination field
+        # is stale: authorize through the order's canonical localHubId instead.
+        candidate = await transfers.find_one({"_id": ObjectId(transfer_id), "deletedAt": {"$in": [None, False, ""]}})
+        if not candidate:
+            candidate = await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({
+                "_id": ObjectId(transfer_id), "deletedAt": {"$in": [None, False, ""]},
+            })
+        candidate_order_id = str((candidate or {}).get("orderId") or "")
+        candidate_order = await order_repository.get_by_id(candidate_order_id) if ObjectId.is_valid(candidate_order_id) else None
+        if candidate and candidate_order and str(candidate_order.get("localHubId") or "") == hub_id:
+            transfer = candidate
+            transfers = MongoDB.get_collection(
+                "farmer_fulfillment_hub_transfers"
+                if await MongoDB.get_collection("farmer_fulfillment_hub_transfers").find_one({"_id": ObjectId(transfer_id)})
+                else "warehouse_order_transfers"
+            )
+    if not transfer:
         raise HTTPException(status_code=404, detail="Transfer not addressed to this hub")
-    allowed_statuses = ("dispatched", "in_transit", "arrived_at_destination", "arrived_at_hub", "receipt_review_required")
+    allowed_statuses = ("dispatched", "assigned", "in_transit", "arrived_at_destination", "arrived_at_hub", "hub_arrived_pending_receipt", "receipt_review_required")
     if transfer.get("status") == "received":
         raise HTTPException(status_code=409, detail="This shipment has already passed receipt verification")
     if transfer.get("status") not in allowed_statuses:
