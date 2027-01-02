@@ -510,15 +510,26 @@ export default function LocalHubManagementPage() {
           return { id: String(order.orderId || order._id || index), ...(coords ? { lat: coords.lat, lng: coords.lng } : {}), title: String(order.orderNumber || order.orderId || "Customer order"), label: String(group ? group.orders.indexOf(order) + 1 : index + 1), displayLabel: (group?.label || "Route") + " · Stop " + (group ? group.orders.indexOf(order) + 1 : index + 1), info: [group?.label, orderDeliveryAddress(order), order.productSummary || "Order items"].filter(Boolean).join(" · "), address: orderDeliveryAddress(order), color: group?.color || "#15803d", routeKey: group?.id, markerType: "destination" };
         });
         const hubCoordinates = hub.location?.coordinates;
-        const hubPoint = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 &&
+        const rawHubPoint = Array.isArray(hubCoordinates) && hubCoordinates.length >= 2 &&
           Number.isFinite(Number(hubCoordinates[1])) && Number.isFinite(Number(hubCoordinates[0])) &&
           Math.abs(Number(hubCoordinates[1])) <= 90 && Math.abs(Number(hubCoordinates[0])) <= 180
           ? { lat: Number(hubCoordinates[1]), lng: Number(hubCoordinates[0]) } : null;
+        const customerPoints = orderMarkers
+          .filter((marker: any) => marker.lat != null && marker.lng != null)
+          .map((marker: any) => ({ lat: Number(marker.lat), lng: Number(marker.lng) }));
+        const hubState = String(hub.state || hub.address?.state || "").toLowerCase();
+        const hubPoint = rawHubPoint && (
+          !hubState.includes("tamil nadu") ||
+          (rawHubPoint.lat >= 8 && rawHubPoint.lat <= 14 && rawHubPoint.lng >= 76 && rawHubPoint.lng <= 81)
+        ) ? rawHubPoint : null;
+        const hubAddress = [hub.geocodedAddress, displayLocation(hub.address), hub.name, hub.district, hub.state].filter(Boolean).join(", ");
         const markers = [
-          ...(hubPoint ? [{ id: "local-hub-origin", ...hubPoint, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }] : []),
+          ...(hubPoint
+            ? [{ id: "local-hub-origin", ...hubPoint, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }]
+            : hubAddress ? [{ id: "local-hub-origin", address: hubAddress, title: (hub.name || "Local Hub") + " · Dispatch origin", label: "HUB", displayLabel: "Local Hub", info: "Dispatch origin for the delivery routes", color: "#15803d", markerType: "source" }] : []),
           ...orderMarkers,
         ];
-        const mappedCoordinates = [...(hubPoint ? [hubPoint] : []), ...orderMarkers.map((marker: any) => marker.lat != null && marker.lng != null ? {lat:Number(marker.lat),lng:Number(marker.lng)} : null).filter(Boolean) as Array<{lat:number;lng:number}>];
+        const mappedCoordinates = [...customerPoints, ...(hubPoint ? [hubPoint] : [])];
         const mapCenter = mappedCoordinates.length
           ? { lat: mappedCoordinates.reduce((sum, point) => sum + point.lat, 0) / mappedCoordinates.length, lng: mappedCoordinates.reduce((sum, point) => sum + point.lng, 0) / mappedCoordinates.length }
           : { lat: 10.85, lng: 78.7 };
