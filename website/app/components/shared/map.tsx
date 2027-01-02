@@ -601,8 +601,9 @@ export function Map({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGoogleMapsKey, mapReady, markersKey, routeKey]);
 
-  // Draw each Local Hub delivery route using geocoded customer addresses.
-  // This intentionally resolves addresses instead of trusting stale order GPS.
+  // Draw each route from the Local Hub to its real customer destinations.
+  // Resolve full Indian addresses with progressively shorter search phrases so
+  // a missing house-level result does not silently remove the whole route.
   useEffect(() => {
     const mapInstance = mapInstanceRef.current;
     const libs = libsRef.current;
@@ -611,63 +612,88 @@ export function Map({
     let cancelled = false;
     const activeLines: any[] = [];
     const infoWindow = new maps.InfoWindow();
-    routeSegments.forEach((segment) => {
-      const resolvePoint = async (point: {lat?:number;lng?:number;address?:string}) => {
-        if (Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
-          return {lat:Number(point.lat),lng:Number(point.lng)};
-        }
-        if (!point.address) return null;
+    const geocodeAddress = async (address: string) => {
+      const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
+      const queries = [address, ...parts.slice(1).map((_, index) => parts.slice(index + 1).join(", "))];
+      const seen = new Set<string>();
+      for (const query of queries) {
+        const normalized = query.toLowerCase();
+        if (!query || seen.has(normalized)) continue;
+        seen.add(normalized);
         try {
           const response = await fetch(
-            "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(point.address),
+            "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=" + encodeURIComponent(query),
             {headers:{"Accept-Language":"en","User-Agent":"agri-delivery-app/1.0"}}
           );
+          if (!response.ok) continue;
           const data = await response.json();
-          if (!data?.[0]) return null;
-          return {lat:Number(data[0].lat),lng:Number(data[0].lon)};
-        } catch {
-          return null;
-        }
-      };
-      void Promise.all((segment.points || []).map(resolvePoint)).then(async (resolved) => {
-        if (cancelled) return;
-        const points = resolved.filter(Boolean) as Array<{lat:number;lng:number}>;
-        if (points.length < 2) return;
-        const coords = points.map((point) => point.lng + "," + point.lat).join(";");
-        let path = points;
-        try {
-          const response = await fetch("https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson");
-          const data = await response.json();
-          const geometry = data?.routes?.[0]?.geometry?.coordinates;
-          if (Array.isArray(geometry) && geometry.length > 1) {
-            path = geometry.map((coordinate:number[]) => ({lat:Number(coordinate[1]),lng:Number(coordinate[0])}));
+          if (data?.[0]) {
+            const lat = Number(data[0].lat);
+            const lng = Number(data[0].lon);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) return {lat,lng};
           }
-        } catch { /* retain address-resolved straight-line fallback */ }
+        } catch { /* try the next, shorter address phrase */ }
+      }
+      return null;
+    };
+    const resolvePoint = async (point: {lat?:number;lng?:number;address?:string}) => {
+      if (Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
+        return {lat:Number(point.lat),lng:Number(point.lng)};
+      }
+      return point.address ? geocodeAddress(point.address) : null;
+    };
+    const drawSegment = async (segment: any) => {
+      // Resolve in sequence to preserve Local Hub -> stop 1 -> stop 2 order.
+      const points: Array<{lat:number;lng:number}> = [];
+      for (const point of segment.points || []) {
         if (cancelled) return;
-        const line = new maps.Polyline({
-          path,
-          geodesic:false,
-          strokeColor:segment.color || "#94a3b8",
-          strokeWeight:5,
-          strokeOpacity:0.9,
-          map:mapInstance,
-          icons:[{
-            icon:{path:maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z",scale:2.5,strokeColor:"#ffffff",strokeWeight:1,fillColor:segment.color || "#64748b",fillOpacity:1},
-            offset:"55%",
-            repeat:"150px",
-          }],
-        });
-        line.addListener("mouseover",(event:any)=>{
-          infoWindow.setContent("<div style=\"padding:8px;max-width:240px\"><strong>" + (segment.title || "Delivery route") + "</strong><p style=\"margin:4px 0;font-size:12px\">" + (segment.info || "Local Hub to customer deliveries") + "</p></div>");
-          infoWindow.setPosition(event.latLng);
-          infoWindow.open(mapInstance);
-          line.setOptions({strokeWeight:7,strokeOpacity:1});
-        });
-        line.addListener("mouseout",()=>{infoWindow.close();line.setOptions({strokeWeight:5,strokeOpacity:0.9});});
-        line.addListener("click",()=>onRouteClickRef.current?.(segment));
-        activeLines.push(line);
+        const resolved = await resolvePoint(point);
+        if (resolved && (!points.length ||
+          Math.abs(points[points.length - 1].lat - resolved.lat) > 0.00001 ||
+          Math.abs(points[points.length - 1].lng - resolved.lng) > 0.00001)) {
+          points.push(resolved);
+        }
+      }
+      if (cancelled || points.length < 2) return;
+      const bounds = new maps.LatLngBounds();
+      points.forEach((point) => bounds.extend(point));
+      const coords = points.map((point) => point.lng + "," + point.lat).join(";");
+      let path = points;
+      try {
+        const response = await fetch("https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson&steps=false");
+        const data = await response.json();
+        const geometry = data?.code === "Ok" ? data?.routes?.[0]?.geometry?.coordinates : null;
+        if (Array.isArray(geometry) && geometry.length > 1) {
+          path = geometry.map((coordinate:number[]) => ({lat:Number(coordinate[1]),lng:Number(coordinate[0])}));
+        }
+      } catch { /* show a direct fallback line if road routing is unavailable */ }
+      if (cancelled) return;
+      const line = new maps.Polyline({
+        path,
+        geodesic:false,
+        strokeColor:segment.color || "#94a3b8",
+        strokeWeight:5,
+        strokeOpacity:0.95,
+        map:mapInstance,
+        icons:[{
+          icon:{path:maps.SymbolPath?.FORWARD_CLOSED_ARROW || "M 0,-1 1,1 -1,1 z",scale:2.5,strokeColor:"#ffffff",strokeWeight:1,fillColor:segment.color || "#64748b",fillOpacity:1},
+          offset:"55%",
+          repeat:"150px",
+        }],
       });
-    });
+      line.addListener("mouseover",(event:any)=>{
+        infoWindow.setContent("<div style=\"padding:8px;max-width:240px\"><strong>" + (segment.title || "Delivery route") + "</strong><p style=\"margin:4px 0;font-size:12px\">" + (segment.info || "Local Hub to customer deliveries") + "</p></div>");
+        infoWindow.setPosition(event.latLng);
+        infoWindow.open(mapInstance);
+        line.setOptions({strokeWeight:7,strokeOpacity:1});
+      });
+      line.addListener("mouseout",()=>{infoWindow.close();line.setOptions({strokeWeight:5,strokeOpacity:0.95});});
+      line.addListener("click",()=>onRouteClickRef.current?.(segment));
+      activeLines.push(line);
+      // Ensure the route, not a stale/default map centre, controls the viewport.
+      mapInstance.fitBounds(bounds,72);
+    };
+    routeSegments.forEach((segment) => { void drawSegment(segment); });
     return () => {
       cancelled = true;
       activeLines.forEach((line)=>line.setMap(null));
