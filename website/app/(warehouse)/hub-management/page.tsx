@@ -574,7 +574,7 @@ export default function LocalHubManagementPage() {
             .filter((address: string) => Boolean(address))
             .map((address: string) => [normalizeDeliveryAddress(address), address] as [string, string])).values());
           const points = [
-            ...(hubAddress ? [{ address: hubAddress }] : []),
+            ...(rawHubPoint ? [rawHubPoint] : hubAddress ? [{ address: hubAddress }] : []),
             ...uniqueAddresses.map((address) => ({ address })),
           ];
           return { id: group.id, title: group.label + " · " + group.area, info: group.orders.length + " customer order(s) · " + group.area, color: group.color, points };
