@@ -574,7 +574,6 @@ export function Map({
               if (cancelled) return;
               const tokens = withoutPin.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2 && !["india", "tamil", "nadu"].includes(token));
       const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
-              const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
               const ranked = (Array.isArray(data) ? data : []).map((item) => {
                 const label = String(item.display_name || "").toLowerCase();
                 const score = tokens.reduce((total, token) => {
@@ -631,6 +630,7 @@ export function Map({
     let cancelled = false;
     const activeLines: any[] = [];
     const infoWindow = new maps.InfoWindow();
+    const aliases: Record<string,string> = { trichy: "tiruchirappalli", tiruchirapalli: "tiruchirappalli" };
     const geocodeAddress = async (address: string) => {
       const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
       const withoutPin = parts.filter((part) => !/^\d{6}$/.test(part));
