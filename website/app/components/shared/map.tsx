@@ -655,8 +655,13 @@ export function Map({
         }
       }
       if (cancelled || points.length < 2) return;
-      const bounds = new maps.LatLngBounds();
-      points.forEach((point) => bounds.extend(point));
+      // Avoid LatLngBounds: some Maps JS loader configurations expose the
+      // map classes without the LatLngBounds constructor. Compute a safe
+      // viewport centre directly from the resolved route points instead.
+      const routeCenter = {
+        lat: points.reduce((sum, point) => sum + point.lat, 0) / points.length,
+        lng: points.reduce((sum, point) => sum + point.lng, 0) / points.length,
+      };
       const coords = points.map((point) => point.lng + "," + point.lat).join(";");
       let path = points;
       try {
@@ -691,7 +696,8 @@ export function Map({
       line.addListener("click",()=>onRouteClickRef.current?.(segment));
       activeLines.push(line);
       // Ensure the route, not a stale/default map centre, controls the viewport.
-      mapInstance.fitBounds(bounds,72);
+      mapInstance.setCenter(routeCenter);
+      mapInstance.setZoom(points.length > 2 ? 11 : 12);
     };
     routeSegments.forEach((segment) => { void drawSegment(segment); });
     return () => {
