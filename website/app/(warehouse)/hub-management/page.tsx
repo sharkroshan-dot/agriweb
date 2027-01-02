@@ -12,7 +12,7 @@ import { Badge } from "../../components/ui/badge";
 import { Warehouse, PackageCheck, Truck, Plus, RefreshCw, Copy, CheckCircle2, ArrowRight, Clock3, MapPin, ClipboardCheck, Wallet, Check, XCircle, Users, UserCheck, UserX, BarChart3, ShieldCheck, CalendarDays, Building2 } from "lucide-react";
 import toast from "react-hot-toast";
 import { DeliveryPartnerManagementPage } from "../warehouse/delivery-partners/page";
-import { Map } from "../../components/shared/map";
+import { Map as DeliveryMap } from "../../components/shared/map";
 import { FacilityCodCollectionPage } from "../warehouse/cod-collection/page";
 
 const unwrap = (value: any) => value?.data?.data ?? value?.data ?? value ?? {};
@@ -495,7 +495,7 @@ export default function LocalHubManagementPage() {
                 <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Delivery routes</p><p className="text-2xl font-bold tabular-nums">{routeGroups.length}</p></div>
                 <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Orders without coordinates</p><p className="text-2xl font-bold tabular-nums">{deliveryOrders.filter((order: any) => !orderCoordinates(order)).length}</p></div>
               </div>
-              {deliveryOrders.length ? <Map center={mapCenter} zoom={11} height="480px" markers={markers} drawRoute={false} /> : <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed text-center"><PackageCheck className="mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders to map</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Confirm incoming transfers first. Customer orders will appear here after their Local Hub receipt is recorded.</p></div>}
+              {deliveryOrders.length ? <DeliveryMap center={mapCenter} zoom={11} height="480px" markers={markers} drawRoute={false} /> : <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed text-center"><PackageCheck className="mb-2 h-8 w-8 text-muted-foreground"/><p className="font-semibold">No received orders to map</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Confirm incoming transfers first. Customer orders will appear here after their Local Hub receipt is recorded.</p></div>}
               <div className="flex flex-wrap gap-2 text-xs text-muted-foreground"><span className="rounded-full border px-2 py-1">Numbered marker = customer order</span><span className="rounded-full border px-2 py-1">Route groups = delivery locality</span><span className="rounded-full border px-2 py-1">Address-only orders need map geocoding enabled to appear as pins</span></div>
             </CardContent>
           </Card>
