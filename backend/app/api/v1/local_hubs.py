@@ -898,7 +898,7 @@ async def hub_dashboard(current_user: dict = Depends(get_current_user)):
     farmer_incoming = await farmer_hub_transfers.find({
         "localHubId": {"$in": [ObjectId(hub_id), hub_id]},
         "deletedAt": {"$in": [None, False, ""]},
-        "status": {"$in": ["assigned", "accepted", "pickup_started", "picked_up", "in_transit", "arrived_at_hub", "receipt_review_required", "received"]},
+        "status": {"$in": ["arrived_at_hub", "receipt_review_required", "received"]},
     }).sort("updatedAt", -1).to_list(length=300)
     known_transfer_ids = {str(row.get("_id")) for row in incoming}
     for transfer in farmer_incoming:
