@@ -415,15 +415,24 @@ export function Map({
 
     const addMarker = (marker: any) => {
       if (cancelled) return;
+      const markerType = String(marker.markerType || "source");
+      // If a hub and a customer share the same geocoded locality coordinate,
+      // separate their pins visually by a small, deterministic amount. Route
+      // geometry continues to use the true geocoded coordinates elsewhere.
+      const visualOffset = markerType === "source"
+        ? { lat: 0.00024, lng: -0.00024 }
+        : markerType === "destination"
+          ? { lat: -0.00024, lng: 0.00024 }
+          : { lat: 0, lng: 0 };
       const markerOptions: any = {
-        position: { lat: marker.lat, lng: marker.lng },
+        position: { lat: Number(marker.lat) + visualOffset.lat, lng: Number(marker.lng) + visualOffset.lng },
         map: mapInstance,
         title: marker.title || "",
+        zIndex: markerType === "source" ? 1000 : markerType === "destination" ? 900 : 800,
       };
-      const markerType = String(marker.markerType || "source");
       const markerStyles: Record<string,{color:string;short:string}> = {
-        source: {color:"#15803d",short:"S"},
-        destination: {color:"#dc2626",short:"D"},
+        source: {color:"#047857",short:"HUB"},
+        destination: {color:"#dc2626",short:""},
         completed: {color:"#15803d",short:"✓"},
         both: {color:"#7c3aed",short:"S/D"},
         partner: {color:"#2563eb",short:"YOU"},
@@ -440,14 +449,22 @@ export function Map({
       const escapeSvg = (value: string) => value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
       const badgeWidth = Math.max(22, count.length * 8 + 12);
       const width = 64 + badgeWidth;
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
-        <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
-        <rect x="18" y="15" width="26" height="19" rx="2" fill="#ffffff"/>
-        <path d="M15 17 L31 7 L47 17" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-        <text x="31" y="29" text-anchor="middle" fill="${style.color}" font-family="Arial,sans-serif" font-size="${style.short.length>1?8:12}" font-weight="900">${style.short}</text>
-        <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
-        <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
-      </svg>`;
+      const svg = markerType === "destination"
+        ? `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
+            <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
+            <circle cx="31" cy="23" r="12" fill="#ffffff"/>
+            <circle cx="31" cy="23" r="5" fill="${style.color}"/>
+            <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
+            <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
+          </svg>`
+        : `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="62" viewBox="0 0 ${width} 62">
+            <path d="M31 58 C25 47 8 34 8 22 A23 23 0 1 1 54 22 C54 34 37 47 31 58Z" fill="${style.color}" stroke="#ffffff" stroke-width="3"/>
+            <rect x="18" y="15" width="26" height="19" rx="2" fill="#ffffff"/>
+            <path d="M15 17 L31 7 L47 17" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+            <text x="31" y="29" text-anchor="middle" fill="${style.color}" font-family="Arial,sans-serif" font-size="${style.short.length>1?8:12}" font-weight="900">${style.short}</text>
+            <rect x="48" y="0" width="${badgeWidth}" height="22" rx="11" fill="#0f172a" stroke="#ffffff" stroke-width="2"/>
+            <text x="${48+badgeWidth/2}" y="15" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="11" font-weight="800">${escapeSvg(count)}</text>
+          </svg>`;
       markerOptions.icon = {
         url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
         scaledSize: new core.Size(width, 62),
