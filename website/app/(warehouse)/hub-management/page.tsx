@@ -61,6 +61,7 @@ export default function LocalHubManagementPage() {
   const [incomingTab, setIncomingTab] = useState("pending");
   const [incomingDateRange, setIncomingDateRange] = useState("today");
   const [selectedIncomingTransferId, setSelectedIncomingTransferId] = useState<string | null>(null);
+  const [selectedIncomingTransferIds, setSelectedIncomingTransferIds] = useState<string[]>([]);
   const [settlementDate, setSettlementDate] = useState(() => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10); });
   const [settlementPaymentMethod, setSettlementPaymentMethod] = useState<Record<string, string>>({});
   const [settlementReferences, setSettlementReferences] = useState<Record<string, string>>({});
@@ -175,6 +176,43 @@ export default function LocalHubManagementPage() {
       qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
     },
     onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not email login details. Check backend SMTP settings."),
+  });
+  const bulkReceiveSelected = useMutation({
+    mutationFn: async (transfersToReceive: any[]) => {
+      const succeeded: string[] = [];
+      const failed: string[] = [];
+      for (const transfer of transfersToReceive) {
+        try {
+          const items = (transfer.items || []).map((item: any, index: number) => ({
+            itemId: String(item.itemId || item._id || item.id || index),
+            productId: item.productId || item.product_id || undefined,
+            receivedQuantity: Number(item.expectedQuantity ?? item.quantity ?? item.allocatedQuantity ?? item.packedQuantity ?? 0),
+            damagedQuantity: 0,
+            rejectedQuantity: 0,
+          }));
+          if (!items.length || items.some((item: any) => !Number.isFinite(item.receivedQuantity) || item.receivedQuantity < 0)) {
+            throw new Error("Packed item quantities unavailable; verify this transfer individually.");
+          }
+          await api.post(`/hub/me/transfers/${transfer.transferId}/receive`, {
+            items,
+            qualityApproved: true,
+            notes: "Bulk receipt confirmation: operator confirmed packed quantities and quality after physical inspection.",
+          });
+          succeeded.push(transfer.orderNumber || transfer.transferNumber || transfer.transferId);
+        } catch (error: any) {
+          failed.push(`${transfer.orderNumber || transfer.transferNumber || transfer.transferId}: ${error?.response?.data?.detail || error?.message || "receipt failed"}`);
+        }
+      }
+      return { succeeded, failed };
+    },
+    onSuccess: (result: any) => {
+      setSelectedIncomingTransferIds([]);
+      setSelectedIncomingTransferId(null);
+      qc.invalidateQueries({ queryKey: ["warehouse-local-hubs"] });
+      if (result.failed.length) toast.error(`Received ${result.succeeded.length}; failed ${result.failed.length}. ${result.failed.join(" | ")}`);
+      else toast.success(`Successfully verified and received ${result.succeeded.length} selected transfer(s)`);
+    },
+    onError: (error: any) => toast.error(error?.response?.data?.detail || error?.message || "Could not process selected receipts"),
   });
   const receive = useMutation({
     mutationFn: () => api.post(`/hub/me/transfers/${selectedReceipt.transferId}/receive`, {
@@ -499,6 +537,9 @@ export default function LocalHubManagementPage() {
           const pending = rows.filter((order: any) => !received.includes(order) && !discrepancies.includes(order));
           const filtered = (incomingTab === "pending" ? pending : incomingTab === "received" ? received : incomingTab === "discrepancies" ? discrepancies : rows).filter((order: any) => [order.transferId, order.orderNumber, order.sourceWarehouseName, order.productSummary].join(" ").toLowerCase().includes(incomingSearch.toLowerCase()));
           const selected = filtered.find((order: any) => String(order.transferId) === String(selectedIncomingTransferId)) || filtered[0] || null;
+          const pendingSelectable = pending.filter((order: any) => Boolean(order.transferId) && Array.isArray(order.items) && order.items.length > 0);
+          const selectedPending = pendingSelectable.filter((order: any) => selectedIncomingTransferIds.includes(String(order.transferId)));
+          const toggleIncomingSelection = (transferId: string) => setSelectedIncomingTransferIds((current) => current.includes(transferId) ? current.filter((id) => id !== transferId) : [...current, transferId]);
           const countOrders = (order: any) => Number(order.packedOrderCount || order.orderCount || 1);
           const weight = (order: any) => Number(order.totalWeight || order.quantity || (order.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || item.packedQuantity || 0), 0));
           return <>
@@ -524,7 +565,8 @@ export default function LocalHubManagementPage() {
                     <div className="flex flex-wrap items-center gap-2"><select aria-label="Transfer date range" value={incomingDateRange} onChange={(event) => setIncomingDateRange(event.target.value)} className="h-9 rounded-md border bg-background px-3 text-sm"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month">This month</option><option value="all">All dates</option></select><Button variant="outline" onClick={() => hubsQuery.refetch()} disabled={hubsQuery.isFetching}><RefreshCw className={"mr-2 h-4 w-4 " + (hubsQuery.isFetching ? "animate-spin" : "")}/>Refresh</Button></div>
                   </div>
                   <Input value={incomingSearch} onChange={(event) => setIncomingSearch(event.target.value)} placeholder="Search transfer, order or warehouse..." className="w-full"/>
-                  {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
+                  {incomingTab === "pending" && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-3"><div className="flex items-center gap-2 text-sm"><Button size="sm" variant="outline" onClick={() => setSelectedIncomingTransferIds(selectedPending.length === pendingSelectable.length ? [] : pendingSelectable.map((order: any) => String(order.transferId)))} disabled={!pendingSelectable.length}>{selectedPending.length === pendingSelectable.length && pendingSelectable.length ? "Clear selection" : "Select all pending"}</Button><span className="text-muted-foreground">{selectedPending.length} selected</span></div><Button size="sm" disabled={!selectedPending.length || bulkReceiveSelected.isPending} onClick={() => { if (!window.confirm(`Confirm physical receipt for ${selectedPending.length} selected transfer(s)? This accepts each packed item at its expected quantity, with zero damaged/rejected quantity, and marks quality as approved. Continue only after physically inspecting all selected shipments.`)) return; bulkReceiveSelected.mutate(selectedPending); }}><ClipboardCheck className="mr-2 h-4 w-4"/>{bulkReceiveSelected.isPending ? "Processing selected..." : `Verify & Receive Selected (${selectedPending.length})`}</Button></div>}
+                  {hubsQuery.isLoading ? <p className="p-8 text-center text-sm text-muted-foreground">Loading incoming packed transfers...</p> : filtered.length === 0 ? <div className="rounded-lg border border-dashed p-10 text-center"><PackageCheck className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-semibold">No incoming transfers</p><p className="mt-1 text-sm text-muted-foreground">Packed Farmer Fulfillment orders will appear here after dispatch from the Main Warehouse.</p></div> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[680px] text-sm"><thead className="bg-muted/50 text-left text-xs"><tr><th className="w-10 p-3">Select</th><th className="p-3">Transfer ID / Order</th><th className="p-3">From Warehouse</th><th className="p-3 text-right">Packed Orders</th><th className="p-3 text-right">Total Weight</th><th className="p-3">Status</th></tr></thead><tbody>{filtered.map((order: any) => <tr key={order.transferId} onClick={() => setSelectedIncomingTransferId(String(order.transferId))} className={"cursor-pointer border-t hover:bg-muted/40 " + (selected && selected.transferId === order.transferId ? "bg-emerald-50/70" : "")}><td className="p-3" onClick={(event) => event.stopPropagation()}>{pending.includes(order) ? <input aria-label={`Select transfer ${order.transferNumber || order.transferId}`} type="checkbox" className="h-4 w-4 accent-emerald-700" checked={selectedIncomingTransferIds.includes(String(order.transferId))} onChange={() => toggleIncomingSelection(String(order.transferId))}/> : <span className="text-muted-foreground">—</span>}</td><td className="p-3"><p className="font-semibold text-emerald-700">{order.transferNumber || order.transferCode || String(order.transferId).slice(-8).toUpperCase()}</p><p className="text-xs text-muted-foreground">{order.orderNumber || "Order reference unavailable"}</p></td><td className="p-3">{order.sourceWarehouseName || order.warehouseName || "Main Warehouse"}</td><td className="p-3 text-right font-semibold">{countOrders(order)}</td><td className="p-3 text-right">{weight(order).toLocaleString("en-IN")} kg</td><td className="p-3"><Badge variant={received.includes(order) ? "success" : discrepancies.includes(order) ? "destructive" : "outline"}>{received.includes(order) ? "Received" : discrepancies.includes(order) ? "Discrepancy" : readableStatus(order.status || "Pending")}</Badge></td></tr>)}</tbody></table></div>}
                 </CardContent>
               </Card>
               <Card className="min-h-[520px] overflow-hidden xl:min-h-[640px]">
